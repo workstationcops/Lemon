@@ -1,0 +1,342 @@
+/* Lemon Brand Mark — Astryx Motion Tokens & GPU-Only State Choreography */
+/* Matches Astryx timing & easing curve: cubic-bezier(0.24, 1, 0.4, 1) */
+
+:root {
+  --lemon-ease: cubic-bezier(0.24, 1, 0.4, 1);
+  --lemon-ease-exit: cubic-bezier(0.3, 0, 0.6, 0.6);
+  --lemon-dur-fast: 175ms;
+  --lemon-dur-med: 410ms;
+  --lemon-dur-slow: 975ms;
+}
+
+.lemon-mark {
+  transform-box: view-box;
+  transform-origin: 32px 32px;
+}
+
+.lemon-mark path,
+.lemon-mark circle,
+.lemon-mark g {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* --------------------------------------------------------------------------
+ * Concept 01: Citrus Seal
+ * -------------------------------------------------------------------------- */
+[data-motion="entrance"] .lemon-mark-seal .seal-top {
+  animation: lemon-seal-top-enter var(--lemon-dur-med) var(--lemon-ease) both;
+}
+[data-motion="entrance"] .lemon-mark-seal .seal-bottom {
+  animation: lemon-seal-bottom-enter var(--lemon-dur-med) var(--lemon-ease) both;
+}
+[data-motion="entrance"] .lemon-mark-seal .seal-core {
+  animation: lemon-seal-core-enter var(--lemon-dur-med) var(--lemon-ease) 90ms both;
+}
+
+[data-motion="ambient"] .lemon-mark-seal .seal-core {
+  animation: lemon-core-breathe 4.4s ease-in-out infinite;
+}
+[data-motion="ambient"] .lemon-mark-seal .seal-top {
+  animation: lemon-seal-top-float 4.4s ease-in-out infinite;
+}
+[data-motion="ambient"] .lemon-mark-seal .seal-bottom {
+  animation: lemon-seal-bottom-float 4.4s ease-in-out infinite;
+}
+
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-seal .seal-top,
+[data-motion="hover"].is-hovered .lemon-mark-seal .seal-top {
+  transform: translateY(-1.8px);
+}
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-seal .seal-bottom,
+[data-motion="hover"].is-hovered .lemon-mark-seal .seal-bottom {
+  transform: translateY(1.8px);
+}
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-seal .seal-core,
+[data-motion="hover"].is-hovered .lemon-mark-seal .seal-core {
+  transform: scale(1.09);
+}
+
+[data-motion="hover"] .lemon-mark-seal path {
+  transition: transform var(--lemon-dur-med) var(--lemon-ease);
+}
+
+[data-motion="thinking"] .lemon-mark-seal .seal-core {
+  animation: lemon-seal-think-core 1.5s var(--lemon-ease) infinite;
+}
+[data-motion="thinking"] .lemon-mark-seal .seal-top {
+  animation: lemon-seal-think-top 1.5s var(--lemon-ease) infinite;
+}
+[data-motion="thinking"] .lemon-mark-seal .seal-bottom {
+  animation: lemon-seal-think-bottom 1.5s var(--lemon-ease) infinite;
+}
+
+/* --------------------------------------------------------------------------
+ * Concept 02: Botanical Aperture
+ * -------------------------------------------------------------------------- */
+[data-motion="entrance"] .lemon-mark-aperture .aperture-ring {
+  transform-box: view-box;
+  transform-origin: 32px 32px;
+  animation: lemon-scale-in var(--lemon-dur-med) var(--lemon-ease) both;
+}
+[data-motion="entrance"] .lemon-mark-aperture .aperture-core {
+  transform-box: view-box;
+  transform-origin: 32px 32px;
+  animation: lemon-scale-in var(--lemon-dur-fast) var(--lemon-ease) 180ms both;
+}
+[data-motion="entrance"] .lemon-mark-aperture .aperture-wedge {
+  animation: lemon-aperture-wedge-enter var(--lemon-dur-med) var(--lemon-ease) both;
+}
+[data-motion="entrance"] .lemon-mark-aperture .w-0 { animation-delay: 40ms; }
+[data-motion="entrance"] .lemon-mark-aperture .w-1 { animation-delay: 85ms; }
+[data-motion="entrance"] .lemon-mark-aperture .w-2 { animation-delay: 130ms; }
+[data-motion="entrance"] .lemon-mark-aperture .w-3 { animation-delay: 175ms; }
+[data-motion="entrance"] .lemon-mark-aperture .w-4 { animation-delay: 220ms; }
+[data-motion="entrance"] .lemon-mark-aperture .w-5 { animation-delay: 265ms; }
+
+[data-motion="ambient"] .lemon-mark-aperture .aperture-wedge.is-hero {
+  animation: lemon-core-breathe 4.2s ease-in-out infinite;
+}
+[data-motion="ambient"] .lemon-mark-aperture .aperture-core {
+  animation: lemon-core-breathe 4.2s ease-in-out 200ms infinite;
+}
+
+[data-motion="hover"] .lemon-mark-aperture .aperture-blades {
+  transform-box: view-box;
+  transform-origin: 32px 32px;
+  transition: transform 520ms var(--lemon-ease);
+}
+[data-motion="hover"] .lemon-mark-aperture .aperture-wedge {
+  transition: transform var(--lemon-dur-med) var(--lemon-ease);
+}
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-aperture .aperture-blades,
+[data-motion="hover"].is-hovered .lemon-mark-aperture .aperture-blades {
+  transform: rotate(15deg);
+}
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-aperture .aperture-wedge.is-hero,
+[data-motion="hover"].is-hovered .lemon-mark-aperture .aperture-wedge.is-hero {
+  transform: translateX(1.8px) scale(1.04);
+}
+
+[data-motion="thinking"] .lemon-mark-aperture .aperture-blades {
+  transform-box: view-box;
+  transform-origin: 32px 32px;
+  animation: lemon-aperture-think-spin 4.8s linear infinite;
+}
+[data-motion="thinking"] .lemon-mark-aperture .aperture-wedge {
+  animation: lemon-aperture-think-pulse 1.8s var(--lemon-ease) infinite;
+}
+[data-motion="thinking"] .lemon-mark-aperture .w-1 { animation-delay: 150ms; }
+[data-motion="thinking"] .lemon-mark-aperture .w-2 { animation-delay: 300ms; }
+[data-motion="thinking"] .lemon-mark-aperture .w-3 { animation-delay: 450ms; }
+[data-motion="thinking"] .lemon-mark-aperture .w-4 { animation-delay: 600ms; }
+[data-motion="thinking"] .lemon-mark-aperture .w-5 { animation-delay: 750ms; }
+
+/* --------------------------------------------------------------------------
+ * Concept 03: Monolith Ribbon
+ * -------------------------------------------------------------------------- */
+[data-motion="entrance"] .lemon-mark-ribbon .ribbon-arc-a {
+  stroke-dasharray: 100;
+  animation: lemon-stroke-draw 680ms var(--lemon-ease) both;
+}
+[data-motion="entrance"] .lemon-mark-ribbon .ribbon-arc-b {
+  stroke-dasharray: 100;
+  animation: lemon-stroke-draw 680ms var(--lemon-ease) 110ms both;
+}
+[data-motion="entrance"] .lemon-mark-ribbon .ribbon-lens {
+  animation: lemon-scale-in var(--lemon-dur-med) var(--lemon-ease) 260ms both;
+}
+
+[data-motion="ambient"] .lemon-mark-ribbon .ribbon-lens {
+  animation: lemon-core-breathe 4.6s ease-in-out infinite;
+}
+[data-motion="ambient"] .lemon-mark-ribbon .ribbon-arc-a {
+  animation: lemon-ribbon-drift-a 5.5s ease-in-out infinite;
+}
+[data-motion="ambient"] .lemon-mark-ribbon .ribbon-arc-b {
+  animation: lemon-ribbon-drift-b 5.5s ease-in-out infinite;
+}
+
+[data-motion="hover"] .lemon-mark-ribbon path {
+  transition: transform var(--lemon-dur-med) var(--lemon-ease);
+}
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-ribbon .ribbon-arc-a,
+[data-motion="hover"].is-hovered .lemon-mark-ribbon .ribbon-arc-a {
+  transform: translate(-1.2px, -1.2px);
+}
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-ribbon .ribbon-arc-b,
+[data-motion="hover"].is-hovered .lemon-mark-ribbon .ribbon-arc-b {
+  transform: translate(1.2px, 1.2px);
+}
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-ribbon .ribbon-lens,
+[data-motion="hover"].is-hovered .lemon-mark-ribbon .ribbon-lens {
+  transform: scale(1.12);
+}
+
+[data-motion="thinking"] .lemon-mark-ribbon .ribbon-arc-a {
+  stroke-dasharray: 72 28;
+  animation: lemon-ribbon-orbit 1.9s linear infinite;
+}
+[data-motion="thinking"] .lemon-mark-ribbon .ribbon-arc-b {
+  stroke-dasharray: 72 28;
+  animation: lemon-ribbon-orbit 1.9s linear reverse infinite;
+}
+[data-motion="thinking"] .lemon-mark-ribbon .ribbon-lens {
+  animation: lemon-core-breathe 1.6s var(--lemon-ease) infinite;
+}
+
+/* --------------------------------------------------------------------------
+ * Concept 04: The Quiet Citrus
+ * -------------------------------------------------------------------------- */
+[data-motion="entrance"] .lemon-mark-citrus .citrus-body-wrap {
+  transform-box: view-box;
+  transform-origin: 29.5px 36px;
+  animation: lemon-citrus-settle var(--lemon-dur-med) var(--lemon-ease) both;
+}
+[data-motion="entrance"] .lemon-mark-citrus .citrus-leaf {
+  transform-origin: left bottom;
+  animation: lemon-leaf-poise var(--lemon-dur-med) var(--lemon-ease) 140ms both;
+}
+
+[data-motion="ambient"] .lemon-mark-citrus .citrus-leaf {
+  transform-origin: left bottom;
+  animation: lemon-leaf-breeze 4.8s ease-in-out infinite;
+}
+[data-motion="ambient"] .lemon-mark-citrus .citrus-body {
+  animation: lemon-core-breathe 4.8s ease-in-out infinite;
+}
+
+[data-motion="hover"] .lemon-mark-citrus .citrus-leaf {
+  transform-origin: left bottom;
+  transition: transform var(--lemon-dur-med) var(--lemon-ease);
+}
+[data-motion="hover"] .lemon-mark-citrus .citrus-body {
+  transition: transform var(--lemon-dur-med) var(--lemon-ease);
+}
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-citrus .citrus-leaf,
+[data-motion="hover"].is-hovered .lemon-mark-citrus .citrus-leaf {
+  transform: translate(1.2px, -1.6px) rotate(6deg);
+}
+.lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-citrus .citrus-body,
+[data-motion="hover"].is-hovered .lemon-mark-citrus .citrus-body {
+  transform: scale(1.03);
+}
+
+[data-motion="thinking"] .lemon-mark-citrus .citrus-body {
+  animation: lemon-citrus-think 1.6s var(--lemon-ease) infinite;
+}
+[data-motion="thinking"] .lemon-mark-citrus .citrus-leaf {
+  transform-origin: left bottom;
+  animation: lemon-leaf-nod 1.6s var(--lemon-ease) infinite;
+}
+
+/* --------------------------------------------------------------------------
+ * Shared Keyframes (Transform / Opacity / Stroke-Dashoffset Only)
+ * -------------------------------------------------------------------------- */
+@keyframes lemon-seal-top-enter {
+  from { opacity: 0; transform: translateY(-9px) scale(0.92); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes lemon-seal-bottom-enter {
+  from { opacity: 0; transform: translateY(9px) scale(0.92); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes lemon-seal-core-enter {
+  from { opacity: 0; transform: scaleX(0.35); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+@keyframes lemon-seal-top-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-0.8px); }
+}
+@keyframes lemon-seal-bottom-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(0.8px); }
+}
+@keyframes lemon-seal-think-core {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.14, 1.24); opacity: 0.85; }
+}
+@keyframes lemon-seal-think-top {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2.2px); }
+}
+@keyframes lemon-seal-think-bottom {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(2.2px); }
+}
+
+@keyframes lemon-scale-in {
+  from { opacity: 0; transform: scale(0.76); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes lemon-aperture-wedge-enter {
+  from { opacity: 0; transform: translateX(4px) scale(0.84); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes lemon-aperture-think-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes lemon-aperture-think-pulse {
+  0%, 100% { opacity: 1; transform: translateX(0); }
+  50% { opacity: 0.65; transform: translateX(1.6px); }
+}
+
+@keyframes lemon-stroke-draw {
+  from { stroke-dashoffset: 100; opacity: 0.25; }
+  to { stroke-dashoffset: 0; opacity: 1; }
+}
+@keyframes lemon-ribbon-drift-a {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(-0.7px, -0.7px); }
+}
+@keyframes lemon-ribbon-drift-b {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(0.7px, 0.7px); }
+}
+@keyframes lemon-ribbon-orbit {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -100; }
+}
+
+@keyframes lemon-citrus-settle {
+  from { opacity: 0; transform: translate(29.5px, 39px) rotate(-46deg) scale(0.86); }
+  to { opacity: 1; transform: translate(29.5px, 36px) rotate(-38deg) scale(1); }
+}
+@keyframes lemon-leaf-poise {
+  from { opacity: 0; transform: translate(-3px, 4px) rotate(-14deg) scale(0.75); }
+  to { opacity: 1; transform: translate(0, 0) rotate(0deg) scale(1); }
+}
+@keyframes lemon-leaf-breeze {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(4.5deg) translate(0.5px, -0.6px); }
+}
+@keyframes lemon-citrus-think {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.045); opacity: 0.9; }
+}
+@keyframes lemon-leaf-nod {
+  0%, 100% { transform: rotate(0deg) translate(0, 0); }
+  50% { transform: rotate(8deg) translate(0.8px, -1px); }
+}
+
+@keyframes lemon-core-breathe {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.035); opacity: 0.92; }
+}
+
+/* Accessibility: honor OS reduced motion & studio preview toggle */
+@media (prefers-reduced-motion: reduce) {
+  [data-motion] .lemon-mark *,
+  [data-motion] .lemon-mark {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+[data-reduced-motion="true"] .lemon-mark *,
+[data-reduced-motion="true"] .lemon-mark {
+  animation: none !important;
+  transition: none !important;
+}

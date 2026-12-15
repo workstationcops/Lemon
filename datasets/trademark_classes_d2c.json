@@ -1,0 +1,135 @@
+{
+  "schema_version": "1.0",
+  "source": "Nice Classification 12th Ed (Trade Marks Rules, 2017 — Indian TMR Class & Fee Schedule)",
+  "fee_schedule_inr": {
+    "individual_proprietor_msme_startup": "4500.00",
+    "company_llp_without_udyam_dpiit": "9000.00"
+  },
+  "classes": {
+    "3": {
+      "class_number": 3,
+      "title": "Cosmetics, Skincare, Serums, Soaps, Shampoos & Perfumery",
+      "notes": "Mandatory primary class for beauty, haircare, body wash, and fragrance brands."
+    },
+    "4": {
+      "class_number": 4,
+      "title": "Scented Candles, Wax, Aromatherapy Oils & Illuminants",
+      "notes": "Required when selling soy candles, tealights, and wax melts."
+    },
+    "5": {
+      "class_number": 5,
+      "title": "Ayurvedic Formulations, Nutraceuticals & Herbal Supplements",
+      "notes": "Primary class for AYUSH, protein/vitamin gummies, and functional wellness supplements."
+    },
+    "9": {
+      "class_number": 9,
+      "title": "Consumer Electronics, Earbuds, Smartwatches, Cases & Eyewear",
+      "notes": "Covers D2C audio gear, chargers, eyewear/sunglasses, and mobile accessories."
+    },
+    "14": {
+      "class_number": 14,
+      "title": "Jewellery, Demi-Fine Rings, Watches & Horological Goods",
+      "notes": "Covers both precious metal and fashion/imitation jewellery."
+    },
+    "18": {
+      "class_number": 18,
+      "title": "Handbags, Backpacks, Wallets, Luggage & Leather Goods",
+      "notes": "Primary class for vegan/leather bags, travel pouches, and belts (as accessories)."
+    },
+    "21": {
+      "class_number": 21,
+      "title": "Household Kitchenware, Tumblers, Bottles, Ceramics & Homeware",
+      "notes": "Covers insulated flasks, ceramic mugs, dinnerware, and cosmetic brushes."
+    },
+    "24": {
+      "class_number": 24,
+      "title": "Home Textiles, Bedsheets, Towels, Throws & Fabrics",
+      "notes": "Required for D2C home linen and textile furnishing brands (separate from Class 25 worn apparel)."
+    },
+    "25": {
+      "class_number": 25,
+      "title": "Clothing, Apparel, Kurtis, Tees, Footwear & Headgear",
+      "notes": "Primary class for all D2C fashion apparel, activewear, ethnicwear, and footwear."
+    },
+    "28": {
+      "class_number": 28,
+      "title": "Toys, Board Games, Puzzles & Sporting Gear",
+      "notes": "Covers kids toys, fitness bands, yoga equipment, and tabletop games."
+    },
+    "29": {
+      "class_number": 29,
+      "title": "Dry Fruits, Nut Butters, Dairy, Plant Milks & Preserved Snacks",
+      "notes": "Covers roasted nuts, peanut butter, ghee, chips, and dairy/protein snacks."
+    },
+    "30": {
+      "class_number": 30,
+      "title": "Coffee, Tea, Spices, Chocolates, Biscuits & Ready-to-Eat Foods",
+      "notes": "Primary class for specialty coffee, matcha, tea, snacks, chocolates, and condiments."
+    },
+    "31": {
+      "class_number": 31,
+      "title": "Pet Food, Animal Treats, Seeds & Fresh Agricultural Produce",
+      "notes": "Required for D2C dog/cat food and natural pet treat brands."
+    },
+    "32": {
+      "class_number": 32,
+      "title": "Ready-to-Drink Beverages, Sodas, Sparkling Water & Fruit Juices",
+      "notes": "Covers functional drinks, cold brews, kombucha, and aerated beverages."
+    },
+    "35": {
+      "class_number": 35,
+      "title": "Online Retail Storefronts, E-Commerce Marketplaces & Brand Merchandising",
+      "notes": "Strongly recommended D2C brand-protection class covering your website store name, packaging retail, and digital advertising."
+    }
+  },
+  "category_to_classes": {
+    "apparel": [25],
+    "footwear": [25],
+    "skincare_cosmetics": [3],
+    "ayush_wellness": [5, 3],
+    "packaged_food": [30, 29],
+    "coffee_tea": [30, 32],
+    "bags_leather": [18],
+    "jewellery": [14],
+    "home_decor": [21, 4, 24],
+    "electronics_gadgets": [9],
+    "pet_care": [31],
+    "toys_games": [28],
+    "brand_design_services": [35]
+  },
+  "well_known_d2c_marks": [
+    {"mark": "ZARA", "classes": [25, 35, 18]},
+    {"mark": "NIKE", "classes": [25, 35, 28]},
+    {"mark": "PUMA", "classes": [25, 35, 18]},
+    {"mark": "ADIDAS", "classes": [25, 35, 18]},
+    {"mark": "FABINDIA", "classes": [25, 24, 35]},
+    {"mark": "BIBA", "classes": [25, 35]},
+    {"mark": "SNITCH", "classes": [25, 35]},
+    {"mark": "BEWAKOOF", "classes": [25, 35]},
+    {"mark": "SOULED STORE", "classes": [25, 35]},
+    {"mark": "RARE RABBIT", "classes": [25, 35]},
+    {"mark": "WESTSIDE", "classes": [25, 35, 3]},
+    {"mark": "BATA", "classes": [25, 35]},
+    {"mark": "WOODLAND", "classes": [25, 18, 35]},
+    {"mark": "NYKAA", "classes": [3, 35, 25]},
+    {"mark": "MAMAEARTH", "classes": [3, 5, 35]},
+    {"mark": "PLUM", "classes": [3, 35]},
+    {"mark": "MINIMALIST", "classes": [3, 5, 35]},
+    {"mark": "SUGAR", "classes": [3, 35]},
+    {"mark": "FOREST ESSENTIALS", "classes": [3, 5, 35]},
+    {"mark": "KAMA AYURVEDA", "classes": [3, 5, 35]},
+    {"mark": "KAPIVA", "classes": [5, 30, 35]},
+    {"mark": "BOAT", "classes": [9, 35]},
+    {"mark": "NOISE", "classes": [9, 35]},
+    {"mark": "LENSKART", "classes": [9, 35]},
+    {"mark": "CARATLANE", "classes": [14, 35]},
+    {"mark": "GIVA", "classes": [14, 35]},
+    {"mark": "MOKOBARA", "classes": [18, 35]},
+    {"mark": "DAILYOBJECTS", "classes": [18, 9, 35]},
+    {"mark": "HALDIRAM", "classes": [29, 30, 35]},
+    {"mark": "BLUE TOKAI", "classes": [30, 35]},
+    {"mark": "SLEEPY OWL", "classes": [30, 32, 35]},
+    {"mark": "VAHDAM", "classes": [30, 35]},
+    {"mark": "HEADS UP FOR TAILS", "classes": [31, 35]}
+  ]
+}

@@ -1,0 +1,11 @@
+Vendor: Surat Looms Textile Pvt. Ltd.
+Vendor GSTIN: 24AABCS4321D1ZZ
+Invoice No: SL/2627/1104
+Invoice Date: 2026-12-03
+Place of Supply: Maharashtra
+HSN: 600622
+Description: Cotton Interlock Knit Fabric Rolls (320 GSM)
+Currency: INR
+Taxable Value: 80000.00
+IGST: 4000.00
+Total: 84000.00

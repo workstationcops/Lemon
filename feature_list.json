@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0",
+  "project": "lemon-d2c-os",
+  "features": [
+    {
+      "id": "F01",
+      "title": "Clean-room neuro-symbolic harness, AST sensors, evals, and GST 2.0 / Ledger core",
+      "phase": "stage_00",
+      "passes": true
+    },
+    {
+      "id": "F02",
+      "title": "Shopify Orders CSV + Shiprocket COD/RTO Credit Note & Razorpay Clearing reconciler",
+      "phase": "stage_01",
+      "passes": true
+    },
+    {
+      "id": "F03",
+      "title": "Full GST 2.0 multi-slab engine, May 2025 Table 12A/12B HSN validator, Sec 194C TDS & Rule 46 invoices",
+      "phase": "stage_01",
+      "passes": true
+    },
+    {
+      "id": "F04",
+      "title": "Scattered purchase bill vault & Gemini 2.5 Flash extractor with confidence queue",
+      "phase": "stage_01",
+      "passes": true
+    },
+    {
+      "id": "F05",
+      "title": "GSTR-2B JSON ITC leak detector & CA-ready Tally XML / Zoho / CSV export pack",
+      "phase": "stage_01",
+      "passes": true
+    },
+    {
+      "id": "F06",
+      "title": "Local SQLite persistence, full REST API & 2-pane plain-English Chat + Approval Card cockpit",
+      "phase": "stage_01",
+      "passes": true
+    },
+    {
+      "id": "F07",
+      "title": "Free Launch Toolkit (Udyam NIC advisor, REG-01 CBIC 03/2025 pre-flight, Coupon Cliff & TM pre-check)",
+      "phase": "stage_02",
+      "passes": true
+    },
+    {
+      "id": "F08",
+      "title": "Two-way Shopify GraphQL 2026-07+ compliance connector (Managed Mode overrides & HSN sync)",
+      "phase": "stage_02",
+      "passes": true
+    },
+    {
+      "id": "F09",
+      "title": "Official GSP API bridge (GSTR-1/1A/2B/3B, IMS monitor, Rule 26(1) EVC vs Director DSC routing)",
+      "phase": "stage_02",
+      "passes": true
+    },
+    {
+      "id": "F10",
+      "title": "Compliance calendar, regulatory alert feed & honest government schemes eligibility engine",
+      "phase": "stage_02",
+      "passes": true
+    },
+    {
+      "id": "F11",
+      "title": "Connected banking recon & salaried 2-GSTP pod workbench (Shopify Policy 1.2.1 isolated)",
+      "phase": "stage_02",
+      "passes": true
+    },
+    {
+      "id": "F12",
+      "title": "Multi-channel & quick-commerce connectors (Amazon/Flipkart/Blinkit/Zepto, Sec 52 TCS, ISD GSTR-6, E-Invoicing)",
+      "phase": "stage_03",
+      "passes": true
+    },
+    {
+      "id": "F13",
+      "title": "ROC compliance data room (INC-20A, AOC-4, MGT-7A, MSME-1, LLP Rule 24, triennial DIR-3 KYC) & 0%-commission CA/CS handoff",
+      "phase": "stage_03",
+      "passes": true
+    }
+  ]
+}

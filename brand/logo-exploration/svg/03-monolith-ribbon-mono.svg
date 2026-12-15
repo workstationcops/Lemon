@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Monolith Ribbon mark (monochrome)">
+  <title>Lemon — Monolith Ribbon (Monochrome)</title>
+  <g class="lemon-mark lemon-mark-ribbon">
+    <g transform="translate(-2.8 -2.8)">
+      <path class="ribbon-arc-a" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="currentColor" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+    <g transform="translate(2.8 2.8)">
+      <path class="ribbon-arc-b" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="currentColor" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.72" />
+    </g>
+    <g transform="translate(32 32) rotate(-45)">
+      <path class="ribbon-lens" d="M -10.5 0 C -5 -5.8, 5 -5.8, 10.5 0 C 5 5.8, -5 5.8, -10.5 0 Z" fill="currentColor" opacity="0.45" />
+    </g>
+  </g>
+</svg>

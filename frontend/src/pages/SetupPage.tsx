@@ -1,0 +1,526 @@
+import {useEffect, useState} from 'react';
+import {Banner} from '@astryxdesign/core/Banner';
+import {Button} from '@astryxdesign/core/Button';
+import {Divider} from '@astryxdesign/core/Divider';
+import {FormLayout} from '@astryxdesign/core/FormLayout';
+import {Icon} from '@astryxdesign/core/Icon';
+import {
+  HStack,
+  Layout,
+  LayoutContent,
+  LayoutPanel,
+  VStack,
+} from '@astryxdesign/core/Layout';
+import {List, ListItem} from '@astryxdesign/core/List';
+import {Selector} from '@astryxdesign/core/Selector';
+import {Switch} from '@astryxdesign/core/Switch';
+import {Heading, Text} from '@astryxdesign/core/Text';
+import {TextInput} from '@astryxdesign/core/TextInput';
+import {useMediaQuery} from '@astryxdesign/core/hooks';
+import {useToast} from '@astryxdesign/core/Toast';
+import {
+  ArrowLeftIcon,
+  BuildingOffice2Icon,
+  BriefcaseIcon,
+  LinkIcon,
+  SwatchIcon,
+} from '@heroicons/react/24/outline';
+import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
+import {BankingConnectSection} from '../features/setup/BankingConnectSection';
+import {GmailConnectSection} from '../features/setup/GmailConnectSection';
+import {MarketplacesConnectSection} from '../features/setup/MarketplacesConnectSection';
+import {ShopifyConnectSection} from '../features/setup/ShopifyConnectSection';
+import {apiGet, apiPost, triggerTextDownload} from '../lib/api';
+import {
+  ENTITY_TYPE_OPTIONS,
+  INDIAN_STATES,
+  TURNOVER_PRESETS,
+  getDefaultRealReturnPeriod,
+  isCorporateEntity,
+} from '../lib/constants';
+import type {
+  BrandProfile,
+  EntityType,
+  SetupSection,
+  WorkspaceStateResponse,
+} from '../lib/types';
+
+interface SetupPageProps {
+  activeSection: SetupSection;
+  profile: BrandProfile;
+  workspace: WorkspaceStateResponse;
+  colorMode: 'light' | 'dark';
+  onChangeSection: (section: SetupSection) => void;
+  onChangeColorMode: (mode: 'light' | 'dark') => void;
+  onMutated: () => Promise<void>;
+}
+
+const NAV_SECTIONS: Array<{
+  id: SetupSection;
+  label: string;
+  icon: typeof BuildingOffice2Icon;
+}> = [
+  {id: 'business', label: 'Your Business', icon: BuildingOffice2Icon},
+  {id: 'connections', label: 'Connected Accounts', icon: LinkIcon},
+  {id: 'ca', label: 'My CA / CS', icon: BriefcaseIcon},
+  {id: 'preferences', label: 'Appearance & Sample Mode', icon: SwatchIcon},
+];
+
+export function SetupPage({
+  activeSection,
+  profile,
+  workspace,
+  colorMode,
+  onChangeSection,
+  onChangeColorMode,
+  onMutated,
+}: SetupPageProps) {
+  const showToast = useToast();
+  const isNarrow = useMediaQuery('(max-width: 767px)');
+  const [mobileShowContent, setMobileShowContent] = useState(false);
+
+  // Business form state
+  const [brandName, setBrandName] = useState(profile.brand_name);
+  const [brandState, setBrandState] = useState(profile.brand_state);
+  const [gstin, setGstin] = useState(profile.brand_gstin);
+  const [entityType, setEntityType] = useState<EntityType>(profile.entity_type);
+  const [turnover, setTurnover] = useState(profile.prior_fy_turnover_inr || '1200000.00');
+  const [gstinCheck, setGstinCheck] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  // CA / CS handoff state
+  const [caName, setCaName] = useState(workspace.seeded ? 'Rohan Mehta & Co.' : '');
+  const [caRole, setCaRole] = useState<'statutory_auditor_ca' | 'company_secretary_cs'>(
+    'statutory_auditor_ca',
+  );
+  const [caNote, setCaNote] = useState('');
+  const [caSha, setCaSha] = useState('');
+
+  const [isBusy, setIsBusy] = useState(false);
+
+  useEffect(() => {
+    setBrandName(profile.brand_name);
+    setBrandState(profile.brand_state);
+    setGstin(profile.brand_gstin);
+    setEntityType(profile.entity_type);
+    setTurnover(profile.prior_fy_turnover_inr || '1200000.00');
+  }, [profile]);
+
+  useEffect(() => {
+    setCaName(workspace.seeded ? 'Rohan Mehta & Co.' : '');
+  }, [workspace.seeded]);
+
+  async function validateGstinInline(raw: string) {
+    const clean = raw.trim().toUpperCase();
+    setGstin(clean);
+    if (!clean || clean.length < 15) {
+      setGstinCheck(null);
+      return;
+    }
+    const res = await apiGet<{valid?: boolean; state_name?: string; error?: string}>(
+      `/api/v1/gst/validate-gstin/${encodeURIComponent(clean)}`,
+    );
+    setGstinCheck(
+      res.data.valid
+        ? {type: 'success', message: `Valid GSTIN (${res.data.state_name || 'Verified'}).`}
+        : {type: 'error', message: res.data.error || 'Invalid GSTIN checksum.'},
+    );
+  }
+
+  async function saveBusinessProfile() {
+    if (!brandName.trim()) {
+      showToast({body: 'Please enter a brand name.', type: 'error', uniqueID: 'prof-name-err'});
+      return;
+    }
+    setIsBusy(true);
+    const res = await apiPost<{error?: string}>('/api/v1/workspace/profile', {
+      brand_name: brandName.trim(),
+      brand_state: brandState,
+      brand_gstin: gstin.trim().toUpperCase(),
+      entity_type: entityType,
+      prior_fy_turnover_inr: turnover,
+    });
+    setIsBusy(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not update business details.',
+        type: 'error',
+        uniqueID: 'prof-save-err',
+      });
+      return;
+    }
+    showToast({body: 'Business details saved.', type: 'info', uniqueID: 'prof-save-ok'});
+    await onMutated();
+  }
+
+  async function downloadCAPack(format: 'tally_xml' | 'zoho_csv' | 'gstr2b_csv' | 'gstr3b_json') {
+    const isSample = workspace.seeded;
+    const activeGstin = isSample
+      ? profile.brand_gstin || '27AABCL1234C1Z4'
+      : profile.brand_gstin.trim();
+    if (!isSample && !activeGstin && (format === 'gstr2b_csv' || format === 'gstr3b_json')) {
+      showToast({
+        body: 'Add your 15-digit GSTIN in Your Business first before exporting GST portal files.',
+        type: 'error',
+        uniqueID: 'setup-ca-gstin-err',
+      });
+      return;
+    }
+    setIsBusy(true);
+    const res = await apiPost<{filename?: string; content?: string; mime_type?: string; error?: string}>(
+      '/api/v1/export/ca-pack',
+      {
+        export_format: format,
+        use_workspace_books: true,
+        company_name: profile.brand_name,
+        brand_state: profile.brand_state,
+        brand_gstin: activeGstin,
+        return_period: isSample
+          ? '122026'
+          : workspace.latest_gstr2b_recon?.return_period || getDefaultRealReturnPeriod(),
+      },
+    );
+    setIsBusy(false);
+    if (!res.ok || !res.data.content) {
+      showToast({
+        body: res.error || 'Add and verify your bills first before exporting.',
+        type: 'error',
+        uniqueID: 'setup-ca-err',
+      });
+      return;
+    }
+    triggerTextDownload(
+      res.data.filename || `lemon_${format}.txt`,
+      res.data.content,
+      res.data.mime_type || 'text/plain',
+    );
+    showToast({body: `Downloaded ${res.data.filename}.`, type: 'info', uniqueID: 'setup-ca-ok'});
+  }
+
+  async function packageDataRoom() {
+    setIsBusy(true);
+    const res = await apiPost<{
+      bundle_sha256?: string;
+      plain_english_summary?: string;
+      error?: string;
+    }>('/api/v1/roc/ca-handoff', {
+      brand_name: profile.brand_name,
+      entity_type: profile.entity_type,
+      fy_label: 'FY 2025-26',
+      practitioner_name: caName.trim() || 'Your CA / CS',
+      practitioner_role: caRole,
+      engagement_scope: 'Monthly GST, Books Review & Annual Filings',
+      platform_commission_pct: '0.00',
+      referral_fee_inr: '0.00',
+      direct_engagement_and_billing: true,
+      include_workspace_books: true,
+      persist_audit: true,
+    });
+    setIsBusy(false);
+    setCaNote(res.data.plain_english_summary || res.error || 'Data room packaged cleanly.');
+    setCaSha(res.data.bundle_sha256 || '');
+    await onMutated();
+  }
+
+  async function seedSampleBrand() {
+    setIsBusy(true);
+    await apiPost('/api/v1/workspace/seed-sample', {});
+    setIsBusy(false);
+    showToast({body: 'Sample clothing brand loaded.', type: 'info', uniqueID: 'setup-seed'});
+    await onMutated();
+  }
+
+  async function resetWorkspace() {
+    setIsBusy(true);
+    await apiPost('/api/v1/workspace/reset', {});
+    setIsBusy(false);
+    showToast({body: 'Workspace cleared cleanly.', type: 'info', uniqueID: 'setup-reset'});
+    await onMutated();
+  }
+
+  function renderPanelContent() {
+    if (activeSection === 'business') {
+      return (
+        <VStack gap={5} maxWidth={640}>
+          <VStack gap={1}>
+            <Heading level={2}>Your Business</Heading>
+            <Text color="secondary">
+              Set this up once — Lemon uses it automatically for tax slabs, invoices, and filing
+              dates.
+            </Text>
+          </VStack>
+
+          <FormLayout>
+            <TextInput label="Brand or store name" value={brandName} onChange={setBrandName} />
+            <Selector
+              label="Home state"
+              options={INDIAN_STATES}
+              value={brandState}
+              onChange={(v) => v && setBrandState(v)}
+            />
+            <TextInput
+              label="GST number (GSTIN)"
+              isOptional
+              placeholder="Leave blank if not GST registered yet"
+              value={gstin}
+              onChange={(v) => void validateGstinInline(v)}
+              status={gstinCheck ?? undefined}
+            />
+            <Selector
+              label="Business structure"
+              options={ENTITY_TYPE_OPTIONS.map((o) => ({
+                value: o.value,
+                label: o.label,
+                description: o.description,
+              }))}
+              value={entityType}
+              onChange={(v) => v && setEntityType(v as EntityType)}
+            />
+            <Selector
+              label="Approximate yearly sales"
+              options={TURNOVER_PRESETS}
+              value={turnover}
+              onChange={(v) => v && setTurnover(v)}
+            />
+          </FormLayout>
+
+          <HStack>
+            <Button
+              label="Save business details"
+              variant="primary"
+              isLoading={isBusy}
+              onClick={() => void saveBusinessProfile()}
+            />
+          </HStack>
+        </VStack>
+      );
+    }
+
+    if (activeSection === 'connections') {
+      return (
+        <VStack gap={4} maxWidth={720}>
+          <VStack gap={1}>
+            <Heading level={2}>Connected Accounts</Heading>
+            <Text color="secondary">
+              Pull bills from Gmail, check Shopify tax categories, or upload bank statements.
+            </Text>
+          </VStack>
+
+          <GmailConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
+          <ShopifyConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
+          <BankingConnectSection profile={profile} isSampleMode={workspace.seeded} onUpdated={onMutated} />
+          <MarketplacesConnectSection profile={profile} />
+        </VStack>
+      );
+    }
+
+    if (activeSection === 'ca') {
+      return (
+        <VStack gap={5} maxWidth={680}>
+          <VStack gap={1}>
+            <Heading level={2}>My CA / CS</Heading>
+            <Text color="secondary">
+              Download clean accounting exports or prepare a verified yearly handoff package with
+              ₹0 platform commission.
+            </Text>
+          </VStack>
+
+          <VStack gap={2}>
+            <Heading level={4}>Monthly accounting files</Heading>
+            <HStack gap={2} wrap="wrap">
+              <Button
+                label="Tally Prime XML"
+                variant="primary"
+                size="sm"
+                isLoading={isBusy}
+                onClick={() => void downloadCAPack('tally_xml')}
+              />
+              <Button
+                label="Zoho Books CSV"
+                variant="secondary"
+                size="sm"
+                isLoading={isBusy}
+                onClick={() => void downloadCAPack('zoho_csv')}
+              />
+              <Button
+                label="Portal Match CSV"
+                variant="secondary"
+                size="sm"
+                isLoading={isBusy}
+                onClick={() => void downloadCAPack('gstr2b_csv')}
+              />
+              <Button
+                label="GSTR-3B Summary"
+                variant="secondary"
+                size="sm"
+                isLoading={isBusy}
+                onClick={() => void downloadCAPack('gstr3b_json')}
+              />
+            </HStack>
+          </VStack>
+
+          <Divider />
+
+          <VStack gap={3}>
+            <Heading level={4}>Yearly Data Room Handoff (0% commission)</Heading>
+            <FormLayout>
+              <TextInput
+                label="Your CA or Company Secretary's name"
+                placeholder="e.g. Sharma & Associates"
+                value={caName}
+                onChange={setCaName}
+              />
+              <Selector
+                label="Practitioner role"
+                options={[
+                  {value: 'statutory_auditor_ca', label: 'Chartered Accountant (CA)'},
+                  {value: 'company_secretary_cs', label: 'Company Secretary (CS)'},
+                ]}
+                value={caRole}
+                onChange={(v) =>
+                  v && setCaRole(v as 'statutory_auditor_ca' | 'company_secretary_cs')
+                }
+              />
+            </FormLayout>
+
+            <HStack>
+              <Button
+                label="Package verified books for my CA"
+                variant="secondary"
+                isLoading={isBusy}
+                onClick={() => void packageDataRoom()}
+              />
+            </HStack>
+
+            {caNote && (
+              <Banner
+                status="success"
+                collapsible={false}
+                title="Data room ready"
+                description={caNote}
+              />
+            )}
+
+            <CADetailsDisclosure
+              details={
+                `Entity: ${isCorporateEntity(profile.entity_type) ? 'Corporate / LLP' : 'Non-corporate'} | ` +
+                `Verified bills attached: ${workspace.auto_verified_bills_count}` +
+                (caSha ? ` | Bundle SHA-256: ${caSha}` : '')
+              }
+            />
+          </VStack>
+        </VStack>
+      );
+    }
+
+    return (
+      <VStack gap={5} maxWidth={640}>
+        <VStack gap={1}>
+          <Heading level={2}>Appearance &amp; Sample Mode</Heading>
+          <Text color="secondary">
+            Adjust how Lemon looks or load a sample clothing brand to test workflows safely.
+          </Text>
+        </VStack>
+
+        <Switch
+          label="Dark mode"
+          description="Use dark neutral colors instead of the crisp light paper surface."
+          value={colorMode === 'dark'}
+          onChange={(checked) => onChangeColorMode(checked ? 'dark' : 'light')}
+        />
+
+        <Divider />
+
+        <VStack gap={3}>
+          <Heading level={4}>Sample brand &amp; workspace reset</Heading>
+          <Text color="secondary">
+            Load a sample clothing brand with realistic orders, GST bills, and reminders — or reset
+            your local workspace to start fresh.
+          </Text>
+          <HStack gap={2} wrap="wrap">
+            <Button
+              label="Try sample clothing brand"
+              variant="secondary"
+              isLoading={isBusy}
+              onClick={() => void seedSampleBrand()}
+            />
+            <Button
+              label="Reset workspace"
+              variant="destructive"
+              isLoading={isBusy}
+              onClick={() => void resetWorkspace()}
+            />
+          </HStack>
+        </VStack>
+      </VStack>
+    );
+  }
+
+  const showMobileList = isNarrow && !mobileShowContent;
+
+  return (
+    <Layout
+      height="fill"
+      padding={0}
+      start={
+        !isNarrow ? (
+          <LayoutPanel width={260} hasDivider padding={4}>
+            <VStack gap={4}>
+              <Heading level={2}>Setup</Heading>
+              <List density="spacious" edge="flush">
+                {NAV_SECTIONS.map((sec) => (
+                  <ListItem
+                    key={sec.id}
+                    label={sec.label}
+                    isSelected={activeSection === sec.id}
+                    startContent={<Icon icon={sec.icon} size="sm" />}
+                    onClick={() => onChangeSection(sec.id)}
+                  />
+                ))}
+              </List>
+            </VStack>
+          </LayoutPanel>
+        ) : undefined
+      }
+      content={
+        <LayoutContent role="main" padding={5} isScrollable>
+          {showMobileList ? (
+            <VStack gap={4}>
+              <Heading level={1}>Setup</Heading>
+              <List density="spacious" hasDividers edge="flush">
+                {NAV_SECTIONS.map((sec) => (
+                  <ListItem
+                    key={sec.id}
+                    label={sec.label}
+                    startContent={<Icon icon={sec.icon} size="sm" />}
+                    onClick={() => {
+                      onChangeSection(sec.id);
+                      setMobileShowContent(true);
+                    }}
+                  />
+                ))}
+              </List>
+            </VStack>
+          ) : (
+            <VStack gap={4}>
+              {isNarrow && (
+                <HStack>
+                  <Button
+                    label="All setup sections"
+                    variant="ghost"
+                    size="sm"
+                    icon={<Icon icon={ArrowLeftIcon} size="sm" />}
+                    onClick={() => setMobileShowContent(false)}
+                  />
+                </HStack>
+              )}
+              {renderPanelContent()}
+            </VStack>
+          )}
+        </LayoutContent>
+      }
+    />
+  );
+}

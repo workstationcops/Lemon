@@ -1,0 +1,7 @@
+Name,Created at,Financial Status,Fulfillment Status,Payment Method,Shipping Name,Shipping Province,Subtotal,Shipping,Discount Amount,Taxes,Total,Currency,Lineitem quantity,Lineitem name,Lineitem price,Lineitem sku,Notes
+#1001,2026-12-02 10:15:00 +0530,paid,fulfilled,Razorpay,Aarav Sharma,Maharashtra,1903.81,0.00,0.00,95.19,1999.00,INR,1,Oversized Cotton Tee - Black,1999.00,TEE-BLK-M,
+#1002,2026-12-03 14:30:00 +0530,pending,fulfilled,Cash on Delivery (COD),Diya Nair,Karnataka,2380.00,0.00,0.00,119.00,2499.00,INR,1,Linen Co-ord Set - Sand,2499.00,LIN-SND-S,
+#1003,2026-12-04 18:45:00 +0530,pending,fulfilled,Cash on Delivery (COD),Rohan Verma,Delhi,1713.33,0.00,0.00,85.67,1799.00,INR,1,Relaxed Cargo Pants - Olive,1799.00,CRG-OLV-32,
+#1004,2026-12-05 11:05:00 +0530,paid,fulfilled,Razorpay,Studio Kora Retail,Gujarat,2998.00,0.00,0.00,149.90,3147.90,INR,1,Heavyweight Hoodie - Charcoal,1999.00,HOD-CHR-L,GoKwik B2B GSTIN: 24ABCDE1234F1Z5
+#1004,2026-12-05 11:05:00 +0530,,,,,,,,,,,,,,,1,Cap - Washed Navy,999.00,CAP-NVY-OS,
+#1005,2026-12-06 16:20:00 +0530,pending,fulfilled,Cash on Delivery (COD),Kabir Mehta,Maharashtra,1427.62,0.00,0.00,71.38,1499.00,INR,1,Graphic Tee - Cream,1499.00,TEE-CRM-L,

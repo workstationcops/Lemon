@@ -1,0 +1,11 @@
+Vendor: Bigfoot Retail Solutions Pvt. Ltd. (Shiprocket)
+Vendor GSTIN: 06AABCB7890E1ZO
+Invoice No: SR/2627/99210
+Invoice Date: 2026-12-06
+Place of Supply: Maharashtra
+SAC: 996812
+Description: Monthly D2C Courier & Forward Freight Services
+Currency: INR
+Taxable Value: 18500.00
+IGST: 3330.00
+Total: 21830.00

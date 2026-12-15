@@ -1,0 +1,6 @@
+Channel Order ID,AWB Code,Courier Company,Status,Payment Mode,Order Total,COD Amount,Remitted Amount,Remittance UTR,Remittance Date,Forward Freight,RTO Freight,Weight Discrepancy,Shipped Date,RTO Delivered Date
+#1001,AWB90001,Delhivery,Delivered,Prepaid,1999.00,0.00,0.00,,,68.00,0.00,0.00,2026-12-02,
+#1002,AWB90002,Bluedart,Delivered,COD,2499.00,2499.00,2499.00,SRUTR2026121001,2026-12-10,82.00,0.00,0.00,2026-12-03,
+#1003,AWB90003,Xpressbees,RTO Delivered,COD,1799.00,1799.00,0.00,,,75.00,65.00,0.00,2026-12-04,2026-12-11
+#1004,AWB90004,Delhivery,Delivered,Prepaid,3147.90,0.00,0.00,,,95.00,0.00,0.00,2026-12-05,
+#1005,AWB90005,Delhivery,Delivered,COD,1499.00,1499.00,0.00,,,70.00,0.00,118.00,2026-12-06,

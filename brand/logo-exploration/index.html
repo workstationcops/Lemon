@@ -1,0 +1,2002 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-reduced-motion="false">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lemon — Brand Mark &amp; Motion Studio</title>
+    <style>
+      :root {
+        --bg-body: #F1F4F7;
+        --bg-surface: #FFFFFF;
+        --bg-elevated: #FFFFFF;
+        --bg-muted: rgba(5, 54, 89, 0.045);
+        --bg-hover: rgba(5, 54, 89, 0.07);
+        --ink-primary: #0A1317;
+        --ink-secondary: #445564;
+        --ink-tertiary: #647685;
+        --border-hairline: rgba(5, 54, 89, 0.10);
+        --border-strong: #CCD3DB;
+        --accent: #0064E0;
+        --accent-ink: #FFFFFF;
+        --accent-muted: rgba(0, 100, 224, 0.10);
+        --shadow-low: 0 1px 1px rgba(0, 0, 0, 0.06), 0 2px 8px rgba(0, 0, 0, 0.05);
+        --shadow-med: 0 1px 2px rgba(0, 0, 0, 0.07), 0 8px 24px rgba(5, 54, 89, 0.08);
+        --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        --font-mono: "SF Mono", Monaco, Consolas, monospace;
+        --lemon-ease: cubic-bezier(0.24, 1, 0.4, 1);
+        --lemon-ease-exit: cubic-bezier(0.3, 0, 0.6, 0.6);
+        --lemon-dur-fast: 175ms;
+        --lemon-dur-med: 410ms;
+        --lemon-dur-slow: 975ms;
+        --radius-el: 8px;
+        --radius-card: 12px;
+        --radius-pill: 9999px;
+      }
+
+      html[data-theme="dark"] {
+        --bg-body: #111112;
+        --bg-surface: #1F1F22;
+        --bg-elevated: #28292C;
+        --bg-muted: rgba(255, 255, 255, 0.05);
+        --bg-hover: rgba(255, 255, 255, 0.09);
+        --ink-primary: #DFE2E5;
+        --ink-secondary: #B0B5BB;
+        --ink-tertiary: #848B94;
+        --border-hairline: rgba(242, 244, 246, 0.10);
+        --border-strong: #494D53;
+        --accent: #3E9EFB;
+        --accent-ink: #0A1317;
+        --accent-muted: rgba(62, 158, 251, 0.16);
+        --shadow-low: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 12px rgba(0, 0, 0, 0.25);
+        --shadow-med: 0 2px 4px rgba(0, 0, 0, 0.45), 0 12px 28px rgba(0, 0, 0, 0.45);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg-body);
+        color: var(--ink-primary);
+        font-family: var(--font-sans);
+        font-size: 14px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+        transition: background var(--lemon-dur-med) var(--lemon-ease), color var(--lemon-dur-med) var(--lemon-ease);
+      }
+
+      button {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+        background: none;
+        border: 0;
+      }
+
+      button:focus-visible,
+      [tabindex]:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+
+      .studio-shell {
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 28px 24px 64px;
+        display: flex;
+        flex-direction: column;
+        gap: 28px;
+      }
+
+      /* Header */
+      .studio-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 16px;
+        padding-bottom: 20px;
+        border-bottom: 1px solid var(--border-hairline);
+      }
+
+      .studio-brand-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .studio-badge-icon {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        box-shadow: var(--shadow-low);
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+      }
+
+      .studio-badge-icon svg {
+        width: 24px;
+        height: 24px;
+      }
+
+      .studio-title {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        line-height: 1.25;
+      }
+
+      .studio-subtitle {
+        margin: 2px 0 0;
+        font-size: 13px;
+        color: var(--ink-secondary);
+      }
+
+      .header-controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      /* Pills & Buttons */
+      .pill-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        min-height: 34px;
+        padding: 0 13px;
+        border-radius: var(--radius-el);
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--ink-secondary);
+        transition: background var(--lemon-dur-fast) var(--lemon-ease),
+          border-color var(--lemon-dur-fast) var(--lemon-ease),
+          color var(--lemon-dur-fast) var(--lemon-ease),
+          transform var(--lemon-dur-fast) var(--lemon-ease);
+      }
+
+      .pill-btn:hover {
+        background: var(--bg-hover);
+        color: var(--ink-primary);
+      }
+
+      .pill-btn:active {
+        transform: scale(0.98);
+      }
+
+      .pill-btn[aria-pressed="true"],
+      .pill-btn.is-active {
+        background: var(--ink-primary);
+        color: var(--bg-surface);
+        border-color: var(--ink-primary);
+      }
+
+      .pill-btn.is-accent {
+        background: var(--accent);
+        color: var(--accent-ink);
+        border-color: var(--accent);
+      }
+
+      .pill-btn.is-accent:hover {
+        filter: brightness(1.06);
+        color: var(--accent-ink);
+      }
+
+      .pill-btn svg.btn-ico {
+        width: 15px;
+        height: 15px;
+        flex-shrink: 0;
+      }
+
+      /* Concept Switcher Strip */
+      .concept-tabs {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .concept-tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 40px;
+        padding: 0 15px;
+        border-radius: var(--radius-card);
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--ink-secondary);
+        box-shadow: var(--shadow-low);
+        transition: all var(--lemon-dur-fast) var(--lemon-ease);
+      }
+
+      .concept-tab:hover {
+        border-color: var(--border-strong);
+        color: var(--ink-primary);
+      }
+
+      .concept-tab[aria-selected="true"] {
+        border-color: var(--accent);
+        background: var(--bg-surface);
+        color: var(--ink-primary);
+        box-shadow: 0 0 0 1px var(--accent), var(--shadow-low);
+      }
+
+      .concept-tab-thumb {
+        width: 20px;
+        height: 20px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .concept-tab-thumb svg {
+        width: 20px;
+        height: 20px;
+      }
+
+      .concept-tab-num {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-tertiary);
+      }
+
+      /* Section Cards */
+      .card {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-card);
+        box-shadow: var(--shadow-low);
+      }
+
+      .section-heading-row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+      }
+
+      .section-title {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+
+      .section-caption {
+        margin: 0;
+        font-size: 12px;
+        color: var(--ink-secondary);
+      }
+
+      /* Hero Stage Grid */
+      .hero-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+        gap: 20px;
+        align-items: stretch;
+      }
+
+      @media (max-width: 920px) {
+        .hero-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .stage-card {
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .stage-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .segmented {
+        display: inline-flex;
+        padding: 3px;
+        border-radius: var(--radius-el);
+        background: var(--bg-muted);
+        border: 1px solid var(--border-hairline);
+        gap: 2px;
+      }
+
+      .seg-btn {
+        min-height: 28px;
+        padding: 0 11px;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--ink-secondary);
+        transition: background var(--lemon-dur-fast) var(--lemon-ease), color var(--lemon-dur-fast) var(--lemon-ease);
+      }
+
+      .seg-btn:hover {
+        color: var(--ink-primary);
+      }
+
+      .seg-btn[aria-pressed="true"] {
+        background: var(--bg-surface);
+        color: var(--ink-primary);
+        box-shadow: var(--shadow-low);
+      }
+
+      .stage-canvas {
+        position: relative;
+        min-height: 330px;
+        border-radius: var(--radius-card);
+        border: 1px solid var(--border-hairline);
+        background: #FFFFFF;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        transition: background var(--lemon-dur-med) var(--lemon-ease), border-color var(--lemon-dur-med) var(--lemon-ease);
+      }
+
+      .stage-canvas[data-surface="dark"] {
+        background: #111112;
+        color: #DFE2E5;
+      }
+
+      .stage-canvas[data-surface="mono"] {
+        background: var(--bg-surface);
+        color: var(--ink-primary);
+      }
+
+      .stage-grid-overlay {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity var(--lemon-dur-fast) var(--lemon-ease);
+      }
+
+      .stage-canvas.show-grid .stage-grid-overlay {
+        opacity: 1;
+      }
+
+      .stage-grid-overlay svg {
+        width: 240px;
+        height: 240px;
+      }
+
+      .stage-mark-wrap {
+        width: 240px;
+        height: 240px;
+        display: grid;
+        place-items: center;
+        will-change: transform;
+        transition: transform 240ms var(--lemon-ease);
+      }
+
+      .stage-mark-wrap svg {
+        width: 224px;
+        height: 224px;
+        display: block;
+      }
+
+      .stage-status-chip {
+        position: absolute;
+        left: 14px;
+        bottom: 12px;
+        padding: 4px 10px;
+        border-radius: var(--radius-pill);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        background: rgba(127, 138, 150, 0.14);
+        color: var(--ink-secondary);
+        backdrop-filter: blur(6px);
+      }
+
+      .stage-canvas[data-surface="dark"] .stage-status-chip {
+        color: #B0B5BB;
+        background: rgba(255, 255, 255, 0.08);
+      }
+
+      .motion-controls {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .motion-modes {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      /* Spec Card */
+      .spec-card {
+        padding: 22px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 18px;
+      }
+
+      .spec-eyebrow {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--ink-tertiary);
+      }
+
+      .spec-name {
+        margin: 4px 0 6px;
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+
+      .spec-rationale {
+        margin: 0;
+        font-size: 13.5px;
+        color: var(--ink-secondary);
+        line-height: 1.55;
+      }
+
+      .spec-block {
+        border-top: 1px solid var(--border-hairline);
+        padding-top: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .spec-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--ink-primary);
+      }
+
+      .swatch-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .swatch-btn {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 9px;
+        border-radius: var(--radius-el);
+        background: var(--bg-muted);
+        border: 1px solid var(--border-hairline);
+        text-align: left;
+        transition: border-color var(--lemon-dur-fast) var(--lemon-ease), background var(--lemon-dur-fast) var(--lemon-ease);
+      }
+
+      .swatch-btn:hover {
+        border-color: var(--border-strong);
+        background: var(--bg-hover);
+      }
+
+      .swatch-dot {
+        width: 18px;
+        height: 18px;
+        border-radius: 5px;
+        border: 1px solid rgba(127, 138, 150, 0.25);
+        flex-shrink: 0;
+      }
+
+      .swatch-meta {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .swatch-role {
+        font-size: 11px;
+        color: var(--ink-secondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .swatch-hex {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-primary);
+      }
+
+      .physics-box {
+        padding: 10px 12px;
+        border-radius: var(--radius-el);
+        background: var(--bg-muted);
+        border: 1px solid var(--border-hairline);
+        font-size: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .physics-code {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-secondary);
+      }
+
+      .export-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      /* Stress Test Matrix */
+      .matrix-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px;
+      }
+
+      @media (max-width: 900px) {
+        .matrix-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .matrix-card {
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .scale-ladder {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 14px 16px;
+        border-radius: var(--radius-el);
+        background: var(--bg-muted);
+        border: 1px solid var(--border-hairline);
+      }
+
+      .scale-step {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .scale-box {
+        display: grid;
+        place-items: center;
+        background: #FFFFFF;
+        border: 1px solid rgba(5, 54, 89, 0.12);
+        border-radius: 8px;
+        padding: 6px;
+      }
+
+      html[data-theme="dark"] .scale-box {
+        background: #1F1F22;
+        border-color: rgba(242, 244, 246, 0.12);
+      }
+
+      .scale-box.squircle {
+        width: 68px;
+        height: 68px;
+        border-radius: 22.5%;
+        background: #FFFFFF;
+        box-shadow: var(--shadow-med);
+      }
+
+      html[data-theme="dark"] .scale-box.squircle {
+        background: #28292C;
+      }
+
+      .scale-caption {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-secondary);
+        text-align: center;
+      }
+
+      .surface-strip {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      @media (max-width: 560px) {
+        .surface-strip {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      .surface-tile {
+        border-radius: var(--radius-el);
+        padding: 14px 10px 10px;
+        border: 1px solid var(--border-hairline);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .surface-tile svg {
+        width: 40px;
+        height: 40px;
+      }
+
+      .surface-label {
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        opacity: 0.85;
+      }
+
+      /* App Context Mockups */
+      .mockups-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+        margin-top: 20px;
+      }
+
+      @media (max-width: 960px) {
+        .mockups-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .mockup-frame {
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .mockup-label {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-tertiary);
+      }
+
+      .mock-sidebar {
+        border-radius: 10px;
+        border: 1px solid var(--border-hairline);
+        background: var(--bg-body);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .mock-sidebar-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 6px 10px;
+        border-bottom: 1px solid var(--border-hairline);
+      }
+
+      .mock-nav-icon {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        display: grid;
+        place-items: center;
+      }
+
+      .mock-nav-icon svg {
+        width: 18px;
+        height: 18px;
+      }
+
+      .mock-nav-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 7px 10px;
+        border-radius: 7px;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--ink-secondary);
+      }
+
+      .mock-nav-item.is-selected {
+        background: var(--bg-surface);
+        color: var(--ink-primary);
+        box-shadow: var(--shadow-low);
+      }
+
+      .mock-landing {
+        border-radius: 10px;
+        border: 1px solid var(--border-hairline);
+        background: var(--bg-surface);
+        padding: 20px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .mock-landing-brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .mock-landing-brand svg {
+        width: 22px;
+        height: 22px;
+      }
+
+      .mock-composer {
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 12px;
+        color: var(--ink-tertiary);
+        background: var(--bg-body);
+      }
+
+      .mock-browser {
+        border-radius: 10px;
+        border: 1px solid var(--border-hairline);
+        background: var(--bg-body);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .mock-tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        max-width: 100%;
+        padding: 7px 12px;
+        border-radius: 8px 8px 0 0;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        border-bottom: 0;
+        font-size: 12px;
+        font-weight: 500;
+      }
+
+      .mock-tab svg {
+        width: 16px;
+        height: 16px;
+        flex-shrink: 0;
+      }
+
+      .mock-urlbar {
+        padding: 6px 10px;
+        border-radius: 6px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-secondary);
+      }
+
+      /* Comparison Gallery */
+      .gallery-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px;
+      }
+
+      @media (max-width: 860px) {
+        .gallery-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .concept-card {
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        transition: border-color var(--lemon-dur-fast) var(--lemon-ease), box-shadow var(--lemon-dur-fast) var(--lemon-ease);
+      }
+
+      .concept-card.is-selected {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent), var(--shadow-med);
+      }
+
+      .concept-visuals {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      .visual-pane {
+        position: relative;
+        aspect-ratio: 1 / 1;
+        border-radius: 10px;
+        border: 1px solid var(--border-hairline);
+        background: #FFFFFF;
+        overflow: hidden;
+        display: grid;
+        place-items: center;
+      }
+
+      .visual-pane.is-vector-dark {
+        background: #111112;
+      }
+
+      .visual-pane img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+
+      .visual-pane .vector-wrap svg {
+        width: 116px;
+        height: 116px;
+      }
+
+      .pane-tag {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        padding: 2px 7px;
+        border-radius: 5px;
+        font-family: var(--font-mono);
+        font-size: 10px;
+        background: rgba(10, 19, 23, 0.06);
+        color: #445564;
+      }
+
+      .visual-pane.is-vector-dark .pane-tag {
+        background: rgba(255, 255, 255, 0.10);
+        color: #B0B5BB;
+      }
+
+      .zoom-trigger {
+        width: 100%;
+        height: 100%;
+        padding: 0;
+        display: block;
+      }
+
+      .concept-card-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .concept-card-title {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+      }
+
+      .concept-card-sub {
+        margin: 2px 0 0;
+        font-size: 12.5px;
+        color: var(--ink-secondary);
+      }
+
+      .chip-list {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .mini-swatch {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 6px;
+        background: var(--bg-muted);
+        border: 1px solid var(--border-hairline);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-secondary);
+      }
+
+      .mini-swatch i {
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        display: inline-block;
+        border: 1px solid rgba(127, 138, 150, 0.25);
+      }
+
+      /* Lightbox Modal */
+      .lightbox {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        background: rgba(10, 19, 23, 0.72);
+        backdrop-filter: blur(8px);
+        display: none;
+        place-items: center;
+        padding: 24px;
+      }
+
+      .lightbox.is-open {
+        display: grid;
+      }
+
+      .lightbox-dialog {
+        width: min(560px, 100%);
+        background: var(--bg-surface);
+        border: 1px solid var(--border-strong);
+        border-radius: 14px;
+        padding: 16px;
+        box-shadow: var(--shadow-med);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .lightbox-img-box {
+        background: #FFFFFF;
+        border-radius: 10px;
+        border: 1px solid var(--border-hairline);
+        aspect-ratio: 1 / 1;
+        overflow: hidden;
+      }
+
+      .lightbox-img-box img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+
+      .toast-region {
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        z-index: 120;
+        padding: 10px 14px;
+        border-radius: 10px;
+        background: var(--ink-primary);
+        color: var(--bg-surface);
+        font-size: 12.5px;
+        font-weight: 500;
+        box-shadow: var(--shadow-med);
+        opacity: 0;
+        transform: translateY(8px);
+        pointer-events: none;
+        transition: opacity var(--lemon-dur-fast) var(--lemon-ease), transform var(--lemon-dur-fast) var(--lemon-ease);
+      }
+
+      .toast-region.is-visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      /* ======================================================================
+       * Motion Tokens (Synced with svg/motion-tokens.css)
+       * ====================================================================== */
+      .lemon-mark {
+        transform-box: view-box;
+        transform-origin: 32px 32px;
+      }
+
+      .lemon-mark path,
+      .lemon-mark circle,
+      .lemon-mark g {
+        transform-box: fill-box;
+        transform-origin: center;
+      }
+
+      /* Concept 01: Citrus Seal */
+      [data-motion="entrance"] .lemon-mark-seal .seal-top {
+        animation: lemon-seal-top-enter var(--lemon-dur-med) var(--lemon-ease) both;
+      }
+      [data-motion="entrance"] .lemon-mark-seal .seal-bottom {
+        animation: lemon-seal-bottom-enter var(--lemon-dur-med) var(--lemon-ease) both;
+      }
+      [data-motion="entrance"] .lemon-mark-seal .seal-core {
+        animation: lemon-seal-core-enter var(--lemon-dur-med) var(--lemon-ease) 90ms both;
+      }
+
+      [data-motion="ambient"] .lemon-mark-seal .seal-core {
+        animation: lemon-core-breathe 4.4s ease-in-out infinite;
+      }
+      [data-motion="ambient"] .lemon-mark-seal .seal-top {
+        animation: lemon-seal-top-float 4.4s ease-in-out infinite;
+      }
+      [data-motion="ambient"] .lemon-mark-seal .seal-bottom {
+        animation: lemon-seal-bottom-float 4.4s ease-in-out infinite;
+      }
+
+      [data-motion="hover"] .lemon-mark-seal path {
+        transition: transform var(--lemon-dur-med) var(--lemon-ease);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-seal .seal-top,
+      [data-motion="hover"].is-hovered .lemon-mark-seal .seal-top {
+        transform: translateY(-1.8px);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-seal .seal-bottom,
+      [data-motion="hover"].is-hovered .lemon-mark-seal .seal-bottom {
+        transform: translateY(1.8px);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-seal .seal-core,
+      [data-motion="hover"].is-hovered .lemon-mark-seal .seal-core {
+        transform: scale(1.09);
+      }
+
+      [data-motion="thinking"] .lemon-mark-seal .seal-core {
+        animation: lemon-seal-think-core 1.5s var(--lemon-ease) infinite;
+      }
+      [data-motion="thinking"] .lemon-mark-seal .seal-top {
+        animation: lemon-seal-think-top 1.5s var(--lemon-ease) infinite;
+      }
+      [data-motion="thinking"] .lemon-mark-seal .seal-bottom {
+        animation: lemon-seal-think-bottom 1.5s var(--lemon-ease) infinite;
+      }
+
+      /* Concept 02: Botanical Aperture */
+      [data-motion="entrance"] .lemon-mark-aperture .aperture-ring {
+        transform-box: view-box;
+        transform-origin: 32px 32px;
+        animation: lemon-scale-in var(--lemon-dur-med) var(--lemon-ease) both;
+      }
+      [data-motion="entrance"] .lemon-mark-aperture .aperture-core {
+        transform-box: view-box;
+        transform-origin: 32px 32px;
+        animation: lemon-scale-in var(--lemon-dur-fast) var(--lemon-ease) 180ms both;
+      }
+      [data-motion="entrance"] .lemon-mark-aperture .aperture-wedge {
+        animation: lemon-aperture-wedge-enter var(--lemon-dur-med) var(--lemon-ease) both;
+      }
+      [data-motion="entrance"] .lemon-mark-aperture .w-0 { animation-delay: 40ms; }
+      [data-motion="entrance"] .lemon-mark-aperture .w-1 { animation-delay: 85ms; }
+      [data-motion="entrance"] .lemon-mark-aperture .w-2 { animation-delay: 130ms; }
+      [data-motion="entrance"] .lemon-mark-aperture .w-3 { animation-delay: 175ms; }
+      [data-motion="entrance"] .lemon-mark-aperture .w-4 { animation-delay: 220ms; }
+      [data-motion="entrance"] .lemon-mark-aperture .w-5 { animation-delay: 265ms; }
+
+      [data-motion="ambient"] .lemon-mark-aperture .aperture-wedge.is-hero {
+        animation: lemon-core-breathe 4.2s ease-in-out infinite;
+      }
+      [data-motion="ambient"] .lemon-mark-aperture .aperture-core {
+        animation: lemon-core-breathe 4.2s ease-in-out 200ms infinite;
+      }
+
+      [data-motion="hover"] .lemon-mark-aperture .aperture-blades {
+        transform-box: view-box;
+        transform-origin: 32px 32px;
+        transition: transform 520ms var(--lemon-ease);
+      }
+      [data-motion="hover"] .lemon-mark-aperture .aperture-wedge {
+        transition: transform var(--lemon-dur-med) var(--lemon-ease);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-aperture .aperture-blades,
+      [data-motion="hover"].is-hovered .lemon-mark-aperture .aperture-blades {
+        transform: rotate(15deg);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-aperture .aperture-wedge.is-hero,
+      [data-motion="hover"].is-hovered .lemon-mark-aperture .aperture-wedge.is-hero {
+        transform: translateX(1.8px) scale(1.04);
+      }
+
+      [data-motion="thinking"] .lemon-mark-aperture .aperture-blades {
+        transform-box: view-box;
+        transform-origin: 32px 32px;
+        animation: lemon-aperture-think-spin 4.8s linear infinite;
+      }
+      [data-motion="thinking"] .lemon-mark-aperture .aperture-wedge {
+        animation: lemon-aperture-think-pulse 1.8s var(--lemon-ease) infinite;
+      }
+      [data-motion="thinking"] .lemon-mark-aperture .w-1 { animation-delay: 150ms; }
+      [data-motion="thinking"] .lemon-mark-aperture .w-2 { animation-delay: 300ms; }
+      [data-motion="thinking"] .lemon-mark-aperture .w-3 { animation-delay: 450ms; }
+      [data-motion="thinking"] .lemon-mark-aperture .w-4 { animation-delay: 600ms; }
+      [data-motion="thinking"] .lemon-mark-aperture .w-5 { animation-delay: 750ms; }
+
+      /* Concept 03: Monolith Ribbon */
+      [data-motion="entrance"] .lemon-mark-ribbon .ribbon-arc-a {
+        stroke-dasharray: 100;
+        animation: lemon-stroke-draw 680ms var(--lemon-ease) both;
+      }
+      [data-motion="entrance"] .lemon-mark-ribbon .ribbon-arc-b {
+        stroke-dasharray: 100;
+        animation: lemon-stroke-draw 680ms var(--lemon-ease) 110ms both;
+      }
+      [data-motion="entrance"] .lemon-mark-ribbon .ribbon-lens {
+        animation: lemon-scale-in var(--lemon-dur-med) var(--lemon-ease) 260ms both;
+      }
+
+      [data-motion="ambient"] .lemon-mark-ribbon .ribbon-lens {
+        animation: lemon-core-breathe 4.6s ease-in-out infinite;
+      }
+      [data-motion="ambient"] .lemon-mark-ribbon .ribbon-arc-a {
+        animation: lemon-ribbon-drift-a 5.5s ease-in-out infinite;
+      }
+      [data-motion="ambient"] .lemon-mark-ribbon .ribbon-arc-b {
+        animation: lemon-ribbon-drift-b 5.5s ease-in-out infinite;
+      }
+
+      [data-motion="hover"] .lemon-mark-ribbon path {
+        transition: transform var(--lemon-dur-med) var(--lemon-ease);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-ribbon .ribbon-arc-a,
+      [data-motion="hover"].is-hovered .lemon-mark-ribbon .ribbon-arc-a {
+        transform: translate(-1.2px, -1.2px);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-ribbon .ribbon-arc-b,
+      [data-motion="hover"].is-hovered .lemon-mark-ribbon .ribbon-arc-b {
+        transform: translate(1.2px, 1.2px);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-ribbon .ribbon-lens,
+      [data-motion="hover"].is-hovered .lemon-mark-ribbon .ribbon-lens {
+        transform: scale(1.12);
+      }
+
+      [data-motion="thinking"] .lemon-mark-ribbon .ribbon-arc-a {
+        stroke-dasharray: 72 28;
+        animation: lemon-ribbon-orbit 1.9s linear infinite;
+      }
+      [data-motion="thinking"] .lemon-mark-ribbon .ribbon-arc-b {
+        stroke-dasharray: 72 28;
+        animation: lemon-ribbon-orbit 1.9s linear reverse infinite;
+      }
+      [data-motion="thinking"] .lemon-mark-ribbon .ribbon-lens {
+        animation: lemon-core-breathe 1.6s var(--lemon-ease) infinite;
+      }
+
+      /* Concept 04: The Quiet Citrus */
+      [data-motion="entrance"] .lemon-mark-citrus .citrus-body-wrap {
+        transform-box: view-box;
+        transform-origin: 29.5px 36px;
+        animation: lemon-citrus-settle var(--lemon-dur-med) var(--lemon-ease) both;
+      }
+      [data-motion="entrance"] .lemon-mark-citrus .citrus-leaf {
+        transform-origin: left bottom;
+        animation: lemon-leaf-poise var(--lemon-dur-med) var(--lemon-ease) 140ms both;
+      }
+
+      [data-motion="ambient"] .lemon-mark-citrus .citrus-leaf {
+        transform-origin: left bottom;
+        animation: lemon-leaf-breeze 4.8s ease-in-out infinite;
+      }
+      [data-motion="ambient"] .lemon-mark-citrus .citrus-body {
+        animation: lemon-core-breathe 4.8s ease-in-out infinite;
+      }
+
+      [data-motion="hover"] .lemon-mark-citrus .citrus-leaf {
+        transform-origin: left bottom;
+        transition: transform var(--lemon-dur-med) var(--lemon-ease);
+      }
+      [data-motion="hover"] .lemon-mark-citrus .citrus-body {
+        transition: transform var(--lemon-dur-med) var(--lemon-ease);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-citrus .citrus-leaf,
+      [data-motion="hover"].is-hovered .lemon-mark-citrus .citrus-leaf {
+        transform: translate(1.2px, -1.6px) rotate(6deg);
+      }
+      .lemon-hover-surface:hover [data-motion="hover"] .lemon-mark-citrus .citrus-body,
+      [data-motion="hover"].is-hovered .lemon-mark-citrus .citrus-body {
+        transform: scale(1.03);
+      }
+
+      [data-motion="thinking"] .lemon-mark-citrus .citrus-body {
+        animation: lemon-citrus-think 1.6s var(--lemon-ease) infinite;
+      }
+      [data-motion="thinking"] .lemon-mark-citrus .citrus-leaf {
+        transform-origin: left bottom;
+        animation: lemon-leaf-nod 1.6s var(--lemon-ease) infinite;
+      }
+
+      @keyframes lemon-seal-top-enter {
+        from { opacity: 0; transform: translateY(-9px) scale(0.92); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      @keyframes lemon-seal-bottom-enter {
+        from { opacity: 0; transform: translateY(9px) scale(0.92); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      @keyframes lemon-seal-core-enter {
+        from { opacity: 0; transform: scaleX(0.35); }
+        to { opacity: 1; transform: scaleX(1); }
+      }
+      @keyframes lemon-seal-top-float {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-0.8px); }
+      }
+      @keyframes lemon-seal-bottom-float {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(0.8px); }
+      }
+      @keyframes lemon-seal-think-core {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50% { transform: scale(1.14, 1.24); opacity: 0.85; }
+      }
+      @keyframes lemon-seal-think-top {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-2.2px); }
+      }
+      @keyframes lemon-seal-think-bottom {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(2.2px); }
+      }
+      @keyframes lemon-scale-in {
+        from { opacity: 0; transform: scale(0.76); }
+        to { opacity: 1; transform: scale(1); }
+      }
+      @keyframes lemon-aperture-wedge-enter {
+        from { opacity: 0; transform: translateX(4px) scale(0.84); }
+        to { opacity: 1; transform: translateX(0) scale(1); }
+      }
+      @keyframes lemon-aperture-think-spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      @keyframes lemon-aperture-think-pulse {
+        0%, 100% { opacity: 1; transform: translateX(0); }
+        50% { opacity: 0.65; transform: translateX(1.6px); }
+      }
+      @keyframes lemon-stroke-draw {
+        from { stroke-dashoffset: 100; opacity: 0.25; }
+        to { stroke-dashoffset: 0; opacity: 1; }
+      }
+      @keyframes lemon-ribbon-drift-a {
+        0%, 100% { transform: translate(0, 0); }
+        50% { transform: translate(-0.7px, -0.7px); }
+      }
+      @keyframes lemon-ribbon-drift-b {
+        0%, 100% { transform: translate(0, 0); }
+        50% { transform: translate(0.7px, 0.7px); }
+      }
+      @keyframes lemon-ribbon-orbit {
+        from { stroke-dashoffset: 0; }
+        to { stroke-dashoffset: -100; }
+      }
+      @keyframes lemon-citrus-settle {
+        from { opacity: 0; transform: translate(29.5px, 39px) rotate(-46deg) scale(0.86); }
+        to { opacity: 1; transform: translate(29.5px, 36px) rotate(-38deg) scale(1); }
+      }
+      @keyframes lemon-leaf-poise {
+        from { opacity: 0; transform: translate(-3px, 4px) rotate(-14deg) scale(0.75); }
+        to { opacity: 1; transform: translate(0, 0) rotate(0deg) scale(1); }
+      }
+      @keyframes lemon-leaf-breeze {
+        0%, 100% { transform: rotate(0deg); }
+        50% { transform: rotate(4.5deg) translate(0.5px, -0.6px); }
+      }
+      @keyframes lemon-citrus-think {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50% { transform: scale(1.045); opacity: 0.9; }
+      }
+      @keyframes lemon-leaf-nod {
+        0%, 100% { transform: rotate(0deg) translate(0, 0); }
+        50% { transform: rotate(8deg) translate(0.8px, -1px); }
+      }
+      @keyframes lemon-core-breathe {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50% { transform: scale(1.035); opacity: 0.92; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        [data-motion] .lemon-mark *,
+        [data-motion] .lemon-mark {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+
+      html[data-reduced-motion="true"] [data-motion] .lemon-mark *,
+      html[data-reduced-motion="true"] [data-motion] .lemon-mark {
+        animation: none !important;
+        transition: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="studio-shell">
+      <header class="studio-header">
+        <div class="studio-brand-row">
+          <div class="studio-badge-icon" id="header-badge-icon" aria-hidden="true"></div>
+          <div>
+            <h1 class="studio-title">Lemon &mdash; Brand Mark &amp; Motion Studio</h1>
+            <p class="studio-subtitle">
+              4 classic, rich, minimal standalone marks engineered for Apple / Meta / Astryx surfaces &amp; web motion
+            </p>
+          </div>
+        </div>
+        <div class="header-controls">
+          <button type="button" class="pill-btn" id="theme-toggle" aria-pressed="false">
+            <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" />
+            </svg>
+            <span id="theme-toggle-label">Astryx Dark</span>
+          </button>
+          <button type="button" class="pill-btn" id="reduced-motion-toggle" aria-pressed="false">
+            <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <rect x="6" y="5" width="4" height="14" rx="1" />
+              <rect x="14" y="5" width="4" height="14" rx="1" />
+            </svg>
+            <span>Reduced Motion</span>
+          </button>
+        </div>
+      </header>
+
+      <nav aria-label="Brand mark concepts" class="concept-tabs" id="concept-tabs"></nav>
+
+      <section aria-labelledby="hero-stage-heading">
+        <div class="hero-grid">
+          <div class="card stage-card">
+            <div class="stage-toolbar">
+              <div class="segmented" role="group" aria-label="SVG variant">
+                <button type="button" class="seg-btn" data-variant="light" aria-pressed="true">Primary Light</button>
+                <button type="button" class="seg-btn" data-variant="dark" aria-pressed="false">Dark Surface</button>
+                <button type="button" class="seg-btn" data-variant="mono" aria-pressed="false">Monochrome</button>
+              </div>
+              <button type="button" class="pill-btn" id="grid-toggle" aria-pressed="false">
+                <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="M3 12h18M12 3v18" />
+                </svg>
+                <span>Construction Grid</span>
+              </button>
+            </div>
+
+            <div class="stage-canvas lemon-hover-surface" id="stage-canvas" data-surface="light">
+              <div class="stage-grid-overlay" aria-hidden="true">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <rect x="0.5" y="0.5" width="63" height="63" stroke="rgba(0,100,224,0.22)" stroke-width="0.4" />
+                  <rect x="8" y="8" width="48" height="48" stroke="rgba(0,100,224,0.22)" stroke-width="0.4" stroke-dasharray="1.5 1.5" />
+                  <circle cx="32" cy="32" r="24" stroke="rgba(0,100,224,0.24)" stroke-width="0.4" />
+                  <circle cx="32" cy="32" r="15" stroke="rgba(0,100,224,0.16)" stroke-width="0.35" stroke-dasharray="1 1.5" />
+                  <line x1="0" y1="32" x2="64" y2="32" stroke="rgba(0,100,224,0.18)" stroke-width="0.35" />
+                  <line x1="32" y1="0" x2="32" y2="64" stroke="rgba(0,100,224,0.18)" stroke-width="0.35" />
+                  <line x1="0" y1="0" x2="64" y2="64" stroke="rgba(0,100,224,0.14)" stroke-width="0.35" />
+                  <line x1="64" y1="0" x2="0" y2="64" stroke="rgba(0,100,224,0.14)" stroke-width="0.35" />
+                </svg>
+              </div>
+              <div class="stage-mark-wrap" id="stage-mark-wrap" data-motion="ambient"></div>
+              <span class="stage-status-chip" id="stage-status-chip">motion: ambient</span>
+            </div>
+
+            <div class="motion-controls">
+              <div class="motion-modes" role="group" aria-label="Motion states">
+                <button type="button" class="pill-btn" data-motion-btn="entrance" aria-pressed="false">Entrance</button>
+                <button type="button" class="pill-btn" data-motion-btn="ambient" aria-pressed="true">Ambient</button>
+                <button type="button" class="pill-btn" data-motion-btn="hover" aria-pressed="false">Hover</button>
+                <button type="button" class="pill-btn" data-motion-btn="thinking" aria-pressed="false">AI Thinking</button>
+              </div>
+              <button type="button" class="pill-btn is-accent" id="replay-btn">
+                <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <path d="M3 3v5h5" />
+                </svg>
+                <span>Replay</span>
+              </button>
+            </div>
+          </div>
+
+          <aside class="card spec-card" aria-labelledby="hero-stage-heading">
+            <div>
+              <span class="spec-eyebrow" id="spec-eyebrow">Concept 01</span>
+              <h2 class="spec-name" id="hero-stage-heading">Citrus Seal</h2>
+              <p class="spec-rationale" id="spec-rationale"></p>
+            </div>
+
+            <div class="spec-block">
+              <span class="spec-label" id="spec-palette-name">Palette &mdash; Quiet Heritage</span>
+              <div class="swatch-row" id="swatch-row"></div>
+            </div>
+
+            <div class="spec-block">
+              <span class="spec-label">Web Motion Choreography</span>
+              <div class="physics-box">
+                <span id="physics-desc"></span>
+                <code class="physics-code">ease: cubic-bezier(0.24, 1, 0.4, 1) &bull; GPU: transform, opacity, stroke-dashoffset</code>
+              </div>
+            </div>
+
+            <div class="spec-block">
+              <span class="spec-label">Production Vector Export (64&times;64 viewBox)</span>
+              <div class="export-row">
+                <button type="button" class="pill-btn" id="copy-svg-btn">Copy SVG</button>
+                <button type="button" class="pill-btn" id="download-svg-btn">Download SVG</button>
+                <button type="button" class="pill-btn" id="download-css-btn">Copy Motion CSS</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <section aria-labelledby="stress-heading">
+        <div class="section-heading-row">
+          <h2 class="section-title" id="stress-heading">Apple / Meta / Astryx Stress-Test Matrix</h2>
+          <p class="section-caption">Live optical scaling, surface contrast, and native Lemon UI placements for the active mark</p>
+        </div>
+
+        <div class="matrix-grid">
+          <div class="card matrix-card">
+            <div class="section-heading-row" style="margin-bottom: 0;">
+              <h3 class="spec-label" style="margin: 0;">Optical Scale Ladder</h3>
+              <span class="section-caption">16px favicon through 96px hero</span>
+            </div>
+            <div class="scale-ladder" id="scale-ladder"></div>
+          </div>
+
+          <div class="card matrix-card">
+            <div class="section-heading-row" style="margin-bottom: 0;">
+              <h3 class="spec-label" style="margin: 0;">Surface &amp; Monochrome Adaptation</h3>
+              <span class="section-caption">Zero clipping on any Astryx token</span>
+            </div>
+            <div class="surface-strip" id="surface-strip"></div>
+          </div>
+        </div>
+
+        <div class="mockups-grid">
+          <div class="card mockup-frame">
+            <span class="mockup-label">LemonShell.tsx &bull; SideNavHeading</span>
+            <div class="mock-sidebar">
+              <div class="mock-sidebar-head">
+                <div class="mock-nav-icon" id="mock-sidebar-icon"></div>
+                <div>
+                  <div style="font-weight: 600; font-size: 13.5px; line-height: 1.2;">Lemon</div>
+                  <div style="font-size: 11px; color: var(--ink-secondary);">Calm D2C Books &amp; Tax</div>
+                </div>
+              </div>
+              <div class="mock-nav-item is-selected"><span>Ask Lemon</span><span>&#x203A;</span></div>
+              <div class="mock-nav-item"><span>To-Do</span><span style="font-size: 11px; color: var(--ink-tertiary);">3</span></div>
+              <div class="mock-nav-item"><span>Money &amp; Tax</span></div>
+            </div>
+          </div>
+
+          <div class="card mockup-frame">
+            <span class="mockup-label">AskLemonLanding.tsx &bull; Hero Header</span>
+            <div class="mock-landing">
+              <div class="mock-landing-brand">
+                <span id="mock-landing-icon" style="display: inline-flex;"></span>
+                <span style="font-size: 13px; font-weight: 600; color: var(--ink-secondary);">Kora Cotton Studio</span>
+              </div>
+              <div style="font-size: 18px; font-weight: 500; letter-spacing: -0.02em; line-height: 1.25;">
+                What can I help with today?
+              </div>
+              <div class="mock-composer">Ask anything about your bills, GST, pricing, or drop a file&hellip;</div>
+            </div>
+          </div>
+
+          <div class="card mockup-frame">
+            <span class="mockup-label">index.html &bull; Browser Tab (16px Favicon)</span>
+            <div class="mock-browser">
+              <div style="display: flex; align-items: flex-end; gap: 6px;">
+                <div class="mock-tab">
+                  <span id="mock-tab-icon" style="display: inline-flex;"></span>
+                  <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Lemon &mdash; Calm D2C Tax &amp; Books</span>
+                </div>
+              </div>
+              <div class="mock-urlbar">http://127.0.0.1:8000</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="gallery-heading">
+        <div class="section-heading-row">
+          <h2 class="section-title" id="gallery-heading">4-Concept Exploration Gallery (AI Concept Render + Live Vector)</h2>
+          <p class="section-caption">Click any AI render to inspect full-size, or focus its vector mark in the Motion Studio above</p>
+        </div>
+        <div class="gallery-grid" id="gallery-grid"></div>
+      </section>
+    </main>
+
+    <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+      <div class="lightbox-dialog">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+          <strong id="lightbox-title" style="font-size: 15px;">Concept Render</strong>
+          <button type="button" class="pill-btn" id="lightbox-close">Close</button>
+        </div>
+        <div class="lightbox-img-box">
+          <img id="lightbox-img" src="" alt="" />
+        </div>
+      </div>
+    </div>
+
+    <div class="toast-region" id="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      const CONCEPTS = [
+        {
+          id: "01-citrus-seal",
+          num: "01",
+          name: "Citrus Seal",
+          paletteName: "Quiet Heritage",
+          tagline: "Dual balanced obsidian crescents framing a burnished gold ledger core.",
+          rationale: "Rooted in double-entry balance (Dr == Cr): two symmetrical obsidian shells mirror each other across a clean negative-space channel holding a warm citrus-gold center.",
+          conceptImage: "concepts/01-citrus-seal.png",
+          swatches: [
+            {role: "Primary Ink", hex: "#0A1317"},
+            {role: "Citrus Gold", hex: "#C69214"},
+            {role: "Highlight", hex: "#E5B53B"}
+          ],
+          motionDesc: {
+            entrance: "Crescents converge into balance (410ms) followed by a poised core scale-in (90ms stagger).",
+            ambient: "Subtle counter-balanced float and warm gold breath over a calm 4.4s cycle.",
+            hover: "Pointer parallax tilts the seal while shells part slightly to illuminate the core.",
+            thinking: "Rhythmic ledger-balance pulse as the core weighs and confirms compliance."
+          },
+          svg: {
+            light: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Citrus Seal mark"><title>Lemon — Citrus Seal</title><defs><linearGradient id="seal-gold-light" x1="20" y1="24" x2="44" y2="40" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#E5B53B" /><stop offset="100%" stop-color="#C69214" /></linearGradient></defs><g class="lemon-mark lemon-mark-seal" transform="translate(32 32) rotate(-42)"><path class="seal-top" d="M -22.5 -1.5 C -12 -22.5, 12 -22.5, 22.5 -1.5 C 11 -7.8, -11 -7.8, -22.5 -1.5 Z" fill="#0A1317" /><path class="seal-bottom" d="M -22.5 1.5 C -12 22.5, 12 22.5, 22.5 1.5 C 11 7.8, -11 7.8, -22.5 1.5 Z" fill="#0A1317" /><path class="seal-core" d="M -12 0 C -6 -4.6, 6 -4.6, 12 0 C 6 4.6, -6 4.6, -12 0 Z" fill="url(#seal-gold-light)" /></g></svg>`,
+            dark: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Citrus Seal mark (dark surface)"><title>Lemon — Citrus Seal (Dark)</title><defs><linearGradient id="seal-gold-dark" x1="20" y1="24" x2="44" y2="40" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F8D25A" /><stop offset="100%" stop-color="#D9A41E" /></linearGradient></defs><g class="lemon-mark lemon-mark-seal" transform="translate(32 32) rotate(-42)"><path class="seal-top" d="M -22.5 -1.5 C -12 -22.5, 12 -22.5, 22.5 -1.5 C 11 -7.8, -11 -7.8, -22.5 -1.5 Z" fill="#EEF1F4" /><path class="seal-bottom" d="M -22.5 1.5 C -12 22.5, 12 22.5, 22.5 1.5 C 11 7.8, -11 7.8, -22.5 1.5 Z" fill="#EEF1F4" /><path class="seal-core" d="M -12 0 C -6 -4.6, 6 -4.6, 12 0 C 6 4.6, -6 4.6, -12 0 Z" fill="url(#seal-gold-dark)" /></g></svg>`,
+            mono: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Citrus Seal mark (monochrome)"><title>Lemon — Citrus Seal (Monochrome)</title><g class="lemon-mark lemon-mark-seal" transform="translate(32 32) rotate(-42)"><path class="seal-top" d="M -22.5 -1.5 C -12 -22.5, 12 -22.5, 22.5 -1.5 C 11 -7.8, -11 -7.8, -22.5 -1.5 Z" fill="currentColor" /><path class="seal-bottom" d="M -22.5 1.5 C -12 22.5, 12 22.5, 22.5 1.5 C 11 7.8, -11 7.8, -22.5 1.5 Z" fill="currentColor" /><path class="seal-core" d="M -12 0 C -6 -4.6, 6 -4.6, 12 0 C 6 4.6, -6 4.6, -12 0 Z" fill="currentColor" opacity="0.45" /></g></svg>`
+          }
+        },
+        {
+          id: "02-botanical-aperture",
+          num: "02",
+          name: "Botanical Aperture",
+          paletteName: "Botanical Reserve",
+          tagline: "Six Swiss-precision citrus segments with one champagne-gold hero slice.",
+          rationale: "Fuses a fresh citrus cross-section with a precision optical aperture and ledger pie: deep heritage forest grounds the brand in trust while the gold slice signals insight.",
+          conceptImage: "concepts/02-botanical-aperture.png",
+          swatches: [
+            {role: "Forest Green", hex: "#0E3B2C"},
+            {role: "Champagne Gold", hex: "#C9A227"},
+            {role: "Dark Emerald", hex: "#2D8B68"}
+          ],
+          motionDesc: {
+            entrance: "Outer seal snaps cleanly, then 6 segments bloom sequentially at 45ms offsets.",
+            ambient: "Hero champagne slice and center jewel pulse gently on a serene 4.2s rhythm.",
+            hover: "Blades iris 15 degrees around center while the gold hero wedge steps forward.",
+            thinking: "Slow continuous aperture rotation with sequential segment shimmer."
+          },
+          svg: {
+            light: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Botanical Aperture mark"><title>Lemon — Botanical Aperture</title><defs><linearGradient id="aperture-gold-light" x1="16" y1="-10" x2="22" y2="10" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#DFBA42" /><stop offset="100%" stop-color="#B8901D" /></linearGradient></defs><g class="lemon-mark lemon-mark-aperture"><circle class="aperture-ring" cx="32" cy="32" r="26.2" stroke="#0E3B2C" stroke-width="2.4" /><g class="aperture-blades"><g transform="translate(32 32) rotate(-30)"><path class="aperture-wedge w-0 is-hero" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="url(#aperture-gold-light)" /></g><g transform="translate(32 32) rotate(30)"><path class="aperture-wedge w-1" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#0E3B2C" /></g><g transform="translate(32 32) rotate(90)"><path class="aperture-wedge w-2" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#0E3B2C" /></g><g transform="translate(32 32) rotate(150)"><path class="aperture-wedge w-3" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#0E3B2C" /></g><g transform="translate(32 32) rotate(210)"><path class="aperture-wedge w-4" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#0E3B2C" /></g><g transform="translate(32 32) rotate(270)"><path class="aperture-wedge w-5" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#0E3B2C" /></g></g><circle class="aperture-core" cx="32" cy="32" r="3.4" fill="#C9A227" /></g></svg>`,
+            dark: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Botanical Aperture mark (dark surface)"><title>Lemon — Botanical Aperture (Dark)</title><defs><linearGradient id="aperture-gold-dark" x1="16" y1="-10" x2="22" y2="10" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F7DA6A" /><stop offset="100%" stop-color="#E2B935" /></linearGradient></defs><g class="lemon-mark lemon-mark-aperture"><circle class="aperture-ring" cx="32" cy="32" r="26.2" stroke="#2D8B68" stroke-width="2.4" /><g class="aperture-blades"><g transform="translate(32 32) rotate(-30)"><path class="aperture-wedge w-0 is-hero" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="url(#aperture-gold-dark)" /></g><g transform="translate(32 32) rotate(30)"><path class="aperture-wedge w-1" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#2D8B68" /></g><g transform="translate(32 32) rotate(90)"><path class="aperture-wedge w-2" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#2D8B68" /></g><g transform="translate(32 32) rotate(150)"><path class="aperture-wedge w-3" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#2D8B68" /></g><g transform="translate(32 32) rotate(210)"><path class="aperture-wedge w-4" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#2D8B68" /></g><g transform="translate(32 32) rotate(270)"><path class="aperture-wedge w-5" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="#2D8B68" /></g></g><circle class="aperture-core" cx="32" cy="32" r="3.4" fill="#F0CE59" /></g></svg>`,
+            mono: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Botanical Aperture mark (monochrome)"><title>Lemon — Botanical Aperture (Monochrome)</title><g class="lemon-mark lemon-mark-aperture"><circle class="aperture-ring" cx="32" cy="32" r="26.2" stroke="currentColor" stroke-width="2.4" /><g class="aperture-blades"><g transform="translate(32 32) rotate(-30)"><path class="aperture-wedge w-0 is-hero" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="currentColor" opacity="0.45" /></g><g transform="translate(32 32) rotate(30)"><path class="aperture-wedge w-1" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="currentColor" /></g><g transform="translate(32 32) rotate(90)"><path class="aperture-wedge w-2" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="currentColor" /></g><g transform="translate(32 32) rotate(150)"><path class="aperture-wedge w-3" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="currentColor" /></g><g transform="translate(32 32) rotate(210)"><path class="aperture-wedge w-4" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="currentColor" /></g><g transform="translate(32 32) rotate(270)"><path class="aperture-wedge w-5" d="M 8.6 -2.4 L 18.0 -7.8 Q 19.8 -8.8 20.4 -6.8 A 21.4 21.4 0 0 1 20.4 6.8 Q 19.8 8.8 18.0 7.8 L 8.6 2.4 Q 6.8 1.3 6.8 0 Q 6.8 -1.3 8.6 -2.4 Z" fill="currentColor" /></g></g><circle class="aperture-core" cx="32" cy="32" r="3.4" fill="currentColor" /></g></svg>`
+          }
+        },
+        {
+          id: "03-monolith-ribbon",
+          num: "03",
+          name: "Monolith Ribbon",
+          paletteName: "Editorial Monochrome",
+          tagline: "Two interlocking architectural ribbons enclosing a warm ochre lens.",
+          rationale: "Inspired by Meta and Apple continuous-loop craft: paired golden-ratio stroke ribbons symbolize automated reconciliation (Shopify + Bank + GST) locking cleanly into clarity.",
+          conceptImage: "concepts/03-monolith-ribbon.png",
+          swatches: [
+            {role: "Charcoal Ink", hex: "#0A1317"},
+            {role: "Slate Steel", hex: "#374654"},
+            {role: "Warm Ochre", hex: "#D69804"}
+          ],
+          motionDesc: {
+            entrance: "Paired continuous stroke paths draw seamlessly (680ms) before the central ochre lens locks in.",
+            ambient: "Micro-breathing opposition between the two ribbons over a calm 5.5s cycle.",
+            hover: "Ribbons breathe outward along the 45-degree axis while the center lens enlarges.",
+            thinking: "Synchronized opposing orbital strokes flow around the luminous ochre core."
+          },
+          svg: {
+            light: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Monolith Ribbon mark"><title>Lemon — Monolith Ribbon</title><defs><linearGradient id="ribbon-ink-a-light" x1="10" y1="10" x2="52" y2="52" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#0A1317" /><stop offset="100%" stop-color="#374654" /></linearGradient><linearGradient id="ribbon-ink-b-light" x1="54" y1="54" x2="12" y2="12" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#0A1317" /><stop offset="100%" stop-color="#374654" /></linearGradient><linearGradient id="ribbon-lens-light" x1="-10" y1="-5" x2="10" y2="5" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#EAB82E" /><stop offset="100%" stop-color="#D69804" /></linearGradient></defs><g class="lemon-mark lemon-mark-ribbon"><g transform="translate(-2.8 -2.8)"><path class="ribbon-arc-a" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="url(#ribbon-ink-a-light)" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" /></g><g transform="translate(2.8 2.8)"><path class="ribbon-arc-b" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="url(#ribbon-ink-b-light)" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" /></g><g transform="translate(32 32) rotate(-45)"><path class="ribbon-lens" d="M -10.5 0 C -5 -5.8, 5 -5.8, 10.5 0 C 5 5.8, -5 5.8, -10.5 0 Z" fill="url(#ribbon-lens-light)" /></g></g></svg>`,
+            dark: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Monolith Ribbon mark (dark surface)"><title>Lemon — Monolith Ribbon (Dark)</title><defs><linearGradient id="ribbon-ink-a-dark" x1="10" y1="10" x2="52" y2="52" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F2F4F6" /><stop offset="100%" stop-color="#9AA5B1" /></linearGradient><linearGradient id="ribbon-ink-b-dark" x1="54" y1="54" x2="12" y2="12" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F2F4F6" /><stop offset="100%" stop-color="#9AA5B1" /></linearGradient><linearGradient id="ribbon-lens-dark" x1="-10" y1="-5" x2="10" y2="5" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F9D45C" /><stop offset="100%" stop-color="#D9A414" /></linearGradient></defs><g class="lemon-mark lemon-mark-ribbon"><g transform="translate(-2.8 -2.8)"><path class="ribbon-arc-a" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="url(#ribbon-ink-a-dark)" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" /></g><g transform="translate(2.8 2.8)"><path class="ribbon-arc-b" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="url(#ribbon-ink-b-dark)" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" /></g><g transform="translate(32 32) rotate(-45)"><path class="ribbon-lens" d="M -10.5 0 C -5 -5.8, 5 -5.8, 10.5 0 C 5 5.8, -5 5.8, -10.5 0 Z" fill="url(#ribbon-lens-dark)" /></g></g></svg>`,
+            mono: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Monolith Ribbon mark (monochrome)"><title>Lemon — Monolith Ribbon (Monochrome)</title><g class="lemon-mark lemon-mark-ribbon"><g transform="translate(-2.8 -2.8)"><path class="ribbon-arc-a" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="currentColor" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" /></g><g transform="translate(2.8 2.8)"><path class="ribbon-arc-b" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="currentColor" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.72" /></g><g transform="translate(32 32) rotate(-45)"><path class="ribbon-lens" d="M -10.5 0 C -5 -5.8, 5 -5.8, 10.5 0 C 5 5.8, -5 5.8, -10.5 0 Z" fill="currentColor" opacity="0.45" /></g></g></svg>`
+          }
+        },
+        {
+          id: "04-quiet-citrus",
+          num: "04",
+          name: "The Quiet Citrus",
+          paletteName: "Sculpted Citrus Gold",
+          tagline: "Apple-level minimal citrus silhouette with a surgical light glint and poised obsidian leaf.",
+          rationale: "Unmistakable at 16px and sculptural at hero scale: a rich burnished citrus silhouette carved by a true transparent SVG mask glint and balanced by a single poised ink leaf.",
+          conceptImage: "concepts/04-quiet-citrus.png",
+          swatches: [
+            {role: "Satin Gold", hex: "#D19406"},
+            {role: "Sunlit Crest", hex: "#F0BE2E"},
+            {role: "Obsidian Leaf", hex: "#0A1317"}
+          ],
+          motionDesc: {
+            entrance: "Body settles gracefully onto its 38-degree poise before the teardrop leaf lands.",
+            ambient: "Leaf catches a subtle calm breeze (4.5deg) in harmony with the body breath.",
+            hover: "Leaf lifts 6 degrees upward with spring deceleration while the citrus body swells 3%.",
+            thinking: "Calm, responsive botanical nod and gentle golden pulse during AI synthesis."
+          },
+          svg: {
+            light: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Quiet Citrus mark"><title>Lemon — The Quiet Citrus</title><defs><linearGradient id="citrus-gold-light" x1="-18" y1="-16" x2="18" y2="16" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F0BE2E" /><stop offset="55%" stop-color="#D19406" /><stop offset="100%" stop-color="#A86F00" /></linearGradient><mask id="citrus-mask-light" maskUnits="userSpaceOnUse" x="-28" y="-28" width="56" height="56"><rect x="-28" y="-28" width="56" height="56" fill="#FFFFFF" /><path class="citrus-glint" pathLength="100" d="M -10.5 -4.2 C -4.2 -10.6, 4.8 -11.0, 11.2 -5.2" stroke="#000000" stroke-width="3.2" stroke-linecap="round" fill="none" /></mask></defs><g class="lemon-mark lemon-mark-citrus"><g class="citrus-body-wrap" transform="translate(29.5 36) rotate(-38)"><path class="citrus-body" d="M -21.5 0 C -13.5 -20.5, 13.5 -20.5, 21.5 0 C 13.5 20.5, -13.5 20.5, -21.5 0 Z" fill="url(#citrus-gold-light)" mask="url(#citrus-mask-light)" /></g><path class="citrus-leaf" d="M 39.5 16.5 C 40.5 9.8, 47.5 7.8, 53.5 10.0 C 51.5 16.2, 45.8 19.2, 39.5 16.5 Z" fill="#0A1317" /></g></svg>`,
+            dark: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Quiet Citrus mark (dark surface)"><title>Lemon — The Quiet Citrus (Dark)</title><defs><linearGradient id="citrus-gold-dark" x1="-18" y1="-16" x2="18" y2="16" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F9D45C" /><stop offset="100%" stop-color="#DFAA1B" /></linearGradient><mask id="citrus-mask-dark" maskUnits="userSpaceOnUse" x="-28" y="-28" width="56" height="56"><rect x="-28" y="-28" width="56" height="56" fill="#FFFFFF" /><path class="citrus-glint" pathLength="100" d="M -10.5 -4.2 C -4.2 -10.6, 4.8 -11.0, 11.2 -5.2" stroke="#000000" stroke-width="3.2" stroke-linecap="round" fill="none" /></mask></defs><g class="lemon-mark lemon-mark-citrus"><g class="citrus-body-wrap" transform="translate(29.5 36) rotate(-38)"><path class="citrus-body" d="M -21.5 0 C -13.5 -20.5, 13.5 -20.5, 21.5 0 C 13.5 20.5, -13.5 20.5, -21.5 0 Z" fill="url(#citrus-gold-dark)" mask="url(#citrus-mask-dark)" /></g><path class="citrus-leaf" d="M 39.5 16.5 C 40.5 9.8, 47.5 7.8, 53.5 10.0 C 51.5 16.2, 45.8 19.2, 39.5 16.5 Z" fill="#F2F4F6" /></g></svg>`,
+            mono: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Quiet Citrus mark (monochrome)"><title>Lemon — The Quiet Citrus (Monochrome)</title><defs><mask id="citrus-mask-mono" maskUnits="userSpaceOnUse" x="-28" y="-28" width="56" height="56"><rect x="-28" y="-28" width="56" height="56" fill="#FFFFFF" /><path class="citrus-glint" pathLength="100" d="M -10.5 -4.2 C -4.2 -10.6, 4.8 -11.0, 11.2 -5.2" stroke="#000000" stroke-width="3.2" stroke-linecap="round" fill="none" /></mask></defs><g class="lemon-mark lemon-mark-citrus"><g class="citrus-body-wrap" transform="translate(29.5 36) rotate(-38)"><path class="citrus-body" d="M -21.5 0 C -13.5 -20.5, 13.5 -20.5, 21.5 0 C 13.5 20.5, -13.5 20.5, -21.5 0 Z" fill="currentColor" mask="url(#citrus-mask-mono)" /></g><path class="citrus-leaf" d="M 39.5 16.5 C 40.5 9.8, 47.5 7.8, 53.5 10.0 C 51.5 16.2, 45.8 19.2, 39.5 16.5 Z" fill="currentColor" /></g></svg>`
+          }
+        }
+      ];
+
+      const MOTION_CSS_SNIPPET = `:root {
+  --lemon-ease: cubic-bezier(0.24, 1, 0.4, 1);
+  --lemon-dur-fast: 175ms;
+  --lemon-dur-med: 410ms;
+  --lemon-dur-slow: 975ms;
+}
+/* Full tokens exported in brand/logo-exploration/svg/motion-tokens.css */`;
+
+      const state = {
+        conceptId: "01-citrus-seal",
+        variant: "light",
+        motion: "ambient",
+        theme: "light",
+        showGrid: false,
+        reducedMotion: false
+      };
+
+      const el = {
+        tabs: document.getElementById("concept-tabs"),
+        headerIcon: document.getElementById("header-badge-icon"),
+        stageCanvas: document.getElementById("stage-canvas"),
+        stageWrap: document.getElementById("stage-mark-wrap"),
+        stageChip: document.getElementById("stage-status-chip"),
+        specEyebrow: document.getElementById("spec-eyebrow"),
+        specName: document.getElementById("hero-stage-heading"),
+        specRationale: document.getElementById("spec-rationale"),
+        specPaletteName: document.getElementById("spec-palette-name"),
+        swatchRow: document.getElementById("swatch-row"),
+        physicsDesc: document.getElementById("physics-desc"),
+        scaleLadder: document.getElementById("scale-ladder"),
+        surfaceStrip: document.getElementById("surface-strip"),
+        mockSidebar: document.getElementById("mock-sidebar-icon"),
+        mockLanding: document.getElementById("mock-landing-icon"),
+        mockTab: document.getElementById("mock-tab-icon"),
+        galleryGrid: document.getElementById("gallery-grid"),
+        themeToggle: document.getElementById("theme-toggle"),
+        themeLabel: document.getElementById("theme-toggle-label"),
+        reducedBtn: document.getElementById("reduced-motion-toggle"),
+        gridBtn: document.getElementById("grid-toggle"),
+        replayBtn: document.getElementById("replay-btn"),
+        copySvgBtn: document.getElementById("copy-svg-btn"),
+        downloadSvgBtn: document.getElementById("download-svg-btn"),
+        downloadCssBtn: document.getElementById("download-css-btn"),
+        lightbox: document.getElementById("lightbox"),
+        lightboxImg: document.getElementById("lightbox-img"),
+        lightboxTitle: document.getElementById("lightbox-title"),
+        lightboxClose: document.getElementById("lightbox-close"),
+        toast: document.getElementById("toast")
+      };
+
+      let toastTimer = null;
+      function showToast(msg) {
+        el.toast.textContent = msg;
+        el.toast.classList.add("is-visible");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.toast.classList.remove("is-visible"), 2200);
+      }
+
+      function scopeSvgIds(svgString, suffix) {
+        const ids = [];
+        const withScopedIds = svgString.replace(/\bid="([^"]+)"/g, (_, id) => {
+          ids.push(id);
+          return `id="${id}-${suffix}"`;
+        });
+        return ids.reduce(
+          (acc, id) => acc.replaceAll(`url(#${id})`, `url(#${id}-${suffix})`),
+          withScopedIds
+        );
+      }
+
+      function getActiveConcept() {
+        return CONCEPTS.find((c) => c.id === state.conceptId) || CONCEPTS[0];
+      }
+
+      function renderTabs() {
+        el.tabs.innerHTML = "";
+        for (const c of CONCEPTS) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "concept-tab";
+          btn.setAttribute("aria-selected", String(c.id === state.conceptId));
+          const v = state.theme === "dark" ? "dark" : "light";
+          btn.innerHTML = `<span class="concept-tab-thumb">${scopeSvgIds(c.svg[v], "tab-" + c.num)}</span><span class="concept-tab-num">${c.num}</span><span>${c.name}</span>`;
+          btn.addEventListener("click", () => {
+            state.conceptId = c.id;
+            renderAll();
+          });
+          el.tabs.appendChild(btn);
+        }
+      }
+
+      function replayStageAnimation() {
+        const concept = getActiveConcept();
+        el.stageWrap.innerHTML = "";
+        el.stageWrap.setAttribute("data-motion", "none");
+        void el.stageWrap.offsetWidth;
+        el.stageWrap.innerHTML = scopeSvgIds(concept.svg[state.variant], "hero");
+        el.stageWrap.setAttribute("data-motion", state.motion);
+      }
+
+      function renderHeroAndSpec() {
+        const concept = getActiveConcept();
+        const themeVariant = state.theme === "dark" ? "dark" : "light";
+        el.headerIcon.innerHTML = scopeSvgIds(concept.svg[themeVariant], "hdr");
+        el.stageCanvas.setAttribute("data-surface", state.variant);
+        el.stageCanvas.classList.toggle("show-grid", state.showGrid);
+        el.stageChip.textContent = `motion: ${state.motion} • variant: ${state.variant}`;
+        replayStageAnimation();
+
+        el.specEyebrow.textContent = `Concept ${concept.num} • Standalone Symbol`;
+        el.specName.textContent = concept.name;
+        el.specRationale.textContent = concept.rationale;
+        el.specPaletteName.textContent = `Palette — ${concept.paletteName}`;
+        el.physicsDesc.textContent = concept.motionDesc[state.motion];
+
+        el.swatchRow.innerHTML = "";
+        for (const sw of concept.swatches) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "swatch-btn";
+          b.title = `Copy ${sw.hex}`;
+          b.innerHTML = `<span class="swatch-dot" style="background:${sw.hex}"></span><span class="swatch-meta"><span class="swatch-role">${sw.role}</span><span class="swatch-hex">${sw.hex}</span></span>`;
+          b.addEventListener("click", () => {
+            copyText(sw.hex, `Copied ${sw.hex}`);
+          });
+          el.swatchRow.appendChild(b);
+        }
+
+        document.querySelectorAll("[data-variant]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", String(btn.dataset.variant === state.variant));
+        });
+        document.querySelectorAll("[data-motion-btn]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", String(btn.dataset.motionBtn === state.motion));
+        });
+      }
+
+      function renderStressMatrix() {
+        const concept = getActiveConcept();
+        const themeVariant = state.theme === "dark" ? "dark" : "light";
+        const scales = [
+          {px: 16, label: "16px", sub: "Favicon"},
+          {px: 20, label: "20px", sub: "NavIcon"},
+          {px: 32, label: "32px", sub: "Header"},
+          {px: 48, label: "48px", sub: "App Tile", squircle: true},
+          {px: 96, label: "96px", sub: "Hero"}
+        ];
+        el.scaleLadder.innerHTML = "";
+        for (const s of scales) {
+          const item = document.createElement("div");
+          item.className = "scale-step";
+          const svgHtml = scopeSvgIds(concept.svg[themeVariant], `scale-${s.px}`);
+          const styledSvg = svgHtml.replace("<svg ", `<svg width="${s.px}" height="${s.px}" `);
+          item.innerHTML = `<div class="scale-box ${s.squircle ? "squircle" : ""}">${styledSvg}</div><span class="scale-caption">${s.label}<br>${s.sub}</span>`;
+          el.scaleLadder.appendChild(item);
+        }
+
+        const surfaces = [
+          {label: "#FFFFFF Pure", bg: "#FFFFFF", fg: "#0A1317", v: "light"},
+          {label: "#F1F4F7 Astryx", bg: "#F1F4F7", fg: "#0A1317", v: "light"},
+          {label: "#1F1F22 Card", bg: "#1F1F22", fg: "#DFE2E5", v: "dark"},
+          {label: "#111112 Obsidian", bg: "#111112", fg: "#DFE2E5", v: "dark"},
+          {label: "Mono Ink", bg: "#FFFFFF", fg: "#0A1317", v: "mono"},
+          {label: "Mono Knock", bg: "#0A1317", fg: "#FFFFFF", v: "mono"}
+        ];
+        el.surfaceStrip.innerHTML = "";
+        surfaces.forEach((sf, idx) => {
+          const tile = document.createElement("div");
+          tile.className = "surface-tile";
+          tile.style.background = sf.bg;
+          tile.style.color = sf.fg;
+          tile.innerHTML = `${scopeSvgIds(concept.svg[sf.v], "sf-" + idx)}<span class="surface-label">${sf.label}</span>`;
+          el.surfaceStrip.appendChild(tile);
+        });
+
+        el.mockSidebar.innerHTML = scopeSvgIds(concept.svg[themeVariant], "mock-side");
+        el.mockLanding.innerHTML = scopeSvgIds(concept.svg[themeVariant], "mock-land");
+        el.mockTab.innerHTML = scopeSvgIds(concept.svg[themeVariant], "mock-tab");
+      }
+
+      function renderGallery() {
+        const themeVariant = state.theme === "dark" ? "dark" : "light";
+        el.galleryGrid.innerHTML = "";
+        for (const c of CONCEPTS) {
+          const card = document.createElement("article");
+          card.className = `card concept-card ${c.id === state.conceptId ? "is-selected" : ""}`;
+          const swatchesHtml = c.swatches
+            .map((s) => `<span class="mini-swatch"><i style="background:${s.hex}"></i>${s.hex}</span>`)
+            .join("");
+          card.innerHTML = `
+            <div class="concept-card-head">
+              <div>
+                <h3 class="concept-card-title">${c.num} &mdash; ${c.name}</h3>
+                <p class="concept-card-sub">${c.paletteName} &bull; ${c.tagline}</p>
+              </div>
+              <button type="button" class="pill-btn ${c.id === state.conceptId ? "is-accent" : ""}" data-focus-id="${c.id}">
+                ${c.id === state.conceptId ? "Focused" : "Focus"}
+              </button>
+            </div>
+            <div class="concept-visuals">
+              <div class="visual-pane">
+                <span class="pane-tag">AI Render</span>
+                <button type="button" class="zoom-trigger" data-zoom-id="${c.id}" aria-label="Zoom AI render for ${c.name}">
+                  <img src="${c.conceptImage}" alt="${c.name} minimalist logo concept on white background" loading="lazy" />
+                </button>
+              </div>
+              <div class="visual-pane ${state.theme === "dark" ? "is-vector-dark" : ""} lemon-hover-surface" data-motion="ambient">
+                <span class="pane-tag">Live Vector</span>
+                <div class="vector-wrap">${scopeSvgIds(c.svg[themeVariant], "gal-" + c.num)}</div>
+              </div>
+            </div>
+            <div class="chip-list">${swatchesHtml}</div>
+          `;
+          el.galleryGrid.appendChild(card);
+        }
+
+        el.galleryGrid.querySelectorAll("[data-focus-id]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.conceptId = btn.dataset.focusId;
+            renderAll();
+            window.scrollTo({top: 0, behavior: state.reducedMotion ? "auto" : "smooth"});
+          });
+        });
+
+        el.galleryGrid.querySelectorAll("[data-zoom-id]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const c = CONCEPTS.find((item) => item.id === btn.dataset.zoomId);
+            if (!c) return;
+            el.lightboxTitle.textContent = `${c.num} — ${c.name} (${c.paletteName})`;
+            el.lightboxImg.src = c.conceptImage;
+            el.lightboxImg.alt = `${c.name} AI logo render`;
+            el.lightbox.classList.add("is-open");
+            el.lightboxClose.focus();
+          });
+        });
+      }
+
+      function renderAll() {
+        renderTabs();
+        renderHeroAndSpec();
+        renderStressMatrix();
+        renderGallery();
+      }
+
+      async function copyText(text, successMsg) {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            showToast(successMsg);
+            return;
+          }
+        } catch (_) {
+          // Fallback below for restricted file:// contexts
+        }
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+          showToast(successMsg);
+        } catch (_) {
+          showToast("Copy unavailable in this browser context");
+        }
+        ta.remove();
+      }
+
+      el.themeToggle.addEventListener("click", () => {
+        state.theme = state.theme === "light" ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", state.theme);
+        el.themeToggle.setAttribute("aria-pressed", String(state.theme === "dark"));
+        el.themeLabel.textContent = state.theme === "dark" ? "Astryx Light" : "Astryx Dark";
+        if (state.variant !== "mono") {
+          state.variant = state.theme;
+        }
+        renderAll();
+      });
+
+      el.reducedBtn.addEventListener("click", () => {
+        state.reducedMotion = !state.reducedMotion;
+        document.documentElement.setAttribute("data-reduced-motion", String(state.reducedMotion));
+        el.reducedBtn.setAttribute("aria-pressed", String(state.reducedMotion));
+        showToast(state.reducedMotion ? "Reduced motion enabled" : "Motion enabled");
+      });
+
+      el.gridBtn.addEventListener("click", () => {
+        state.showGrid = !state.showGrid;
+        el.gridBtn.setAttribute("aria-pressed", String(state.showGrid));
+        el.stageCanvas.classList.toggle("show-grid", state.showGrid);
+      });
+
+      document.querySelectorAll("[data-variant]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.variant = btn.dataset.variant;
+          renderHeroAndSpec();
+        });
+      });
+
+      document.querySelectorAll("[data-motion-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.motion = btn.dataset.motionBtn;
+          renderHeroAndSpec();
+        });
+      });
+
+      el.replayBtn.addEventListener("click", () => {
+        if (state.motion !== "entrance") {
+          state.motion = "entrance";
+        }
+        renderHeroAndSpec();
+      });
+
+      el.stageCanvas.addEventListener("mousemove", (evt) => {
+        if (state.reducedMotion || state.motion !== "hover") return;
+        const rect = el.stageCanvas.getBoundingClientRect();
+        const nx = (evt.clientX - rect.left) / rect.width - 0.5;
+        const ny = (evt.clientY - rect.top) / rect.height - 0.5;
+        el.stageWrap.style.transform = `translate3d(${(nx * 10).toFixed(2)}px, ${(ny * 10).toFixed(2)}px, 0)`;
+      });
+
+      el.stageCanvas.addEventListener("mouseleave", () => {
+        el.stageWrap.style.transform = "";
+      });
+
+      el.copySvgBtn.addEventListener("click", () => {
+        const c = getActiveConcept();
+        copyText(c.svg[state.variant], `Copied ${c.name} (${state.variant}) SVG`);
+      });
+
+      el.downloadSvgBtn.addEventListener("click", () => {
+        const c = getActiveConcept();
+        const suffix = state.variant === "light" ? "" : `-${state.variant}`;
+        const filename = `${c.id}${suffix}.svg`;
+        const blob = new Blob([c.svg[state.variant] + "\n"], {type: "image/svg+xml;charset=utf-8"});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast(`Downloaded ${filename}`);
+      });
+
+      el.downloadCssBtn.addEventListener("click", () => {
+        copyText(MOTION_CSS_SNIPPET, "Copied Astryx motion tokens snippet");
+      });
+
+      function closeLightbox() {
+        el.lightbox.classList.remove("is-open");
+      }
+
+      el.lightboxClose.addEventListener("click", closeLightbox);
+      el.lightbox.addEventListener("click", (evt) => {
+        if (evt.target === el.lightbox) closeLightbox();
+      });
+      document.addEventListener("keydown", (evt) => {
+        if (evt.key === "Escape" && el.lightbox.classList.contains("is-open")) {
+          closeLightbox();
+        }
+      });
+
+      renderAll();
+    </script>
+  </body>
+</html>

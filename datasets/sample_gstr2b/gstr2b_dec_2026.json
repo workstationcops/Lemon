@@ -1,0 +1,108 @@
+{
+  "data": {
+    "rtnprd": "122026",
+    "gstin": "27AABCL1234C1Z4",
+    "gendt": "14-12-2026",
+    "version": "1.0",
+    "docdata": {
+      "b2b": [
+        {
+          "ctin": "24AABCS4321D1ZZ",
+          "trdnm": "Surat Looms Textile Pvt. Ltd.",
+          "inv": [
+            {
+              "inum": "SL/2627/1104",
+              "dt": "03-12-2026",
+              "pos": "27",
+              "rev": "N",
+              "itcavl": "Y",
+              "txval": "80000.00",
+              "igst": "4000.00",
+              "cgst": "0.00",
+              "sgst": "0.00",
+              "cess": "0.00",
+              "val": "84000.00"
+            }
+          ]
+        },
+        {
+          "ctin": "06AABCB7890E1ZO",
+          "trdnm": "Bigfoot Retail Solutions Pvt. Ltd.",
+          "inv": [
+            {
+              "inum": "SR/2627/99210",
+              "dt": "06-12-2026",
+              "pos": "27",
+              "rev": "N",
+              "itcavl": "Y",
+              "txval": "18500.00",
+              "igst": "3330.00",
+              "cgst": "0.00",
+              "sgst": "0.00",
+              "cess": "0.00",
+              "val": "21830.00"
+            }
+          ]
+        },
+        {
+          "ctin": "06AABCF9012F1Z0",
+          "trdnm": "Facebook India Online Services Pvt. Ltd.",
+          "inv": [
+            {
+              "inum": "FBIN-2627-8841",
+              "dt": "08-12-2026",
+              "pos": "27",
+              "rev": "N",
+              "itcavl": "Y",
+              "txval": "20000.00",
+              "igst": "3600.00",
+              "cgst": "0.00",
+              "sgst": "0.00",
+              "cess": "0.00",
+              "val": "23600.00"
+            }
+          ]
+        },
+        {
+          "ctin": "27AABCG5544H1ZM",
+          "trdnm": "Spice Garden Restaurant & Cafe",
+          "inv": [
+            {
+              "inum": "SG/2627/442",
+              "dt": "10-12-2026",
+              "pos": "27",
+              "rev": "N",
+              "itcavl": "Y",
+              "txval": "4200.00",
+              "igst": "0.00",
+              "cgst": "105.00",
+              "sgst": "105.00",
+              "cess": "0.00",
+              "val": "4410.00"
+            }
+          ]
+        },
+        {
+          "ctin": "29AABCR1122M1ZE",
+          "trdnm": "Razorpay Software Pvt. Ltd.",
+          "inv": [
+            {
+              "inum": "RZP/2627/7712",
+              "dt": "11-12-2026",
+              "pos": "27",
+              "rev": "N",
+              "itcavl": "Y",
+              "txval": "3000.00",
+              "igst": "540.00",
+              "cgst": "0.00",
+              "sgst": "0.00",
+              "cess": "0.00",
+              "val": "3540.00"
+            }
+          ]
+        }
+      ],
+      "cdnr": []
+    }
+  }
+}

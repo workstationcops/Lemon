@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Citrus Seal mark (monochrome)">
+  <title>Lemon — Citrus Seal (Monochrome)</title>
+  <g class="lemon-mark lemon-mark-seal" transform="translate(32 32) rotate(-42)">
+    <path class="seal-top" d="M -22.5 -1.5 C -12 -22.5, 12 -22.5, 22.5 -1.5 C 11 -7.8, -11 -7.8, -22.5 -1.5 Z" fill="currentColor" />
+    <path class="seal-bottom" d="M -22.5 1.5 C -12 22.5, 12 22.5, 22.5 1.5 C 11 7.8, -11 7.8, -22.5 1.5 Z" fill="currentColor" />
+    <path class="seal-core" d="M -12 0 C -6 -4.6, 6 -4.6, 12 0 C 6 4.6, -6 4.6, -12 0 Z" fill="currentColor" opacity="0.45" />
+  </g>
+</svg>

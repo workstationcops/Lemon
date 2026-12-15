@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Lemon Monolith Ribbon mark (dark surface)">
+  <title>Lemon — Monolith Ribbon (Dark)</title>
+  <defs>
+    <linearGradient id="ribbon-ink-a-dark" x1="10" y1="10" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F2F4F6" />
+      <stop offset="100%" stop-color="#9AA5B1" />
+    </linearGradient>
+    <linearGradient id="ribbon-ink-b-dark" x1="54" y1="54" x2="12" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F2F4F6" />
+      <stop offset="100%" stop-color="#9AA5B1" />
+    </linearGradient>
+    <linearGradient id="ribbon-lens-dark" x1="-10" y1="-5" x2="10" y2="5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F9D45C" />
+      <stop offset="100%" stop-color="#D9A414" />
+    </linearGradient>
+  </defs>
+  <g class="lemon-mark lemon-mark-ribbon">
+    <g transform="translate(-2.8 -2.8)">
+      <path class="ribbon-arc-a" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="url(#ribbon-ink-a-dark)" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+    <g transform="translate(2.8 2.8)">
+      <path class="ribbon-arc-b" pathLength="100" d="M 49 15 C 26 9.7, 9.7 26, 15 49 C 38 54.3, 54.3 38, 49 15 Z" stroke="url(#ribbon-ink-b-dark)" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+    <g transform="translate(32 32) rotate(-45)">
+      <path class="ribbon-lens" d="M -10.5 0 C -5 -5.8, 5 -5.8, 10.5 0 C 5 5.8, -5 5.8, -10.5 0 Z" fill="url(#ribbon-lens-dark)" />
+    </g>
+  </g>
+</svg>

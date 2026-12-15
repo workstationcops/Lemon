@@ -1,0 +1,1269 @@
+"""Deterministic Shopify + Shiprocket COD/RTO + Razorpay Clearing reconciliation engine.
+
+Implements exact Decimal double-entry clearing for Indian D2C brands:
+- Recognizes tax invoices on non-cancelled INR orders with canonical Indian state mapping
+- Strictly enforces CGST == SGST on every intra-state document (GSTN GSTR-1 compliant)
+- Splits Prepaid, COD, and Partial-COD receivables safely (blocks invalid splits cleanly)
+- Auto-generates Section 34 CGST Act Credit Notes (Indian FY numbering <= 16 chars) on RTO Delivered
+- Prevents premature GST reversal on RTO In-Transit / RTO Undelivered shipments
+- Clears Razorpay payments & refunds with gateway fee + 18% GST ITC + duplicate/UTR guards
+- Audits cancelled orders so real bank cash, refunds, or courier fees are never silently dropped
+- Tracks Shiprocket COD remittances, pending COD cash, provisional freight, and weight disputes
+- Guarantees every posted voucher satisfies Dr == Cr to the exact paisa
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+
+from src.engine.ledger import Ledger
+from src.ingest.shopify_csv import INDIAN_STATE_CODES, normalize_state_code
+from src.schema import (
+    CreditNote,
+    PaymentMode,
+    Posting,
+    RazorpaySettlement,
+    ReconciliationException,
+    SafeEndState,
+    SalesReconSummary,
+    ShipmentStatus,
+    ShiprocketShipment,
+    ShopifyOrder,
+    TaxSupplyType,
+    TriageBucket,
+    Voucher,
+)
+
+ZERO = Decimal("0.00")
+PAISE = Decimal("0.01")
+TWO = Decimal("2")
+ROUNDING_TOLERANCE = Decimal("0.05")
+
+VALID_CANONICAL_STATES = set(INDIAN_STATE_CODES.values())
+CANCELLED_FINANCIAL_STATUSES = {"voided"}
+CANCELLED_FULFILLMENT_STATUSES = {"cancelled", "canceled"}
+
+
+def _q(amount: Decimal) -> Decimal:
+    return amount.quantize(PAISE, rounding=ROUND_HALF_UP)
+
+
+def _norm_id(raw_id: str) -> str:
+    return raw_id.strip().lstrip("#").strip().upper()
+
+
+def _indian_fy_code(dt: date) -> str:
+    """Return 4-digit Indian financial year tag (e.g. Dec 2026 -> '2627', Feb 2027 -> '2627')."""
+    if dt.month >= 4:
+        return f"{dt.year % 100:02d}{(dt.year + 1) % 100:02d}"
+    return f"{(dt.year - 1) % 100:02d}{dt.year % 100:02d}"
+
+
+def _split_gst_and_taxable(
+    order_total: Decimal,
+    raw_tax: Decimal,
+    seller_code: str,
+    buyer_code: str,
+) -> tuple[TaxSupplyType, Decimal, Decimal, Decimal, Decimal]:
+    """Compute (supply_type, taxable_value, cgst, sgst, igst) with strict CGST == SGST."""
+    tax = _q(raw_tax)
+    if seller_code == buyer_code:
+        cgst = _q(tax / TWO)
+        sgst = cgst
+        if _q(cgst + sgst) > order_total and cgst >= PAISE:
+            cgst = _q(cgst - PAISE)
+            sgst = cgst
+        taxable_value = _q(order_total - cgst - sgst)
+        return TaxSupplyType.INTRA_STATE, taxable_value, cgst, sgst, ZERO
+    taxable_value = _q(order_total - tax)
+    return TaxSupplyType.INTER_STATE, taxable_value, ZERO, ZERO, tax
+
+
+def _post_balanced(
+    ledger: Ledger,
+    posting_date: date,
+    purpose: str,
+    entries: list[tuple[str, Decimal]],
+) -> None:
+    """Post a voucher from signed (account, +dr / -cr) entries, collapsing duplicates."""
+    net_by_account: dict[str, Decimal] = {}
+    for account, signed_amount in entries:
+        q_amt = _q(signed_amount)
+        if q_amt == ZERO:
+            continue
+        net_by_account[account] = _q(net_by_account.get(account, ZERO) + q_amt)
+
+    lines = tuple(
+        Posting(
+            account=acc,
+            dr=val if val > ZERO else ZERO,
+            cr=-val if val < ZERO else ZERO,
+        )
+        for acc, val in net_by_account.items()
+        if val != ZERO
+    )
+    if not lines:
+        return
+    ledger.post(Voucher(posting_date=posting_date, purpose=purpose, lines=lines))
+
+
+def _check_order_math(order: ShopifyOrder) -> Decimal:
+    """Validate order total against Shopify tax-inclusive and tax-exclusive export styles."""
+    candidates: list[Decimal] = [
+        abs(_q(order.total - (order.subtotal + order.shipping))),
+        abs(_q(order.total - (order.subtotal + order.shipping + order.taxes))),
+    ]
+    if order.discount_amount > ZERO:
+        candidates.append(
+            abs(_q(order.total - (order.subtotal - order.discount_amount + order.shipping)))
+        )
+        if order.discount_amount != order.taxes:
+            candidates.append(
+                abs(
+                    _q(
+                        order.total
+                        - (order.subtotal - order.discount_amount + order.shipping + order.taxes)
+                    )
+                )
+            )
+    return min(candidates)
+
+
+def _validate_refund_math(rf: RazorpaySettlement) -> bool:
+    """Verify refund net debit matches gross + fee + tax (or gross when fee/tax are 0)."""
+    abs_net = abs(_q(rf.net_credit))
+    expected_with_fee = _q(rf.gross_amount + rf.gateway_fee + rf.gateway_tax)
+    return abs_net == expected_with_fee and rf.gross_amount > ZERO
+
+
+def reconcile_d2c_sales(
+    orders: list[ShopifyOrder],
+    shipments: list[ShiprocketShipment],
+    settlements: list[RazorpaySettlement],
+    seller_state: str,
+    recon_date: date | None = None,
+    credit_note_prefix: str = "CN",
+) -> SalesReconSummary:
+    """Reconcile Shopify orders against Shiprocket COD/RTO shipments and Razorpay settlements."""
+    as_of_date = recon_date or date.today()
+    seller_code = normalize_state_code(seller_state)
+    ledger = Ledger()
+    exceptions: list[ReconciliationException] = []
+    credit_notes: list[CreditNote] = []
+
+    if seller_code not in VALID_CANONICAL_STATES:
+        exceptions.append(
+            ReconciliationException(
+                source="brand_profile",
+                code="INVALID_SELLER_STATE",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration=(
+                    f"Your brand's GST state '{seller_state}' is not a valid Indian state code. "
+                    "Fix your brand state (e.g., MH, KA, DL) before running GST reconciliation."
+                ),
+                metadata={"seller_state": seller_state},
+            )
+        )
+
+    # Index Shiprocket shipments with duplicate order & duplicate AWB detection.
+    shipment_by_order: dict[str, ShiprocketShipment] = {}
+    seen_awbs: dict[str, str] = {}
+    seen_sr_utrs: set[str] = set()
+    sr_utr_dates: dict[str, date] = {}
+    for ship in shipments:
+        key = _norm_id(ship.order_id)
+        awb_key = ship.awb.strip().upper()
+        if awb_key:
+            prev_order = seen_awbs.get(awb_key)
+            if prev_order is not None and prev_order != key:
+                exceptions.append(
+                    ReconciliationException(
+                        source="shiprocket",
+                        code="DUPLICATE_SHIPROCKET_AWB",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=ship.order_amount,
+                        narration=(
+                            f"Courier tracking number (AWB) {ship.awb} appears on two different "
+                            f"orders ({prev_order} and {ship.order_id}). Check your Shiprocket export."
+                        ),
+                        metadata={"awb": ship.awb, "order_id": ship.order_id},
+                    )
+                )
+            else:
+                seen_awbs[awb_key] = key
+
+        if ship.remittance_utr:
+            utr_norm = ship.remittance_utr.strip().upper()
+            seen_sr_utrs.add(utr_norm)
+            if ship.remittance_date:
+                prev_dt = sr_utr_dates.get(utr_norm)
+                if prev_dt is not None and prev_dt != ship.remittance_date:
+                    exceptions.append(
+                        ReconciliationException(
+                            source="shiprocket",
+                            code="UTR_DATE_MISMATCH",
+                            severity=SafeEndState.NEEDS_REVIEW,
+                            bucket=TriageBucket.C,
+                            amount_diff=ship.cod_remitted_amount,
+                            narration=(
+                                f"Shiprocket bank UTR {ship.remittance_utr} shows two different payout "
+                                f"dates ({prev_dt} vs {ship.remittance_date}). Verify bank statement."
+                            ),
+                            metadata={"utr": ship.remittance_utr, "order_id": ship.order_id},
+                        )
+                    )
+                else:
+                    sr_utr_dates[utr_norm] = ship.remittance_date
+
+        if key in shipment_by_order:
+            exceptions.append(
+                ReconciliationException(
+                    source="shiprocket",
+                    code="DUPLICATE_SHIPROCKET_ORDER",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=ship.order_amount,
+                    narration=(
+                        f"Multiple Shiprocket shipments found for order {ship.order_id} "
+                        f"(AWB {ship.awb}). Review for split shipment or duplicate courier label."
+                    ),
+                    metadata={"order_id": ship.order_id, "awb": ship.awb},
+                )
+            )
+            continue
+        shipment_by_order[key] = ship
+
+    # Index Razorpay settlements with duplicate entity_id & UTR integrity guards.
+    settlements_by_order: dict[str, list[RazorpaySettlement]] = {}
+    seen_entity_ids: set[str] = set()
+    rzp_utr_dates: dict[str, date] = {}
+    for st in settlements:
+        eid = st.entity_id.strip()
+        if eid:
+            if eid in seen_entity_ids:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="DUPLICATE_RAZORPAY_ENTITY",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=st.gross_amount,
+                        narration=(
+                            f"Duplicate Razorpay transaction ID {eid} for order {st.order_id} "
+                            "(Rs "
+                            f"{st.gross_amount}) was skipped so bank cash and GST ITC are not double-counted."
+                        ),
+                        metadata={"entity_id": eid, "order_id": st.order_id},
+                    )
+                )
+                continue
+            seen_entity_ids.add(eid)
+
+        if st.settlement_utr:
+            utr_norm = st.settlement_utr.strip().upper()
+            if utr_norm in seen_sr_utrs:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="CROSS_SOURCE_UTR_COLLISION",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=abs(st.net_credit),
+                        narration=(
+                            f"Bank reference UTR {st.settlement_utr} appears in both Razorpay "
+                            "and Shiprocket exports. Check for a copy-paste or export mix-up."
+                        ),
+                        metadata={"utr": st.settlement_utr, "order_id": st.order_id},
+                    )
+                )
+            if st.settlement_date:
+                prev_dt = rzp_utr_dates.get(utr_norm)
+                if prev_dt is not None and prev_dt != st.settlement_date:
+                    exceptions.append(
+                        ReconciliationException(
+                            source="razorpay",
+                            code="UTR_DATE_MISMATCH",
+                            severity=SafeEndState.NEEDS_REVIEW,
+                            bucket=TriageBucket.C,
+                            amount_diff=abs(st.net_credit),
+                            narration=(
+                                f"Razorpay bank UTR {st.settlement_utr} shows two different payout "
+                                f"dates ({prev_dt} vs {st.settlement_date}). Verify bank statement."
+                            ),
+                            metadata={"utr": st.settlement_utr, "order_id": st.order_id},
+                        )
+                    )
+                else:
+                    rzp_utr_dates[utr_norm] = st.settlement_date
+
+        key = _norm_id(st.order_id)
+        settlements_by_order.setdefault(key, []).append(st)
+
+    known_order_keys: set[str] = set()
+    prepaid_orders = 0
+    cod_orders = 0
+    delivered_or_dispatched_orders = 0
+    rto_orders = 0
+    cancelled_or_unshipped_orders = 0
+
+    gross_sales_total = ZERO
+    rto_credit_notes_total = ZERO
+    prepaid_expected_total = ZERO
+    prepaid_settled_net_total = ZERO
+    gateway_fees_total = ZERO
+    gateway_gst_itc_total = ZERO
+    cod_expected_total = ZERO
+    cod_remitted_total = ZERO
+    cod_pending_total = ZERO
+    freight_and_rto_charges_total = ZERO
+    weight_discrepancy_total = ZERO
+    rounding_drift_total = ZERO
+
+    cn_seq = 0
+
+    for order in orders:
+        key = _norm_id(order.order_id)
+        if key in known_order_keys:
+            exceptions.append(
+                ReconciliationException(
+                    source="shopify",
+                    code="DUPLICATE_SHOPIFY_ORDER",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=order.total,
+                    narration=(
+                        f"Duplicate Shopify order ID {order.order_id} detected in export. "
+                        "Skipped duplicate row to prevent double-counting GST sales."
+                    ),
+                    metadata={"order_id": order.order_id},
+                )
+            )
+            continue
+        known_order_keys.add(key)
+
+        ship = shipment_by_order.get(key)
+        order_settlements = settlements_by_order.get(key, [])
+
+        # Determine if order was cancelled before dispatch (never swallow linked cash or charges!).
+        is_cancelled = (
+            order.financial_status in CANCELLED_FINANCIAL_STATUSES
+            or order.fulfillment_status in CANCELLED_FULFILLMENT_STATUSES
+            or order.cancelled_at is not None
+            or (order.financial_status == "refunded" and ship is None)
+            or (ship is not None and ship.status == ShipmentStatus.CANCELLED)
+        )
+        if is_cancelled:
+            cancelled_or_unshipped_orders += 1
+
+            # Audit any courier charges or COD remittances on cancelled shipments.
+            if ship is not None:
+                cancelled_freight = _q(ship.forward_freight + ship.rto_freight)
+                if cancelled_freight > ZERO:
+                    _post_balanced(
+                        ledger,
+                        posting_date=ship.dispatch_date or as_of_date,
+                        purpose=f"Provisional Shiprocket Freight on Cancelled {order.order_id}",
+                        entries=[
+                            ("Logistics_Freight_Expense", cancelled_freight),
+                            ("Shiprocket_Wallet_Payable", -cancelled_freight),
+                        ],
+                    )
+                    freight_and_rto_charges_total = _q(
+                        freight_and_rto_charges_total + cancelled_freight
+                    )
+                if ship.weight_discrepancy_charge > ZERO:
+                    _post_balanced(
+                        ledger,
+                        posting_date=ship.dispatch_date or as_of_date,
+                        purpose=f"Weight Discrepancy on Cancelled {order.order_id}",
+                        entries=[
+                            ("Courier_Weight_Dispute_Suspense", ship.weight_discrepancy_charge),
+                            ("Shiprocket_Wallet_Payable", -ship.weight_discrepancy_charge),
+                        ],
+                    )
+                    weight_discrepancy_total = _q(
+                        weight_discrepancy_total + ship.weight_discrepancy_charge
+                    )
+                if (
+                    cancelled_freight > ZERO
+                    or ship.weight_discrepancy_charge > ZERO
+                    or ship.cod_remitted_amount > ZERO
+                ):
+                    exceptions.append(
+                        ReconciliationException(
+                            source="shiprocket",
+                            code="CANCELLED_ORDER_HAS_COURIER_CHARGES",
+                            severity=SafeEndState.NEEDS_REVIEW,
+                            bucket=TriageBucket.C,
+                            amount_diff=_q(
+                                cancelled_freight
+                                + ship.weight_discrepancy_charge
+                                + ship.cod_remitted_amount
+                            ),
+                            narration=(
+                                f"Cancelled order {order.order_id} still has Shiprocket charges "
+                                f"or COD activity (AWB {ship.awb}). Check if a replacement label "
+                                "was created or dispute unexpected courier billing."
+                            ),
+                            metadata={"order_id": order.order_id, "awb": ship.awb},
+                        )
+                    )
+
+            # Audit any Razorpay payments/refunds/adjustments linked to a cancelled order.
+            if order_settlements:
+                cancelled_paid = ZERO
+                cancelled_refunded = ZERO
+                for st in order_settlements:
+                    if st.transaction_type == "payment":
+                        expected_net = _q(st.gross_amount - st.gateway_fee - st.gateway_tax)
+                        if expected_net != _q(st.net_credit):
+                            exceptions.append(
+                                ReconciliationException(
+                                    source="razorpay",
+                                    code="RAZORPAY_SETTLEMENT_MATH_ERROR",
+                                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                                    bucket=TriageBucket.A,
+                                    amount_diff=_q(expected_net - st.net_credit),
+                                    narration=(
+                                        f"Razorpay payment {st.entity_id} on cancelled order "
+                                        f"{order.order_id} fails gross - fee - tax == net check."
+                                    ),
+                                    metadata={"order_id": order.order_id, "entity_id": st.entity_id},
+                                )
+                            )
+                            continue
+                        cancelled_paid = _q(cancelled_paid + st.gross_amount)
+                        prepaid_settled_net_total = _q(prepaid_settled_net_total + st.net_credit)
+                        gateway_fees_total = _q(gateway_fees_total + st.gateway_fee)
+                        gateway_gst_itc_total = _q(gateway_gst_itc_total + st.gateway_tax)
+                        _post_balanced(
+                            ledger,
+                            posting_date=st.settlement_date or as_of_date,
+                            purpose=f"Razorpay Receipt on Cancelled Order {order.order_id}",
+                            entries=[
+                                ("Bank_Account", st.net_credit),
+                                ("Payment_Gateway_Fee_Expense", st.gateway_fee),
+                                ("Input_GST_ITC_Services", st.gateway_tax),
+                                ("Customer_Refund_Payable", -st.gross_amount),
+                            ],
+                        )
+                    elif st.transaction_type == "refund":
+                        if not _validate_refund_math(st):
+                            exceptions.append(
+                                ReconciliationException(
+                                    source="razorpay",
+                                    code="RAZORPAY_REFUND_MATH_ERROR",
+                                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                                    bucket=TriageBucket.A,
+                                    amount_diff=abs(_q(st.net_credit)),
+                                    narration=(
+                                        f"Razorpay refund {st.entity_id} on cancelled order "
+                                        f"{order.order_id} fails gross + fee + tax == debit check."
+                                    ),
+                                    metadata={"order_id": order.order_id, "entity_id": st.entity_id},
+                                )
+                            )
+                            continue
+                        cancelled_refunded = _q(cancelled_refunded + st.gross_amount)
+                        gateway_fees_total = _q(gateway_fees_total + st.gateway_fee)
+                        gateway_gst_itc_total = _q(gateway_gst_itc_total + st.gateway_tax)
+                        _post_balanced(
+                            ledger,
+                            posting_date=st.settlement_date or as_of_date,
+                            purpose=f"Razorpay Refund on Cancelled Order {order.order_id}",
+                            entries=[
+                                ("Customer_Refund_Payable", st.gross_amount),
+                                ("Payment_Gateway_Fee_Expense", st.gateway_fee),
+                                ("Input_GST_ITC_Services", st.gateway_tax),
+                                ("Bank_Account", -abs(_q(st.net_credit))),
+                            ],
+                        )
+                    else:
+                        exceptions.append(
+                            ReconciliationException(
+                                source="razorpay",
+                                code="RAZORPAY_UNHANDLED_TX_TYPE",
+                                severity=SafeEndState.NEEDS_REVIEW,
+                                bucket=TriageBucket.C,
+                                amount_diff=abs(_q(st.net_credit or st.gross_amount)),
+                                narration=(
+                                    f"Cancelled order {order.order_id} has a Razorpay "
+                                    f"'{st.transaction_type}' row ({st.entity_id}). Review manually."
+                                ),
+                                metadata={"order_id": order.order_id, "entity_id": st.entity_id},
+                            )
+                        )
+
+                unrefunded = _q(cancelled_paid - cancelled_refunded)
+                if abs(unrefunded) > ROUNDING_TOLERANCE:
+                    exceptions.append(
+                        ReconciliationException(
+                            source="razorpay",
+                            code="CANCELLED_ORDER_HAS_SETTLEMENT",
+                            severity=SafeEndState.NEEDS_REVIEW,
+                            bucket=TriageBucket.C,
+                            amount_diff=abs(unrefunded),
+                            narration=(
+                                f"Cancelled order {order.order_id} received Rs {cancelled_paid} "
+                                f"on Razorpay but only Rs {cancelled_refunded} was refunded "
+                                f"(Rs {abs(unrefunded)} open). Refund customer or verify re-ship."
+                            ),
+                            metadata={"order_id": order.order_id},
+                        )
+                    )
+            continue
+
+        # Reject non-INR orders from domestic GST posting (needs export LUT / FX review).
+        if order.currency.strip().upper() != "INR":
+            exceptions.append(
+                ReconciliationException(
+                    source="shopify",
+                    code="NON_INR_ORDER",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=order.total,
+                    narration=(
+                        f"Order {order.order_id} is billed in {order.currency} (not INR). "
+                        "Foreign-currency export orders need LUT/IGST export handling outside "
+                        "domestic GST tables."
+                    ),
+                    metadata={"order_id": order.order_id, "currency": order.currency},
+                )
+            )
+            continue
+
+        if order.total <= ZERO or order.taxes < ZERO or order.taxes > order.total:
+            exceptions.append(
+                ReconciliationException(
+                    source="shopify",
+                    code="INVALID_ORDER_AMOUNTS",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=order.total,
+                    narration=(
+                        f"Order {order.order_id} has broken totals (Total Rs {order.total}, "
+                        f"Taxes Rs {order.taxes}). Fix the Shopify order row before filing GST."
+                    ),
+                    metadata={"order_id": order.order_id},
+                )
+            )
+            continue
+
+        # Validate Indian Place-of-Supply state (never silently assume intra-state if blank!).
+        buyer_code = normalize_state_code(order.buyer_state)
+        if not buyer_code or buyer_code not in VALID_CANONICAL_STATES:
+            exceptions.append(
+                ReconciliationException(
+                    source="shopify",
+                    code="MISSING_BUYER_STATE",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=order.taxes,
+                    narration=(
+                        f"Order {order.order_id} is missing a valid Indian delivery state "
+                        f"('{order.buyer_state}'). Add the buyer's state so CGST/SGST vs IGST "
+                        "is filed under the right GST head."
+                    ),
+                    metadata={"order_id": order.order_id, "buyer_state": order.buyer_state},
+                )
+            )
+            effective_buyer_state = seller_code if seller_code in VALID_CANONICAL_STATES else "MH"
+        else:
+            effective_buyer_state = buyer_code
+
+        # Validate internal Shopify math (flag drift > Rs 0.05; do not pollute ledger rounding total).
+        if order.subtotal > ZERO:
+            order_math_diff = _check_order_math(order)
+            if order_math_diff > ROUNDING_TOLERANCE:
+                exceptions.append(
+                    ReconciliationException(
+                        source="shopify",
+                        code="ORDER_MATH_DRIFT",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=order_math_diff,
+                        narration=(
+                            f"Order {order.order_id} total Rs {order.total} differs from "
+                            f"subtotal/shipping/tax math by Rs {order_math_diff}. "
+                            "Check Shopify discounts or custom fees."
+                        ),
+                        metadata={"order_id": order.order_id},
+                    )
+                )
+
+        # Split receivable safely into Prepaid vs COD (strict Partial-COD validation).
+        if order.payment_mode == PaymentMode.PARTIAL_COD:
+            if ship is None:
+                exceptions.append(
+                    ReconciliationException(
+                        source="shiprocket",
+                        code="PARTIAL_COD_SPLIT_UNKNOWN",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=order.total,
+                        narration=(
+                            f"Partial-COD order {order.order_id} (Rs {order.total}) has no "
+                            "Shiprocket record, so the exact Prepaid vs COD split is unknown."
+                        ),
+                        metadata={"order_id": order.order_id},
+                    )
+                )
+                continue
+            if ship.cod_amount < ZERO or ship.cod_amount > order.total:
+                exceptions.append(
+                    ReconciliationException(
+                        source="shiprocket",
+                        code="INVALID_PARTIAL_COD_SPLIT",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=_q(ship.cod_amount - order.total),
+                        narration=(
+                            f"Partial-COD order {order.order_id} has Shiprocket COD amount "
+                            f"Rs {ship.cod_amount} exceeding order total Rs {order.total}. "
+                            "Fix the corrupted courier/order amount."
+                        ),
+                        metadata={"order_id": order.order_id, "awb": ship.awb},
+                    )
+                )
+                continue
+            cod_part = _q(ship.cod_amount)
+            prepaid_part = _q(order.total - cod_part)
+            prepaid_orders += 1
+            cod_orders += 1
+        elif order.payment_mode == PaymentMode.COD:
+            prepaid_part = ZERO
+            cod_part = _q(order.total)
+            cod_orders += 1
+        else:
+            prepaid_part = _q(order.total)
+            cod_part = ZERO
+            prepaid_orders += 1
+
+        effective_seller = seller_code if seller_code in VALID_CANONICAL_STATES else "MH"
+        supply_type, taxable_value, cgst, sgst, igst = _split_gst_and_taxable(
+            order_total=order.total,
+            raw_tax=order.taxes,
+            seller_code=effective_seller,
+            buyer_code=effective_buyer_state,
+        )
+
+        # 1. Book original GST sales invoice voucher (strict Dr == Cr and CGST == SGST).
+        sale_entries: list[tuple[str, Decimal]] = []
+        if prepaid_part > ZERO:
+            sale_entries.append(("Razorpay_Clearing_Asset", prepaid_part))
+        if cod_part > ZERO:
+            sale_entries.append(("Shiprocket_COD_Clearing_Asset", cod_part))
+        sale_entries.append(("Sales_Revenue", -taxable_value))
+        if cgst > ZERO:
+            sale_entries.append(("Output_CGST", -cgst))
+        if sgst > ZERO:
+            sale_entries.append(("Output_SGST", -sgst))
+        if igst > ZERO:
+            sale_entries.append(("Output_IGST", -igst))
+
+        _post_balanced(
+            ledger,
+            posting_date=order.order_date,
+            purpose=f"Shopify Sale Invoice {order.order_id}",
+            entries=sale_entries,
+        )
+        gross_sales_total = _q(gross_sales_total + order.total)
+        prepaid_expected_total = _q(prepaid_expected_total + prepaid_part)
+
+        credit_note_refund_liability = ZERO
+
+        # 2. Reconcile Shiprocket shipment status, RTO Credit Notes, Freight & COD remittance.
+        if ship is not None:
+            # Note: Freight & weight entries are provisional gross accruals reconciled against
+            # the monthly Shiprocket GST tax invoice in F04/F05 to avoid double-counting ITC.
+            freight_total = _q(ship.forward_freight + ship.rto_freight)
+            if freight_total > ZERO:
+                _post_balanced(
+                    ledger,
+                    posting_date=ship.dispatch_date or order.order_date,
+                    purpose=f"Provisional Shiprocket Freight {order.order_id} ({ship.awb})",
+                    entries=[
+                        ("Logistics_Freight_Expense", freight_total),
+                        ("Shiprocket_Wallet_Payable", -freight_total),
+                    ],
+                )
+                freight_and_rto_charges_total = _q(freight_and_rto_charges_total + freight_total)
+
+            if ship.weight_discrepancy_charge > ZERO:
+                _post_balanced(
+                    ledger,
+                    posting_date=ship.dispatch_date or as_of_date,
+                    purpose=f"Shiprocket Weight Discrepancy {order.order_id} ({ship.awb})",
+                    entries=[
+                        ("Courier_Weight_Dispute_Suspense", ship.weight_discrepancy_charge),
+                        ("Shiprocket_Wallet_Payable", -ship.weight_discrepancy_charge),
+                    ],
+                )
+                weight_discrepancy_total = _q(
+                    weight_discrepancy_total + ship.weight_discrepancy_charge
+                )
+                exceptions.append(
+                    ReconciliationException(
+                        source="shiprocket",
+                        code="SHIPROCKET_WEIGHT_DISCREPANCY",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=ship.weight_discrepancy_charge,
+                        narration=(
+                            f"Order {order.order_id} (AWB {ship.awb}) has a Rs "
+                            f"{ship.weight_discrepancy_charge} Shiprocket weight discrepancy "
+                            "deduction. Raise a weight dispute in Shiprocket before month close."
+                        ),
+                        metadata={"order_id": order.order_id, "awb": ship.awb},
+                    )
+                )
+
+            # Guard against unexpected COD cash remitted on Prepaid, RTO, or Lost parcels.
+            if ship.cod_remitted_amount > ZERO and (
+                cod_part == ZERO
+                or ship.status
+                in {ShipmentStatus.RTO_DELIVERED, ShipmentStatus.RTO_IN_TRANSIT, ShipmentStatus.LOST}
+            ):
+                exceptions.append(
+                    ReconciliationException(
+                        source="shiprocket",
+                        code="UNEXPECTED_COD_REMITTANCE",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=ship.cod_remitted_amount,
+                        narration=(
+                            f"Shiprocket shows Rs {ship.cod_remitted_amount} COD remitted on "
+                            f"order {order.order_id} (AWB {ship.awb}), which is marked "
+                            f"'{ship.status.value}' / {order.payment_mode.value}. Verify export."
+                        ),
+                        metadata={"order_id": order.order_id, "awb": ship.awb},
+                    )
+                )
+
+            if ship.status == ShipmentStatus.RTO_DELIVERED:
+                rto_orders += 1
+                cn_seq += 1
+                raw_cn_date = ship.rto_delivered_date or as_of_date
+                cn_date = max(raw_cn_date, order.order_date)
+                fy_tag = _indian_fy_code(cn_date)
+                cn_no = f"{credit_note_prefix}-{fy_tag}-{cn_seq:04d}"
+                cn = CreditNote(
+                    credit_note_no=cn_no,
+                    credit_note_date=cn_date,
+                    original_order_id=order.order_id,
+                    awb=ship.awb,
+                    buyer_state=effective_buyer_state,
+                    buyer_gstin=order.buyer_gstin,
+                    reason="RTO Delivered — Section 34 CGST Act Sales Return",
+                    supply_type=supply_type,
+                    taxable_value=taxable_value,
+                    cgst=cgst,
+                    sgst=sgst,
+                    igst=igst,
+                    total_value=order.total,
+                )
+                credit_notes.append(cn)
+                rto_credit_notes_total = _q(rto_credit_notes_total + order.total)
+                credit_note_refund_liability = prepaid_part
+
+                cn_entries: list[tuple[str, Decimal]] = [
+                    ("Sales_Returns_RTO", taxable_value),
+                ]
+                if cgst > ZERO:
+                    cn_entries.append(("Output_CGST", cgst))
+                if sgst > ZERO:
+                    cn_entries.append(("Output_SGST", sgst))
+                if igst > ZERO:
+                    cn_entries.append(("Output_IGST", igst))
+                if cod_part > ZERO:
+                    cn_entries.append(("Shiprocket_COD_Clearing_Asset", -cod_part))
+                if prepaid_part > ZERO:
+                    cn_entries.append(("Customer_Refund_Payable", -prepaid_part))
+
+                _post_balanced(
+                    ledger,
+                    posting_date=cn_date,
+                    purpose=f"RTO Credit Note {cn_no} for {order.order_id}",
+                    entries=cn_entries,
+                )
+
+            elif ship.status == ShipmentStatus.RTO_IN_TRANSIT:
+                rto_orders += 1
+                exceptions.append(
+                    ReconciliationException(
+                        source="shiprocket",
+                        code="RTO_IN_TRANSIT_PENDING_RECEIPT",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=order.total,
+                        narration=(
+                            f"Order {order.order_id} (AWB {ship.awb}) is returning to warehouse "
+                            "(not yet delivered back). Wait until stock reaches your warehouse "
+                            "before issuing a Section 34 GST Credit Note."
+                        ),
+                        metadata={"order_id": order.order_id, "awb": ship.awb},
+                    )
+                )
+
+            elif ship.status == ShipmentStatus.LOST:
+                exceptions.append(
+                    ReconciliationException(
+                        source="shiprocket",
+                        code="SHIPMENT_LOST_CLAIM_REQUIRED",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=order.total,
+                        narration=(
+                            f"Order {order.order_id} (AWB {ship.awb}) is marked LOST by courier. "
+                            "File a Shiprocket lost-parcel claim and review GST reversal."
+                        ),
+                        metadata={"order_id": order.order_id, "awb": ship.awb},
+                    )
+                )
+
+            else:
+                delivered_or_dispatched_orders += 1
+                if cod_part > ZERO:
+                    cod_expected_total = _q(cod_expected_total + cod_part)
+                    if ship.cod_remitted_amount > ZERO:
+                        if not ship.remittance_utr:
+                            exceptions.append(
+                                ReconciliationException(
+                                    source="shiprocket",
+                                    code="COD_MISSING_UTR",
+                                    severity=SafeEndState.NEEDS_REVIEW,
+                                    bucket=TriageBucket.C,
+                                    amount_diff=ship.cod_remitted_amount,
+                                    narration=(
+                                        f"COD payout of Rs {ship.cod_remitted_amount} for order "
+                                        f"{order.order_id} has no bank UTR reference. Match it "
+                                        "against your bank statement before closing the month."
+                                    ),
+                                    metadata={"order_id": order.order_id, "awb": ship.awb},
+                                )
+                            )
+                        cod_diff = _q(cod_part - ship.cod_remitted_amount)
+                        cod_entries: list[tuple[str, Decimal]] = [
+                            ("Bank_Account", ship.cod_remitted_amount),
+                        ]
+                        if ZERO < abs(cod_diff) <= ROUNDING_TOLERANCE:
+                            rounding_drift_total = _q(rounding_drift_total + abs(cod_diff))
+                            cod_entries.append(("Rounding_Off", cod_diff))
+                            cod_entries.append(("Shiprocket_COD_Clearing_Asset", -cod_part))
+                        else:
+                            cod_entries.append(
+                                ("Shiprocket_COD_Clearing_Asset", -ship.cod_remitted_amount)
+                            )
+                            if cod_diff > ROUNDING_TOLERANCE:
+                                cod_pending_total = _q(cod_pending_total + cod_diff)
+                                exceptions.append(
+                                    ReconciliationException(
+                                        source="shiprocket",
+                                        code="COD_SHORT_REMITTANCE",
+                                        severity=SafeEndState.NEEDS_REVIEW,
+                                        bucket=TriageBucket.C,
+                                        amount_diff=cod_diff,
+                                        narration=(
+                                            f"Order {order.order_id} expected Rs {cod_part} COD "
+                                            f"but Shiprocket only sent Rs {ship.cod_remitted_amount} "
+                                            f"(Rs {cod_diff} short). Follow up with courier support."
+                                        ),
+                                        metadata={"order_id": order.order_id, "awb": ship.awb},
+                                    )
+                                )
+                            elif cod_diff < -ROUNDING_TOLERANCE:
+                                exceptions.append(
+                                    ReconciliationException(
+                                        source="shiprocket",
+                                        code="COD_OVER_REMITTANCE",
+                                        severity=SafeEndState.NEEDS_REVIEW,
+                                        bucket=TriageBucket.C,
+                                        amount_diff=-cod_diff,
+                                        narration=(
+                                            f"Order {order.order_id} COD payout Rs "
+                                            f"{ship.cod_remitted_amount} exceeds expected Rs "
+                                            f"{cod_part} by Rs {-cod_diff}. Check Shiprocket export."
+                                        ),
+                                        metadata={"order_id": order.order_id, "awb": ship.awb},
+                                    )
+                                )
+
+                        _post_balanced(
+                            ledger,
+                            posting_date=ship.remittance_date or as_of_date,
+                            purpose=(
+                                f"Shiprocket COD Remittance {order.order_id} "
+                                f"(UTR {ship.remittance_utr or 'MISSING'})"
+                            ),
+                            entries=cod_entries,
+                        )
+                        cod_remitted_total = _q(cod_remitted_total + ship.cod_remitted_amount)
+                    else:
+                        cod_pending_total = _q(cod_pending_total + cod_part)
+                        if ship.status == ShipmentStatus.DELIVERED:
+                            cod_msg = (
+                                f"Order {order.order_id} (AWB {ship.awb}) was delivered, but "
+                                f"Rs {cod_part} COD cash has not been paid out by Shiprocket yet."
+                            )
+                        else:
+                            cod_msg = (
+                                f"Order {order.order_id} (AWB {ship.awb}) is still in transit — "
+                                f"Rs {cod_part} COD cash is expected after customer delivery."
+                            )
+                        exceptions.append(
+                            ReconciliationException(
+                                source="shiprocket",
+                                code="COD_REMITTANCE_PENDING",
+                                severity=SafeEndState.NEEDS_REVIEW,
+                                bucket=TriageBucket.C,
+                                amount_diff=cod_part,
+                                narration=cod_msg,
+                                metadata={"order_id": order.order_id, "awb": ship.awb},
+                            )
+                        )
+        else:
+            if cod_part > ZERO:
+                cod_expected_total = _q(cod_expected_total + cod_part)
+                cod_pending_total = _q(cod_pending_total + cod_part)
+            exceptions.append(
+                ReconciliationException(
+                    source="shiprocket",
+                    code="ORDER_MISSING_SHIPMENT",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=order.total,
+                    narration=(
+                        f"Shopify order {order.order_id} (Rs {order.total}) has no matching "
+                        "Shiprocket shipment record. Confirm if it shipped via another courier."
+                    ),
+                    metadata={"order_id": order.order_id},
+                )
+            )
+
+        # 3. Reconcile Razorpay payments, refunds, and unexpected transaction types.
+        payment_rows = [s for s in order_settlements if s.transaction_type == "payment"]
+        refund_rows = [s for s in order_settlements if s.transaction_type == "refund"]
+        other_rows = [
+            s for s in order_settlements if s.transaction_type not in {"payment", "refund"}
+        ]
+
+        for other in other_rows:
+            exceptions.append(
+                ReconciliationException(
+                    source="razorpay",
+                    code="RAZORPAY_UNHANDLED_TX_TYPE",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=abs(_q(other.net_credit or other.gross_amount)),
+                    narration=(
+                        f"Order {order.order_id} has a Razorpay '{other.transaction_type}' "
+                        f"entry ({other.entity_id}) that requires manual CA/founder review."
+                    ),
+                    metadata={"order_id": order.order_id, "entity_id": other.entity_id},
+                )
+            )
+
+        if prepaid_part == ZERO and payment_rows:
+            for st in payment_rows:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="COD_ORDER_HAS_RAZORPAY_PAYMENT",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=st.gross_amount,
+                        narration=(
+                            f"Order {order.order_id} is marked COD in Shopify, yet Razorpay "
+                            f"settled Rs {st.gross_amount} ({st.entity_id}). Check payment mode "
+                            "so cash is not double-counted or dropped."
+                        ),
+                        metadata={"order_id": order.order_id, "entity_id": st.entity_id},
+                    )
+                )
+
+        if prepaid_part > ZERO:
+            if not payment_rows:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="PREPAID_UNSETTLED",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=prepaid_part,
+                        narration=(
+                            f"Prepaid order {order.order_id} (Rs {prepaid_part}) has no "
+                            "matching Razorpay bank settlement yet."
+                        ),
+                        metadata={"order_id": order.order_id},
+                    )
+                )
+            else:
+                settled_gross_sum = ZERO
+                for st in payment_rows:
+                    expected_net = _q(st.gross_amount - st.gateway_fee - st.gateway_tax)
+                    if expected_net != _q(st.net_credit):
+                        exceptions.append(
+                            ReconciliationException(
+                                source="razorpay",
+                                code="RAZORPAY_SETTLEMENT_MATH_ERROR",
+                                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                                bucket=TriageBucket.A,
+                                amount_diff=_q(expected_net - st.net_credit),
+                                narration=(
+                                    f"Razorpay settlement {st.entity_id} for {order.order_id} "
+                                    f"fails math: gross Rs {st.gross_amount} - fee Rs "
+                                    f"{st.gateway_fee} - tax Rs {st.gateway_tax} != net Rs "
+                                    f"{st.net_credit}."
+                                ),
+                                metadata={"order_id": order.order_id, "entity_id": st.entity_id},
+                            )
+                        )
+                        continue
+
+                    if not st.settlement_utr:
+                        exceptions.append(
+                            ReconciliationException(
+                                source="razorpay",
+                                code="RAZORPAY_MISSING_UTR",
+                                severity=SafeEndState.NEEDS_REVIEW,
+                                bucket=TriageBucket.C,
+                                amount_diff=st.net_credit,
+                                narration=(
+                                    f"Razorpay payment {st.entity_id} for order {order.order_id} "
+                                    "is missing a bank UTR reference."
+                                ),
+                                metadata={"order_id": order.order_id, "entity_id": st.entity_id},
+                            )
+                        )
+
+                    settled_gross_sum = _q(settled_gross_sum + st.gross_amount)
+                    prepaid_settled_net_total = _q(prepaid_settled_net_total + st.net_credit)
+                    gateway_fees_total = _q(gateway_fees_total + st.gateway_fee)
+                    gateway_gst_itc_total = _q(gateway_gst_itc_total + st.gateway_tax)
+
+                    _post_balanced(
+                        ledger,
+                        posting_date=st.settlement_date or as_of_date,
+                        purpose=(
+                            f"Razorpay Settlement {st.entity_id} for {order.order_id} "
+                            f"(UTR {st.settlement_utr or 'MISSING'})"
+                        ),
+                        entries=[
+                            ("Bank_Account", st.net_credit),
+                            ("Payment_Gateway_Fee_Expense", st.gateway_fee),
+                            ("Input_GST_ITC_Services", st.gateway_tax),
+                            ("Razorpay_Clearing_Asset", -st.gross_amount),
+                        ],
+                    )
+
+                gross_diff = _q(prepaid_part - settled_gross_sum)
+                if ZERO < abs(gross_diff) <= ROUNDING_TOLERANCE:
+                    rounding_drift_total = _q(rounding_drift_total + abs(gross_diff))
+                    _post_balanced(
+                        ledger,
+                        posting_date=as_of_date,
+                        purpose=f"Razorpay Rounding Adjustment {order.order_id}",
+                        entries=[
+                            ("Rounding_Off", gross_diff),
+                            ("Razorpay_Clearing_Asset", -gross_diff),
+                        ],
+                    )
+                elif abs(gross_diff) > ROUNDING_TOLERANCE:
+                    exceptions.append(
+                        ReconciliationException(
+                            source="razorpay",
+                            code="RAZORPAY_AMOUNT_MISMATCH",
+                            severity=SafeEndState.NEEDS_REVIEW,
+                            bucket=TriageBucket.C,
+                            amount_diff=gross_diff,
+                            narration=(
+                                f"Prepaid order {order.order_id} expected Rs {prepaid_part} "
+                                f"gross on Razorpay, received Rs {settled_gross_sum} "
+                                f"(diff Rs {gross_diff})."
+                            ),
+                            metadata={"order_id": order.order_id},
+                        )
+                    )
+
+        # Reconcile Razorpay refunds strictly against Credit Note refund liability.
+        refunded_gross_total = ZERO
+        for rf in refund_rows:
+            if not _validate_refund_math(rf):
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="RAZORPAY_REFUND_MATH_ERROR",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=abs(_q(rf.net_credit)),
+                        narration=(
+                            f"Razorpay refund {rf.entity_id} for order {order.order_id} fails "
+                            f"math: gross Rs {rf.gross_amount} + fee Rs {rf.gateway_fee} + "
+                            f"tax Rs {rf.gateway_tax} != bank debit Rs {abs(_q(rf.net_credit))}."
+                        ),
+                        metadata={"order_id": order.order_id, "entity_id": rf.entity_id},
+                    )
+                )
+                continue
+
+            if not rf.settlement_utr:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="RAZORPAY_REFUND_MISSING_UTR",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=rf.gross_amount,
+                        narration=(
+                            f"Razorpay refund {rf.entity_id} (Rs {rf.gross_amount}) for order "
+                            f"{order.order_id} has no bank UTR reference."
+                        ),
+                        metadata={"order_id": order.order_id, "entity_id": rf.entity_id},
+                    )
+                )
+
+            if credit_note_refund_liability == ZERO:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="REFUND_WITHOUT_CREDIT_NOTE",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=rf.gross_amount,
+                        narration=(
+                            f"Razorpay refunded Rs {rf.gross_amount} ({rf.entity_id}) on order "
+                            f"{order.order_id}, but no RTO Credit Note exists yet. Issue a "
+                            "GST Credit Note if goods were returned or approve as non-GST goodwill refund."
+                        ),
+                        metadata={"order_id": order.order_id, "entity_id": rf.entity_id},
+                    )
+                )
+                continue
+
+            refunded_gross_total = _q(refunded_gross_total + rf.gross_amount)
+            gateway_fees_total = _q(gateway_fees_total + rf.gateway_fee)
+            gateway_gst_itc_total = _q(gateway_gst_itc_total + rf.gateway_tax)
+            _post_balanced(
+                ledger,
+                posting_date=rf.settlement_date or as_of_date,
+                purpose=(
+                    f"Razorpay Customer Refund {rf.entity_id} for {order.order_id} "
+                    f"(UTR {rf.settlement_utr or 'MISSING'})"
+                ),
+                entries=[
+                    ("Customer_Refund_Payable", rf.gross_amount),
+                    ("Payment_Gateway_Fee_Expense", rf.gateway_fee),
+                    ("Input_GST_ITC_Services", rf.gateway_tax),
+                    ("Bank_Account", -abs(_q(rf.net_credit))),
+                ],
+            )
+
+        if credit_note_refund_liability > ZERO:
+            refund_gap = _q(credit_note_refund_liability - refunded_gross_total)
+            if refund_gap > ROUNDING_TOLERANCE:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="PREPAID_RTO_REFUND_PENDING",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=refund_gap,
+                        narration=(
+                            f"Prepaid order {order.order_id} returned to warehouse (RTO Credit "
+                            f"Note issued), but Rs {refund_gap} customer refund has not settled "
+                            "on Razorpay yet."
+                        ),
+                        metadata={"order_id": order.order_id},
+                    )
+                )
+            elif refund_gap < -ROUNDING_TOLERANCE:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="REFUND_AMOUNT_MISMATCH",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=-refund_gap,
+                        narration=(
+                            f"Order {order.order_id} refunded Rs {refunded_gross_total} on "
+                            f"Razorpay, exceeding prepaid credit note Rs {credit_note_refund_liability} "
+                            f"by Rs {-refund_gap}."
+                        ),
+                        metadata={"order_id": order.order_id},
+                    )
+                )
+
+    # 4. Flag orphan Shiprocket shipments or Razorpay settlements not found in Shopify orders.
+    for key, ship in shipment_by_order.items():
+        if key not in known_order_keys:
+            exceptions.append(
+                ReconciliationException(
+                    source="shiprocket",
+                    code="UNMATCHED_SHIPROCKET_SHIPMENT",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=ship.order_amount,
+                    narration=(
+                        f"Shiprocket shipment {ship.awb} (order {ship.order_id}) has no "
+                        "matching order in your Shopify export."
+                    ),
+                    metadata={"order_id": ship.order_id, "awb": ship.awb},
+                )
+            )
+
+    for key, st_list in settlements_by_order.items():
+        if key not in known_order_keys:
+            for st in st_list:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="UNMATCHED_RAZORPAY_SETTLEMENT",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=st.gross_amount,
+                        narration=(
+                            f"Razorpay entry {st.entity_id} (order {st.order_id}, "
+                            f"Rs {st.gross_amount}) has no matching order in your Shopify export."
+                        ),
+                        metadata={"order_id": st.order_id, "entity_id": st.entity_id},
+                    )
+                )
+
+    # 5. Compute overall SafeEndState (strict fail-closed hierarchy).
+    if any(ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK for ex in exceptions):
+        overall_state = SafeEndState.HARD_INTEGRITY_BLOCK
+    elif exceptions:
+        overall_state = SafeEndState.NEEDS_REVIEW
+    else:
+        overall_state = SafeEndState.AUTO_VERIFIED
+
+    return SalesReconSummary(
+        safe_end_state=overall_state,
+        total_orders=len(orders),
+        prepaid_orders=prepaid_orders,
+        cod_orders=cod_orders,
+        delivered_or_dispatched_orders=delivered_or_dispatched_orders,
+        rto_orders=rto_orders,
+        cancelled_or_unshipped_orders=cancelled_or_unshipped_orders,
+        gross_sales_total=gross_sales_total,
+        rto_credit_notes_total=rto_credit_notes_total,
+        net_gst_sales_total=_q(gross_sales_total - rto_credit_notes_total),
+        prepaid_expected_total=prepaid_expected_total,
+        prepaid_settled_net_total=prepaid_settled_net_total,
+        gateway_fees_total=gateway_fees_total,
+        gateway_gst_itc_total=gateway_gst_itc_total,
+        cod_expected_total=cod_expected_total,
+        cod_remitted_total=cod_remitted_total,
+        cod_pending_total=cod_pending_total,
+        freight_and_rto_charges_total=freight_and_rto_charges_total,
+        weight_discrepancy_total=weight_discrepancy_total,
+        rounding_drift_total=rounding_drift_total,
+        credit_notes=tuple(credit_notes),
+        exceptions=tuple(exceptions),
+        vouchers_posted=len(ledger.vouchers),
+        trial_balance=ledger.trial_balance(),
+    )

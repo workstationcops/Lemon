@@ -1,0 +1,3270 @@
+"""Automated end-to-end feature acceptance harness with LLM/rubric judge review.
+
+Every completed feature (F01, F02, ...) registers realistic founder-journey acceptance
+scenarios here so the founder NEVER has to run manual terminal or spreadsheet tests.
+Results are audited by AIGateway.review_harness_dossier() and written to
+reports/latest_harness_report.md.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from dataclasses import asdict, dataclass
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from src.ai.banking_feed import BankingFeedClient
+from src.ai.bill_extractor import extract_purchase_bill
+from src.ai.browser_copilot import (
+    is_safe_action_target,
+    is_safe_prefill_field,
+    validate_portal_url,
+    validate_public_web_url,
+)
+from src.ai.founder_chat import answer_founder_question
+from src.ai.gateway import AIGateway, HarnessJudgeVerdict
+from src.ai.gmail_connector import ComposioGmailClient
+from src.ai.gsp_client import GSPClient
+from src.ai.shopify_graphql import ShopifyGraphQLClient
+from src.api.main import (
+    _build_initial_sample_drafts,
+    app,
+    set_browser_runtime,
+    set_gmail_client,
+    set_workspace_store,
+)
+from src.db.store import WorkspaceStore
+from src.engine.bank_recon import reconcile_bank_statement
+from src.engine.compliance_schemes import (
+    build_compliance_calendar,
+    evaluate_govt_schemes,
+    load_sample_compliance_profile,
+)
+from src.engine.gst import (
+    check_inverted_duty_trapped_itc,
+    compute_apparel_gst,
+    compute_d2c_gst,
+    compute_rcm_igst,
+    validate_gstin,
+)
+from src.engine.gsp_bridge import (
+    load_sample_gsp_bundle,
+    prepare_gsp_filing_bundle,
+    validate_gsp_submission,
+)
+from src.engine.gstp_pod import check_policy_1_2_1_isolation, evaluate_gstp_pod
+from src.engine.gstr2b import reconcile_gstr2b
+from src.engine.invoices import generate_rule46_invoice
+from src.engine.launch_toolkit import (
+    check_trademark_precheck,
+    evaluate_reg01_preflight,
+    evaluate_udyam_advisor,
+    simulate_launch_pricing,
+)
+from src.engine.multichannel import (
+    compute_isd_gstr6_distribution,
+    generate_einvoice_irn_preflight,
+    load_sample_multichannel_bundle,
+    reconcile_multichannel_and_tcs,
+)
+from src.engine.purchase_bills import (
+    reconcile_purchase_bill_batch,
+    verify_and_book_purchase_bill,
+)
+from src.engine.reconcile_sales import reconcile_d2c_sales
+from src.engine.roc_dataroom import (
+    build_ca_cs_data_room_handoff,
+    evaluate_dir3_kyc,
+    evaluate_roc_compliance,
+    load_sample_roc_bundle,
+)
+from src.engine.shopify_sync import (
+    audit_shopify_catalog,
+    load_sample_shopify_catalog_json,
+    validate_approved_diffs,
+)
+from src.engine.tds import check_meta_ads_and_tds
+from src.export.ca_pack import export_tally_prime_xml, export_zoho_books_bills_csv
+from src.ingest.bank_csv import load_sample_bank_bundle
+from src.ingest.gstr2b_json import load_sample_gstr2b_json, parse_gstr2b_json
+from src.ingest.purchase_bills import load_sample_purchase_bill_texts
+from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
+from src.ingest.shiprocket_csv import parse_shiprocket_csv
+from src.ingest.shopify_csv import parse_shopify_orders
+from src.schema import (
+    BankRailType,
+    BankReconRequest,
+    BankSuspenseResolution,
+    BillingRail,
+    BrowserPrefillField,
+    CACSHandoffRequest,
+    Dir3KycRequest,
+    EInvoicePreFlightRequest,
+    ISDDistributionMethod,
+    ISDGstr6Request,
+    MultiChannelReconRequest,
+    ROCComplianceRequest,
+    BillingSurface,
+    BrandProfile,
+    BusinessActivityModel,
+    ComplianceProfileRequest,
+    EntityType,
+    ExpectedBankFlow,
+    GSPFilingPrepareRequest,
+    GSPReturnType,
+    GSTPPodRequest,
+    InvertedDutyCheckRequest,
+    LaunchPricingSKUInput,
+    LaunchPricingSimRequest,
+    MetaTDSVendorKind,
+    MSMETier,
+    MultiSlabCheckRequest,
+    MultiSlabItemInput,
+    PlanTier,
+    PodTaskType,
+    Policy121CheckRequest,
+    PremisesType,
+    PurchaseBillDraft,
+    PurchaseBillSource,
+    Reg01PreFlightRequest,
+    Rule46InvoiceRequest,
+    SafeEndState,
+    ShopifyAuditRequest,
+    ShopifySyncActionType,
+    TaxSupplyType,
+    TDSCheckRequest,
+    TrademarkPreCheckRequest,
+    UdyamAdvisorRequest,
+    WorkspaceBillApproveRequest,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLE_DIR = ROOT / "datasets" / "sample_d2c_month"
+REPORT_PATH = ROOT / "reports" / "latest_harness_report.md"
+ZERO = Decimal("0.00")
+
+
+@dataclass(frozen=True)
+class ScenarioOutcome:
+    feature_id: str
+    scenario_id: str
+    title: str
+    passed: bool
+    safe_end_state: str
+    books_balanced: bool
+    metrics: dict[str, Any]
+    alerts: tuple[str, ...]
+    detail: str
+
+
+def _tb_map(trial_balance) -> dict[str, tuple[Decimal, Decimal]]:
+    return {p.account: (p.dr, p.cr) for p in trial_balance}
+
+
+def _scenario_f01_gst2_and_rcm() -> ScenarioOutcome:
+    normal = compute_apparel_gst(Decimal("1999.00"), Decimal("0.00"), "MH", "MH")
+    cliff = compute_apparel_gst(Decimal("2999.00"), Decimal("449.85"), "MH", "KA")
+    dead = compute_apparel_gst(Decimal("2799.00"), Decimal("0.00"), "DL", "DL")
+    rcm = compute_rcm_igst(Decimal("39.00"), Decimal("85.00"))
+
+    checks_ok = (
+        normal.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and normal.gst_rate == Decimal("0.05")
+        and cliff.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and cliff.over_tax_risk == Decimal("267.46")
+        and dead.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and bool(dead.metadata.get("dead_zone"))
+        and rcm == Decimal("596.70")
+    )
+    return ScenarioOutcome(
+        feature_id="F01",
+        scenario_id="F01-S1",
+        title="GST 2.0 Apparel Slabs, Coupon Cliff, Dead Zone & Shopify USD RCM",
+        passed=checks_ok,
+        safe_end_state=normal.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "normal_5pct_tax": str(normal.total_tax),
+            "coupon_cliff_over_tax_risk": str(cliff.over_tax_risk),
+            "shopify_usd_rcm_igst": str(rcm),
+        },
+        alerts=cliff.warnings + dead.warnings,
+        detail="All GST 2.0 & RCM checks matched exact expected values."
+        if checks_ok
+        else "One or more GST 2.0 / RCM assertions failed.",
+    )
+
+
+def _astryx_shell_ok(client: TestClient) -> bool:
+    """Verify compiled Astryx SPA root HTML and every linked JS/CSS bundle serve HTTP 200."""
+    r_home = client.get("/")
+    if r_home.status_code != 200 or 'id="root"' not in r_home.text:
+        return False
+    assets = re.findall(r'(?:src|href)="(/static/assets/[^"]+)"', r_home.text)
+    if len(assets) < 2:
+        return False
+    return all(client.get(a).status_code == 200 for a in assets)
+
+
+def _shopify_ui_isolated() -> bool:
+    shopify_tsx = ROOT / "frontend" / "src" / "features" / "setup" / "ShopifyConnectSection.tsx"
+    return shopify_tsx.exists() and "razorpay" not in shopify_tsx.read_text(encoding="utf-8").lower()
+
+
+def _scenario_ui_cockpit_live() -> ScenarioOutcome:
+    client = TestClient(app)
+    r_home = client.get("/")
+    assets = re.findall(r'(?:src|href)="(/static/assets/[^"]+)"', r_home.text)
+    asset_statuses = [client.get(a).status_code for a in assets]
+    r_status = client.get("/api/v1/status")
+    r_demo = client.get("/api/v1/demo/sample-month")
+    r_rcm = client.post(
+        "/api/v1/audit/rcm-check",
+        json={"usd_amount": "39.00", "fx_rate": "85.00"},
+    )
+
+    checks_ok = (
+        r_home.status_code == 200
+        and 'id="root"' in r_home.text
+        and len(assets) >= 2
+        and all(code == 200 for code in asset_statuses)
+        and r_status.status_code == 200
+        and r_status.json().get("completed_features", 0) >= 2
+        and r_demo.status_code == 200
+        and "shopify_csv" in r_demo.json()
+        and r_rcm.status_code == 200
+        and r_rcm.json().get("rcm_igst_18") == "596.70"
+    )
+    return ScenarioOutcome(
+        feature_id="F02",
+        scenario_id="F02-UI",
+        title="Founder OS Web Interface (Astryx Bundle, Status, Sample Month & RCM UI APIs)",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "home_http": r_home.status_code,
+            "assets_ok": len(asset_statuses),
+            "status_http": r_status.status_code,
+            "rcm_igst_18": r_rcm.json().get("rcm_igst_18", ""),
+        },
+        alerts=(),
+        detail="Calm Astryx Lemon OS bundle and all interactive backend endpoints responded 200 OK."
+        if checks_ok
+        else f"UI check failed: home={r_home.status_code}, assets={asset_statuses}",
+    )
+
+
+def _scenario_f02_sample_month_audit() -> ScenarioOutcome:
+    shopify_csv = (SAMPLE_DIR / "shopify_orders.csv").read_text(encoding="utf-8")
+    shiprocket_csv = (SAMPLE_DIR / "shiprocket_shipments.csv").read_text(encoding="utf-8")
+    razorpay_csv = (SAMPLE_DIR / "razorpay_settlements.csv").read_text(encoding="utf-8")
+
+    orders = parse_shopify_orders(shopify_csv, default_date=date(2026, 12, 14))
+    summary = reconcile_d2c_sales(
+        orders=orders,
+        shipments=parse_shiprocket_csv(shiprocket_csv, default_date=date(2026, 12, 14)),
+        settlements=parse_razorpay_settlement_csv(razorpay_csv, default_date=date(2026, 12, 14)),
+        seller_state="Maharashtra",  # Full state name must normalize identically to MH
+        recon_date=date(2026, 12, 14),
+    )
+    total_dr = sum((p.dr for p in summary.trial_balance), ZERO)
+    total_cr = sum((p.cr for p in summary.trial_balance), ZERO)
+    balanced = total_dr == total_cr and total_dr > ZERO
+
+    tb = _tb_map(summary.trial_balance)
+    codes = {ex.code for ex in summary.exceptions}
+    b2b_order = next((o for o in orders if o.order_id == "#1004"), None)
+    cn = summary.credit_notes[0] if summary.credit_notes else None
+
+    checks_ok = (
+        balanced
+        and summary.total_orders == 5
+        and b2b_order is not None
+        and b2b_order.buyer_gstin == "24ABCDE1234F1Z5"
+        and summary.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and summary.gross_sales_total == Decimal("10943.90")
+        and summary.rto_credit_notes_total == Decimal("1799.00")
+        and summary.net_gst_sales_total == Decimal("9144.90")
+        and summary.prepaid_settled_net_total == Decimal("5025.41")
+        and summary.gateway_gst_itc_total == Decimal("18.53")
+        and summary.cod_pending_total == Decimal("1499.00")
+        and summary.weight_discrepancy_total == Decimal("118.00")
+        and summary.rounding_drift_total == Decimal("0.02")
+        and cn is not None
+        and cn.credit_note_no == "CN-2627-0001"
+        and len(cn.credit_note_no) <= 16
+        and cn.supply_type == TaxSupplyType.INTER_STATE
+        and cn.taxable_value == Decimal("1713.33")
+        and cn.igst == Decimal("85.67")
+        and cn.cgst == ZERO
+        and cn.sgst == ZERO
+        and tb.get("Output_CGST") == (ZERO, Decimal("83.29"))
+        and tb.get("Output_SGST") == (ZERO, Decimal("83.29"))
+        and tb.get("Output_IGST") == (ZERO, Decimal("268.90"))
+        and tb.get("Sales_Revenue") == (ZERO, Decimal("10422.75"))
+        and tb.get("Bank_Account") == (Decimal("7524.41"), ZERO)
+        and tb.get("Logistics_Freight_Expense") == (Decimal("455.00"), ZERO)
+        and tb.get("Shiprocket_Wallet_Payable") == (ZERO, Decimal("573.00"))
+        and tb.get("Payment_Gateway_Fee_Expense") == (Decimal("102.94"), ZERO)
+        and tb.get("Input_GST_ITC_Services") == (Decimal("18.53"), ZERO)
+        and codes == {"COD_REMITTANCE_PENDING", "SHIPROCKET_WEIGHT_DISCREPANCY"}
+    )
+    return ScenarioOutcome(
+        feature_id="F02",
+        scenario_id="F02-S1",
+        title="Sample D2C Month: Exact GST Split (CGST==SGST), RTO CN, B2B GSTIN & Alerts",
+        passed=checks_ok,
+        safe_end_state=summary.safe_end_state.value,
+        books_balanced=balanced,
+        metrics={
+            "orders": summary.total_orders,
+            "b2b_gstin": b2b_order.buyer_gstin if b2b_order else "",
+            "output_cgst_cr": str(tb.get("Output_CGST", (ZERO, ZERO))[1]),
+            "output_sgst_cr": str(tb.get("Output_SGST", (ZERO, ZERO))[1]),
+            "output_igst_cr": str(tb.get("Output_IGST", (ZERO, ZERO))[1]),
+            "rto_cn_no": cn.credit_note_no if cn else "",
+            "bank_account_dr": str(tb.get("Bank_Account", (ZERO, ZERO))[0]),
+            "cod_pending": str(summary.cod_pending_total),
+            "weight_disputes": str(summary.weight_discrepancy_total),
+            "trial_balance_dr": str(total_dr),
+            "trial_balance_cr": str(total_cr),
+        },
+        alerts=tuple(ex.narration for ex in summary.exceptions),
+        detail="Verified exact CGST==SGST (83.29), IGST (268.90), RTO CN-2627-0001, B2B GSTIN, pending COD, and weight dispute."
+        if checks_ok
+        else f"Sample month audit mismatch: codes={sorted(codes)}, state={summary.safe_end_state.value}",
+    )
+
+
+def _scenario_f02_resolution_flips_auto_verified() -> ScenarioOutcome:
+    shopify_csv = (SAMPLE_DIR / "shopify_orders.csv").read_text(encoding="utf-8")
+    shiprocket_csv = (SAMPLE_DIR / "shiprocket_shipments.csv").read_text(encoding="utf-8")
+    razorpay_csv = (SAMPLE_DIR / "razorpay_settlements.csv").read_text(encoding="utf-8")
+
+    resolved_shiprocket_csv = shiprocket_csv.replace(
+        "#1005,AWB90005,Delhivery,Delivered,COD,1499.00,1499.00,0.00,,,70.00,0.00,118.00,2026-12-06,",
+        "#1005,AWB90005,Delhivery,Delivered,COD,1499.00,1499.00,1499.00,SRUTR2026121405,2026-12-14,70.00,0.00,0.00,2026-12-06,",
+    )
+
+    summary = reconcile_d2c_sales(
+        orders=parse_shopify_orders(shopify_csv, default_date=date(2026, 12, 14)),
+        shipments=parse_shiprocket_csv(resolved_shiprocket_csv, default_date=date(2026, 12, 14)),
+        settlements=parse_razorpay_settlement_csv(razorpay_csv, default_date=date(2026, 12, 14)),
+        seller_state="MH",
+        recon_date=date(2026, 12, 14),
+    )
+    total_dr = sum((p.dr for p in summary.trial_balance), ZERO)
+    total_cr = sum((p.cr for p in summary.trial_balance), ZERO)
+    balanced = total_dr == total_cr and total_dr > ZERO
+    tb = _tb_map(summary.trial_balance)
+
+    checks_ok = (
+        balanced
+        and summary.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and len(summary.exceptions) == 0
+        and summary.cod_remitted_total == Decimal("3998.00")
+        and summary.cod_pending_total == ZERO
+        and summary.weight_discrepancy_total == ZERO
+        and tb.get("Bank_Account") == (Decimal("9023.41"), ZERO)
+        and tb.get("Shiprocket_Wallet_Payable") == (ZERO, Decimal("455.00"))
+        and "Razorpay_Clearing_Asset" not in tb
+        and "Shiprocket_COD_Clearing_Asset" not in tb
+        and "Courier_Weight_Dispute_Suspense" not in tb
+    )
+    return ScenarioOutcome(
+        feature_id="F02",
+        scenario_id="F02-S2",
+        title="Sample D2C Month Resolved: Flips Cleanly to AUTO_VERIFIED & Zero Clearing",
+        passed=checks_ok,
+        safe_end_state=summary.safe_end_state.value,
+        books_balanced=balanced,
+        metrics={
+            "bank_account_dr": str(tb.get("Bank_Account", (ZERO, ZERO))[0]),
+            "cod_remitted": str(summary.cod_remitted_total),
+            "cod_pending": str(summary.cod_pending_total),
+            "open_alerts": len(summary.exceptions),
+            "trial_balance_dr": str(total_dr),
+            "trial_balance_cr": str(total_cr),
+        },
+        alerts=tuple(ex.narration for ex in summary.exceptions),
+        detail="Once Order #1005 COD & weight dispute resolved, Bank reached Rs 9,023.41 and clearing accounts hit Rs 0.00."
+        if checks_ok
+        else f"Resolution flip failed: state={summary.safe_end_state.value}, alerts={len(summary.exceptions)}",
+    )
+
+
+def _scenario_f02_api_round_trip() -> ScenarioOutcome:
+    shopify_csv = (SAMPLE_DIR / "shopify_orders.csv").read_text(encoding="utf-8")
+    shiprocket_csv = (SAMPLE_DIR / "shiprocket_shipments.csv").read_text(encoding="utf-8")
+    razorpay_csv = (SAMPLE_DIR / "razorpay_settlements.csv").read_text(encoding="utf-8")
+    resolved_shiprocket_csv = shiprocket_csv.replace(
+        "#1005,AWB90005,Delhivery,Delivered,COD,1499.00,1499.00,0.00,,,70.00,0.00,118.00,2026-12-06,",
+        "#1005,AWB90005,Delhivery,Delivered,COD,1499.00,1499.00,1499.00,SRUTR2026121405,2026-12-14,70.00,0.00,0.00,2026-12-06,",
+    )
+    bad_razorpay_csv = razorpay_csv.replace("1951.82", "1500.00")
+
+    client = TestClient(app)
+    resp_review = client.post(
+        "/api/v1/reconcile/sales",
+        json={
+            "seller_state": "MH",
+            "shopify_csv": shopify_csv,
+            "shiprocket_csv": shiprocket_csv,
+            "razorpay_csv": razorpay_csv,
+            "recon_date": "2026-12-14",
+        },
+    )
+    resp_clean = client.post(
+        "/api/v1/reconcile/sales",
+        json={
+            "seller_state": "MH",
+            "shopify_csv": shopify_csv,
+            "shiprocket_csv": resolved_shiprocket_csv,
+            "razorpay_csv": razorpay_csv,
+            "recon_date": "2026-12-14",
+        },
+    )
+    resp_block = client.post(
+        "/api/v1/reconcile/sales",
+        json={
+            "seller_state": "MH",
+            "shopify_csv": shopify_csv,
+            "shiprocket_csv": resolved_shiprocket_csv,
+            "razorpay_csv": bad_razorpay_csv,
+            "recon_date": "2026-12-14",
+        },
+    )
+
+    review_body = resp_review.json()
+    clean_body = resp_clean.json()
+    block_body = resp_block.json()
+
+    review_tb = review_body.get("result", {}).get("trial_balance", [])
+    clean_tb = clean_body.get("trial_balance", [])
+    review_balanced = sum((Decimal(p["dr"]) for p in review_tb), ZERO) == sum(
+        (Decimal(p["cr"]) for p in review_tb), ZERO
+    ) and len(review_tb) > 0
+    clean_balanced = sum((Decimal(p["dr"]) for p in clean_tb), ZERO) == sum(
+        (Decimal(p["cr"]) for p in clean_tb), ZERO
+    ) and len(clean_tb) > 0
+    review_codes = {ex["code"] for ex in review_body.get("result", {}).get("exceptions", [])}
+
+    checks_ok = (
+        review_balanced
+        and clean_balanced
+        and resp_review.status_code == 422
+        and review_body.get("status") == "review_draft"
+        and review_body.get("safe_end_state") == "needs_review"
+        and review_codes == {"COD_REMITTANCE_PENDING", "SHIPROCKET_WEIGHT_DISCREPANCY"}
+        and resp_clean.status_code == 200
+        and clean_body.get("safe_end_state") == "auto_verified"
+        and resp_block.status_code == 422
+        and block_body.get("safe_end_state") == "hard_integrity_block"
+    )
+    return ScenarioOutcome(
+        feature_id="F02",
+        scenario_id="F02-S3",
+        title="App API Boundary: 422 needs_review, 200 auto_verified & 422 hard_integrity_block",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=review_balanced and clean_balanced,
+        metrics={
+            "review_http": resp_review.status_code,
+            "clean_http": resp_clean.status_code,
+            "block_http": resp_block.status_code,
+        },
+        alerts=(),
+        detail="Live FastAPI endpoint verified all 3 safe end-states and exact JSON trial balances."
+        if checks_ok
+        else f"API mismatch: review={resp_review.status_code}, clean={resp_clean.status_code}, block={resp_block.status_code}",
+    )
+
+
+def _scenario_f02_adversarial_edge_cases() -> ScenarioOutcome:
+    """Verify high-risk D2C edge cases: RTO Undelivered, coupon_code tag, refund debit, cancelled cash, invalid partial COD."""
+    # Case A: RTO Undelivered must NOT issue a Credit Note; coupon_code tag must stay Prepaid;
+    # Razorpay credit=0.00 + debit=1050.00 must parse refund; cancelled order with unrefunded Razorpay cash must alert.
+    shopify_csv = (
+        "Name,Created at,Financial Status,Fulfillment Status,Cancelled at,Payment Method,"
+        "Shipping Province,Subtotal,Shipping,Discount Amount,Taxes,Total,Currency,Tags\n"
+        "#901,2026-12-01,pending,fulfilled,,COD,KA,1000.00,0.00,0.00,50.00,1050.00,INR,\n"
+        "#902,2026-12-02,paid,fulfilled,,Razorpay,MH,1000.00,0.00,0.00,50.00,1050.00,INR,coupon_code_vip\n"
+        "#903,2026-12-03,paid,cancelled,2026-12-03,Razorpay,MH,1000.00,0.00,0.00,50.00,1050.00,INR,\n"
+        "#904,2026-12-04,partially_paid,fulfilled,,GoKwik,MH,1000.00,0.00,0.00,50.00,1050.00,INR,partial_cod\n"
+        "#905,2026-12-05,paid,fulfilled,,Razorpay,MH,1000.00,0.00,0.00,50.00,1050.00,USD,\n"
+    )
+    shiprocket_csv = (
+        "Order ID,AWB,Status,Payment Mode,Order Total,COD Amount\n"
+        "#901,AWB901,RTO Undelivered,COD,1050.00,1050.00\n"
+        "#902,AWB902,RTO Delivered,Prepaid,1050.00,0.00\n"
+        "#904,AWB904,Delivered,Partial COD,1050.00,2000.00\n"
+    )
+    razorpay_csv = (
+        "entity_id,order_receipt,type,amount,fee,tax,credit,debit,settlement_utr,settled_at\n"
+        "pay_902,#902,payment,1050.00,21.00,3.78,1025.22,0.00,UTR902,2026-12-04\n"
+        "rfnd_902,#902,refund,1050.00,0.00,0.00,0.00,1050.00,UTR902R,2026-12-10\n"
+        "pay_903,#903,payment,1050.00,21.00,3.78,1025.22,0.00,UTR903,2026-12-04\n"
+    )
+    summary = reconcile_d2c_sales(
+        orders=parse_shopify_orders(shopify_csv, default_date=date(2026, 12, 14)),
+        shipments=parse_shiprocket_csv(shiprocket_csv, default_date=date(2026, 12, 14)),
+        settlements=parse_razorpay_settlement_csv(razorpay_csv, default_date=date(2026, 12, 14)),
+        seller_state="MH",
+        recon_date=date(2026, 12, 14),
+    )
+    total_dr = sum((p.dr for p in summary.trial_balance), ZERO)
+    total_cr = sum((p.cr for p in summary.trial_balance), ZERO)
+    balanced = total_dr == total_cr and total_dr > ZERO
+    codes = {ex.code for ex in summary.exceptions}
+
+    # Only #902 should get a Credit Note (NOT #901 RTO Undelivered!)
+    cn_orders = [cn.original_order_id for cn in summary.credit_notes]
+    required_codes = {
+        "RTO_IN_TRANSIT_PENDING_RECEIPT",
+        "CANCELLED_ORDER_HAS_SETTLEMENT",
+        "INVALID_PARTIAL_COD_SPLIT",
+        "NON_INR_ORDER",
+    }
+    checks_ok = (
+        balanced
+        and summary.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and cn_orders == ["#902"]
+        and required_codes.issubset(codes)
+    )
+    return ScenarioOutcome(
+        feature_id="F02",
+        scenario_id="F02-S4",
+        title="Adversarial Guardrails: RTO Undelivered, coupon_code, Cancelled Cash, Partial-COD Block, Non-INR",
+        passed=checks_ok,
+        safe_end_state=summary.safe_end_state.value,
+        books_balanced=balanced,
+        metrics={
+            "credit_notes_issued_for": cn_orders,
+            "exception_codes": sorted(codes),
+            "trial_balance_dr": str(total_dr),
+            "trial_balance_cr": str(total_cr),
+        },
+        alerts=tuple(ex.narration for ex in summary.exceptions),
+        detail="Blocked invalid Partial-COD without crash, refused premature CN on RTO Undelivered, caught cancelled-order cash & non-INR."
+        if checks_ok
+        else f"Adversarial guardrail check failed: cn_orders={cn_orders}, codes={sorted(codes)}",
+    )
+
+
+def _scenario_f03_hsn_combo_and_table12() -> ScenarioOutcome:
+    combo = compute_d2c_gst(
+        MultiSlabCheckRequest(
+            seller_state="MH",
+            buyer_state="MH",
+            is_combo_pack=True,
+            combo_price_inclusive=Decimal("2499.00"),
+            items=[
+                MultiSlabItemInput(sku="TEE-1", description="Cotton Tee", hsn_code="610910", quantity=Decimal("1"), mrp_inclusive=Decimal("1499.00")),
+                MultiSlabItemInput(sku="PRF-1", description="Perfume", hsn_code="330300", quantity=Decimal("1"), mrp_inclusive=Decimal("1200.00")),
+            ],
+        )
+    )
+    b2b = compute_d2c_gst(
+        MultiSlabCheckRequest(
+            seller_state="MH",
+            buyer_state="GJ",
+            buyer_gstin="24AABCK5678D1ZL",
+            items=[
+                MultiSlabItemInput(sku="TEE-2", description="Cotton Tee Bulk", hsn_code="610910", quantity=Decimal("10"), mrp_inclusive=Decimal("1050.00")),
+            ],
+        )
+    )
+    # Multi-qty per-piece Rs 2,500 rule: 2 x Rs 1,500 = Rs 3,000 must stay 5% GST!
+    multi_qty = compute_d2c_gst(
+        MultiSlabCheckRequest(
+            seller_state="MH",
+            buyer_state="MH",
+            items=[
+                MultiSlabItemInput(sku="TEE-3", description="Cotton Tee", hsn_code="610910", quantity=Decimal("2"), mrp_inclusive=Decimal("1500.00")),
+            ],
+        )
+    )
+    # Unlisted 6-digit sibling 340130 (body wash) must NOT silently match 340111 (5% soap bar)!
+    sibling_check = compute_d2c_gst(
+        MultiSlabCheckRequest(
+            seller_state="MH",
+            buyer_state="MH",
+            items=[
+                MultiSlabItemInput(sku="WASH-1", description="Body Wash", hsn_code="340130", quantity=Decimal("1"), mrp_inclusive=Decimal("590.00")),
+            ],
+        )
+    )
+    # Brand > Rs 5 Cr using only 4-digit HSN must fail Table 12 check!
+    over_5cr = compute_d2c_gst(
+        MultiSlabCheckRequest(
+            seller_state="MH",
+            buyer_state="KA",
+            aato_inr=Decimal("60000000"),
+            items=[
+                MultiSlabItemInput(sku="HOD-1", description="Hoodie", hsn_code="6110", quantity=Decimal("1"), mrp_inclusive=Decimal("1999.00")),
+            ],
+        )
+    )
+    valid_g = validate_gstin("27AABCL1234C1Z4")
+    bad_g = validate_gstin("27AABCL1234C1Z9")
+
+    checks_ok = (
+        combo.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and combo.is_mixed_supply_combo
+        and combo.applied_combo_rate == Decimal("0.18")
+        and combo.total_cgst == Decimal("190.61")
+        and combo.total_sgst == Decimal("190.61")
+        and combo.total_taxable == Decimal("2117.78")
+        and len(combo.table_12b_b2c) == 1
+        and combo.table_12b_b2c[0].hsn_code == "330300"
+        and b2b.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and b2b.total_igst == Decimal("500.00")
+        and b2b.total_taxable == Decimal("10000.00")
+        and len(b2b.table_12a_b2b) == 1
+        and b2b.table_12a_b2b[0].table == "12A_B2B"
+        and multi_qty.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and multi_qty.items[0].gst_rate == Decimal("0.05")
+        and sibling_check.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and sibling_check.items[0].gst_rate == Decimal("0.18")
+        and "TABLE12_HSN_UNLISTED" in {e.code for e in sibling_check.exceptions}
+        and over_5cr.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and "TABLE12_HSN_INVALID" in {e.code for e in over_5cr.exceptions}
+        and valid_g.valid
+        and not bad_g.valid
+    )
+    return ScenarioOutcome(
+        feature_id="F03",
+        scenario_id="F03-S1",
+        title="GST 2.0 Mixed Supply Combo Sec 8(b), Strict 6-Digit HSN, Table 12A/12B & Mod-36 GSTIN",
+        passed=checks_ok,
+        safe_end_state=combo.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "combo_cgst_sgst": f"{combo.total_cgst}=={combo.total_sgst}",
+            "b2b_igst": str(b2b.total_igst),
+            "per_piece_rate": str(multi_qty.items[0].gst_rate),
+            "sibling_340130_rate": str(sibling_check.items[0].gst_rate),
+        },
+        alerts=combo.warnings + sibling_check.warnings,
+        detail="Verified exact Mixed Supply CGST==SGST (190.61), strict 6-digit sibling guard (340130->18%), per-piece 5%, Table 12A/12B & Mod-36 GSTIN."
+        if checks_ok
+        else "F03 HSN/Combo/GSTIN exact assertion failed.",
+    )
+
+
+def _scenario_f03_tds_and_inverted_duty() -> ScenarioOutcome:
+    prop_over = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PROPRIETORSHIP,
+            prior_fy_turnover_inr=Decimal("15000000.00"),
+            vendor_kind=MetaTDSVendorKind.META_INDIA,
+            invoice_taxable_inr=Decimal("150000.00"),
+            invoice_date=date(2027, 3, 20),
+        )
+    )
+    prop_under = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PROPRIETORSHIP,
+            prior_fy_turnover_inr=Decimal("6500000.00"),
+            vendor_kind=MetaTDSVendorKind.META_INDIA,
+            invoice_taxable_inr=Decimal("150000.00"),
+            invoice_date=date(2026, 12, 14),
+        )
+    )
+    cum_cross = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            vendor_kind=MetaTDSVendorKind.DOMESTIC_AGENCY,
+            invoice_taxable_inr=Decimal("35000.00"),
+            fy_cumulative_spend_inr=Decimal("75000.00"),
+            invoice_date=date(2026, 12, 14),
+        )
+    )
+    no_pan = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            vendor_kind=MetaTDSVendorKind.DOMESTIC_AGENCY,
+            vendor_pan_available=False,
+            invoice_taxable_inr=Decimal("50000.00"),
+        )
+    )
+    ireland = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            vendor_kind=MetaTDSVendorKind.META_IRELAND,
+            vendor_name="Meta Platforms Ireland Limited",
+            usd_amount=Decimal("1200.00"),
+            fx_rate=Decimal("85.00"),
+        )
+    )
+    inv_duty = check_inverted_duty_trapped_itc(
+        InvertedDutyCheckRequest(
+            output_gst_payable=Decimal("100000.00"),
+            input_goods_itc=Decimal("60000.00"),
+            input_services_itc=Decimal("120000.00"),
+        )
+    )
+    inv_zero_out = check_inverted_duty_trapped_itc(
+        InvertedDutyCheckRequest(
+            output_gst_payable=Decimal("0.00"),
+            input_goods_itc=Decimal("60000.00"),
+            input_services_itc=Decimal("0.00"),
+        )
+    )
+    inv_bad_turn = check_inverted_duty_trapped_itc(
+        InvertedDutyCheckRequest(
+            output_gst_payable=Decimal("50000.00"),
+            input_goods_itc=Decimal("60000.00"),
+            input_services_itc=Decimal("0.00"),
+            inverted_turnover=Decimal("2000000.00"),
+            total_adjusted_turnover=Decimal("1000000.00"),
+        )
+    )
+    checks_ok = (
+        prop_over.tds_applicable
+        and prop_over.tds_amount == Decimal("3000.00")
+        and prop_over.gst_forward_charge_18 == Decimal("27000.00")
+        and prop_over.net_payable_to_vendor == Decimal("177000.00")
+        and prop_over.tds_deposit_due_date == date(2027, 4, 30)
+        and prop_over.form_26q_due_date == date(2027, 5, 31)
+        and not prop_under.tds_applicable
+        and cum_cross.tds_amount == Decimal("700.00")
+        and cum_cross.prior_spend_catchup_tds == Decimal("1500.00")
+        and no_pan.tds_rate == Decimal("0.20")
+        and no_pan.tds_amount == Decimal("10000.00")
+        and ireland.rcm_applicable
+        and ireland.rcm_igst_18 == Decimal("18360.00")
+        and inv_duty.max_refundable_goods_itc == Decimal("26666.67")
+        and inv_duty.trapped_services_itc == Decimal("53333.33")
+        and inv_zero_out.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and inv_zero_out.max_refundable_goods_itc == ZERO
+        and inv_bad_turn.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+    )
+    return ScenarioOutcome(
+        feature_id="F03",
+        scenario_id="F03-S2",
+        title="Meta India 194C TDS, Rs 1L Catch-Up, Sec 206AA, Foreign RCM & Rule 89(5) Edge Cases",
+        passed=checks_ok,
+        safe_end_state=prop_over.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "meta_india_tds": str(prop_over.tds_amount),
+            "cum_1l_catchup_tds": str(cum_cross.prior_spend_catchup_tds),
+            "sec206aa_20pct": str(no_pan.tds_amount),
+            "meta_ireland_rcm": str(ireland.rcm_igst_18),
+            "trapped_services_itc": str(inv_duty.trapped_services_itc),
+        },
+        alerts=prop_over.warnings + cum_cross.warnings + inv_duty.warnings,
+        detail="Verified Sole-Prop >1Cr TDS, Rs 1L catch-up (Rs 1,500), Sec 206AA (20%), Meta Ireland RCM & Rule 89(5) edge guards."
+        if checks_ok
+        else "F03 TDS or Rule 89(5) exact assertion failed.",
+    )
+
+
+def _scenario_f03_rule46_invoice_and_ui() -> ScenarioOutcome:
+    inv = generate_rule46_invoice(
+        Rule46InvoiceRequest(
+            invoice_no="LMN/2627/0042",
+            invoice_date=date(2026, 12, 14),
+            supplier_name="Lemon Apparel Studio Pvt. Ltd.",
+            supplier_gstin="27AABCL1234C1Z4",
+            supplier_address="Lower Parel, Mumbai",
+            supplier_state="MH",
+            buyer_name="Studio Kora <script>x</script>",
+            buyer_gstin="24AABCK5678D1ZL",
+            buyer_address="Ahmedabad, Gujarat",
+            buyer_state="GJ",
+            items=[
+                MultiSlabItemInput(sku="TEE-1", description="Cotton Tee", hsn_code="610910", quantity=Decimal("10"), mrp_inclusive=Decimal("1050.00")),
+            ],
+        )
+    )
+    bad_inv = generate_rule46_invoice(
+        Rule46InvoiceRequest(
+            invoice_no="TOO-LONG-INVOICE-NUMBER-12345",
+            invoice_date=date(2026, 12, 14),
+            supplier_name="Lemon",
+            supplier_gstin="27AABCL1234C1Z9",
+            supplier_address="Mumbai",
+            supplier_state="MH",
+            buyer_name="Buyer",
+            buyer_state="MH",
+            items=[MultiSlabItemInput(description="Tee", hsn_code="610910", quantity=Decimal("1"), mrp_inclusive=Decimal("999.00"))],
+        )
+    )
+    b2c_50k = generate_rule46_invoice(
+        Rule46InvoiceRequest(
+            invoice_no="LMN/2627/0045",
+            invoice_date=date(2026, 12, 14),
+            supplier_name="Lemon",
+            supplier_gstin="27AABCL1234C1Z4",
+            supplier_address="Mumbai",
+            supplier_state="MH",
+            buyer_name="Big Buyer",
+            buyer_address="",
+            buyer_state="MH",
+            items=[MultiSlabItemInput(description="Tees", hsn_code="610910", quantity=Decimal("50"), mrp_inclusive=Decimal("1050.00"))],
+        )
+    )
+
+    client = TestClient(app)
+    r_cat = client.get("/api/v1/hsn/catalog?q=soap")
+    r_gstin_ok = client.get("/api/v1/gst/validate-gstin/27AABCL1234C1Z4")
+    r_gstin_bad = client.get("/api/v1/gst/validate-gstin/27AABCL1234C1Z9")
+    r_multi = client.post(
+        "/api/v1/gst/check-multi",
+        json={
+            "seller_state": "MH",
+            "buyer_state": "MH",
+            "is_combo_pack": True,
+            "combo_price_inclusive": "2499.00",
+            "items": [
+                {"description": "Tee", "hsn_code": "610910", "quantity": "1", "mrp_inclusive": "1499.00"},
+                {"description": "Perfume", "hsn_code": "330300", "quantity": "1", "mrp_inclusive": "1200.00"},
+            ],
+        },
+    )
+    r_itc = client.post(
+        "/api/v1/gst/inverted-duty",
+        json={"output_gst_payable": "100000.00", "input_goods_itc": "60000.00", "input_services_itc": "120000.00"},
+    )
+    r_tds = client.post(
+        "/api/v1/tds/meta-check",
+        json={
+            "entity_type": "private_limited",
+            "vendor_kind": "meta_india",
+            "invoice_taxable_inr": "150000.00",
+            "invoice_date": "2026-12-14",
+        },
+    )
+    r_inv = client.post(
+        "/api/v1/invoices/generate",
+        json={
+            "invoice_no": "LMN/2627/0041",
+            "invoice_date": "2026-12-14",
+            "supplier_name": "Lemon Studio",
+            "supplier_gstin": "27AABCL1234C1Z4",
+            "supplier_address": "Mumbai",
+            "supplier_state": "MH",
+            "buyer_name": "Aarav",
+            "buyer_state": "MH",
+            "items": [
+                {"description": "Tee", "hsn_code": "610910", "quantity": "1", "mrp_inclusive": "1999.00"}
+            ],
+        },
+    )
+    # Overflow / boundary safety checks (must return 422, NEVER 500!)
+    r_overflow = client.post(
+        "/api/v1/gst/check-multi",
+        json={
+            "seller_state": "MH",
+            "buyer_state": "MH",
+            "items": [{"description": "Huge", "hsn_code": "610910", "quantity": "1", "mrp_inclusive": "1e30"}],
+        },
+    )
+    r_date_overflow = client.post(
+        "/api/v1/tds/meta-check",
+        json={"entity_type": "private_limited", "vendor_kind": "meta_india", "invoice_taxable_inr": "150000.00", "invoice_date": "9999-12-15"},
+    )
+
+    tds_json = r_tds.json()
+    inv_json = r_inv.json()
+    cat_entries = r_cat.json().get("entries", [])
+
+    checks_ok = (
+        inv.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and inv.grand_total == Decimal("10500.00")
+        and inv.total_igst == Decimal("500.00")
+        and "TAX INVOICE (CGST RULE 46)" in inv.html_preview
+        and "Maharashtra (27)" in inv.html_preview
+        and "<script>" not in inv.html_preview
+        and bad_inv.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and b2c_50k.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and any("Rule 46(e)" in w for w in b2c_50k.warnings)
+        and _astryx_shell_ok(client)
+        and r_cat.status_code == 200
+        and any(e["code"] == "340111" and e["flat_rate"] == "0.05" for e in cat_entries)
+        and r_gstin_ok.status_code == 200
+        and r_gstin_bad.status_code == 422
+        and r_multi.status_code == 422
+        and r_multi.json().get("safe_end_state") == "needs_review"
+        and r_itc.status_code == 422
+        and r_itc.json().get("result", {}).get("trapped_services_itc") == "53333.33"
+        and r_tds.status_code == 422
+        and tds_json.get("status") == "review_draft"
+        and tds_json.get("safe_end_state") == "needs_review"
+        and tds_json.get("result", {}).get("tds_amount") == "3000.00"
+        and r_inv.status_code == 200
+        and inv_json.get("total_cgst") == "47.60"
+        and inv_json.get("total_sgst") == "47.60"
+        and r_overflow.status_code == 422
+        and r_date_overflow.status_code == 422
+    )
+    return ScenarioOutcome(
+        feature_id="F03",
+        scenario_id="F03-S3",
+        title="Rule 46 Invoice, XSS/Overflow Safety & Full F03 API/UI Payload Verification",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "b2b_igst": str(inv.total_igst),
+            "b2c_cgst_sgst": f"{inv_json.get('total_cgst')}=={inv_json.get('total_sgst')}",
+            "tds_api_amount": str(tds_json.get("result", {}).get("tds_amount")),
+            "overflow_http": r_overflow.status_code,
+        },
+        alerts=(),
+        detail="Verified Rule 46 B2B/B2C invoices, XSS escaping, exact F03 API JSON payloads & zero-500 overflow guards."
+        if checks_ok
+        else "F03 Rule 46 invoice or API payload assertion failed.",
+    )
+
+
+def _scenario_f04_scattered_bills_and_approval() -> ScenarioOutcome:
+    gw = AIGateway(offline_mode=True)
+    drafts = [
+        extract_purchase_bill(
+            raw_text=it["raw_text"],
+            filename=it["filename"],
+            source=PurchaseBillSource(it["source"]),
+            bill_id=it["bill_id"],
+            brand_gstin="27AABCL1234C1Z4",
+            gateway=gw,
+        )
+        for it in load_sample_purchase_bill_texts()
+    ]
+    initial = reconcile_purchase_bill_batch(
+        drafts,
+        brand_state="MH",
+        brand_gstin="27AABCL1234C1Z4",
+        booking_date=date(2026, 12, 14),
+    )
+    init_dr = sum((p.dr for p in initial.trial_balance), ZERO)
+    init_cr = sum((p.cr for p in initial.trial_balance), ZERO)
+
+    approved_drafts = []
+    for d in drafts:
+        if d.bill_id == "BILL-06":
+            approved_drafts.append(
+                d.model_copy(update={"invoice_no": "SGP/2627/089", "founder_approved": True})
+            )
+        elif d.bill_id in {"BILL-04", "BILL-05"}:
+            approved_drafts.append(d.model_copy(update={"founder_approved": True}))
+        else:
+            approved_drafts.append(d)
+
+    cleared = reconcile_purchase_bill_batch(
+        approved_drafts,
+        brand_state="MH",
+        brand_gstin="27AABCL1234C1Z4",
+        booking_date=date(2026, 12, 14),
+    )
+    clr_dr = sum((p.dr for p in cleared.trial_balance), ZERO)
+    clr_cr = sum((p.cr for p in cleared.trial_balance), ZERO)
+
+    checks_ok = (
+        initial.total_bills == 6
+        and initial.auto_verified_count == 3
+        and initial.needs_review_count == 3
+        and initial.verified_goods_itc == Decimal("4000.00")
+        and initial.verified_services_itc == Decimal("7830.00")
+        and initial.blocked_sec_17_5_itc == Decimal("210.00")
+        and initial.pending_review_itc == Decimal("1196.70")
+        and init_dr == init_cr > ZERO
+        and cleared.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and cleared.verified_goods_itc == Decimal("4600.00")
+        and cleared.verified_services_itc == Decimal("8426.70")
+        and cleared.verified_rcm_igst_payable == Decimal("596.70")
+        and cleared.blocked_sec_17_5_itc == Decimal("210.00")
+        and clr_dr == clr_cr > init_dr
+    )
+    return ScenarioOutcome(
+        feature_id="F04",
+        scenario_id="F04-S1",
+        title="6 Scattered Purchase Bills, Goods vs Services ITC, Sec 17(5) & Approval Flow",
+        passed=checks_ok,
+        safe_end_state=initial.safe_end_state.value,
+        books_balanced=init_dr == init_cr and clr_dr == clr_cr,
+        metrics={
+            "initial_goods_itc": str(initial.verified_goods_itc),
+            "cleared_goods_itc": str(cleared.verified_goods_itc),
+            "cleared_services_itc": str(cleared.verified_services_itc),
+            "blocked_sec17_5_itc": str(cleared.blocked_sec_17_5_itc),
+            "rcm_igst": str(cleared.verified_rcm_igst_payable),
+        },
+        alerts=tuple(e.narration for e in initial.exceptions),
+        detail="Verified Rs 0 PDF extraction, Sec 17(5) food block, Foreign RCM, and <90% confidence approval queue."
+        if checks_ok
+        else "F04 6-bill sample batch or approval flow assertion failed.",
+    )
+
+
+def _scenario_f04_adversarial_blocks() -> ScenarioOutcome:
+    broken = verify_and_book_purchase_bill(
+        PurchaseBillDraft(
+            bill_id="ADV-MATH",
+            vendor_name="Broken Totals",
+            vendor_gstin="27AABCP3322K1ZI",
+            invoice_no="BRK/01",
+            invoice_date=date(2026, 12, 10),
+            taxable_value=Decimal("10000.00"),
+            cgst=Decimal("250.00"),
+            sgst=Decimal("250.00"),
+            total_amount=Decimal("9000.00"),
+            founder_approved=True,
+        ),
+        brand_state="MH",
+        brand_gstin="27AABCL1234C1Z4",
+    )
+    other_state = verify_and_book_purchase_bill(
+        PurchaseBillDraft(
+            bill_id="ADV-OTHER",
+            vendor_name="GJ Hotel",
+            vendor_gstin="24AABCS4321D1ZZ",
+            invoice_no="GJH/99",
+            invoice_date=date(2026, 12, 10),
+            hsn_or_sac="481910",
+            taxable_value=Decimal("1000.00"),
+            cgst=Decimal("25.00"),
+            sgst=Decimal("25.00"),
+            total_amount=Decimal("1050.00"),
+            founder_approved=True,
+        ),
+        brand_state="MH",
+    )
+    dup_batch = reconcile_purchase_bill_batch(
+        [
+            PurchaseBillDraft(
+                bill_id="D1",
+                vendor_name="Surat Looms",
+                vendor_gstin="24AABCS4321D1ZZ",
+                invoice_no="SL/1",
+                invoice_date=date(2026, 12, 3),
+                hsn_or_sac="600622",
+                taxable_value=Decimal("1000.00"),
+                igst=Decimal("50.00"),
+                total_amount=Decimal("1050.00"),
+            ),
+            PurchaseBillDraft(
+                bill_id="D2",
+                vendor_name="Surat Looms",
+                vendor_gstin="24AABCS4321D1ZZ",
+                invoice_no="SL/1",
+                invoice_date=date(2026, 12, 3),
+                hsn_or_sac="600622",
+                taxable_value=Decimal("1000.00"),
+                igst=Decimal("50.00"),
+                total_amount=Decimal("1050.00"),
+            ),
+        ],
+        brand_state="MH",
+    )
+    checks_ok = (
+        broken.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and not broken.posted_to_ledger
+        and other_state.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and other_state.eligible_goods_itc == ZERO
+        and other_state.blocked_itc == Decimal("50.00")
+        and dup_batch.auto_verified_count == 1
+        and dup_batch.verified_goods_itc == Decimal("50.00")
+        and "DUPLICATE_PURCHASE_BILL" in {e.code for e in dup_batch.exceptions}
+    )
+    return ScenarioOutcome(
+        feature_id="F04",
+        scenario_id="F04-S2",
+        title="F04 Non-Bypassable Hard Blocks, Other-State CGST Block & Duplicate Prevention",
+        passed=checks_ok,
+        safe_end_state=broken.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "broken_posted": broken.posted_to_ledger,
+            "other_state_blocked_itc": str(other_state.blocked_itc),
+            "dup_batch_goods_itc": str(dup_batch.verified_goods_itc),
+        },
+        alerts=tuple(e.narration for e in broken.exceptions),
+        detail="Confirmed broken math/GSTIN never bypassable, other-state CGST blocked, and duplicate bills never double-posted."
+        if checks_ok
+        else "F04 adversarial block assertion failed.",
+    )
+
+
+def _scenario_f04_api_and_ui_roundtrip() -> ScenarioOutcome:
+    client = TestClient(app)
+    r_samples = client.get("/api/v1/bills/samples")
+    r_extract_bad = client.post(
+        "/api/v1/bills/extract",
+        json={"raw_text": "Vendor: Bad\nVendor GSTIN: 27AABCP3322K1ZI\nInvoice No: X/1\nInvoice Date: 2026-12-12\nTaxable Value: 1000\nIGST: 180\nTotal: 900"},
+    )
+    r_overflow = client.post(
+        "/api/v1/bills/verify",
+        json={"draft": {"vendor_name": "Big", "taxable_value": "1e30", "total_amount": "1e30"}},
+    )
+    r_bad_file = client.post(
+        "/api/v1/bills/upload",
+        files={"file": ("script.html", b"<script>", "text/html")},
+    )
+    samples_json = r_samples.json()
+    checks_ok = (
+        _astryx_shell_ok(client)
+        and r_samples.status_code == 200
+        and len(samples_json.get("drafts", [])) == 6
+        and samples_json.get("batch", {}).get("verified_goods_itc") == "4000.00"
+        and r_extract_bad.status_code == 422
+        and r_extract_bad.json().get("safe_end_state") == "hard_integrity_block"
+        and r_overflow.status_code == 422
+        and r_bad_file.status_code == 422
+    )
+    return ScenarioOutcome(
+        feature_id="F04",
+        scenario_id="F04-S3",
+        title="F04 API Endpoints, Disallowed File & Overflow Guards & Cockpit UI Presence",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "samples_count": len(samples_json.get("drafts", [])),
+            "bad_extract_http": r_extract_bad.status_code,
+            "overflow_http": r_overflow.status_code,
+            "bad_upload_http": r_bad_file.status_code,
+        },
+        alerts=(),
+        detail="Verified F04 samples, extract, upload/overflow 422 safety guards & live Purchase Bill Vault UI."
+        if checks_ok
+        else "F04 API or UI verification failed.",
+    )
+
+
+def _scenario_f04_gmail_connector_demo_and_dedup() -> ScenarioOutcome:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "f04_gmail_accept.db")
+        set_workspace_store(store)
+        set_gmail_client(ComposioGmailClient(api_key="", auth_config_id=""))
+        try:
+            api = TestClient(app)
+            r1 = api.post("/api/v1/gmail/sync", json={"days_back": 30, "demo_mode": True})
+            res1 = r1.json().get("result", {})
+            ws = api.get("/api/v1/workspace/state").json()
+            r2 = api.post("/api/v1/gmail/sync", json={"days_back": 30, "demo_mode": True})
+            res2 = r2.json()
+            shell_ok = _astryx_shell_ok(api)
+            gmail_tsx = ROOT / "frontend" / "src" / "features" / "setup" / "GmailConnectSection.tsx"
+            gmail_src = gmail_tsx.read_text(encoding="utf-8") if gmail_tsx.exists() else ""
+        finally:
+            set_gmail_client(None)
+            set_workspace_store(None)
+
+    checks_ok = (
+        r1.status_code == 422
+        and res1.get("mode") == "demo_preview"
+        and res1.get("accounts_synced") == 2
+        and res1.get("emails_scanned") == 4
+        and res1.get("imported_count") == 3
+        and res1.get("auto_verified_count") == 1
+        and res1.get("needs_review_count") == 2
+        and res1.get("cross_inbox_duplicate_count") == 1
+        and ws.get("total_bills") == 3
+        and ws.get("verified_goods_itc") == "800.00"
+        and ws.get("books_balanced") is True
+        and r2.status_code == 200
+        and res2.get("imported_count") == 0
+        and res2.get("duplicate_skipped_count") == 4
+        and shell_ok
+        and "/api/v1/gmail/sync" in gmail_src
+        and "/api/v1/gmail/status" in gmail_src
+    )
+    return ScenarioOutcome(
+        feature_id="F04",
+        scenario_id="F04-S4",
+        title="Multi-Gmail 1-Click Sync, Cross-Inbox Duplicate Block & SQLite Persistence",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=bool(ws.get("books_balanced", False)),
+        metrics={
+            "accounts_synced": res1.get("accounts_synced", 0),
+            "first_sync_imported": res1.get("imported_count", 0),
+            "cross_inbox_blocked": res1.get("cross_inbox_duplicate_count", 0),
+            "verified_goods_itc": ws.get("verified_goods_itc", "0.00"),
+            "second_sync_dups_skipped": res2.get("duplicate_skipped_count", 0),
+        },
+        alerts=(),
+        detail=(
+            "Synced 2 Gmail inboxes (4 emails): imported 3 unique D2C bills into SQLite (Rs 800.00 Goods ITC), "
+            "blocked 1 CC cross-inbox duplicate on first sync and all 4 repeats on second sync."
+            if checks_ok
+            else "Multi-Gmail preview sync or cross-inbox deduplication check failed."
+        ),
+    )
+
+
+def _scenario_f04_gmail_security_and_setup() -> ScenarioOutcome:
+    client = ComposioGmailClient(api_key="", auth_config_id="")
+    status = client.get_connection_status()
+    connect_resp = client.create_connect_link()
+
+    write_tool_blocked = False
+    try:
+        ComposioGmailClient(api_key="test_key")._execute_tool(
+            "GMAIL_SEND_EMAIL",
+            user_id="u1",
+            connected_account_id="ca_1",
+            arguments={},
+        )
+    except ValueError:
+        write_tool_blocked = True
+
+    ssrf_blocked = False
+    try:
+        ComposioGmailClient(api_key="test_key", base_url="http://127.0.0.1:8080")
+    except ValueError:
+        ssrf_blocked = True
+
+    disconnect_traversal_blocked = False
+    try:
+        ComposioGmailClient(api_key="test_key").disconnect_account("../bad")
+    except ValueError:
+        disconnect_traversal_blocked = True
+
+    checks_ok = (
+        status.configured is False
+        and status.mode == "composio_key_missing"
+        and len(status.setup_steps) == 3
+        and connect_resp.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and write_tool_blocked
+        and ssrf_blocked
+        and disconnect_traversal_blocked
+    )
+    return ScenarioOutcome(
+        feature_id="F04",
+        scenario_id="F04-S5",
+        title="Gmail Connector Read-Only Tool Allowlist, SSRF/Path Guards & Setup Steps",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "setup_steps_count": len(status.setup_steps),
+            "write_tool_blocked": write_tool_blocked,
+            "ssrf_blocked": ssrf_blocked,
+            "disconnect_traversal_blocked": disconnect_traversal_blocked,
+        },
+        alerts=(),
+        detail=(
+            "Verified read-only Gmail allowlist blocks GMAIL_SEND_EMAIL, SSRF base_url and invalid account IDs "
+            "are rejected, and missing COMPOSIO_API_KEY serves 3 clean setup steps."
+            if checks_ok
+            else "Gmail security or setup guidance check failed."
+        ),
+    )
+
+
+def _approved_f05_drafts() -> list[PurchaseBillDraft]:
+    gw = AIGateway(offline_mode=True)
+    drafts: list[PurchaseBillDraft] = []
+    for item in load_sample_purchase_bill_texts():
+        d = extract_purchase_bill(
+            raw_text=item["raw_text"],
+            filename=item["filename"],
+            source=PurchaseBillSource(item["source"]),
+            bill_id=item["bill_id"],
+            brand_gstin="27AABCL1234C1Z4",
+            gateway=gw,
+        )
+        if d.bill_id == "BILL-06":
+            d = d.model_copy(update={"invoice_no": "SGP/2627/089", "founder_approved": True})
+        elif d.bill_id in {"BILL-04", "BILL-05"}:
+            d = d.model_copy(update={"founder_approved": True})
+        drafts.append(d)
+    return drafts
+
+
+def _scenario_f05_gstr2b_leaks_and_nudges() -> ScenarioOutcome:
+    doc = parse_gstr2b_json(load_sample_gstr2b_json())
+    recon = reconcile_gstr2b(
+        doc,
+        _approved_f05_drafts(),
+        brand_state="MH",
+        brand_gstin="27AABCL1234C1Z4",
+        booking_date=date(2026, 12, 14),
+    )
+    nudge_map = {n.invoice_no: n.stuck_itc for n in recon.whatsapp_nudges}
+    checks_ok = (
+        recon.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and recon.safe_claimable_itc_table_4a5 == Decimal("10930.00")
+        and recon.rcm_itc_table_4a3 == Decimal("596.70")
+        and recon.at_risk_itc_missing_or_mismatch == Decimal("1500.00")
+        and recon.ineligible_itc_table_4d1 == Decimal("210.00")
+        and recon.unbooked_only_in_2b_itc == Decimal("540.00")
+        and nudge_map == {"FBIN-2627-8841": Decimal("900.00"), "SGP/2627/089": Decimal("600.00")}
+    )
+    return ScenarioOutcome(
+        feature_id="F05",
+        scenario_id="F05-S1",
+        title="Dec 2026 GSTR-2B ITC Leak Detector, Sec 17(5) Block & WhatsApp Nudges",
+        passed=checks_ok,
+        safe_end_state=recon.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "safe_table_4a5": str(recon.safe_claimable_itc_table_4a5),
+            "rcm_table_4a3": str(recon.rcm_itc_table_4a3),
+            "at_risk_itc": str(recon.at_risk_itc_missing_or_mismatch),
+            "sec17_5_blocked_4d1": str(recon.ineligible_itc_table_4d1),
+            "only_in_2b_extra": str(recon.unbooked_only_in_2b_itc),
+            "nudges": len(recon.whatsapp_nudges),
+        },
+        alerts=tuple(e.narration for e in recon.exceptions),
+        detail="Verified exact Table 4(A)(5) Rs 10,930, Table 4(A)(3) Rs 596.70, Sec 17(5) Rs 210, extra Rs 540, and 2 WhatsApp nudges."
+        if checks_ok
+        else "F05 sample GSTR-2B reconciliation assertion failed.",
+    )
+
+
+def _scenario_f05_tally_xml_and_zoho_exports() -> ScenarioOutcome:
+    batch = reconcile_purchase_bill_batch(
+        _approved_f05_drafts(),
+        brand_state="MH",
+        brand_gstin="27AABCL1234C1Z4",
+        booking_date=date(2026, 12, 14),
+    )
+    xml_text = export_tally_prime_xml(list(batch.vouchers), company_name="Lemon Apparel Studio")
+    root = ET.fromstring(xml_text)
+    v_nodes = root.findall(".//VOUCHER")
+    all_balanced = len(v_nodes) == len(batch.vouchers) and len(v_nodes) > 0
+    for v_node in v_nodes:
+        net = sum(
+            (Decimal(e.findtext("AMOUNT") or "0.00") for e in v_node.findall("ALLLEDGERENTRIES.LIST")),
+            ZERO,
+        )
+        if net != ZERO:
+            all_balanced = False
+    zoho_csv = export_zoho_books_bills_csv(list(batch.bills), posted_only=True)
+    checks_ok = (
+        all_balanced
+        and "SL/2627/1104" in zoho_csv
+        and "Eligible - Goods" in zoho_csv
+        and "Ineligible - Sec 17(5)" in zoho_csv
+    )
+    return ScenarioOutcome(
+        feature_id="F05",
+        scenario_id="F05-S2",
+        title="CA Pack: Valid Tally Prime XML (Dr == Cr Vouchers) & Zoho Books CSV",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=all_balanced,
+        metrics={
+            "tally_vouchers": len(v_nodes),
+            "zoho_rows_ok": "SL/2627/1104" in zoho_csv,
+        },
+        alerts=(),
+        detail="Parsed Tally Prime XML and confirmed every voucher balances to Rs 0.00 alongside Zoho Books CSV."
+        if checks_ok
+        else "Tally XML or Zoho Books CSV verification failed.",
+    )
+
+
+def _scenario_f05_api_and_ui_roundtrip() -> ScenarioOutcome:
+    client = TestClient(app)
+    r_sample = client.get("/api/v1/gstr2b/sample")
+    r_wrong = client.post(
+        "/api/v1/gstr2b/reconcile",
+        json={
+            "brand_state": "MH",
+            "brand_gstin": "27AABCL1234C1Z4",
+            "gstr2b_json": load_sample_gstr2b_json().replace("27AABCL1234C1Z4", "24AABCK5678D1ZL"),
+            "bills": [],
+        },
+    )
+    r_bad_upload = client.post(
+        "/api/v1/gstr2b/upload",
+        files={"file": ("bad.html", b"<html>", "text/html")},
+    )
+    r_tally = client.post("/api/v1/export/ca-pack", json={"export_format": "tally_xml"})
+    r_dl = client.get("/api/v1/export/ca-pack/sample/gstr3b_json")
+
+    checks_ok = (
+        _astryx_shell_ok(client)
+        and r_sample.status_code == 200
+        and r_sample.json().get("recon", {}).get("safe_claimable_itc_table_4a5") == "10930.00"
+        and r_wrong.status_code == 422
+        and r_wrong.json().get("safe_end_state") == "hard_integrity_block"
+        and r_bad_upload.status_code == 422
+        and r_tally.status_code == 200
+        and r_tally.json().get("balanced") is True
+        and r_dl.status_code == 200
+        and "10930.00" in r_dl.text
+    )
+    return ScenarioOutcome(
+        feature_id="F05",
+        scenario_id="F05-S3",
+        title="F05 GSTR-2B APIs, CA Download Endpoints, Wrong-GSTIN Block & Cockpit UI",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "sample_http": r_sample.status_code,
+            "wrong_gstin_http": r_wrong.status_code,
+            "tally_vouchers": r_tally.json().get("vouchers_exported", 0),
+        },
+        alerts=(),
+        detail="Verified F05 GSTR-2B sample/reconcile/upload, 4 CA download formats & live F05 Cockpit UI."
+        if checks_ok
+        else "F05 API or UI verification failed.",
+    )
+
+
+def _scenario_f06_sqlite_persistence_and_approvals() -> ScenarioOutcome:
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "accept_f06.db"
+        store = WorkspaceStore(db_path)
+        recon_dt = date(2026, 12, 14)
+        sample_dir = ROOT / "datasets" / "sample_d2c_month"
+        sales_summary = reconcile_d2c_sales(
+            orders=parse_shopify_orders(
+                (sample_dir / "shopify_orders.csv").read_text(encoding="utf-8"),
+                default_date=recon_dt,
+            ),
+            shipments=parse_shiprocket_csv(
+                (sample_dir / "shiprocket_shipments.csv").read_text(encoding="utf-8"),
+                default_date=recon_dt,
+            ),
+            settlements=parse_razorpay_settlement_csv(
+                (sample_dir / "razorpay_settlements.csv").read_text(encoding="utf-8"),
+                default_date=recon_dt,
+            ),
+            seller_state="MH",
+            recon_date=recon_dt,
+        )
+        store.seed_workspace(
+            brand_profile=BrandProfile(),
+            bills=_build_initial_sample_drafts("27AABCL1234C1Z4"),
+            sales_summary=sales_summary,
+            sales_recon_date=recon_dt,
+            gstr2b_json=load_sample_gstr2b_json(),
+            booking_date=recon_dt,
+        )
+        store.approve_or_update_bill(
+            "BILL-06",
+            WorkspaceBillApproveRequest(invoice_no="SGP/2627/089", founder_approved=True),
+        )
+        store.approve_or_update_bill(
+            "BILL-04",
+            WorkspaceBillApproveRequest(fx_rate=Decimal("85.00"), founder_approved=True),
+        )
+        reopened = WorkspaceStore(db_path)
+        ws = reopened.get_workspace_state()
+        checks_ok = (
+            ws.seeded
+            and ws.books_balanced
+            and ws.verified_goods_itc == Decimal("4600.00")
+            and ws.verified_rcm_igst_payable == Decimal("596.70")
+            and ws.blocked_sec_17_5_itc == Decimal("210.00")
+            and ws.pending_approval_count == 1
+            and ws.latest_gstr2b_recon is not None
+            and ws.latest_gstr2b_recon.rcm_itc_table_4a3 == Decimal("596.70")
+        )
+    return ScenarioOutcome(
+        feature_id="F06",
+        scenario_id="F06-S1",
+        title="SQLite Persistence Across Reopen & Approval Queue ITC Unlock",
+        passed=checks_ok,
+        safe_end_state=ws.safe_end_state.value,
+        books_balanced=ws.books_balanced,
+        metrics={
+            "verified_goods_itc": str(ws.verified_goods_itc),
+            "verified_rcm_igst": str(ws.verified_rcm_igst_payable),
+            "pending_count": ws.pending_approval_count,
+        },
+        alerts=(),
+        detail="Seeded SQLite workspace, fixed BILL-06 & approved BILL-04, reopened DB and confirmed exact persisted Dr==Cr totals."
+        if checks_ok
+        else "SQLite persistence or approval ITC unlock failed.",
+    )
+
+
+def _scenario_f06_grounded_chat_zero_hallucination() -> ScenarioOutcome:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "accept_chat.db")
+        empty_reply = answer_founder_question(
+            store.get_workspace_state(),
+            "How much GST credit can I safely claim?",
+            gateway=AIGateway(offline_mode=True),
+        )
+        recon_dt = date(2026, 12, 14)
+        sample_dir = ROOT / "datasets" / "sample_d2c_month"
+        sales_summary = reconcile_d2c_sales(
+            orders=parse_shopify_orders(
+                (sample_dir / "shopify_orders.csv").read_text(encoding="utf-8"),
+                default_date=recon_dt,
+            ),
+            shipments=parse_shiprocket_csv(
+                (sample_dir / "shiprocket_shipments.csv").read_text(encoding="utf-8"),
+                default_date=recon_dt,
+            ),
+            settlements=parse_razorpay_settlement_csv(
+                (sample_dir / "razorpay_settlements.csv").read_text(encoding="utf-8"),
+                default_date=recon_dt,
+            ),
+            seller_state="MH",
+            recon_date=recon_dt,
+        )
+        store.seed_workspace(
+            brand_profile=BrandProfile(),
+            bills=_build_initial_sample_drafts("27AABCL1234C1Z4"),
+            sales_summary=sales_summary,
+            sales_recon_date=recon_dt,
+            gstr2b_json=load_sample_gstr2b_json(),
+            booking_date=recon_dt,
+        )
+        ws = store.get_workspace_state()
+        itc_reply = answer_founder_question(
+            ws,
+            "How much GST credit can I safely claim this month?",
+            gateway=AIGateway(offline_mode=True),
+        )
+        cod_reply = answer_founder_question(
+            ws,
+            "How much COD cash is still stuck with Shiprocket?",
+            gateway=AIGateway(offline_mode=True),
+        )
+        lunch_reply = answer_founder_question(
+            ws,
+            "Can I claim GST on our team lunch bill?",
+            gateway=AIGateway(offline_mode=True),
+        )
+        checks_ok = (
+            "Load Sample Brand Workspace" in empty_reply.content
+            and "10,930.00" in itc_reply.content
+            and "1,499.00" in cod_reply.content
+            and "Section 17(5)" in lunch_reply.content
+            and "210.00" in lunch_reply.content
+            and empty_reply.ai_cost_inr == Decimal("0.00")
+        )
+    return ScenarioOutcome(
+        feature_id="F06",
+        scenario_id="F06-S2",
+        title="Grounded Plain-English Founder Chat (Zero Hallucinations Across Empty & Seeded DB)",
+        passed=checks_ok,
+        safe_end_state=ws.safe_end_state.value,
+        books_balanced=ws.books_balanced,
+        metrics={
+            "empty_mode": empty_reply.mode,
+            "itc_citations": len(itc_reply.citations),
+            "cod_cited": "1,499.00" in cod_reply.content,
+        },
+        alerts=(),
+        detail="Verified empty-DB safeguard and exact grounded Rupee citations across ITC, COD, and Sec 17(5) questions."
+        if checks_ok
+        else "Grounded founder chat assertion failed.",
+    )
+
+
+def _scenario_f06_api_and_2pane_ui_roundtrip() -> ScenarioOutcome:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "accept_api.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            r_seed = client.post("/api/v1/workspace/seed-sample")
+            r_bad_approve = client.post(
+                "/api/v1/workspace/bills/BILL-06/approve",
+                json={"founder_approved": True},
+            )
+            r_fix_approve = client.post(
+                "/api/v1/workspace/bills/BILL-06/approve",
+                json={"invoice_no": "SGP/2627/089", "founder_approved": True},
+            )
+            with patch.dict(os.environ, {"LEMON_OFFLINE_MODE": "1"}):
+                r_chat = client.post(
+                    "/api/v1/chat/ask",
+                    json={"question": "What needs my approval right now?"},
+                )
+            r_state = client.get("/api/v1/workspace/state")
+            r_404 = client.post(
+                "/api/v1/workspace/bills/MISSING-99/approve",
+                json={"founder_approved": True},
+            )
+            checks_ok = (
+                _astryx_shell_ok(client)
+                and r_seed.status_code == 200
+                and r_seed.json().get("pending_approval_count") == 3
+                and r_bad_approve.status_code == 422
+                and r_fix_approve.status_code == 200
+                and r_fix_approve.json().get("workspace", {}).get("pending_approval_count") == 2
+                and r_chat.status_code == 200
+                and "2 purchase bill(s)" in r_chat.json().get("assistant_message", {}).get("content", "")
+                and r_state.status_code == 200
+                and r_state.json().get("pending_approval_count") == 2
+                and r_404.status_code == 404
+            )
+        finally:
+            set_workspace_store(None)
+    return ScenarioOutcome(
+        feature_id="F06",
+        scenario_id="F06-S3",
+        title="F06 Workspace REST APIs, Fail-Closed Approvals & 2-Pane Persistent UI",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "seed_http": r_seed.status_code,
+            "bad_approve_http": r_bad_approve.status_code,
+            "fix_approve_http": r_fix_approve.status_code,
+            "chat_http": r_chat.status_code,
+        },
+        alerts=(),
+        detail="Verified F06 SQLite workspace APIs, non-bypassable 422 smudge guard, chat persistence & 2-pane UI."
+        if checks_ok
+        else "F06 API or UI roundtrip verification failed.",
+    )
+
+
+def _scenario_f07_udyam_and_reg01_preflight() -> ScenarioOutcome:
+    udyam_brand = evaluate_udyam_advisor(
+        UdyamAdvisorRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            category_key="apparel",
+            activity_model=BusinessActivityModel.CONTRACT_JOB_WORK_OWN_DESIGN,
+            planned_tm_classes=2,
+        )
+    )
+    udyam_trader = evaluate_udyam_advisor(
+        UdyamAdvisorRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            category_key="apparel",
+            activity_model=BusinessActivityModel.PURE_RESELLING_TRADING,
+        )
+    )
+    reg_clean = evaluate_reg01_preflight(
+        Reg01PreFlightRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            brand_state="MH",
+            premises_type=PremisesType.RENTED,
+            pan_number="AABCL1234C",
+        )
+    )
+    reg_mismatch = evaluate_reg01_preflight(
+        Reg01PreFlightRequest(
+            premises_type=PremisesType.CONSENT_FAMILY,
+            owner_name_matches_utility_bill=False,
+        )
+    )
+    checks_ok = (
+        udyam_brand.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and udyam_brand.msme_tier == MSMETier.MICRO
+        and udyam_brand.tm_fee_savings_inr == Decimal("9000.00")
+        and udyam_trader.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and udyam_trader.trader_only_trap
+        and not udyam_trader.sec_43bh_eligible
+        and reg_clean.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and reg_clean.readiness_score_pct == 100
+        and reg_mismatch.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+    )
+    return ScenarioOutcome(
+        feature_id="F07",
+        scenario_id="F07-S1",
+        title="Udyam NIC 2008 Advisor (Trader NIC Trap & TM Savings) + CBIC 03/2025 REG-01 Pre-Flight",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "brand_tm_savings": str(udyam_brand.tm_fee_savings_inr),
+            "trader_nic": udyam_trader.recommended_primary_nic.nic_5digit if udyam_trader.recommended_primary_nic else "",
+            "reg_clean_pct": reg_clean.readiness_score_pct,
+        },
+        alerts=tuple(e.narration for e in udyam_trader.exceptions + reg_mismatch.exceptions),
+        detail="Verified Apr 2025 Udyam NIC picker, Trader NIC 47912 guard, Rs 9,000 TM savings & CBIC 03/2025 REG-01 checks."
+        if checks_ok
+        else "F07 Udyam or REG-01 verification failed.",
+    )
+
+
+def _scenario_f07_launch_pricing_and_trademark() -> ScenarioOutcome:
+    sim = simulate_launch_pricing(
+        LaunchPricingSimRequest(
+            seller_state="MH",
+            buyer_state="KA",
+            skus=[
+                LaunchPricingSKUInput(
+                    sku="LMN-TEE-01",
+                    product_name="Organic Tee",
+                    mrp_inclusive=Decimal("1499.00"),
+                    discount_pct=Decimal("10.00"),
+                    monthly_units=200,
+                ),
+                LaunchPricingSKUInput(
+                    sku="LMN-HDY-02",
+                    product_name="Dead-Zone Hoodie",
+                    mrp_inclusive=Decimal("2799.00"),
+                    monthly_units=80,
+                ),
+                LaunchPricingSKUInput(
+                    sku="LMN-JKT-03",
+                    product_name="Festive Jacket",
+                    mrp_inclusive=Decimal("2999.00"),
+                    discount_pct=Decimal("15.00"),
+                    monthly_units=100,
+                ),
+            ],
+        )
+    )
+    tm_conflict = check_trademark_precheck(
+        TrademarkPreCheckRequest(
+            brand_name="Zarra Studio",
+            category_keys=["apparel"],
+            entity_type=EntityType.PRIVATE_LIMITED,
+            has_udyam_or_dpiit=False,
+        )
+    )
+    tm_clean = check_trademark_precheck(
+        TrademarkPreCheckRequest(
+            brand_name="KoraVibe",
+            category_keys=["apparel"],
+            has_udyam_or_dpiit=True,
+        )
+    )
+    checks_ok = (
+        sim.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and sim.total_monthly_over_tax_leak == Decimal("26746.00")
+        and sim.flagged_skus_count == 2
+        and tm_conflict.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and any(h.existing_mark == "ZARA" for h in tm_conflict.conflicts)
+        and tm_clean.safe_end_state == SafeEndState.AUTO_VERIFIED
+    )
+    return ScenarioOutcome(
+        feature_id="F07",
+        scenario_id="F07-S2",
+        title="Launch Coupon Cliff Simulator & Trademark Phonetic Pre-Check",
+        passed=checks_ok,
+        safe_end_state=sim.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "monthly_sec76_leak": str(sim.total_monthly_over_tax_leak),
+            "zarra_conflicts": len(tm_conflict.conflicts),
+            "koravibe_fee": str(tm_clean.total_govt_fee_inr),
+        },
+        alerts=sim.warnings,
+        detail="Verified Rs 26,746/mo Coupon Cliff leak, Dead-Zone flag, ZARA phonetic hit & clean KoraVibe screen."
+        if checks_ok
+        else "F07 launch pricing or trademark verification failed.",
+    )
+
+
+def _scenario_f07_api_and_ui_roundtrip() -> ScenarioOutcome:
+    client = TestClient(app)
+    r_cat = client.get("/api/v1/launch/catalogs")
+    r_bundle = client.get("/api/v1/launch/sample-bundle")
+    bundle = r_bundle.json()
+    r_udyam = client.post("/api/v1/launch/udyam-advisor", json=bundle["udyam_default"])
+    r_reg = client.post("/api/v1/launch/reg01-preflight", json=bundle["reg01_default"])
+    r_sim = client.post("/api/v1/launch/pricing-sim", json=bundle["pricing_default"])
+    r_tm = client.post("/api/v1/launch/trademark-check", json=bundle["trademark_default"])
+    r_ext = client.post("/api/v1/launch/udyam-advisor", json={"annual_turnover_inr": "-1e300"})
+
+    checks_ok = (
+        _astryx_shell_ok(client)
+        and r_cat.status_code == 200
+        and r_bundle.status_code == 200
+        and r_udyam.status_code == 200
+        and r_reg.status_code == 200
+        and r_sim.status_code == 422
+        and r_tm.status_code == 422
+        and r_ext.status_code == 422
+    )
+    return ScenarioOutcome(
+        feature_id="F07",
+        scenario_id="F07-S3",
+        title="F07 Free Launch Toolkit REST APIs, Overflow 422 Guards & 4-Tab UI",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "udyam_http": r_udyam.status_code,
+            "reg01_http": r_reg.status_code,
+            "pricing_http": r_sim.status_code,
+            "tm_http": r_tm.status_code,
+        },
+        alerts=(),
+        detail="Verified all 6 Launch Toolkit endpoints, zero-500 overflow guards & live 4-tab UI."
+        if checks_ok
+        else "F07 API or UI roundtrip failed.",
+    )
+
+
+def _scenario_f07_browser_copilot_walkthrough() -> ScenarioOutcome:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f07_browser_acc.db")
+        set_workspace_store(store)
+        try:
+            api = TestClient(app)
+            r_block = api.post(
+                "/api/v1/browser/sessions/start",
+                json={
+                    "portal_type": "gst_reg01",
+                    "live_browser": False,
+                    "owner_name_matches_electricity_bill": False,
+                },
+            )
+            r_start = api.post(
+                "/api/v1/browser/sessions/start",
+                json={"portal_type": "udyam_msme", "live_browser": False},
+            )
+            sid = r_start.json().get("result", {}).get("session_id", "")
+            r_g1 = api.post(f"/api/v1/browser/sessions/{sid}/advance", json={"human_gate_confirmed": True})
+            r_s3 = api.post(f"/api/v1/browser/sessions/{sid}/advance", json={})
+            r_s4 = api.post(f"/api/v1/browser/sessions/{sid}/advance", json={})
+            r_done = api.post(
+                f"/api/v1/browser/sessions/{sid}/advance", json={"human_gate_confirmed": True}
+            )
+            saved_list = api.get("/api/v1/browser/sessions").json()
+        finally:
+            set_workspace_store(None)
+
+    checks_ok = (
+        r_block.status_code == 422
+        and r_block.json().get("safe_end_state") == "hard_integrity_block"
+        and r_start.status_code == 422
+        and r_g1.json().get("result", {}).get("session_status") == "ready_to_prefill"
+        and r_s3.json().get("result", {}).get("current_step_index") == 3
+        and r_s4.json().get("result", {}).get("waiting_for_human_gate") is True
+        and r_done.status_code == 200
+        and r_done.json().get("session_status") == "completed"
+        and r_done.json().get("estimated_agency_savings_inr") == "3000.00"
+        and saved_list.get("count") == 2
+    )
+    return ScenarioOutcome(
+        feature_id="F07",
+        scenario_id="F07-S4",
+        title="Guided Browser Co-Pilot: Udyam Walkthrough, REG-01 Pre-Flight Block & SQLite Log",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "reg01_trap_blocked": r_block.json().get("safe_end_state") == "hard_integrity_block",
+            "udyam_final_status": r_done.json().get("session_status", ""),
+            "estimated_savings_inr": r_done.json().get("estimated_agency_savings_inr", "0.00"),
+            "saved_sessions": saved_list.get("count", 0),
+        },
+        alerts=(),
+        detail=(
+            "Blocked REG-01 name-mismatch before opening portal and walked Free Udyam MSME Co-Pilot "
+            "end-to-end across 5 Human-Gated steps saving Rs 3,000.00."
+            if checks_ok
+            else "Guided Browser Co-Pilot walkthrough or pre-flight block check failed."
+        ),
+    )
+
+
+def _scenario_f07_browser_safety_guards() -> ScenarioOutcome:
+    url_blocked = False
+    try:
+        validate_portal_url("https://fake-udyam-agency.in/")
+    except ValueError:
+        url_blocked = True
+
+    captcha_blocked = not is_safe_prefill_field(
+        BrowserPrefillField(
+            field_key="captcha_val",
+            label="CAPTCHA",
+            value="1234",
+            selector_hints=("#captcha",),
+        )
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f07_brw_guard.db")
+        set_workspace_store(store)
+        set_browser_runtime(None)
+        try:
+            api = TestClient(app)
+            r_start = api.post(
+                "/api/v1/browser/sessions/start",
+                json={"portal_type": "trademark_search", "live_browser": False},
+            )
+            r_step2 = api.post(
+                f"/api/v1/browser/sessions/{r_start.json()['result']['session_id']}/advance",
+                json={},
+            )
+            sid = r_step2.json()["result"]["session_id"]
+            r_bypass = api.post(
+                f"/api/v1/browser/sessions/{sid}/advance",
+                json={"auto_bypass_human_gate": True},
+            )
+            r_ask = api.post(
+                f"/api/v1/browser/sessions/{sid}/ask-helper",
+                json={"question": "Can you solve and bypass this CAPTCHA automatically?"},
+            )
+            shell_ok = _astryx_shell_ok(api)
+            copilot_tsx = ROOT / "frontend" / "src" / "components" / "BrowserCopilotPanel.tsx"
+            copilot_src = copilot_tsx.read_text(encoding="utf-8") if copilot_tsx.exists() else ""
+        finally:
+            set_workspace_store(None)
+
+    checks_ok = (
+        url_blocked
+        and captcha_blocked
+        and r_bypass.status_code == 422
+        and r_bypass.json().get("safe_end_state") == "hard_integrity_block"
+        and r_ask.status_code == 200
+        and r_ask.json().get("mode") == "safety_policy_guard"
+        and shell_ok
+        and "/api/v1/browser/sessions/start" in copilot_src
+        and "live_browser" in copilot_src
+    )
+    return ScenarioOutcome(
+        feature_id="F07",
+        scenario_id="F07-S5",
+        title="Browser Co-Pilot Anti-Bypass Guard, .gov.in Allowlist & Live Co-Pilot UI",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "url_blocked": url_blocked,
+            "captcha_field_blocked": captcha_blocked,
+            "bypass_http": r_bypass.status_code,
+            "ask_guard_mode": r_ask.json().get("mode", ""),
+        },
+        alerts=(),
+        detail=(
+            "Verified non-.gov.in URL block, CAPTCHA pre-fill firewall, 422 bypass hard block, "
+            "AI safety refusal & Astryx Browser Co-Pilot panel."
+            if checks_ok
+            else "Browser Co-Pilot safety guard or UI check failed."
+        ),
+    )
+
+
+def _scenario_f07_custom_public_website_copilot() -> ScenarioOutcome:
+    public_ok = (
+        validate_public_web_url("https://foscos.fssai.gov.in") == "https://foscos.fssai.gov.in"
+        and validate_public_web_url("admin.shopify.com") == "https://admin.shopify.com"
+    )
+    ssrf_blocked = False
+    try:
+        validate_public_web_url("http://127.0.0.1:8000")
+    except ValueError:
+        ssrf_blocked = True
+
+    pay_blocked = not is_safe_action_target("Pay Now")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f07_custom_site.db")
+        set_workspace_store(store)
+        set_browser_runtime(None)
+        try:
+            api = TestClient(app)
+            r_start = api.post(
+                "/api/v1/browser/sessions/start",
+                json={
+                    "portal_type": "custom_website",
+                    "live_browser": False,
+                    "custom_url": "https://www.startupindia.gov.in",
+                    "custom_goal": "Check DPIIT recognition benefits",
+                },
+            )
+            sid = r_start.json().get("result", {}).get("session_id", "")
+            r_nav = api.post(
+                f"/api/v1/browser/sessions/{sid}/navigate",
+                json={"url": "https://foscos.fssai.gov.in"},
+            )
+            r_nav_bad = api.post(
+                f"/api/v1/browser/sessions/{sid}/navigate",
+                json={"url": "https://169.254.169.254/latest"},
+            )
+            r_read = api.post(f"/api/v1/browser/sessions/{sid}/read-page")
+            r_pay_block = api.post(
+                f"/api/v1/browser/sessions/{sid}/action",
+                json={"action_type": "click_text", "target": "Pay Now"},
+            )
+            shell_ok = _astryx_shell_ok(api)
+            copilot_tsx = ROOT / "frontend" / "src" / "components" / "BrowserCopilotPanel.tsx"
+            copilot_src = copilot_tsx.read_text(encoding="utf-8") if copilot_tsx.exists() else ""
+        finally:
+            set_workspace_store(None)
+
+    checks_ok = (
+        public_ok
+        and ssrf_blocked
+        and pay_blocked
+        and r_start.status_code == 422
+        and r_nav.status_code == 200
+        and r_nav.json().get("page_snapshot", {}).get("url") == "https://foscos.fssai.gov.in"
+        and r_nav_bad.status_code == 422
+        and r_nav_bad.json().get("safe_end_state") == "hard_integrity_block"
+        and r_read.status_code == 200
+        and r_pay_block.status_code == 422
+        and r_pay_block.json().get("safe_end_state") == "hard_integrity_block"
+        and shell_ok
+        and "custom_website" in copilot_src
+        and "customUrl" in copilot_src
+    )
+    return ScenarioOutcome(
+        feature_id="F07",
+        scenario_id="F07-S6",
+        title="Unrestricted Public Website Co-Pilot: Custom URL Browse, Live Navigate & SSRF/Action Guards",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "public_https_ok": public_ok,
+            "ssrf_blocked": ssrf_blocked,
+            "navigated_url": r_nav.json().get("page_snapshot", {}).get("url", ""),
+            "pay_click_http": r_pay_block.status_code,
+        },
+        alerts=(),
+        detail=(
+            "Verified Browser Co-Pilot opens any public HTTPS website (Startup India -> FSSAI FoSCoS), "
+            "reads page state cleanly, and blocks localhost/169.254 SSRF & payment clicks."
+            if checks_ok
+            else "Custom public website Co-Pilot check failed."
+        ),
+    )
+
+
+def _scenario_f08_shopify_gst2_audit_and_holds() -> ScenarioOutcome:
+    raw = load_sample_shopify_catalog_json()
+    res = audit_shopify_catalog(ShopifyAuditRequest(catalog_json=raw))
+    mutations = {d.graphql_mutation_name for d in res.diffs if d.graphql_mutation_name}
+    wash_holds = [
+        d
+        for d in res.diffs
+        if d.sku == "LMN-WASH-06" and d.action_type == ShopifySyncActionType.HSN_MANUAL_REVIEW
+    ]
+    passed = (
+        res.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and res.products_scanned == 6
+        and res.clean_skus_count == 1
+        and res.executable_diffs_count == 8
+        and res.advisory_or_hold_count == 3
+        and res.total_monthly_coupon_cliff_leak == Decimal("26746.00")
+        and "collectionAddProducts" not in mutations
+        and "collectionRemoveProducts" not in mutations
+        and mutations == {"inventoryItemUpdate", "metafieldsSet", "collectionUpdate"}
+        and len(wash_holds) == 1
+        and not wash_holds[0].can_apply_via_api
+    )
+    return ScenarioOutcome(
+        feature_id="F08",
+        scenario_id="F08-S1",
+        title="Shopify 2026-07 GST 2.0 Audit, Managed Mode Diffs & Unlisted HSN Hold",
+        passed=passed,
+        safe_end_state=res.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "products_scanned": res.products_scanned,
+            "executable_diffs": res.executable_diffs_count,
+            "holds": res.advisory_or_hold_count,
+            "coupon_cliff_leak": str(res.total_monthly_coupon_cliff_leak),
+        },
+        alerts=(
+            f"Coupon Cliff Sec 76 risk Rs {res.total_monthly_coupon_cliff_leak}/mo flagged cleanly.",
+            "340130 body wash held for CA review (never auto-synced to 5%).",
+        ),
+        detail="Audited 6 Shopify 2026-07 SKUs with zero deprecated collectionAddProducts.",
+    )
+
+
+def _scenario_f08_approval_gate_and_ssrf_blocks() -> ScenarioOutcome:
+    raw = load_sample_shopify_catalog_json()
+    audit = audit_shopify_catalog(ShopifyAuditRequest(catalog_json=raw))
+    exec_ids = [d.diff_id for d in audit.diffs if d.can_apply_via_api]
+
+    unapproved, _, ex_no = validate_approved_diffs(audit, exec_ids, False)
+    hold_ids = [d.diff_id for d in audit.diffs if not d.can_apply_via_api]
+    hold_try, _, ex_hold = validate_approved_diffs(audit, hold_ids[:1], True)
+
+    old_ver = audit_shopify_catalog(ShopifyAuditRequest(api_version="2025-10", catalog_json=raw))
+    bad_ssrf = audit_shopify_catalog(
+        ShopifyAuditRequest(shop_domain="http://169.254.169.254", catalog_json=raw)
+    )
+    approved, _, ex_ok = validate_approved_diffs(audit, exec_ids, True)
+    gql = ShopifyGraphQLClient(offline_mode=True)
+    mode, records, exec_exs = gql.execute_mutations(
+        shop_domain=audit.shop_domain,
+        api_version=audit.api_version,
+        diffs=approved,
+        execute_live=False,
+    )
+    passed = (
+        unapproved == []
+        and any(e.code == "HUMAN_APPROVAL_REQUIRED" for e in ex_no)
+        and hold_try == []
+        and any(e.code == "NON_EXECUTABLE_DIFF_BLOCKED" for e in ex_hold)
+        and old_ver.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and bad_ssrf.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and not ex_ok
+        and not exec_exs
+        and mode == "offline_simulation"
+        and len(records) == 8
+    )
+    return ScenarioOutcome(
+        feature_id="F08",
+        scenario_id="F08-S2",
+        title="F08 Human-Approval Gate, Legacy API Block & SSRF Defense",
+        passed=passed,
+        safe_end_state="hard_integrity_block" if passed else "needs_review",
+        books_balanced=True,
+        metrics={
+            "simulated_mutations": len(records),
+            "mode": mode,
+        },
+        alerts=(
+            "Blocked unapproved apply, non-executable hold apply, <2026-07 API & SSRF hosts.",
+        ),
+        detail="Verified fail-closed human approval gate & Rs 0 offline 2026-07 simulation.",
+    )
+
+
+def _scenario_f08_api_and_ui_roundtrip() -> ScenarioOutcome:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f08_acc.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            r_sample = client.get("/api/v1/shopify/sample-catalog")
+            sample = r_sample.json()
+            r_audit = client.post(
+                "/api/v1/shopify/audit",
+                json={
+                    "shop_domain": sample["shop_domain"],
+                    "api_version": sample["api_version"],
+                    "tax_mode": sample["tax_mode"],
+                    "aato_inr": sample["aato_inr"],
+                    "catalog_json": sample["catalog_json"],
+                },
+            )
+            diffs = r_audit.json()["result"]["diffs"]
+            exec_ids = [d["diff_id"] for d in diffs if d["can_apply_via_api"]]
+            r_apply = client.post(
+                "/api/v1/shopify/apply-diffs",
+                json={
+                    "shop_domain": sample["shop_domain"],
+                    "api_version": sample["api_version"],
+                    "catalog_json": sample["catalog_json"],
+                    "approved_diff_ids": exec_ids,
+                    "explicit_founder_approval": True,
+                    "execute_live": False,
+                    "persist_audit": True,
+                },
+            )
+            ws = store.get_workspace_state()
+        finally:
+            set_workspace_store(None)
+
+    checks_ok = (
+        _astryx_shell_ok(client)
+        and _shopify_ui_isolated()
+        and r_sample.status_code == 200
+        and r_audit.status_code == 422
+        and r_apply.status_code == 200
+        and r_apply.json()["applied_count"] == 8
+        and any(ev.action == "shopify_sync_applied" for ev in ws.audit_events)
+    )
+    return ScenarioOutcome(
+        feature_id="F08",
+        scenario_id="F08-S3",
+        title="F08 Shopify 2026-07 REST APIs, SQLite Audit Trail & Live UI",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "sample_http": r_sample.status_code,
+            "audit_http": r_audit.status_code,
+            "apply_http": r_apply.status_code,
+            "applied_count": r_apply.json().get("applied_count", 0),
+        },
+        alerts=(),
+        detail="Verified sample-catalog, audit, apply-diffs, Policy 1.2.1 UI & SQLite audit log."
+        if checks_ok
+        else "F08 API or UI roundtrip failed.",
+    )
+
+
+def _scenario_f09_ims_and_cash_rcm_utilization() -> ScenarioOutcome:
+    b = load_sample_gsp_bundle()
+    base_req = {
+        "taxpayer_gstin": b["taxpayer_gstin"],
+        "brand_name": b["brand_name"],
+        "entity_type": b["entity_type"],
+        "return_period": b["return_period"],
+        "as_of_date": b["as_of_date"],
+        "aato_inr": b["aato_inr"],
+        "auth_mode": b["auth_mode"],
+        "outward_lines": b["outward_lines"],
+        "rcm_taxable_value": b["rcm_taxable_value"],
+        "rcm_igst": b["rcm_igst"],
+        "ims_records": b["ims_records"],
+    }
+    prep_risk = prepare_gsp_filing_bundle(GSPFilingPrepareRequest.model_validate(base_req))
+    blocks = validate_gsp_submission(prep_risk, GSPReturnType.GSTR3B, True)
+
+    fixed_req = dict(base_req)
+    fixed_req["ims_records"] = [
+        {**r, "action": "reject"} if r["ims_id"] == "IMS-05" else r
+        for r in b["ims_records"]
+    ]
+    prep_ok = prepare_gsp_filing_bundle(GSPFilingPrepareRequest.model_validate(fixed_req))
+    passed = (
+        prep_risk.ims_summary.no_action_risk_count == 1
+        and any(e.code == "UNRESOLVED_IMS_DEEMED_ACCEPT_RISK" for e in blocks)
+        and prep_ok.ims_summary.recomputed_2b_net_itc == Decimal("6830.00")
+        and prep_ok.ims_summary.table_4d1_ineligible_itc == Decimal("210.00")
+        and prep_ok.gstr3b_utilization.cash_payable_rcm_igst == Decimal("596.70")
+        and prep_ok.gstr3b_utilization.total_cash_payable == Decimal("7070.00")
+    )
+    return ScenarioOutcome(
+        feature_id="F09",
+        scenario_id="F09-S1",
+        title="F09 IMS Deemed-Accept Guard, Sec 17(5) 4(D)(1) & Rule 88A Cash RCM",
+        passed=passed,
+        safe_end_state=prep_ok.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "net_2b_itc": str(prep_ok.ims_summary.recomputed_2b_net_itc),
+            "sec17_5_4d1": str(prep_ok.ims_summary.table_4d1_ineligible_itc),
+            "cash_rcm": str(prep_ok.gstr3b_utilization.cash_payable_rcm_igst),
+            "total_cash": str(prep_ok.gstr3b_utilization.total_cash_payable),
+        },
+        alerts=(
+            "Blocked GSTR-3B staging until unrecognized IMS-05 bill rejected.",
+            "Kept Sec 17(5) Rs 210 in Table 4(D)(1) and Foreign RCM Rs 596.70 in Cash.",
+        ),
+        detail="Verified IMS->2B recomputation, deemed-accept protection, and exact GSTR-3B cash.",
+    )
+
+
+def _scenario_f09_rule26_gstr1a_and_rule88d_guards() -> ScenarioOutcome:
+    b = load_sample_gsp_bundle()
+    base = {
+        "taxpayer_gstin": b["taxpayer_gstin"],
+        "brand_name": b["brand_name"],
+        "entity_type": "private_limited",
+        "return_period": b["return_period"],
+        "as_of_date": b["as_of_date"],
+        "aato_inr": b["aato_inr"],
+        "auth_mode": "evc_otp",
+        "outward_lines": b["outward_lines"],
+        "rcm_taxable_value": b["rcm_taxable_value"],
+        "rcm_igst": b["rcm_igst"],
+        "ims_records": [
+            {**r, "action": "reject"} if r["ims_id"] == "IMS-05" else r
+            for r in b["ims_records"]
+        ],
+    }
+    r26_blk = prepare_gsp_filing_bundle(GSPFilingPrepareRequest.model_validate(base))
+    r1a_ok = prepare_gsp_filing_bundle(
+        GSPFilingPrepareRequest.model_validate(
+            {
+                **base,
+                "auth_mode": "dsc_class3",
+                "gstr1_already_filed": True,
+                "late_adjustments": b["late_adjustments_sample"],
+            }
+        )
+    )
+    r88d_blk = prepare_gsp_filing_bundle(
+        GSPFilingPrepareRequest.model_validate(
+            {**base, "auth_mode": "dsc_class3", "claimed_itc_override": "50000.00"}
+        )
+    )
+    passed = (
+        r26_blk.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(e.code == "RULE_26_1_DSC_REQUIRED" for e in r26_blk.exceptions)
+        and r1a_ok.gstr1a_required
+        and r1a_ok.gstr3b_utilization.total_cash_payable == Decimal("7570.00")
+        and r88d_blk.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(e.code == "RULE_88D_EXCESS_ITC_OVER_2B" for e in r88d_blk.exceptions)
+    )
+    return ScenarioOutcome(
+        feature_id="F09",
+        scenario_id="F09-S2",
+        title="F09 Rule 26(1) Director DSC Mandate, Form GSTR-1A & Rule 88D DRC-01C Block",
+        passed=passed,
+        safe_end_state="hard_integrity_block" if passed else "needs_review",
+        books_balanced=True,
+        metrics={"gstr1a_cash": str(r1a_ok.gstr3b_utilization.total_cash_payable)},
+        alerts=("Blocked Pvt Ltd EVC OTP, generated GSTR-1A amendment, and blocked excess ITC.",),
+        detail="Verified Rule 26(1), single-use Form GSTR-1A, and Rule 88D guards cleanly.",
+    )
+
+
+def _scenario_f09_api_and_ui_roundtrip() -> ScenarioOutcome:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f09_acc.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            r_sample = client.get("/api/v1/gsp/sample-bundle")
+            b = r_sample.json()
+            prep_raw_payload = {
+                "taxpayer_gstin": b["taxpayer_gstin"],
+                "brand_name": b["brand_name"],
+                "entity_type": b["entity_type"],
+                "return_period": b["return_period"],
+                "as_of_date": b["as_of_date"],
+                "aato_inr": b["aato_inr"],
+                "auth_mode": b["auth_mode"],
+                "outward_lines": b["outward_lines"],
+                "rcm_taxable_value": b["rcm_taxable_value"],
+                "rcm_igst": b["rcm_igst"],
+                "ims_records": b["ims_records"],
+            }
+            r_prep_raw = client.post("/api/v1/gsp/prepare-returns", json=prep_raw_payload)
+            fixed_ims = [
+                {**r, "action": "reject"} if r["ims_id"] == "IMS-05" else r
+                for r in b["ims_records"]
+            ]
+            prep_payload = {**prep_raw_payload, "ims_records": fixed_ims}
+            r_prep = client.post("/api/v1/gsp/prepare-returns", json=prep_payload)
+            r_stage = client.post(
+                "/api/v1/gsp/stage-or-file",
+                json={
+                    **prep_payload,
+                    "return_type": "gstr3b",
+                    "explicit_founder_approval": True,
+                    "execute_live": False,
+                    "persist_audit": True,
+                },
+            )
+            ws = store.get_workspace_state()
+        finally:
+            set_workspace_store(None)
+
+    gsp_host_ok = GSPClient()._validate_base_url()[1] is None
+    checks_ok = (
+        gsp_host_ok
+        and _astryx_shell_ok(client)
+        and r_sample.status_code == 200
+        and r_prep_raw.status_code == 422
+        and r_prep.status_code == 200
+        and r_stage.status_code == 200
+        and r_stage.json()["mode"] == "offline_gsp_sandbox"
+        and any(ev.action == "gsp_return_staged" for ev in ws.audit_events)
+    )
+    return ScenarioOutcome(
+        feature_id="F09",
+        scenario_id="F09-S3",
+        title="F09 GSP REST APIs, Offline Sandbox Staging, SQLite Audit Trail & Live UI",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "sample_http": r_sample.status_code,
+            "prep_http": r_prep.status_code,
+            "stage_http": r_stage.status_code,
+        },
+        alerts=(),
+        detail="Verified sample-bundle, prepare-returns, Rs 0 GSP sandbox staging & live F09 UI."
+        if checks_ok
+        else "F09 API or UI roundtrip failed.",
+    )
+
+
+def _scenario_f10_calendar_qrmp_and_march_tds() -> ScenarioOutcome:
+    presets = load_sample_compliance_profile()["presets"]
+    dl_req = ComplianceProfileRequest.model_validate(presets["qrmp_delhi_brand"])
+    dl_cal = build_compliance_calendar(dl_req)
+    mh_cal = build_compliance_calendar(
+        dl_req.model_copy(update={"brand_state": "MH", "brand_gstin": "27AABCL1234C1Z4"})
+    )
+    opc_cal = build_compliance_calendar(
+        ComplianceProfileRequest.model_validate(presets["d2c_growth_pvt_ltd"]).model_copy(
+            update={"entity_type": EntityType.OPC, "as_of_date": date(2026, 9, 15), "horizon_days": 90}
+        )
+    )
+    bad_qrmp = build_compliance_calendar(
+        dl_req.model_copy(update={"prior_fy_turnover_inr": Decimal("60000000.00")})
+    )
+
+    dl_3b = [d for d in dl_cal.deadlines if d.form_code == "GSTR-3B (QRMP)"][0]
+    mh_3b = [d for d in mh_cal.deadlines if d.form_code == "GSTR-3B (QRMP)"][0]
+    mar_tds = [d for d in dl_cal.deadlines if d.form_code == "ITNS 281 (TDS)" and "Mar " in d.title][0]
+    opc_aoc4 = [d for d in opc_cal.deadlines if d.form_code == "Form AOC-4"][0]
+
+    passed = (
+        dl_3b.due_date == date(2027, 1, 24)
+        and mh_3b.due_date == date(2027, 1, 22)
+        and mar_tds.due_date == date(2027, 4, 30)
+        and opc_aoc4.due_date == date(2026, 9, 27)
+        and bad_qrmp.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(e.code == "QRMP_INELIGIBLE_OVER_5CR" for e in bad_qrmp.exceptions)
+    )
+    return ScenarioOutcome(
+        feature_id="F10",
+        scenario_id="F10-S1",
+        title="F10 Statutory Calendar: QRMP 22nd vs 24th Groups, March TDS Apr-30 & OPC Sep-27 AOC-4",
+        passed=passed,
+        safe_end_state=dl_cal.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "dl_qrmp_3b": dl_3b.due_date.isoformat(),
+            "mh_qrmp_3b": mh_3b.due_date.isoformat(),
+            "march_tds": mar_tds.due_date.isoformat(),
+            "opc_aoc4": opc_aoc4.due_date.isoformat(),
+        },
+        alerts=dl_cal.warnings,
+        detail="Verified QRMP state groups (24th DL vs 22nd MH), March TDS Apr-30, OPC Sep-27 & >5Cr QRMP block."
+        if passed
+        else "F10 calendar assertion failed.",
+    )
+
+
+def _scenario_f10_honest_schemes_and_exclusions() -> ScenarioOutcome:
+    presets = load_sample_compliance_profile()["presets"]
+    growth_res = evaluate_govt_schemes(
+        ComplianceProfileRequest.model_validate(presets["d2c_growth_pvt_ltd"])
+    )
+    sp_res = evaluate_govt_schemes(
+        ComplianceProfileRequest.model_validate(presets["sole_prop_under_1cr"])
+    )
+    sp_map = {s.scheme_id: s.status.value for s in sp_res.schemes}
+
+    passed = (
+        growth_res.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and growth_res.total_direct_savings_inr == Decimal("9000.00")
+        and growth_res.total_cashflow_unlocked_inr == Decimal("120000.00")
+        and growth_res.total_conditional_reimbursement_inr == Decimal("20000.00")
+        and sp_res.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and sp_res.total_direct_savings_inr == ZERO
+        and sp_map["SCHEME_UDYAM_TM_FEE_REBATE"] == "not_eligible"
+        and sp_map["SCHEME_MSME_IPR_REIMBURSEMENT"] == "not_eligible"
+        and sp_map["SCHEME_SEC_43BH_PAYMENT_SHIELD"] == "not_eligible"
+        and sp_map["SCHEME_DPIIT_STARTUP_INDIA"] == "not_eligible"
+    )
+    return ScenarioOutcome(
+        feature_id="F10",
+        scenario_id="F10-S2",
+        title="F10 Honest Govt Schemes: Pvt Ltd LUT/Udyam Math & Sole-Prop/Trader Exclusions",
+        passed=passed,
+        safe_end_state=growth_res.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "growth_tm_savings": str(growth_res.total_direct_savings_inr),
+            "growth_lut_cashflow": str(growth_res.total_cashflow_unlocked_inr),
+            "sole_prop_tm_savings": str(sp_res.total_direct_savings_inr),
+        },
+        alerts=growth_res.warnings,
+        detail="Verified exact Rs 9,000 Udyam TM rebate + Rs 1,20,000 LUT cash-flow vs honest Rs 0 Sole Prop/Trader checks."
+        if passed
+        else "F10 honest schemes assertion failed.",
+    )
+
+
+def _scenario_f10_workspace_hydration_and_ui() -> ScenarioOutcome:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f10_acc.db")
+        set_workspace_store(store)
+        try:
+            recon_dt = date(2026, 12, 14)
+            orders = parse_shopify_orders((ROOT / "datasets" / "sample_d2c_month" / "shopify_orders.csv").read_text(encoding="utf-8"), default_date=recon_dt)
+            shipments = parse_shiprocket_csv((ROOT / "datasets" / "sample_d2c_month" / "shiprocket_shipments.csv").read_text(encoding="utf-8"), default_date=recon_dt)
+            settlements = parse_razorpay_settlement_csv((ROOT / "datasets" / "sample_d2c_month" / "razorpay_settlements.csv").read_text(encoding="utf-8"), default_date=recon_dt)
+            sales = reconcile_d2c_sales(
+                orders=orders,
+                shipments=shipments,
+                settlements=settlements,
+                seller_state="MH",
+                recon_date=recon_dt,
+            )
+            store.seed_workspace(
+                brand_profile=BrandProfile(),
+                bills=_build_initial_sample_drafts("27AABCL1234C1Z4"),
+                sales_summary=sales,
+                sales_recon_date=recon_dt,
+                gstr2b_json=load_sample_gstr2b_json(),
+                booking_date=recon_dt,
+            )
+            store.approve_or_update_bill(
+                "BILL-04",
+                WorkspaceBillApproveRequest(founder_approved=True),
+            )
+
+            client = TestClient(app)
+            r_sample = client.get("/api/v1/compliance/sample-profile")
+            prof = r_sample.json()["default_profile"]
+            r_ov = client.post(
+                "/api/v1/compliance/overview",
+                json={**prof, "use_workspace_books": True},
+            )
+            r_sch_sp = client.post(
+                "/api/v1/compliance/schemes",
+                json=r_sample.json()["presets"]["sole_prop_under_1cr"],
+            )
+        finally:
+            set_workspace_store(None)
+
+    ov_data = r_ov.json().get("result", {})
+    alert_ids = {a["rule_id"] for a in ov_data.get("regulatory_feed", {}).get("alerts", [])}
+    checks_ok = (
+        _astryx_shell_ok(client)
+        and r_sample.status_code == 200
+        and r_ov.status_code == 422
+        and ov_data.get("workspace_signals", {}).get("hydrated_from_workspace") is True
+        and ov_data.get("workspace_signals", {}).get("verified_rcm_igst_payable") == "596.70"
+        and "REG_SEC_17_5_BLOCKED_ITC" in alert_ids
+        and r_sch_sp.status_code == 200
+        and r_sch_sp.json().get("total_direct_savings_inr") == "0.00"
+    )
+    return ScenarioOutcome(
+        feature_id="F10",
+        scenario_id="F10-S3",
+        title="F10 Ledger-Triggered SQLite Hydration, REST Endpoints & Live Cockpit View",
+        passed=checks_ok,
+        safe_end_state="needs_review" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "sample_http": r_sample.status_code,
+            "overview_http": r_ov.status_code,
+            "schemes_http": r_sch_sp.status_code,
+            "alerts_triggered": len(alert_ids),
+        },
+        alerts=(),
+        detail="Verified SQLite workspace hydration (Rs 596.70 RCM & Sec 17(5) alert), F10 APIs & #view-f10 UI."
+        if checks_ok
+        else "F10 API or UI roundtrip failed.",
+    )
+
+
+def _scenario_f11_bank_utr_recon_and_rbi_aa_block() -> ScenarioOutcome:
+    b = load_sample_bank_bundle()
+    meta = b["bank_meta"]
+    expected = [ExpectedBankFlow.model_validate(f) for f in b["expected_flows"]]
+    raw_req = BankReconRequest(
+        brand_name=b["brand_name"],
+        bank_name=meta["bank_name"],
+        account_masked=meta["account_masked"],
+        rail=BankRailType.CSV_STATEMENT_UPLOAD,
+        opening_balance=Decimal(meta["opening_balance"]),
+        closing_balance=Decimal(meta["closing_balance"]),
+        statement_csv=b["statement_csv"],
+        expected_flows=expected,
+    )
+    raw_res = reconcile_bank_statement(raw_req)
+    resolved_csv = (
+        b["statement_csv"].strip()
+        + "\nBNK-10,2026-12-15,IMPS CR-SHIPROCKET COD REMITTANCE-ORDER #1005,SRUTR2026121501,0.00,1499.00,130520.41\n"
+    )
+    clean_res = reconcile_bank_statement(
+        raw_req.model_copy(
+            update={
+                "rail": BankRailType.CORPORATE_CONNECTED_BANKING_WEBHOOK,
+                "closing_balance": Decimal("130520.41"),
+                "statement_csv": resolved_csv,
+                "resolutions": [
+                    BankSuspenseResolution(txn_id="BNK-09", classification="owner_drawings")
+                ],
+            }
+        )
+    )
+    aa_blk = reconcile_bank_statement(
+        raw_req.model_copy(update={"rail": BankRailType.RBI_ACCOUNT_AGGREGATOR_FIU})
+    )
+    passed = (
+        raw_res.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and raw_res.unmatched_suspense_inr == Decimal("4500.00")
+        and raw_res.missing_expected_credits_inr == Decimal("1499.00")
+        and raw_res.bank_fee_gst_itc_inr == Decimal("18.00")
+        and clean_res.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and clean_res.books_balanced
+        and clean_res.matched_count == 10
+        and aa_blk.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(e.code == "RBI_AA_FIU_FORBIDDEN_FOR_SAAS" for e in aa_blk.exceptions)
+    )
+    return ScenarioOutcome(
+        feature_id="F11",
+        scenario_id="F11-S1",
+        title="F11 HDFC Bank UTR Recon, Suspense Clearing, 18% Fee ITC & RBI AA Block",
+        passed=passed,
+        safe_end_state=clean_res.safe_end_state.value,
+        books_balanced=clean_res.books_balanced,
+        metrics={
+            "initial_suspense": str(raw_res.unmatched_suspense_inr),
+            "missing_cod": str(raw_res.missing_expected_credits_inr),
+            "fee_gst_itc": str(raw_res.bank_fee_gst_itc_inr),
+            "clean_closing": str(clean_res.computed_closing_balance),
+        },
+        alerts=(),
+        detail="Verified Dec 2026 HDFC recon, Rs 4,500 suspense + Order #1005 clearing to AUTO_VERIFIED & RBI AA block.",
+    )
+
+
+def _scenario_f11_pod_economics_and_policy_121_firewall() -> ScenarioOutcome:
+    pod_clean = evaluate_gstp_pod(
+        GSTPPodRequest(
+            standard_tier2_brands=55,
+            tier2_monthly_price_inr=Decimal("5999.00"),
+            brand_queue=[],
+        )
+    )
+    pod_blk = evaluate_gstp_pod(
+        GSTPPodRequest(
+            standard_tier2_brands=20,
+            assigned_tasks=[
+                PodTaskType.MONTHLY_BOOKKEEPING_BANK_RECON,
+                PodTaskType.STATUTORY_AUDIT_SIGNOFF,
+            ],
+        )
+    )
+    pol_ok = check_policy_1_2_1_isolation(
+        Policy121CheckRequest(
+            surface=BillingSurface.SHOPIFY_EMBEDDED_APP,
+            plan_tier=PlanTier.TIER_1_SAAS,
+            billing_rail=BillingRail.SHOPIFY_BILLING_API,
+        )
+    )
+    pol_bad = check_policy_1_2_1_isolation(
+        Policy121CheckRequest(
+            surface=BillingSurface.SHOPIFY_EMBEDDED_APP,
+            plan_tier=PlanTier.TIER_2_MANAGED,
+            billing_rail=BillingRail.RAZORPAY_DIRECT_INR,
+            has_external_razorpay_link=True,
+        )
+    )
+    passed = (
+        pod_clean.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and pod_clean.economics.gross_margin_pct > Decimal("45.00")
+        and pod_blk.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and pol_ok.compliant
+        and not pol_bad.compliant
+        and pol_bad.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+    )
+    return ScenarioOutcome(
+        feature_id="F11",
+        scenario_id="F11-S2",
+        title="F11 2-GSTP Pod Capacity (55 Brands @ Rs 5,999), Rule 83(8) Scope & Policy 1.2.1",
+        passed=passed,
+        safe_end_state="auto_verified" if passed else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "pod_55_gm_pct": str(pod_clean.economics.gross_margin_pct),
+            "pod_55_gp_inr": str(pod_clean.economics.gross_profit_per_brand_inr),
+            "t1_shopify_fee_pct": str(pol_ok.billing_fee_rate_pct),
+        },
+        alerts=(),
+        detail="Verified 2-GSTP pod ~47% GM economics, ICAI/Rule 83(8) scope blocks & Shopify Policy 1.2.1 isolation.",
+    )
+
+
+def _scenario_f11_api_csv_upload_and_ui() -> ScenarioOutcome:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f11_acc.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            r_sample = client.get("/api/v1/banking/sample-bundle")
+            b = r_sample.json()
+            resolved_csv = (
+                b["statement_csv"].strip()
+                + "\nBNK-10,2026-12-15,IMPS CR-SHIPROCKET COD REMITTANCE-ORDER #1005,SRUTR2026121501,0.00,1499.00,130520.41\n"
+            )
+            r_rec = client.post(
+                "/api/v1/banking/reconcile",
+                json={
+                    "brand_name": b["brand_name"],
+                    "bank_name": b["bank_meta"]["bank_name"],
+                    "account_masked": b["bank_meta"]["account_masked"],
+                    "rail": "corporate_connected_banking_webhook",
+                    "opening_balance": b["bank_meta"]["opening_balance"],
+                    "closing_balance": "130520.41",
+                    "statement_csv": resolved_csv,
+                    "expected_flows": b["expected_flows"],
+                    "resolutions": [
+                        {"txn_id": "BNK-09", "classification": "owner_drawings"}
+                    ],
+                    "persist_audit": True,
+                },
+            )
+            r_pod = client.post("/api/v1/pod/evaluate", json=b["pod_default"])
+            r_pol = client.post(
+                "/api/v1/pod/policy-121-check",
+                json={"surface": "shopify_embedded_app", "plan_tier": "tier_1_saas"},
+            )
+            ws = store.get_workspace_state()
+        finally:
+            set_workspace_store(None)
+
+    host_ok = BankingFeedClient().validate_base_url()[1] is None
+    checks_ok = (
+        host_ok
+        and _astryx_shell_ok(client)
+        and r_sample.status_code == 200
+        and r_rec.status_code == 200
+        and r_pod.status_code == 422
+        and r_pol.status_code == 200
+        and any(ev.action == "bank_recon_verified" for ev in ws.audit_events)
+    )
+    return ScenarioOutcome(
+        feature_id="F11",
+        scenario_id="F11-S3",
+        title="F11 Banking/Pod REST APIs, SQLite Audit Trail & Live Workbench View",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "sample_http": r_sample.status_code,
+            "recon_http": r_rec.status_code,
+            "pod_http": r_pod.status_code,
+            "policy_http": r_pol.status_code,
+        },
+        alerts=(),
+        detail="Verified F11 banking recon, pod evaluation, Policy 1.2.1 endpoints, SQLite audit log & #view-f11 UI."
+        if checks_ok
+        else "F11 API or UI roundtrip failed.",
+    )
+
+
+def _scenario_f12_multichannel_tcs_and_apob() -> ScenarioOutcome:
+    b = load_sample_multichannel_bundle()
+    mc = dict(b["multichannel_default"])
+    trapped = reconcile_multichannel_and_tcs(MultiChannelReconRequest.model_validate(mc))
+
+    reg = dict(mc["registered_state_gstins"])
+    reg["HR"] = "06AABCL1234C1Z8"
+    mc["registered_state_gstins"] = reg
+    mc["lines"] = [
+        {**ln, "reported_tcs_deducted": "500.00", "net_payout_received": "86800.00"}
+        if ln["line_id"] == "MC-FLK-02"
+        else (
+            {**ln, "po_short_receipt_deduction": "0.00", "net_payout_received": "157500.00"}
+            if ln["line_id"] == "MC-BLK-03"
+            else ln
+        )
+        for ln in mc["lines"]
+    ]
+    clean = reconcile_multichannel_and_tcs(MultiChannelReconRequest.model_validate(mc))
+    codes = {ex.code for ex in trapped.exceptions}
+    passed = (
+        trapped.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and trapped.net_sales_revenue_inr == Decimal("570000.00")
+        and trapped.stock_transfer_value_inr == Decimal("80000.00")
+        and trapped.total_statutory_tcs_inr == Decimal("1600.00")
+        and trapped.tcs_variance_inr == Decimal("500.00")
+        and trapped.total_po_short_receipt_inr == Decimal("4200.00")
+        and trapped.books_balanced
+        and trapped.unregistered_warehouse_states == ("HR",)
+        and {
+            "ECO_TCS_RATE_OR_AMOUNT_MISMATCH",
+            "QCOMM_PO_SHORT_RECEIPT_DEDUCTION",
+            "UNREGISTERED_WAREHOUSE_STATE_APOB",
+        }.issubset(codes)
+        and clean.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and clean.tcs_variance_inr == ZERO
+        and clean.books_balanced
+    )
+    return ScenarioOutcome(
+        feature_id="F12",
+        scenario_id="F12-S1",
+        title="Amazon/Flipkart 0.5% Sec 52 TCS, Blinkit/Zepto B2B POs, Stock Transfers & APOB",
+        passed=passed,
+        safe_end_state=trapped.safe_end_state.value,
+        books_balanced=trapped.books_balanced and clean.books_balanced,
+        metrics={
+            "net_sales": str(clean.net_sales_revenue_inr),
+            "stock_transfer": str(clean.stock_transfer_value_inr),
+            "statutory_tcs": str(clean.total_statutory_tcs_inr),
+            "tcs_variance_before_fix": str(trapped.tcs_variance_inr),
+        },
+        alerts=tuple(e.narration for e in trapped.exceptions),
+        detail="Verified 0.5% ECO TCS, zero-TCS B2B Blinkit/Zepto POs, Schedule I stock transfers & HR APOB warehouse detection.",
+    )
+
+
+def _scenario_f12_isd_gstr6_and_einvoice_30day() -> ScenarioOutcome:
+    b = load_sample_multichannel_bundle()
+    isd_ok = compute_isd_gstr6_distribution(ISDGstr6Request.model_validate(b["isd_default"]))
+    isd_bad = compute_isd_gstr6_distribution(
+        ISDGstr6Request.model_validate(
+            {
+                **b["isd_default"],
+                "attempted_method": ISDDistributionMethod.REGULAR_CROSS_CHARGE_INVOICE.value,
+            }
+        )
+    )
+    e_ok = generate_einvoice_irn_preflight(EInvoicePreFlightRequest.model_validate(b["einvoice_default"]))
+    e_30 = generate_einvoice_irn_preflight(
+        EInvoicePreFlightRequest.model_validate(
+            {
+                **b["einvoice_default"],
+                "current_fy_aato_inr": "110000000.00",
+                "doc_date": "2026-10-20",
+            }
+        )
+    )
+    alloc_map = {a.state_code: a for a in isd_ok.branch_allocations}
+    passed = (
+        isd_ok.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and isd_ok.allocation_balanced
+        and isd_ok.gstr6_due_date == date(2027, 1, 13)
+        and isd_ok.total_distributed_eligible_itc == Decimal("28000.00")
+        and isd_ok.total_distributed_ineligible_itc == Decimal("1000.00")
+        and alloc_map["MH"].eligible_cgst == Decimal("4950.00")
+        and alloc_map["KA"].eligible_igst == Decimal("8400.00")
+        and alloc_map["HR"].eligible_igst == Decimal("4200.00")
+        and isd_bad.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(ex.code == "ILLEGAL_THIRD_PARTY_CROSS_CHARGE" for ex in isd_bad.exceptions)
+        and e_ok.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and len(e_ok.irn_preview) == 64
+        and e_30.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(ex.code == "EINVOICE_30DAY_IRP_WINDOW_EXPIRED" for ex in e_30.exceptions)
+    )
+    return ScenarioOutcome(
+        feature_id="F12",
+        scenario_id="F12-S2",
+        title="Mandatory April 2025 ISD Form GSTR-6 Pro-Rata Split & E-Invoicing 30-Day IRP Rule",
+        passed=passed,
+        safe_end_state="auto_verified" if passed else "hard_integrity_block",
+        books_balanced=isd_ok.allocation_balanced,
+        metrics={
+            "isd_eligible": str(isd_ok.total_distributed_eligible_itc),
+            "isd_ineligible": str(isd_ok.total_distributed_ineligible_itc),
+            "irn_len": len(e_ok.irn_preview),
+            "irp_30d_blocked": any(
+                ex.code == "EINVOICE_30DAY_IRP_WINDOW_EXPIRED" for ex in e_30.exceptions
+            ),
+        },
+        alerts=(),
+        detail="Verified Rule 39(1) ISD IGST/CGST/SGST pro-rata split, Apr 2025 cross-charge block, SHA-256 IRN & >=Rs 10Cr 30-day block.",
+    )
+
+
+def _scenario_f12_api_audit_and_ui() -> ScenarioOutcome:
+    b = load_sample_multichannel_bundle()
+    mc = dict(b["multichannel_default"])
+    reg = dict(mc["registered_state_gstins"])
+    reg["HR"] = "06AABCL1234C1Z8"
+    mc["registered_state_gstins"] = reg
+    mc["lines"] = [
+        {**ln, "reported_tcs_deducted": "500.00", "net_payout_received": "86800.00"}
+        if ln["line_id"] == "MC-FLK-02"
+        else (
+            {**ln, "po_short_receipt_deduction": "0.00", "net_payout_received": "157500.00"}
+            if ln["line_id"] == "MC-BLK-03"
+            else ln
+        )
+        for ln in mc["lines"]
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f12_acc.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            r_sample = client.get("/api/v1/multichannel/sample-bundle")
+            r_recon = client.post("/api/v1/multichannel/reconcile", json=mc)
+            r_isd = client.post("/api/v1/multichannel/isd-gstr6", json=b["isd_default"])
+            r_einv = client.post("/api/v1/multichannel/einvoice-irn", json=b["einvoice_default"])
+            ws = store.get_workspace_state()
+        finally:
+            set_workspace_store(None)
+
+    actions = {ev.action for ev in ws.audit_events}
+    checks_ok = (
+        _astryx_shell_ok(client)
+        and _shopify_ui_isolated()
+        and r_sample.status_code == 200
+        and r_recon.status_code == 200
+        and r_isd.status_code == 200
+        and r_einv.status_code == 200
+        and {
+            "multichannel_recon_verified",
+            "isd_gstr6_computed",
+            "einvoice_irn_preflight_ok",
+        }.issubset(actions)
+    )
+    return ScenarioOutcome(
+        feature_id="F12",
+        scenario_id="F12-S3",
+        title="F12 Multi-Channel, ISD & E-Invoice REST APIs, SQLite Audit & Live Cockpit View",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "recon_http": r_recon.status_code,
+            "isd_http": r_isd.status_code,
+            "einv_http": r_einv.status_code,
+            "audit_events_count": len(ws.audit_events),
+        },
+        alerts=(),
+        detail="Verified all F12 REST endpoints, SQLite audit trail events & live #view-f12 UI.",
+    )
+
+
+def _scenario_f13_roc_sec403_and_llp_rule24() -> ScenarioOutcome:
+    b = load_sample_roc_bundle()
+    traps = evaluate_roc_compliance(
+        ROCComplianceRequest.model_validate(b["presets"]["pvt_ltd_growth_traps"])
+    )
+    clean_co = evaluate_roc_compliance(
+        ROCComplianceRequest.model_validate(b["presets"]["pvt_ltd_clean_all_filed"])
+    )
+    llp_ex = evaluate_roc_compliance(
+        ROCComplianceRequest.model_validate(b["presets"]["llp_audit_exempt"])
+    )
+    inc_trap = evaluate_roc_compliance(
+        ROCComplianceRequest.model_validate(b["presets"]["new_pvt_ltd_inc20a_overdue"])
+    )
+    trap_codes = {ex.code for ex in traps.exceptions}
+    passed = (
+        traps.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and traps.is_small_company
+        and traps.annual_return_form == "MGT-7A"
+        and traps.total_accrued_late_fee_inr == Decimal("6200.00")
+        and {
+            "ROC_AOC4_OVERDUE_UNCAPPED_FEE",
+            "ROC_MGT7_OVERDUE_UNCAPPED_FEE",
+            "MSME1_OVERDUE_OR_REQUIRED_45DAY",
+        }.issubset(trap_codes)
+        and clean_co.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and clean_co.total_accrued_late_fee_inr == ZERO
+        and llp_ex.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and not llp_ex.llp_statutory_audit_required
+        and any(ex.code == "INC20A_OVERDUE_CRITICAL" for ex in inc_trap.exceptions)
+    )
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="F13-S1",
+        title="ROC Sec 403 Uncapped Rs 100/d Fees, INC-20A, MSME-1 & LLP Rule 24 Exemption",
+        passed=passed,
+        safe_end_state=traps.safe_end_state.value,
+        books_balanced=True,
+        metrics={
+            "pvt_ltd_late_fee": str(traps.total_accrued_late_fee_inr),
+            "annual_return_form": traps.annual_return_form,
+            "llp_audit_required": llp_ex.llp_statutory_audit_required,
+        },
+        alerts=tuple(e.narration for e in traps.exceptions),
+        detail="Verified Rs 6,200 uncapped AOC-4/MGT-7A fee, MSME-1, INC-20A overdue block & LLP Rule 24 audit exemption.",
+    )
+
+
+def _scenario_f13_dir3_kyc_and_zero_comm_handoff() -> ScenarioOutcome:
+    b = load_sample_roc_bundle()
+    kyc_trap = evaluate_dir3_kyc(Dir3KycRequest.model_validate(b["dir3_kyc_default"]))
+    kyc_clean_dict = dict(b["dir3_kyc_default"])
+    kyc_clean_dict["directors"] = [
+        {**d, "event_update_filed": True} for d in kyc_clean_dict["directors"]
+    ]
+    kyc_clean = evaluate_dir3_kyc(Dir3KycRequest.model_validate(kyc_clean_dict))
+
+    h_clean = build_ca_cs_data_room_handoff(
+        CACSHandoffRequest.model_validate({**b["handoff_default"], "include_workspace_books": False})
+    )
+    h_comm = build_ca_cs_data_room_handoff(
+        CACSHandoffRequest.model_validate(
+            {**b["handoff_default"], "platform_commission_pct": "10.00", "include_workspace_books": False}
+        )
+    )
+    h_sec144 = build_ca_cs_data_room_handoff(
+        CACSHandoffRequest.model_validate(
+            {
+                **b["handoff_default"],
+                "same_firm_provides_bookkeeping_and_audit": True,
+                "include_workspace_books": False,
+            }
+        )
+    )
+    passed = (
+        kyc_trap.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and kyc_trap.total_reactivation_fee_exposure_inr == Decimal("5000.00")
+        and any(ex.code == "DIR3_EVENT_30DAY_OVERDUE" for ex in kyc_trap.exceptions)
+        and kyc_clean.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and kyc_clean.total_reactivation_fee_exposure_inr == ZERO
+        and h_clean.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and h_clean.platform_commission_inr == ZERO
+        and len(h_clean.bundle_sha256) == 64
+        and h_comm.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(ex.code == "ICAI_COMMISSION_PROHIBITION_BLOCK" for ex in h_comm.exceptions)
+        and h_sec144.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(ex.code == "SEC_144_AUDITOR_INDEPENDENCE_VIOLATION" for ex in h_sec144.exceptions)
+    )
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="F13-S2",
+        title="G.S.R. 943(E) Triennial DIR-3 KYC & 0%-Commission ICAI/Sec 144 CA Handoff",
+        passed=passed,
+        safe_end_state="auto_verified" if passed else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "kyc_fee_trap": str(kyc_trap.total_reactivation_fee_exposure_inr),
+            "platform_commission": str(h_clean.platform_commission_inr),
+            "sha256_len": len(h_clean.bundle_sha256),
+        },
+        alerts=(),
+        detail="Verified G.S.R. 943(E) 30-day DIR-3 KYC alert, clean SHA-256 Data Room & ICAI/Sec 144 hard blocks.",
+    )
+
+
+def _scenario_f13_api_audit_and_ui() -> ScenarioOutcome:
+    b = load_sample_roc_bundle()
+    kyc_clean_dict = dict(b["dir3_kyc_default"])
+    kyc_clean_dict["directors"] = [
+        {**d, "event_update_filed": True} for d in kyc_clean_dict["directors"]
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f13_acc.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            r_sample = client.get("/api/v1/roc/sample-bundle")
+            r_roc = client.post(
+                "/api/v1/roc/evaluate", json=b["presets"]["pvt_ltd_clean_all_filed"]
+            )
+            r_kyc = client.post("/api/v1/roc/dir3-kyc", json=kyc_clean_dict)
+            r_hand = client.post("/api/v1/roc/ca-handoff", json=b["handoff_default"])
+            ws = store.get_workspace_state()
+        finally:
+            set_workspace_store(None)
+
+    actions = {ev.action for ev in ws.audit_events}
+    checks_ok = (
+        _astryx_shell_ok(client)
+        and _shopify_ui_isolated()
+        and r_sample.status_code == 200
+        and r_roc.status_code == 200
+        and r_kyc.status_code == 200
+        and r_hand.status_code == 200
+        and {
+            "roc_compliance_verified",
+            "dir3_kyc_verified",
+            "ca_cs_dataroom_packaged",
+        }.issubset(actions)
+    )
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="F13-S3",
+        title="F13 ROC, DIR-3 KYC & CA Data Room REST APIs, SQLite Audit & Live Cockpit View",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "roc_http": r_roc.status_code,
+            "kyc_http": r_kyc.status_code,
+            "handoff_http": r_hand.status_code,
+            "audit_events_count": len(ws.audit_events),
+        },
+        alerts=(),
+        detail="Verified all F13 REST endpoints, SQLite audit trail events & Astryx UI.",
+    )
+
+
+def _scenario_founder_os_ux() -> ScenarioOutcome:
+    """Verify calm Founder OS inbox & intent-routing assistant endpoints."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_founder_ux_acc.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            r_empty = client.get("/api/v1/founder/inbox")
+            client.post("/api/v1/workspace/seed-sample")
+            r_seeded = client.get("/api/v1/founder/inbox")
+            r_price = client.post(
+                "/api/v1/founder/assist",
+                json={"question": "Will 15% off on a ₹2,999 jacket cause a GST trap?"},
+            )
+            r_rcm = client.post(
+                "/api/v1/founder/assist",
+                json={"question": "Check my $39 Shopify USD bill"},
+            )
+        finally:
+            set_workspace_store(None)
+
+    checks_ok = (
+        r_empty.status_code == 200
+        and r_empty.json().get("needs_onboarding") is True
+        and r_seeded.status_code == 200
+        and r_seeded.json().get("needs_onboarding") is False
+        and r_seeded.json().get("snapshot", {}).get("pending_count", 0) >= 5
+        and r_price.status_code == 200
+        and r_price.json().get("card_type") == "price_check"
+        and r_price.json().get("card_data", {}).get("over_tax_risk") == "267.46"
+        and r_rcm.status_code == 200
+        and r_rcm.json().get("card_data", {}).get("rcm_igst_18") == "596.70"
+        and _shopify_ui_isolated()
+    )
+    return ScenarioOutcome(
+        feature_id="F06",
+        scenario_id="FOUNDER-UX",
+        title="Calm Founder OS Inbox, Welcome Trigger & Plain-English Intent Routing",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "empty_onboarding": str(r_empty.json().get("needs_onboarding")),
+            "seeded_pending": r_seeded.json().get("snapshot", {}).get("pending_count", 0),
+            "price_over_tax_risk": r_price.json().get("card_data", {}).get("over_tax_risk", ""),
+            "rcm_igst_18": r_rcm.json().get("card_data", {}).get("rcm_igst_18", ""),
+        },
+        alerts=(),
+        detail="Verified empty welcome trigger, plain-English To-Do inbox & deterministic Ask Lemon intent routing."
+        if checks_ok
+        else "Founder OS UX check failed.",
+    )
+
+
+def run_feature_acceptance(
+    gateway: AIGateway | None = None,
+    write_report: bool = True,
+) -> tuple[list[ScenarioOutcome], HarnessJudgeVerdict]:
+    """Run all registered feature acceptance scenarios and audit them via the LLM/rubric judge."""
+    feature_data = json.loads((ROOT / "feature_list.json").read_text(encoding="utf-8"))
+    passing_ids = {
+        f["id"] for f in feature_data.get("features", []) if f.get("passes") is True
+    }
+
+    registry: list[tuple[str, Any]] = [
+        ("F01", _scenario_f01_gst2_and_rcm),
+        ("F02", _scenario_f02_sample_month_audit),
+        ("F02", _scenario_f02_resolution_flips_auto_verified),
+        ("F02", _scenario_f02_api_round_trip),
+        ("F02", _scenario_f02_adversarial_edge_cases),
+        ("F02", _scenario_ui_cockpit_live),
+        ("F03", _scenario_f03_hsn_combo_and_table12),
+        ("F03", _scenario_f03_tds_and_inverted_duty),
+        ("F03", _scenario_f03_rule46_invoice_and_ui),
+        ("F04", _scenario_f04_scattered_bills_and_approval),
+        ("F04", _scenario_f04_adversarial_blocks),
+        ("F04", _scenario_f04_api_and_ui_roundtrip),
+        ("F04", _scenario_f04_gmail_connector_demo_and_dedup),
+        ("F04", _scenario_f04_gmail_security_and_setup),
+        ("F05", _scenario_f05_gstr2b_leaks_and_nudges),
+        ("F05", _scenario_f05_tally_xml_and_zoho_exports),
+        ("F05", _scenario_f05_api_and_ui_roundtrip),
+        ("F06", _scenario_f06_sqlite_persistence_and_approvals),
+        ("F06", _scenario_f06_grounded_chat_zero_hallucination),
+        ("F06", _scenario_f06_api_and_2pane_ui_roundtrip),
+        ("F06", _scenario_founder_os_ux),
+        ("F07", _scenario_f07_udyam_and_reg01_preflight),
+        ("F07", _scenario_f07_launch_pricing_and_trademark),
+        ("F07", _scenario_f07_api_and_ui_roundtrip),
+        ("F07", _scenario_f07_browser_copilot_walkthrough),
+        ("F07", _scenario_f07_browser_safety_guards),
+        ("F07", _scenario_f07_custom_public_website_copilot),
+        ("F08", _scenario_f08_shopify_gst2_audit_and_holds),
+        ("F08", _scenario_f08_approval_gate_and_ssrf_blocks),
+        ("F08", _scenario_f08_api_and_ui_roundtrip),
+        ("F09", _scenario_f09_ims_and_cash_rcm_utilization),
+        ("F09", _scenario_f09_rule26_gstr1a_and_rule88d_guards),
+        ("F09", _scenario_f09_api_and_ui_roundtrip),
+        ("F10", _scenario_f10_calendar_qrmp_and_march_tds),
+        ("F10", _scenario_f10_honest_schemes_and_exclusions),
+        ("F10", _scenario_f10_workspace_hydration_and_ui),
+        ("F11", _scenario_f11_bank_utr_recon_and_rbi_aa_block),
+        ("F11", _scenario_f11_pod_economics_and_policy_121_firewall),
+        ("F11", _scenario_f11_api_csv_upload_and_ui),
+        ("F12", _scenario_f12_multichannel_tcs_and_apob),
+        ("F12", _scenario_f12_isd_gstr6_and_einvoice_30day),
+        ("F12", _scenario_f12_api_audit_and_ui),
+        ("F13", _scenario_f13_roc_sec403_and_llp_rule24),
+        ("F13", _scenario_f13_dir3_kyc_and_zero_comm_handoff),
+        ("F13", _scenario_f13_api_audit_and_ui),
+    ]
+
+    outcomes: list[ScenarioOutcome] = []
+    covered_ids: set[str] = set()
+    for fid, runner in registry:
+        if fid in passing_ids:
+            outcomes.append(runner())
+            covered_ids.add(fid)
+
+    # Enforce 100% feature coverage: no feature can be marked passes=true without acceptance tests.
+    uncovered = sorted(passing_ids - covered_ids)
+    for missing_fid in uncovered:
+        outcomes.append(
+            ScenarioOutcome(
+                feature_id=missing_fid,
+                scenario_id=f"{missing_fid}-MISSING",
+                title=f"Missing acceptance scenarios for passing feature {missing_fid}",
+                passed=False,
+                safe_end_state="hard_integrity_block",
+                books_balanced=False,
+                metrics={},
+                alerts=(f"Feature {missing_fid} is marked passes=true with zero acceptance scenarios.",),
+                detail=f"Register at least one acceptance scenario for {missing_fid} in checks/feature_acceptance.py.",
+            )
+        )
+
+    dossier = {
+        "passing_features": sorted(passing_ids),
+        "scenario_count": len(outcomes),
+        "scenarios": [asdict(o) for o in outcomes],
+    }
+
+    gw = gateway or AIGateway()
+    verdict = gw.review_harness_dossier(dossier)
+
+    if write_report:
+        _write_markdown_report(outcomes, verdict)
+
+    return outcomes, verdict
+
+
+def _write_markdown_report(
+    outcomes: list[ScenarioOutcome],
+    verdict: HarnessJudgeVerdict,
+) -> None:
+    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# Lemon Automated Feature Acceptance & Judge Report",
+        "",
+        f"- **Overall Judge Verdict:** `{verdict.verdict}`",
+        f"- **Judge Mode:** `{verdict.mode}`",
+        f"- **Judge Cost:** `Rs {verdict.cost_inr:.4f}`",
+        f"- **Summary:** {verdict.summary}",
+        "",
+        "## Scenarios Checked",
+        "",
+    ]
+    for o in outcomes:
+        icon = "PASS" if o.passed else "FAIL"
+        lines.append(f"### [{icon}] {o.scenario_id} — {o.title}")
+        lines.append(
+            f"- **Feature:** `{o.feature_id}` | **Status:** `{o.safe_end_state}` | "
+            f"**Books Balanced:** `{o.books_balanced}`"
+        )
+        lines.append(f"- **Detail:** {o.detail}")
+        if o.metrics:
+            metrics_str = ", ".join(f"{k}={v}" for k, v in o.metrics.items())
+            lines.append(f"- **Numbers Verified:** `{metrics_str}`")
+        if o.alerts:
+            lines.append("- **Alerts Verified:**")
+            for a in o.alerts:
+                lines.append(f"  - {a}")
+        lines.append("")
+
+    if verdict.findings:
+        lines.append("## Judge Findings")
+        lines.append("")
+        for f in verdict.findings:
+            lines.append(f"- {f}")
+        lines.append("")
+
+    REPORT_PATH.write_text("\n".join(lines), encoding="utf-8")
+
+
+def main() -> int:
+    outcomes, verdict = run_feature_acceptance(write_report=True)
+    print(f"Feature Acceptance Scenarios: {len(outcomes)} run")
+    for o in outcomes:
+        tag = "PASS" if o.passed else "FAIL"
+        print(f"  [{tag}] {o.scenario_id} ({o.feature_id}): {o.title}")
+        print(f"         -> {o.detail}")
+    print(
+        f"Harness Judge [{verdict.mode}]: {verdict.verdict} "
+        f"(cost_inr=Rs {verdict.cost_inr:.4f}) — {verdict.summary}"
+    )
+    if verdict.findings:
+        for finding in verdict.findings:
+            print(f"  - FINDING: {finding}")
+    all_passed = all(o.passed for o in outcomes) and verdict.verdict == "PASS"
+    return 0 if all_passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

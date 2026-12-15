@@ -1,0 +1,1090 @@
+"""Deterministic GST 2.0, RCM, Multi-Slab, Table 12A/12B HSN, GSTIN & Inverted Duty engine.
+
+Implements:
+- Notification No. 09/2025-CT(R) (GST 2.0 effective Sept 22, 2025): 0% / 5% / 18% / 40%
+- Section 8(b) CGST Act Mixed Supply combo-pack highest-rate & Rs 2,500 single-SKU rules
+- Official GSTN Mod-36 checksum GSTIN validator with state-prefix verification
+- May 2025 GSTN Phase 3 Table 12A (B2B) / Table 12B (B2C) ASCII 4/6/8-digit HSN validator
+- CGST Section 54(3)(ii) & amended Rule 89(5) Inverted Duty trapped service-ITC detector
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
+from functools import lru_cache
+from pathlib import Path
+
+from src.ingest.shopify_csv import INDIAN_STATE_CODES, normalize_state_code
+from src.schema import (
+    GSTCheckResult,
+    GSTINValidationResult,
+    HSNEntry,
+    InvertedDutyCheckRequest,
+    InvertedDutyCheckResult,
+    MAX_SAFE_MONEY,
+    MAX_SAFE_QTY,
+    MIN_SAFE_QTY,
+    MultiSlabCheckRequest,
+    MultiSlabCheckResult,
+    MultiSlabItemResult,
+    ReconciliationException,
+    SafeEndState,
+    Table12HSNRow,
+    TaxSupplyType,
+    TriageBucket,
+)
+
+PAISE = Decimal("0.01")
+ZERO = Decimal("0.00")
+ONE = Decimal("1")
+TWO = Decimal("2")
+HUNDRED = Decimal("100")
+
+RATE_5 = Decimal("0.05")
+RATE_18 = Decimal("0.18")
+APPAREL_PRETAX_THRESHOLD = Decimal("2500.00")
+MRP_DEAD_ZONE_LOW = Decimal("2625.01")
+MRP_DEAD_ZONE_HIGH = Decimal("2950.00")
+FIVE_CRORE_INR = Decimal("50000000")
+
+VALID_STATE_CODES = set(INDIAN_STATE_CODES.values())
+
+# 4-digit headings whose GST 2.0 rate is uniform across subheadings (split-rate headings like
+# 3305, 3401, 4819, 2202 MUST match at the exact 6-digit/8-digit level to avoid wrong tax slabs!)
+UNIFORM_4DIGIT_HEADINGS = {
+    "6109",
+    "6110",
+    "6203",
+    "6204",
+    "6205",
+    "6505",
+    "6402",
+    "6403",
+    "6404",
+    "3303",
+    "3304",
+    "1905",
+    "2106",
+    "9968",
+    "9971",
+    "9983",
+}
+
+GSTIN_CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+GSTIN_STRUCT_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+
+GST_STATE_PREFIX_MAP: dict[str, tuple[str, str]] = {
+    "01": ("JK", "Jammu and Kashmir"),
+    "02": ("HP", "Himachal Pradesh"),
+    "03": ("PB", "Punjab"),
+    "04": ("CH", "Chandigarh"),
+    "05": ("UK", "Uttarakhand"),
+    "06": ("HR", "Haryana"),
+    "07": ("DL", "Delhi"),
+    "08": ("RJ", "Rajasthan"),
+    "09": ("UP", "Uttar Pradesh"),
+    "10": ("BR", "Bihar"),
+    "11": ("SK", "Sikkim"),
+    "12": ("AR", "Arunachal Pradesh"),
+    "13": ("NL", "Nagaland"),
+    "14": ("MN", "Manipur"),
+    "15": ("MZ", "Mizoram"),
+    "16": ("TR", "Tripura"),
+    "17": ("ML", "Meghalaya"),
+    "18": ("AS", "Assam"),
+    "19": ("WB", "West Bengal"),
+    "20": ("JH", "Jharkhand"),
+    "21": ("OD", "Odisha"),
+    "22": ("CG", "Chhattisgarh"),
+    "23": ("MP", "Madhya Pradesh"),
+    "24": ("GJ", "Gujarat"),
+    "26": ("DN", "Dadra and Nagar Haveli and Daman and Diu"),
+    "27": ("MH", "Maharashtra"),
+    "28": ("AP", "Andhra Pradesh (Old)"),
+    "29": ("KA", "Karnataka"),
+    "30": ("GA", "Goa"),
+    "31": ("LD", "Lakshadweep"),
+    "32": ("KL", "Kerala"),
+    "33": ("TN", "Tamil Nadu"),
+    "34": ("PY", "Puducherry"),
+    "35": ("AN", "Andaman and Nicobar Islands"),
+    "36": ("TS", "Telangana"),
+    "37": ("AP", "Andhra Pradesh"),
+    "38": ("LA", "Ladakh"),
+    "97": ("OT", "Other Territory"),
+    "99": ("CI", "Centre Jurisdiction"),
+}
+
+STATE_CODE_TO_DISPLAY: dict[str, str] = {
+    code: f"{name} ({prefix})"
+    for prefix, (code, name) in GST_STATE_PREFIX_MAP.items()
+    if prefix != "28"
+}
+
+ROOT = Path(__file__).resolve().parents[2]
+HSN_CATALOG_PATH = ROOT / "datasets" / "hsn_master_d2c.json"
+
+
+def _is_safe_decimal(val: Decimal, limit: Decimal = MAX_SAFE_MONEY) -> bool:
+    return val.is_finite() and abs(val) <= limit
+
+
+def _q(amount: Decimal) -> Decimal:
+    if not amount.is_finite():
+        raise ValueError(f"Non-finite monetary value: {amount}")
+    try:
+        return amount.quantize(PAISE, rounding=ROUND_HALF_UP)
+    except InvalidOperation as exc:
+        raise ValueError(f"Monetary value out of supported precision range: {amount}") from exc
+
+
+def get_gst_state_display(raw_state: str) -> str:
+    """Return Rule 46 compliant 'State Name (2-digit GST Code)' label (e.g. 'Maharashtra (27)')."""
+    code = normalize_state_code(raw_state)
+    return STATE_CODE_TO_DISPLAY.get(code, code)
+
+
+def _split_tax(
+    total_tax: Decimal,
+    seller_state: str,
+    buyer_state: str,
+) -> tuple[TaxSupplyType, Decimal, Decimal, Decimal]:
+    if seller_state.strip().upper() == buyer_state.strip().upper():
+        cgst = _q(total_tax / TWO)
+        sgst = total_tax - cgst
+        return TaxSupplyType.INTRA_STATE, cgst, sgst, ZERO
+    return TaxSupplyType.INTER_STATE, ZERO, ZERO, total_tax
+
+
+def _split_equal_tax_and_taxable(
+    paid_amount: Decimal,
+    gst_rate: Decimal,
+    seller_code: str,
+    buyer_code: str,
+) -> tuple[TaxSupplyType, Decimal, Decimal, Decimal, Decimal, Decimal]:
+    """Compute (supply_type, taxable, cgst, sgst, igst, total_tax) enforcing CGST == SGST."""
+    raw_taxable = _q(paid_amount / (ONE + gst_rate))
+    raw_tax = _q(paid_amount - raw_taxable)
+    if seller_code == buyer_code:
+        cgst = _q(raw_tax / TWO)
+        sgst = cgst
+        if _q(cgst + sgst) > paid_amount and cgst >= PAISE:
+            cgst = _q(cgst - PAISE)
+            sgst = cgst
+        total_tax = _q(cgst + sgst)
+        taxable = _q(paid_amount - total_tax)
+        return TaxSupplyType.INTRA_STATE, taxable, cgst, sgst, ZERO, total_tax
+    return TaxSupplyType.INTER_STATE, raw_taxable, ZERO, ZERO, raw_tax, raw_tax
+
+
+def _allocate_combo_amounts(total_combo: Decimal, weights: list[Decimal]) -> list[Decimal]:
+    """Allocate combo total across items using floor + largest-remainder (never produces negatives)."""
+    if not weights:
+        return []
+    sum_w = sum(weights, ZERO)
+    if sum_w <= ZERO:
+        weights = [ONE for _ in weights]
+        sum_w = Decimal(len(weights))
+
+    exact_shares = [total_combo * (w / sum_w) for w in weights]
+    floored = [share.quantize(PAISE, rounding=ROUND_DOWN) for share in exact_shares]
+    remainders = [share - fl for share, fl in zip(exact_shares, floored, strict=True)]
+
+    total_paise_diff = int((total_combo - sum(floored, ZERO)) * HUNDRED)
+    order = sorted(range(len(weights)), key=lambda i: remainders[i], reverse=True)
+    for step in range(max(0, total_paise_diff)):
+        idx = order[step % len(order)]
+        floored[idx] = _q(floored[idx] + PAISE)
+    return floored
+
+
+@lru_cache(maxsize=1)
+def load_hsn_catalog() -> tuple[HSNEntry, ...]:
+    """Load the official D2C GST 2.0 HSN/SAC catalog from datasets/hsn_master_d2c.json."""
+    raw = json.loads(HSN_CATALOG_PATH.read_text(encoding="utf-8"))
+    return tuple(HSNEntry.model_validate(item) for item in raw.get("entries", []))
+
+
+def lookup_hsn(query: str) -> HSNEntry | None:
+    """Resolve an HSN/SAC entry strictly without dangerous 6-digit sibling collisions.
+
+    - Exact 6-digit code match -> returns entry
+    - 8-digit child of an exact 6-digit catalog entry -> returns entry
+    - Exact 4-digit heading ONLY when the heading has a uniform GST 2.0 rate across subheadings
+    - Unlisted 6-digit codes (e.g. 340130 body wash vs 340111 soap bar) return None so they
+      NEVER silently inherit a sibling's 5% or 40% GST rate!
+    """
+    cleaned = query.strip()
+    if not cleaned or not (cleaned.isascii() and cleaned.isdigit()):
+        return None
+    entries = load_hsn_catalog()
+    for entry in entries:
+        if entry.code == cleaned:
+            return entry
+    if len(cleaned) == 8:
+        for entry in entries:
+            if cleaned.startswith(entry.code):
+                return entry
+    if len(cleaned) == 4 and cleaned in UNIFORM_4DIGIT_HEADINGS:
+        for entry in entries:
+            if entry.code.startswith(cleaned):
+                return entry
+    return None
+
+
+def search_hsn_catalog(query: str = "") -> list[HSNEntry]:
+    """Search D2C HSN/SAC master entries by code, category, or keyword."""
+    entries = list(load_hsn_catalog())
+    q = query.strip().lower()
+    if not q:
+        return entries
+    return [
+        e
+        for e in entries
+        if q in e.code.lower() or q in e.category.lower() or q in e.description.lower()
+    ]
+
+
+def compute_gstin_checksum_char(first_14: str) -> str:
+    """Compute the 15th GSTN Mod-36 checksum character for the first 14 characters."""
+    total = 0
+    for idx, ch in enumerate(first_14):
+        val = GSTIN_CHARSET.index(ch)
+        factor = 1 if idx % 2 == 0 else 2
+        prod = val * factor
+        total += (prod // 36) + (prod % 36)
+    check_idx = (36 - (total % 36)) % 36
+    return GSTIN_CHARSET[check_idx]
+
+
+def validate_gstin(gstin: str) -> GSTINValidationResult:
+    """Validate a 15-character Indian GSTIN including official GSTN Mod-36 checksum."""
+    code = gstin.strip().upper()
+    if len(code) != 15:
+        return GSTINValidationResult(
+            gstin=code,
+            valid=False,
+            error=f"GSTIN must be exactly 15 characters (got {len(code)}).",
+        )
+    if not GSTIN_STRUCT_RE.match(code):
+        return GSTINValidationResult(
+            gstin=code,
+            valid=False,
+            error="GSTIN structure is invalid (expected 2-digit state + 10-char PAN + entity + Z + checksum).",
+        )
+    state_prefix = code[:2]
+    if state_prefix not in GST_STATE_PREFIX_MAP:
+        return GSTINValidationResult(
+            gstin=code,
+            valid=False,
+            error=f"Unknown GST state prefix '{state_prefix}' in GSTIN.",
+        )
+    expected_check = compute_gstin_checksum_char(code[:14])
+    if code[14] != expected_check:
+        return GSTINValidationResult(
+            gstin=code,
+            valid=False,
+            error=(
+                f"GSTIN checksum failed (last character is '{code[14]}', expected '{expected_check}'). "
+                "Check for a typo in the customer or vendor GST number."
+            ),
+        )
+    state_code, state_name = GST_STATE_PREFIX_MAP[state_prefix]
+    return GSTINValidationResult(
+        gstin=code,
+        valid=True,
+        state_code=state_code,
+        state_name=state_name,
+        pan=code[2:12],
+    )
+
+
+def compute_apparel_gst(
+    mrp: Decimal,
+    discount: Decimal,
+    seller_state: str,
+    buyer_state: str,
+) -> GSTCheckResult:
+    """Compute GST 2.0 liability on apparel/footwear and flag cliff or dead-zone hazards."""
+    supply_type = (
+        TaxSupplyType.INTRA_STATE
+        if seller_state.strip().upper() == buyer_state.strip().upper()
+        else TaxSupplyType.INTER_STATE
+    )
+
+    if (
+        not _is_safe_decimal(mrp)
+        or not _is_safe_decimal(discount)
+        or mrp <= ZERO
+        or discount < ZERO
+        or discount >= mrp
+    ):
+        return GSTCheckResult(
+            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+            supply_type=supply_type,
+            paid_amount=ZERO,
+            taxable_value=ZERO,
+            gst_rate=ZERO,
+            triage_bucket=TriageBucket.A,
+            warnings=("Invalid MRP or discount amount: must satisfy 0 <= discount < mrp.",),
+        )
+
+    paid_amount = _q(mrp - discount)
+
+    if MRP_DEAD_ZONE_LOW <= paid_amount <= MRP_DEAD_ZONE_HIGH:
+        taxable_18 = _q(paid_amount / (ONE + RATE_18))
+        tax_18 = paid_amount - taxable_18
+        _, cgst, sgst, igst = _split_tax(tax_18, seller_state, buyer_state)
+        return GSTCheckResult(
+            safe_end_state=SafeEndState.NEEDS_REVIEW,
+            supply_type=supply_type,
+            paid_amount=paid_amount,
+            taxable_value=taxable_18,
+            gst_rate=RATE_18,
+            cgst=cgst,
+            sgst=sgst,
+            igst=igst,
+            total_tax=tax_18,
+            triage_bucket=TriageBucket.C,
+            warnings=(
+                "MRP Dead Zone (Rs 2,625.01 - Rs 2,950.00): inclusive price cannot cleanly "
+                "satisfy both 5% (<= Rs 2,500 pre-tax) and 18% (> Rs 2,500 pre-tax) thresholds. "
+                "Recommend repricing to Rs 2,625.00 or >= Rs 2,950.01.",
+            ),
+            metadata={"dead_zone": True},
+        )
+
+    mrp_pre_tax_18 = _q(mrp / (ONE + RATE_18))
+    static_mrp_is_18 = mrp_pre_tax_18 > APPAREL_PRETAX_THRESHOLD
+
+    statutory_rate = RATE_5 if paid_amount <= Decimal("2625.00") else RATE_18
+    taxable_value = _q(paid_amount / (ONE + statutory_rate))
+    total_tax = paid_amount - taxable_value
+    supply_type, cgst, sgst, igst = _split_tax(total_tax, seller_state, buyer_state)
+
+    if static_mrp_is_18 and statutory_rate == RATE_5 and discount > ZERO:
+        shopify_taxable = _q(paid_amount / (ONE + RATE_18))
+        shopify_tax = paid_amount - shopify_taxable
+        over_tax_risk = _q(shopify_tax - total_tax)
+        return GSTCheckResult(
+            safe_end_state=SafeEndState.NEEDS_REVIEW,
+            supply_type=supply_type,
+            paid_amount=paid_amount,
+            taxable_value=taxable_value,
+            gst_rate=statutory_rate,
+            cgst=cgst,
+            sgst=sgst,
+            igst=igst,
+            total_tax=total_tax,
+            over_tax_risk=over_tax_risk,
+            triage_bucket=TriageBucket.C,
+            warnings=(
+                f"Coupon Cliff Alert: Discount drops pre-tax value to Rs {taxable_value} (5% slab), "
+                f"but static 18% Shopify collection yields Rs {shopify_tax} tax vs Rs {total_tax} legal tax "
+                f"(Rs {over_tax_risk} over-collection risk under CGST Sec 76).",
+            ),
+            metadata={
+                "coupon_cliff": True,
+                "shopify_static_tax": str(shopify_tax),
+            },
+        )
+
+    return GSTCheckResult(
+        safe_end_state=SafeEndState.AUTO_VERIFIED,
+        supply_type=supply_type,
+        paid_amount=paid_amount,
+        taxable_value=taxable_value,
+        gst_rate=statutory_rate,
+        cgst=cgst,
+        sgst=sgst,
+        igst=igst,
+        total_tax=total_tax,
+    )
+
+
+def compute_rcm_igst(usd_amount: Decimal, fx_rate: Decimal) -> Decimal:
+    """Compute 18% IGST under Reverse Charge Mechanism (Sec 5(3) IGST Act) on foreign SaaS."""
+    if (
+        not _is_safe_decimal(usd_amount)
+        or not _is_safe_decimal(fx_rate)
+        or usd_amount < ZERO
+        or fx_rate <= ZERO
+    ):
+        raise ValueError("USD amount must be non-negative and FX rate must be positive.")
+    inr_value = _q(usd_amount * fx_rate)
+    return _q(inr_value * RATE_18)
+
+
+def validate_hsn_digits(hsn: str, aato_inr: Decimal, is_b2b: bool) -> bool:
+    """Validate ASCII HSN/SAC digit length under Notification 78/2020-CT & May 2025 Table 12.
+
+    - AATO > Rs 5 Cr: strictly 6 or 8 ASCII digits mandatory for both B2B and B2C.
+    - AATO <= Rs 5 Cr: strictly 4, 6, or 8 ASCII digits mandatory for B2B; optional (blank or 4/6/8) for B2C.
+    """
+    code = hsn.strip()
+    is_ascii_digits = code.isascii() and code.isdigit()
+    if aato_inr > FIVE_CRORE_INR:
+        return is_ascii_digits and len(code) in {6, 8}
+    if is_b2b:
+        return is_ascii_digits and len(code) in {4, 6, 8}
+    if code == "":
+        return True
+    return is_ascii_digits and len(code) in {4, 6, 8}
+
+
+def _resolve_item_rate(
+    entry: HSNEntry | None,
+    unit_mrp: Decimal,
+    unit_discount: Decimal,
+    quantity: Decimal,
+    suppress_cliff: bool = False,
+) -> tuple[Decimal, Decimal, list[str], list[ReconciliationException]]:
+    """Return (statutory_rate, total_over_tax_risk, warnings, exceptions) for one line."""
+    warnings: list[str] = []
+    exceptions: list[ReconciliationException] = []
+    unit_paid = _q(unit_mrp - unit_discount)
+
+    if entry is None:
+        msg = (
+            "HSN/SAC code is blank or unlisted in Lemon's verified GST 2.0 catalog — "
+            "defaulted to conservative 18% GST pending CA confirmation."
+        )
+        warnings.append(msg)
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="GST_RATE_ASSUMED_UNVERIFIED",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=_q(unit_paid * quantity),
+                narration=msg,
+            )
+        )
+        return RATE_18, ZERO, warnings, exceptions
+
+    if entry.rate_rule != "value_threshold_2500":
+        return entry.flat_rate, ZERO, warnings, exceptions
+
+    if MRP_DEAD_ZONE_LOW <= unit_paid <= MRP_DEAD_ZONE_HIGH:
+        msg = (
+            f"Per-unit price Rs {unit_paid} sits in the GST 2.0 MRP Dead Zone "
+            "(Rs 2,625.01 to Rs 2,950.00). Reprice to Rs 2,625.00 (5% slab) or >= Rs 2,950.01 (18% slab)."
+        )
+        warnings.append(msg)
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="MRP_DEAD_ZONE",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=unit_paid,
+                narration=msg,
+                metadata={"hsn_code": entry.code},
+            )
+        )
+        return entry.high_rate, ZERO, warnings, exceptions
+
+    statutory_rate = entry.low_rate if unit_paid <= Decimal("2625.00") else entry.high_rate
+    mrp_pre_tax_18 = _q(unit_mrp / (ONE + entry.high_rate))
+    over_tax_risk = ZERO
+    if (
+        not suppress_cliff
+        and mrp_pre_tax_18 > entry.threshold_pretax
+        and statutory_rate == entry.low_rate
+        and unit_discount > ZERO
+    ):
+        unit_legal_tax = _q(unit_paid - _q(unit_paid / (ONE + statutory_rate)))
+        unit_static_18_tax = _q(unit_paid - _q(unit_paid / (ONE + entry.high_rate)))
+        over_tax_risk = _q((unit_static_18_tax - unit_legal_tax) * quantity)
+        msg = (
+            f"Coupon Cliff Alert on HSN {entry.code}: Discount dropped per-unit price to "
+            f"Rs {unit_paid} (5% GST), creating Rs {over_tax_risk} over-collection risk under "
+            "CGST Sec 76 if Shopify collects static 18%."
+        )
+        warnings.append(msg)
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="COUPON_CLIFF_OVER_TAX",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=over_tax_risk,
+                narration=msg,
+                metadata={"hsn_code": entry.code},
+            )
+        )
+    return statutory_rate, over_tax_risk, warnings, exceptions
+
+
+def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
+    """Compute multi-slab GST 2.0, Mixed Supply combo packs (Sec 8(b)), and Table 12A/12B HSN rows."""
+    seller_code = normalize_state_code(request.seller_state)
+    buyer_code = normalize_state_code(request.buyer_state)
+    supply_type = (
+        TaxSupplyType.INTRA_STATE if seller_code == buyer_code else TaxSupplyType.INTER_STATE
+    )
+
+    exceptions: list[ReconciliationException] = []
+    top_warnings: list[str] = []
+
+    if not _is_safe_decimal(request.aato_inr) or request.aato_inr < ZERO:
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="INVALID_AATO",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration="Annual turnover (AATO) must be >= Rs 0.00 and within supported bounds.",
+            )
+        )
+
+    if seller_code not in VALID_STATE_CODES:
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="INVALID_SELLER_STATE",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration=f"Invalid seller state '{request.seller_state}'. Use a valid Indian state.",
+            )
+        )
+    if buyer_code not in VALID_STATE_CODES:
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="INVALID_BUYER_STATE",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration=f"Invalid buyer state '{request.buyer_state}'. Use a valid Indian state.",
+            )
+        )
+
+    is_b2b = bool(request.buyer_gstin.strip())
+    buyer_gstin_valid = True
+    if is_b2b:
+        gstin_check = validate_gstin(request.buyer_gstin)
+        buyer_gstin_valid = gstin_check.valid
+        if not gstin_check.valid:
+            exceptions.append(
+                ReconciliationException(
+                    source="gst2_engine",
+                    code="INVALID_BUYER_GSTIN",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration=f"Buyer GSTIN '{request.buyer_gstin}' failed validation: {gstin_check.error}",
+                )
+            )
+        elif buyer_code in VALID_STATE_CODES and gstin_check.state_code != buyer_code:
+            msg = (
+                f"Buyer GSTIN state ({gstin_check.state_code} - {gstin_check.state_name}) "
+                f"does not match delivery state ({buyer_code}). Confirm Place of Supply before filing B2B."
+            )
+            top_warnings.append(msg)
+            exceptions.append(
+                ReconciliationException(
+                    source="gst2_engine",
+                    code="GSTIN_STATE_MISMATCH",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=ZERO,
+                    narration=msg,
+                )
+            )
+
+    if not request.items:
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="EMPTY_ITEMS",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration="At least one product or service item is required.",
+            )
+        )
+        return MultiSlabCheckResult(
+            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+            supply_type=supply_type,
+            is_b2b=is_b2b,
+            buyer_gstin_valid=buyer_gstin_valid,
+            exceptions=tuple(exceptions),
+            warnings=tuple(top_warnings),
+        )
+
+    if request.is_combo_pack and request.combo_price_inclusive is not None:
+        if (
+            not _is_safe_decimal(request.combo_price_inclusive)
+            or request.combo_price_inclusive <= ZERO
+        ):
+            exceptions.append(
+                ReconciliationException(
+                    source="gst2_engine",
+                    code="INVALID_COMBO_PRICE",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration="Combo pack price must be strictly greater than Rs 0.00 and finite.",
+                )
+            )
+
+    # First pass: validate line items, HSN digits, catalog entries, and standalone rates.
+    prepared: list[
+        tuple[int, HSNEntry | None, Decimal, Decimal, Decimal, list[str], list[ReconciliationException]]
+    ] = []
+    for idx, item in enumerate(request.items):
+        if (
+            not _is_safe_decimal(item.quantity, MAX_SAFE_QTY)
+            or not _is_safe_decimal(item.mrp_inclusive)
+            or not _is_safe_decimal(item.discount_amount)
+            or item.quantity < MIN_SAFE_QTY
+            or item.mrp_inclusive <= ZERO
+            or item.discount_amount < ZERO
+            or item.discount_amount >= item.mrp_inclusive
+        ):
+            exceptions.append(
+                ReconciliationException(
+                    source="gst2_engine",
+                    code="INVALID_LINE_ITEM",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration=(
+                        f"Item '{item.description}' has invalid quantity ({item.quantity}), "
+                        f"MRP (Rs {item.mrp_inclusive}), or discount (Rs {item.discount_amount})."
+                    ),
+                )
+            )
+            continue
+
+        line_paid = _q((item.mrp_inclusive - item.discount_amount) * item.quantity)
+        if not _is_safe_decimal(line_paid):
+            exceptions.append(
+                ReconciliationException(
+                    source="gst2_engine",
+                    code="INVALID_LINE_ITEM",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration=f"Line total for '{item.description}' exceeds maximum supported value.",
+                )
+            )
+            continue
+
+        hsn_clean = item.hsn_code.strip()
+        if not validate_hsn_digits(hsn_clean, request.aato_inr, is_b2b=is_b2b):
+            min_req = 6 if request.aato_inr > FIVE_CRORE_INR else 4
+            msg = (
+                f"May 2025 Table 12 HSN rule failed for '{item.description}': "
+                f"HSN '{hsn_clean or 'BLANK'}' must be 4/6/8 ASCII digits (min {min_req} digits "
+                f"for {'AATO > Rs 5 Cr' if min_req == 6 else 'B2B invoice'})."
+            )
+            top_warnings.append(msg)
+            exceptions.append(
+                ReconciliationException(
+                    source="gst2_engine",
+                    code="TABLE12_HSN_INVALID",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=line_paid,
+                    narration=msg,
+                    metadata={"sku": item.sku, "hsn_code": hsn_clean},
+                )
+            )
+
+        entry = lookup_hsn(hsn_clean)
+        if hsn_clean and entry is None:
+            msg = (
+                f"HSN '{hsn_clean}' for '{item.description}' is not in Lemon's verified "
+                "GST 2.0 D2C catalog (6-digit subheading must match explicitly). Confirm rate against GSTN Table 12 dropdown."
+            )
+            top_warnings.append(msg)
+            exceptions.append(
+                ReconciliationException(
+                    source="gst2_engine",
+                    code="TABLE12_HSN_UNLISTED",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=line_paid,
+                    narration=msg,
+                    metadata={"sku": item.sku, "hsn_code": hsn_clean},
+                )
+            )
+
+        rate, over_tax, item_warns, item_excs = _resolve_item_rate(
+            entry=entry,
+            unit_mrp=item.mrp_inclusive,
+            unit_discount=item.discount_amount,
+            quantity=item.quantity,
+        )
+        prepared.append((idx, entry, rate, over_tax, line_paid, item_warns, item_excs))
+
+    # Determine Mixed Supply (Sec 8(b)) and single-price apparel/footwear threshold combo rules.
+    distinct_rates = {row[2] for row in prepared}
+    is_mixed_combo = bool(request.is_combo_pack and len(prepared) >= 2 and len(distinct_rates) > 1)
+    applied_combo_rate: Decimal | None = None
+
+    combo_override = (
+        _q(request.combo_price_inclusive)
+        if (
+            request.is_combo_pack
+            and request.combo_price_inclusive is not None
+            and _is_safe_decimal(request.combo_price_inclusive)
+            and request.combo_price_inclusive > ZERO
+        )
+        else None
+    )
+    total_combo_price = combo_override if combo_override is not None else sum((r[4] for r in prepared), ZERO)
+
+    if is_mixed_combo:
+        applied_combo_rate = max(distinct_rates)
+        pct_high = int(applied_combo_rate * HUNDRED)
+        pct_low = int(min(distinct_rates) * HUNDRED)
+        combo_msg = (
+            f"Mixed Supply Alert (CGST Section 8(b)): Bundling a {pct_low}% item with a "
+            f"{pct_high}% item for one combined combo price forces {pct_high}% GST on the ENTIRE "
+            "combo pack. Tip: Show separate itemized prices on the invoice to keep the lower 5% rate on eligible items."
+        )
+        top_warnings.append(combo_msg)
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="MIXED_SUPPLY_HIGHEST_RATE",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=ZERO,
+                narration=combo_msg,
+                metadata={"applied_rate": str(applied_combo_rate)},
+            )
+        )
+    elif (
+        request.is_combo_pack
+        and len(prepared) >= 2
+        and all(row[1] is not None and row[1].rate_rule == "value_threshold_2500" for row in prepared)
+        and total_combo_price > Decimal("2625.00")
+    ):
+        # Single-SKU indivisible apparel/footwear combo crossing the Rs 2,500 threshold (e.g. Kurta + Trouser = Rs 2,998)
+        applied_combo_rate = RATE_18
+        is_mixed_combo = True
+        combo_thresh_msg = (
+            f"Apparel/Footwear Combo Threshold Alert: Selling these garments as a single indivisible "
+            f"combo SKU at Rs {total_combo_price} pushes the single-SKU value above Rs 2,500 pre-tax "
+            "(18% GST). Bill each garment as a separate priced line item to retain the 5% GST slab!"
+        )
+        top_warnings.append(combo_thresh_msg)
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="COMBO_THRESHOLD_18_SLAB",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=total_combo_price,
+                narration=combo_thresh_msg,
+                metadata={"applied_rate": str(RATE_18)},
+            )
+        )
+
+    # Suppress moot standalone coupon-cliff risk when combo override already forces 18%.
+    for row in prepared:
+        for ex in row[6]:
+            if applied_combo_rate == RATE_18 and ex.code == "COUPON_CLIFF_OVER_TAX":
+                continue
+            exceptions.append(ex)
+
+    # Safe largest-remainder combo allocation (guaranteed non-negative on every line!).
+    if combo_override is not None and prepared:
+        allocated_paid = _allocate_combo_amounts(combo_override, [row[4] for row in prepared])
+    else:
+        allocated_paid = [row[4] for row in prepared]
+
+    item_results: list[MultiSlabItemResult] = []
+    eff_seller = seller_code if seller_code in VALID_STATE_CODES else "MH"
+    eff_buyer = buyer_code if buyer_code in VALID_STATE_CODES else eff_seller
+
+    for pos, (orig_idx, entry, standalone_rate, over_tax, _line_paid, item_warns, _item_excs) in enumerate(prepared):
+        item = request.items[orig_idx]
+        alloc_paid = allocated_paid[pos]
+        effective_rate = applied_combo_rate if applied_combo_rate is not None else standalone_rate
+        effective_over_tax = ZERO if applied_combo_rate == RATE_18 else over_tax
+
+        unit_alloc = _q(alloc_paid / item.quantity)
+        # If non-mixed combo allocation pushes an apparel unit above Rs 2,625.00, re-evaluate to 18%.
+        if (
+            applied_combo_rate is None
+            and entry is not None
+            and entry.rate_rule == "value_threshold_2500"
+            and unit_alloc > Decimal("2625.00")
+            and effective_rate == RATE_5
+        ):
+            effective_rate = RATE_18
+
+        _, taxable, cgst, sgst, igst, total_tax = _split_equal_tax_and_taxable(
+            paid_amount=alloc_paid,
+            gst_rate=effective_rate,
+            seller_code=eff_seller,
+            buyer_code=eff_buyer,
+        )
+        uqc = item.uqc.strip().upper() or (entry.uqc if entry else "PCS")
+        hsn_display = item.hsn_code.strip() or (entry.code if entry else "")
+        category = entry.category if entry else "unlisted"
+
+        item_results.append(
+            MultiSlabItemResult(
+                sku=item.sku,
+                description=item.description,
+                hsn_code=hsn_display,
+                category=category,
+                uqc=uqc,
+                quantity=item.quantity,
+                unit_paid=unit_alloc,
+                paid_amount=alloc_paid,
+                taxable_value=taxable,
+                gst_rate=effective_rate,
+                cgst=cgst,
+                sgst=sgst,
+                igst=igst,
+                total_tax=total_tax,
+                over_tax_risk=effective_over_tax,
+                warnings=tuple(item_warns),
+            )
+        )
+
+    # Aggregate May 2025 Table 12A (B2B) vs Table 12B (B2C).
+    # For single-price Sec 8(b) mixed supply combos, file under the single highest-rate HSN!
+    table_tag = "12A_B2B" if is_b2b else "12B_B2C"
+    if is_mixed_combo and applied_combo_rate is not None and item_results:
+        principal_idx = max(
+            range(len(prepared)),
+            key=lambda i: (prepared[i][2], prepared[i][4]),
+        )
+        p_item = item_results[principal_idx]
+        p_entry = prepared[principal_idx][1]
+        combo_total_val = sum((r.paid_amount for r in item_results), ZERO)
+        combo_taxable = sum((r.taxable_value for r in item_results), ZERO)
+        combo_cgst = sum((r.cgst for r in item_results), ZERO)
+        combo_sgst = sum((r.sgst for r in item_results), ZERO)
+        combo_igst = sum((r.igst for r in item_results), ZERO)
+        table_rows: tuple[Table12HSNRow, ...] = (
+            Table12HSNRow(
+                table=table_tag,
+                hsn_code=p_item.hsn_code or "UNSPECIFIED",
+                description=(
+                    f"Mixed Supply Combo Pack (Sec 8(b) principal HSN: "
+                    f"{p_entry.description if p_entry else p_item.description})"
+                ),
+                uqc="SET",
+                total_quantity=Decimal("1.00"),
+                total_value=_q(combo_total_val),
+                taxable_value=_q(combo_taxable),
+                gst_rate=applied_combo_rate,
+                cgst=_q(combo_cgst),
+                sgst=_q(combo_sgst),
+                igst=_q(combo_igst),
+            ),
+        )
+    else:
+        grouped: dict[tuple[str, str, Decimal], dict[str, object]] = {}
+        for res in item_results:
+            gkey = (res.hsn_code or "UNSPECIFIED", res.uqc, res.gst_rate)
+            if gkey not in grouped:
+                entry_ref = lookup_hsn(res.hsn_code)
+                grouped[gkey] = {
+                    "description": entry_ref.description if entry_ref else res.description,
+                    "qty": ZERO,
+                    "total": ZERO,
+                    "taxable": ZERO,
+                    "cgst": ZERO,
+                    "sgst": ZERO,
+                    "igst": ZERO,
+                }
+            bucket = grouped[gkey]
+            bucket["qty"] = _q(bucket["qty"] + res.quantity)  # type: ignore[operator]
+            bucket["total"] = _q(bucket["total"] + res.paid_amount)  # type: ignore[operator]
+            bucket["taxable"] = _q(bucket["taxable"] + res.taxable_value)  # type: ignore[operator]
+            bucket["cgst"] = _q(bucket["cgst"] + res.cgst)  # type: ignore[operator]
+            bucket["sgst"] = _q(bucket["sgst"] + res.sgst)  # type: ignore[operator]
+            bucket["igst"] = _q(bucket["igst"] + res.igst)  # type: ignore[operator]
+
+        table_rows = tuple(
+            Table12HSNRow(
+                table=table_tag,
+                hsn_code=hsn,
+                description=str(vals["description"]),
+                uqc=uqc,
+                total_quantity=vals["qty"],  # type: ignore[arg-type]
+                total_value=vals["total"],  # type: ignore[arg-type]
+                taxable_value=vals["taxable"],  # type: ignore[arg-type]
+                gst_rate=rate,
+                cgst=vals["cgst"],  # type: ignore[arg-type]
+                sgst=vals["sgst"],  # type: ignore[arg-type]
+                igst=vals["igst"],  # type: ignore[arg-type]
+            )
+            for (hsn, uqc, rate), vals in sorted(grouped.items())
+        )
+
+    total_paid = sum((r.paid_amount for r in item_results), ZERO)
+    total_taxable = sum((r.taxable_value for r in item_results), ZERO)
+    total_cgst = sum((r.cgst for r in item_results), ZERO)
+    total_sgst = sum((r.sgst for r in item_results), ZERO)
+    total_igst = sum((r.igst for r in item_results), ZERO)
+    total_tax = sum((r.total_tax for r in item_results), ZERO)
+    total_over_tax = sum((r.over_tax_risk for r in item_results), ZERO)
+
+    if any(ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK for ex in exceptions):
+        state = SafeEndState.HARD_INTEGRITY_BLOCK
+    elif exceptions:
+        state = SafeEndState.NEEDS_REVIEW
+    else:
+        state = SafeEndState.AUTO_VERIFIED
+
+    return MultiSlabCheckResult(
+        safe_end_state=state,
+        supply_type=supply_type,
+        is_b2b=is_b2b,
+        buyer_gstin_valid=buyer_gstin_valid,
+        is_mixed_supply_combo=is_mixed_combo,
+        applied_combo_rate=applied_combo_rate,
+        total_paid=_q(total_paid),
+        total_taxable=_q(total_taxable),
+        total_cgst=_q(total_cgst),
+        total_sgst=_q(total_sgst),
+        total_igst=_q(total_igst),
+        total_tax=_q(total_tax),
+        total_over_tax_risk=_q(total_over_tax),
+        items=tuple(item_results),
+        table_12a_b2b=table_rows if is_b2b else (),
+        table_12b_b2c=table_rows if not is_b2b else (),
+        warnings=tuple(top_warnings),
+        exceptions=tuple(exceptions),
+    )
+
+
+def check_inverted_duty_trapped_itc(
+    request: InvertedDutyCheckRequest,
+) -> InvertedDutyCheckResult:
+    """Calculate refundable Input-Goods ITC vs non-refundable trapped Input-Services ITC.
+
+    Implements CGST Section 54(3)(ii) & amended Rule 89(5) (Notification 14/2022-CT).
+    """
+    all_fields = (
+        request.output_gst_payable,
+        request.input_goods_itc,
+        request.input_services_itc,
+        request.inverted_turnover,
+        request.total_adjusted_turnover,
+    )
+    if any((not _is_safe_decimal(v)) or v < ZERO for v in all_fields):
+        return InvertedDutyCheckResult(
+            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+            output_gst_payable=ZERO,
+            input_goods_itc=ZERO,
+            input_services_itc=ZERO,
+            total_input_itc=ZERO,
+            max_refundable_goods_itc=ZERO,
+            trapped_services_itc=ZERO,
+            net_itc_carried_forward=ZERO,
+            plain_english_summary="Invalid negative or out-of-range GST or turnover figure supplied.",
+            warnings=("All GST and turnover values must be finite and >= Rs 0.00.",),
+        )
+
+    # Inverted-rated turnover is mathematically a subset of total adjusted turnover!
+    if (request.inverted_turnover > ZERO and request.total_adjusted_turnover == ZERO) or (
+        request.total_adjusted_turnover > ZERO
+        and request.inverted_turnover > request.total_adjusted_turnover
+    ):
+        return InvertedDutyCheckResult(
+            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+            output_gst_payable=_q(request.output_gst_payable),
+            input_goods_itc=_q(request.input_goods_itc),
+            input_services_itc=_q(request.input_services_itc),
+            total_input_itc=_q(request.input_goods_itc + request.input_services_itc),
+            max_refundable_goods_itc=ZERO,
+            trapped_services_itc=ZERO,
+            net_itc_carried_forward=ZERO,
+            plain_english_summary=(
+                "Inverted-rated turnover cannot exceed total adjusted turnover. "
+                "Fix the turnover numbers before computing Rule 89(5) refund."
+            ),
+            warnings=(
+                f"Invalid turnover inputs: inverted_turnover (Rs {request.inverted_turnover}) "
+                f"> total_adjusted_turnover (Rs {request.total_adjusted_turnover}).",
+            ),
+        )
+
+    total_itc = _q(request.input_goods_itc + request.input_services_itc)
+
+    # Under CGST Sec 54(3)(ii) proviso, zero/exempt outward supply cannot claim an inverted-duty cash refund!
+    if request.output_gst_payable == ZERO:
+        trapped_svc = _q(request.input_services_itc)
+        msg = (
+            "No Inverted Duty cash refund is claimable when Output GST payable is Rs 0.00 "
+            "(zero/exempt outward supply under CGST Sec 54(3)(ii) proviso). All Rs "
+            f"{total_itc} Input Tax Credit stays carried forward in your GST Credit Ledger."
+        )
+        return InvertedDutyCheckResult(
+            safe_end_state=SafeEndState.NEEDS_REVIEW if total_itc > ZERO else SafeEndState.AUTO_VERIFIED,
+            output_gst_payable=ZERO,
+            input_goods_itc=_q(request.input_goods_itc),
+            input_services_itc=_q(request.input_services_itc),
+            total_input_itc=total_itc,
+            max_refundable_goods_itc=ZERO,
+            trapped_services_itc=trapped_svc,
+            net_itc_carried_forward=total_itc,
+            plain_english_summary=msg,
+            warnings=(msg,) if total_itc > ZERO else (),
+        )
+
+    # Determine inverted turnover ratio strictly:
+    # - Both turnovers omitted (0 and 0) => assume 100% inverted-rated brand (ratio = 1)
+    # - Total turnover provided with inverted_turnover == 0 => ratio = 0 (no inverted sales!)
+    if request.total_adjusted_turnover > ZERO:
+        ratio = request.inverted_turnover / request.total_adjusted_turnover
+    else:
+        ratio = ONE
+
+    goods_share = (request.input_goods_itc / total_itc) if total_itc > ZERO else ZERO
+    tax_attributable_to_goods = _q(request.output_gst_payable * goods_share)
+    tax_attributable_to_services = _q(request.output_gst_payable - tax_attributable_to_goods)
+
+    raw_goods_refund = _q((request.input_goods_itc * ratio) - tax_attributable_to_goods)
+    max_refundable_goods = max(ZERO, raw_goods_refund)
+
+    trapped_services = max(ZERO, _q(request.input_services_itc - tax_attributable_to_services))
+    net_carry_forward = max(ZERO, _q(total_itc - request.output_gst_payable - max_refundable_goods))
+
+    warnings: list[str] = []
+    if trapped_services > ZERO:
+        warnings.append(
+            f"Trapped Service ITC Warning (CGST Sec 54(3) + Rule 89(5)): Rs {trapped_services} "
+            "of your 18% Input Services GST credit (Meta Ads, Shiprocket, Razorpay, SaaS) CANNOT "
+            "be claimed as a cash refund. It stays locked in your GST Credit Ledger unless offset "
+            "against higher-rate (18%) future sales."
+        )
+        state = SafeEndState.NEEDS_REVIEW
+    else:
+        state = SafeEndState.AUTO_VERIFIED
+
+    summary = (
+        f"Out of Rs {total_itc} total Input Tax Credit vs Rs {request.output_gst_payable} Output GST: "
+        f"up to Rs {max_refundable_goods} (from Input Goods) is eligible for Inverted Duty cash refund, "
+        f"while Rs {trapped_services} (from 18% Input Services like Meta Ads & Courier) is trapped "
+        "non-refundable credit under Rule 89(5)."
+    )
+
+    return InvertedDutyCheckResult(
+        safe_end_state=state,
+        output_gst_payable=_q(request.output_gst_payable),
+        input_goods_itc=_q(request.input_goods_itc),
+        input_services_itc=_q(request.input_services_itc),
+        total_input_itc=total_itc,
+        max_refundable_goods_itc=max_refundable_goods,
+        trapped_services_itc=trapped_services,
+        net_itc_carried_forward=net_carry_forward,
+        plain_english_summary=summary,
+        warnings=tuple(warnings),
+    )

@@ -1,0 +1,302 @@
+{
+  "schema_version": "1.0",
+  "shop_domain": "lemon-apparel-studio.myshopify.com",
+  "api_version": "2026-07",
+  "tax_mode": "managed_mode",
+  "collection_registry": {
+    "gst-5-apparel": {
+      "id": "gid://shopify/Collection/500001",
+      "source_id": "gid://shopify/CollectionConditionsSource/600001"
+    },
+    "gst-18-apparel": {
+      "id": "gid://shopify/Collection/500002",
+      "source_id": "gid://shopify/CollectionConditionsSource/600002"
+    },
+    "gst-5-essentials": {
+      "id": "gid://shopify/Collection/500005",
+      "source_id": "gid://shopify/CollectionConditionsSource/600005"
+    },
+    "gst-18-standard": {
+      "id": "gid://shopify/Collection/500018",
+      "source_id": "gid://shopify/CollectionConditionsSource/600018"
+    },
+    "gst-40-special": {
+      "id": "gid://shopify/Collection/500040",
+      "source_id": "gid://shopify/CollectionConditionsSource/600040"
+    }
+  },
+  "products": {
+    "edges": [
+      {
+        "node": {
+          "id": "gid://shopify/Product/810001",
+          "title": "Everyday Organic Cotton Tee",
+          "productType": "Apparel",
+          "tags": ["cotton", "basics", "bestseller"],
+          "collections": {
+            "edges": []
+          },
+          "metafields": {
+            "edges": []
+          },
+          "variants": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/ProductVariant/910001",
+                  "sku": "LMN-TEE-01",
+                  "price": "1499.00",
+                  "planned_discount_pct": "10.00",
+                  "monthly_units": 200,
+                  "inventoryItem": {
+                    "id": "gid://shopify/InventoryItem/710001",
+                    "harmonizedSystemCode": ""
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "node": {
+          "id": "gid://shopify/Product/810004",
+          "title": "Neem & Tulsi Bath Soap Bar",
+          "productType": "Personal Care",
+          "tags": ["soap", "bath", "ayurvedic"],
+          "collections": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/Collection/500018",
+                  "handle": "gst-18-standard",
+                  "title": "GST 18% Standard Override"
+                }
+              }
+            ]
+          },
+          "metafields": {
+            "edges": [
+              {
+                "node": {
+                  "namespace": "lemon_gst",
+                  "key": "hsn_code",
+                  "value": "340111"
+                }
+              },
+              {
+                "node": {
+                  "namespace": "lemon_gst",
+                  "key": "gst_rate_pct",
+                  "value": "18"
+                }
+              },
+              {
+                "node": {
+                  "namespace": "lemon_gst",
+                  "key": "table12_verified",
+                  "value": "true"
+                }
+              }
+            ]
+          },
+          "variants": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/ProductVariant/910004",
+                  "sku": "LMN-SOAP-04",
+                  "price": "399.00",
+                  "planned_discount_pct": "0.00",
+                  "monthly_units": 180,
+                  "inventoryItem": {
+                    "id": "gid://shopify/InventoryItem/710004",
+                    "harmonizedSystemCode": "340111"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "node": {
+          "id": "gid://shopify/Product/810002",
+          "title": "Heavyweight Fleece Hoodie",
+          "productType": "Apparel",
+          "tags": ["winter", "hoodie"],
+          "collections": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/Collection/500002",
+                  "handle": "gst-18-apparel",
+                  "title": "GST 18% Apparel Override"
+                }
+              }
+            ]
+          },
+          "metafields": {
+            "edges": []
+          },
+          "variants": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/ProductVariant/910002",
+                  "sku": "LMN-HDY-02",
+                  "price": "2799.00",
+                  "planned_discount_pct": "0.00",
+                  "monthly_units": 80,
+                  "inventoryItem": {
+                    "id": "gid://shopify/InventoryItem/710002",
+                    "harmonizedSystemCode": "611020"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "node": {
+          "id": "gid://shopify/Product/810003",
+          "title": "Festive Cotton Co-ord Set",
+          "productType": "Apparel",
+          "tags": ["festive", "coord"],
+          "collections": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/Collection/500002",
+                  "handle": "gst-18-apparel",
+                  "title": "GST 18% Apparel Override"
+                }
+              }
+            ]
+          },
+          "metafields": {
+            "edges": []
+          },
+          "variants": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/ProductVariant/910003",
+                  "sku": "LMN-CORD-03",
+                  "price": "2999.00",
+                  "planned_discount_pct": "15.00",
+                  "monthly_units": 100,
+                  "inventoryItem": {
+                    "id": "gid://shopify/InventoryItem/710003",
+                    "harmonizedSystemCode": "620442"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "node": {
+          "id": "gid://shopify/Product/810005",
+          "title": "Saffron & Oud Eau de Parfum",
+          "productType": "Personal Care",
+          "tags": ["fragrance", "perfume"],
+          "collections": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/Collection/500018",
+                  "handle": "gst-18-standard",
+                  "title": "GST 18% Standard Override"
+                }
+              }
+            ]
+          },
+          "metafields": {
+            "edges": [
+              {
+                "node": {
+                  "namespace": "lemon_gst",
+                  "key": "hsn_code",
+                  "value": "330300"
+                }
+              },
+              {
+                "node": {
+                  "namespace": "lemon_gst",
+                  "key": "gst_rate_pct",
+                  "value": "18"
+                }
+              },
+              {
+                "node": {
+                  "namespace": "lemon_gst",
+                  "key": "table12_verified",
+                  "value": "true"
+                }
+              }
+            ]
+          },
+          "variants": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/ProductVariant/910005",
+                  "sku": "LMN-PERF-05",
+                  "price": "1899.00",
+                  "planned_discount_pct": "0.00",
+                  "monthly_units": 60,
+                  "inventoryItem": {
+                    "id": "gid://shopify/InventoryItem/710005",
+                    "harmonizedSystemCode": "330300"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "node": {
+          "id": "gid://shopify/Product/810006",
+          "title": "Botanical Gel Body Wash",
+          "productType": "Personal Care",
+          "tags": ["bodywash", "cleanser"],
+          "collections": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/Collection/500005",
+                  "handle": "gst-5-essentials",
+                  "title": "GST 5% Essentials Override"
+                }
+              }
+            ]
+          },
+          "metafields": {
+            "edges": []
+          },
+          "variants": {
+            "edges": [
+              {
+                "node": {
+                  "id": "gid://shopify/ProductVariant/910006",
+                  "sku": "LMN-WASH-06",
+                  "price": "549.00",
+                  "planned_discount_pct": "0.00",
+                  "monthly_units": 120,
+                  "inventoryItem": {
+                    "id": "gid://shopify/InventoryItem/710006",
+                    "harmonizedSystemCode": "340130"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

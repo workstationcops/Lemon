@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "autonomy_level": 3,
+  "global_invariants": [
+    {
+      "name": "ai_boundary_isolation",
+      "description": "HTTP/LLM clients live strictly in src/ai/; src/engine and src/export stay AI-free.",
+      "command": ["{python}", "-m", "checks.lint_ai_boundary"]
+    },
+    {
+      "name": "exact_decimal_zero_float_money_paths",
+      "description": "No float() or float literals in money/tax paths (src/engine, src/export, src/schema.py).",
+      "command": ["{python}", "-m", "checks.lint_decimal_money"]
+    },
+    {
+      "name": "secret_hygiene_clean",
+      "description": "No live API keys committed in tracked source files.",
+      "command": ["{python}", "-m", "checks.lint_secret_hygiene"]
+    }
+  ],
+  "regression_locks": {
+    "min_locked_cases": 56,
+    "lock_file": "reports/dev_regression_lock.json",
+    "max_allowed_regressions": 0
+  },
+  "active_stage": {
+    "name": "stage_03_scale_and_roc",
+    "failed_strategies": [],
+    "min_delta_to_continue": 0.02,
+    "recent_eval_deltas": []
+  },
+  "graduation_policy": {
+    "min_k": 3,
+    "required_pass_pow_k": 1.0,
+    "require_uncached": true,
+    "target_lock_file": "reports/dev_regression_lock.json"
+  }
+}

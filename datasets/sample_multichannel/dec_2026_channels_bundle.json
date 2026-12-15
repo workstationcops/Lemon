@@ -1,0 +1,219 @@
+{
+  "schema_version": "1.0",
+  "description": "Dec 2026 sample multi-channel (Amazon, Flipkart, Blinkit, Zepto), ISD GSTR-6, and E-Invoicing bundle for Lemon Apparel Studio Pvt. Ltd.",
+  "multichannel_default": {
+    "brand_name": "Lemon Apparel Studio Pvt. Ltd.",
+    "return_period": "122026",
+    "recon_date": "2026-12-15",
+    "aato_inr": "65000000.00",
+    "ever_crossed_5cr_since_2017": true,
+    "registered_state_gstins": {
+      "MH": "27AABCL1234C1Z4",
+      "KA": "29AABCL1234C1Z0"
+    },
+    "lines": [
+      {
+        "line_id": "MC-AMZ-01",
+        "channel": "amazon_in",
+        "operating_model": "eco_marketplace",
+        "is_stock_transfer": false,
+        "dispatch_warehouse_state": "MH",
+        "buyer_state": "KA",
+        "buyer_gstin": "",
+        "gross_taxable_value": "200000.00",
+        "returns_taxable_value": "20000.00",
+        "net_gst_amount": "9000.00",
+        "commission_fee": "27000.00",
+        "commission_gst": "4860.00",
+        "reported_tcs_deducted": "900.00",
+        "po_short_receipt_deduction": "0.00",
+        "net_payout_received": "156240.00",
+        "irn_generated": false,
+        "reference": "AMZ-DEC-2026-MH-KA"
+      },
+      {
+        "line_id": "MC-FLK-02",
+        "channel": "flipkart",
+        "operating_model": "eco_marketplace",
+        "is_stock_transfer": false,
+        "dispatch_warehouse_state": "MH",
+        "buyer_state": "MH",
+        "buyer_gstin": "",
+        "gross_taxable_value": "120000.00",
+        "returns_taxable_value": "20000.00",
+        "net_gst_amount": "5000.00",
+        "commission_fee": "15000.00",
+        "commission_gst": "2700.00",
+        "reported_tcs_deducted": "1000.00",
+        "po_short_receipt_deduction": "0.00",
+        "net_payout_received": "86300.00",
+        "irn_generated": false,
+        "reference": "FLK-DEC-2026-STALE-1PCT-TCS"
+      },
+      {
+        "line_id": "MC-BLK-03",
+        "channel": "blinkit_b2b_po",
+        "operating_model": "b2b_outright_po",
+        "is_stock_transfer": false,
+        "dispatch_warehouse_state": "KA",
+        "buyer_state": "KA",
+        "buyer_gstin": "29AABCB9012M1ZH",
+        "gross_taxable_value": "150000.00",
+        "returns_taxable_value": "0.00",
+        "net_gst_amount": "7500.00",
+        "commission_fee": "0.00",
+        "commission_gst": "0.00",
+        "reported_tcs_deducted": "0.00",
+        "po_short_receipt_deduction": "4200.00",
+        "net_payout_received": "153300.00",
+        "irn_generated": true,
+        "reference": "BLINKIT-PO-8841-KA"
+      },
+      {
+        "line_id": "MC-ZPT-04",
+        "channel": "zepto_b2b_po",
+        "operating_model": "b2b_outright_po",
+        "is_stock_transfer": false,
+        "dispatch_warehouse_state": "MH",
+        "buyer_state": "MH",
+        "buyer_gstin": "27AABCZ5544K1ZW",
+        "gross_taxable_value": "100000.00",
+        "returns_taxable_value": "0.00",
+        "net_gst_amount": "5000.00",
+        "commission_fee": "0.00",
+        "commission_gst": "0.00",
+        "reported_tcs_deducted": "0.00",
+        "po_short_receipt_deduction": "0.00",
+        "net_payout_received": "105000.00",
+        "irn_generated": true,
+        "reference": "ZEPTO-PO-3319-MH"
+      },
+      {
+        "line_id": "MC-STF-05",
+        "channel": "warehouse_stock_transfer",
+        "operating_model": "b2b_outright_po",
+        "is_stock_transfer": true,
+        "dispatch_warehouse_state": "MH",
+        "buyer_state": "KA",
+        "buyer_gstin": "29AABCL1234C1Z0",
+        "gross_taxable_value": "80000.00",
+        "returns_taxable_value": "0.00",
+        "net_gst_amount": "4000.00",
+        "commission_fee": "0.00",
+        "commission_gst": "0.00",
+        "reported_tcs_deducted": "0.00",
+        "po_short_receipt_deduction": "0.00",
+        "net_payout_received": "0.00",
+        "irn_generated": true,
+        "reference": "STF-MH-TO-KA-DARKSTORE"
+      },
+      {
+        "line_id": "MC-AMZ-HR-06",
+        "channel": "amazon_in",
+        "operating_model": "eco_marketplace",
+        "is_stock_transfer": false,
+        "dispatch_warehouse_state": "HR",
+        "buyer_state": "DL",
+        "buyer_gstin": "",
+        "gross_taxable_value": "40000.00",
+        "returns_taxable_value": "0.00",
+        "net_gst_amount": "2000.00",
+        "commission_fee": "6000.00",
+        "commission_gst": "1080.00",
+        "reported_tcs_deducted": "200.00",
+        "po_short_receipt_deduction": "0.00",
+        "net_payout_received": "34720.00",
+        "irn_generated": false,
+        "reference": "AMZ-FBA-DEL4-UNREGISTERED-HR"
+      }
+    ]
+  },
+  "isd_default": {
+    "brand_name": "Lemon Apparel Studio Pvt. Ltd.",
+    "isd_gstin": "27AABCL1234C2Z3",
+    "return_period": "122026",
+    "as_of_date": "2026-12-15",
+    "attempted_method": "isd_gstr6",
+    "recipient_branches": [
+      {
+        "state_code": "MH",
+        "gstin": "27AABCL1234C1Z4",
+        "prior_fy_turnover_inr": "33000000.00"
+      },
+      {
+        "state_code": "KA",
+        "gstin": "29AABCL1234C1Z0",
+        "prior_fy_turnover_inr": "18000000.00"
+      },
+      {
+        "state_code": "HR",
+        "gstin": "06AABCL1234C1Z8",
+        "prior_fy_turnover_inr": "9000000.00"
+      }
+    ],
+    "service_bills": [
+      {
+        "bill_id": "ISD-01",
+        "vendor_name": "Meta Platforms India Pvt. Ltd.",
+        "vendor_state": "MH",
+        "igst": "0.00",
+        "cgst": "9000.00",
+        "sgst": "9000.00",
+        "is_third_party_common_service": true,
+        "sec_17_5_ineligible": false,
+        "attributable_branch_gstin": ""
+      },
+      {
+        "bill_id": "ISD-02",
+        "vendor_name": "National Performance Growth Agency",
+        "vendor_state": "DL",
+        "igst": "10000.00",
+        "cgst": "0.00",
+        "sgst": "0.00",
+        "is_third_party_common_service": true,
+        "sec_17_5_ineligible": false,
+        "attributable_branch_gstin": ""
+      },
+      {
+        "bill_id": "ISD-03",
+        "vendor_name": "Team Offsite Catering (Sec 17(5) Blocked)",
+        "vendor_state": "MH",
+        "igst": "0.00",
+        "cgst": "500.00",
+        "sgst": "500.00",
+        "is_third_party_common_service": true,
+        "sec_17_5_ineligible": true,
+        "attributable_branch_gstin": ""
+      }
+    ]
+  },
+  "einvoice_default": {
+    "brand_name": "Lemon Apparel Studio Pvt. Ltd.",
+    "supplier_gstin": "27AABCL1234C1Z4",
+    "supplier_state": "MH",
+    "buyer_name": "Blink Commerce Pvt. Ltd. (Blinkit KA)",
+    "buyer_gstin": "29AABCB9012M1ZH",
+    "buyer_state": "KA",
+    "is_b2c": false,
+    "supply_category": "B2B",
+    "doc_type": "INV",
+    "doc_no": "LMN/2627/B2B101",
+    "doc_date": "2026-12-10",
+    "as_of_date": "2026-12-15",
+    "current_fy_aato_inr": "65000000.00",
+    "max_prior_fy_aato_since_2017_inr": "58000000.00",
+    "items": [
+      {
+        "description": "Organic Cotton Oversized Tee (Blinkit PO #8841)",
+        "hsn_code": "610910",
+        "quantity": "150",
+        "unit": "PCS",
+        "taxable_value": "150000.00",
+        "gst_rate_pct": "5.00",
+        "cgst": "0.00",
+        "sgst": "0.00",
+        "igst": "7500.00"
+      }
+    ]
+  }
+}

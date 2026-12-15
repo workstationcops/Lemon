@@ -1,0 +1,95 @@
+# Lemon D2C OS — Engineering Progress Log
+
+## Session 1 — 2026-12-14 (Stage 00: Foundation Harness)
+- Initialized clean-room `lemon-d2c-os` skeleton in `c:\Users\yashu\OneDrive\Desktop\Lemon` (Python 3.12 + uv).
+- Implemented neuro-symbolic boundaries:
+  - `src/schema.py`, `src/engine/gst.py`, `src/engine/ledger.py`, `src/ingest/shopify_csv.py`, `src/export/ca_pack.py`, `src/ai/gateway.py`, `src/api/main.py`.
+- Implemented harness sensors & unified quality gate (`checks/gate.py`):
+  - `lint_ai_boundary.py`, `lint_decimal_money.py`, `lint_secret_hygiene.py`, `validate_handoff_state.py`.
+- Implemented offline evals & regression lock (`checks/evals/`) with 5 golden D2C GST 2.0 / RCM / Ledger cases in `datasets/dev_corpus_manifest.json`.
+- Established agentic workflow contract files: `AGENTS.md`, `docs/references/LOOP_OBJECTIVES.md`, `handoff_state.json`, `feature_list.json`.
+
+## Session 2 — 2026-12-14 (Stage 01: Feature F02 — Shopify + Shiprocket COD/RTO + Razorpay Clearing)
+- Expanded `feature_list.json` with full Stage 01–03 roadmap (`F01` through `F13`).
+- Added exact-Decimal D2C sales, shipment, settlement, credit-note, and reconciliation schemas in `src/schema.py`.
+- Upgraded `src/ingest/shopify_csv.py` (multi-SKU grouping, Prepaid/COD/Partial-COD detection, GoKwik/Shopflo B2B GSTIN extraction, Indian state normalization) and added `src/ingest/shiprocket_csv.py` + `src/ingest/razorpay_csv.py` (CSV + live `/v1/settlements/recon` paise adapter).
+- Built `src/engine/reconcile_sales.py`: deterministic `Dr == Cr` clearing engine with Section 34 RTO Credit Notes, RTO-in-transit guards, Razorpay fee + 18% GST ITC extraction, pending COD tracking, weight discrepancy flags, and `<= Rs 0.05` rounding drift absorption.
+- Added `POST /api/v1/reconcile/sales` in `src/api/main.py`, realistic sample CSVs in `datasets/sample_d2c_month/`, and founder demo CLI `src/ingest/demo_sales_recon.py`.
+- Graduated 3 new golden eval cases into `reports/dev_regression_lock.json` (total 8 locked cases, `pass^3=100%`).
+
+## Session 2b — 2026-12-14 (Harness-First Acceptance & Independent LLM QA Audit for F02)
+- Upgraded `src/ai/gateway.py` with `.env` loading, live Gemini 2.5 Flash REST transport via `httpx`, INR cost logging, and `review_harness_dossier()` (live Gemini + offline rubric fallback).
+- Added `checks/feature_acceptance.py` and wired it as Step 8 of `checks/gate.py` (writes plain-English report to `reports/latest_harness_report.md` and enforces 100% scenario coverage across all passing features).
+- Added Rule 6 to `AGENTS.md`: all future features test inside the harness + undergo independent LLM QA review automatically (zero manual terminal testing for founder).
+- Independent LLM QA Auditor caught 9 critical Indian D2C edge-case bugs in `F02` (Partial-COD negative split crash, cancelled orders dropping cash/freight, `"RTO Undelivered"` matching `"delivered"`, Razorpay CSV `credit="0.00"` hiding `debit`, refund fee/ITC/liability gaps, `"coupon_code"` matching `"cod"`, duplicate Razorpay `entity_id`/AWB/UTR collisions, state normalization + strict `CGST == SGST` + non-INR guard, weak acceptance assertions).
+- Fixed all 9 bugs, expanded golden lock to 10 cases (`pass^3=100%`), 30/30 unit tests, 5/5 acceptance scenarios, 8/8 gate steps PASS, and Independent LLM QA Re-Audit verdict: **PASS_WITH_MINOR_NOTES** (zero blockers, cleared for `F03`).
+
+## Session 2c — 2026-12-14 (Live Plain-English Founder Cockpit UI for F01 & F02)
+- Built calm, zero-clutter Lemon web cockpit (`src/api/static/index.html`, `styles.css`, `app.js`) served directly from FastAPI at `http://127.0.0.1:8000` (₹0 fixed infra).
+- Added `/`, `/api/v1/status`, `/api/v1/demo/sample-month`, and `/api/v1/audit/rcm-check` in `src/api/main.py`.
+- Implemented interactive screens for Overview & Progress, `F02` Sales/COD/Payout Matcher (1-click Sample Month, 1-click Simulate Fixing Order #1005, own CSV upload, collapsible CA Debit=Credit ledger), and `F01` GST 2.0 Coupon Cliff / Dead Zone + Foreign SaaS 18% RCM calculators.
+- Added Rule 7 to `AGENTS.md` ensuring every future feature (`F03`–`F13`) ships with its own live plain-English visual panel.
+- Added automated `F02-UI` acceptance check to `checks/feature_acceptance.py`, verified all 8 gate steps green, and verified live UI end-to-end in browser at `http://127.0.0.1:8000` with zero JS errors.
+
+## Session 3 — 2026-12-14 (Stage 01: Feature F03 — GST 2.0 Multi-Slab, Table 12A/12B, TDS 194C, Rule 89(5) & Rule 46 Invoices + Live UI)
+- Created `datasets/hsn_master_d2c.json` with verified Sept 22, 2025 GST 2.0 Notification 09/2025-CT(R) rates (5% apparel/footwear <= Rs 2,500, soap/shampoo/biscuits/namkeen/corrugated cartons cut to 5%, cosmetics/perfumes 18%, luxury aerated drinks 40%, D2C service SACs with UQC `NA`).
+- Upgraded `src/engine/gst.py` with official GSTN Mod-36 checksum `validate_gstin()`, strict 6-digit/8-digit `lookup_hsn()` (preventing split-rate sibling collisions), ASCII 4/6/8-digit `validate_hsn_digits()`, multi-slab `compute_d2c_gst()` with Sec 8(b) Mixed Supply combo-pack + single-SKU apparel threshold + floor/largest-remainder allocation, May 2025 Table 12A/12B aggregation, and CGST Sec 54(3)(ii) + amended Rule 89(5) `check_inverted_duty_trapped_itc()`.
+- Built `src/engine/tds.py` (Meta India domestic 18% GST + 2% Sec 194C TDS vs Meta Ireland/foreign SaaS 18% RCM IGST, Finance Act 2020 decoupled Sole Prop > Rs 1 Cr rule, cumulative Rs 1L catch-up TDS, Sec 206AA 20% missing PAN, March Apr-30 deposit & Form 26Q / Form 16A ad-credit recovery tracker).
+- Built `src/engine/invoices.py` (CGST Rule 46 compliant B2B/B2C invoice validator + Indian numbering words + XSS-safe print-ready HTML preview with State Name + 2-digit GST code, split CGST+SGST rates, and Authorized Signatory footer).
+- Wired 6 new `F03` endpoints into `src/api/main.py` and shipped the live 4-tab `HSN, TDS & Invoices (F03)` screen inside `src/api/static/`.
+- Independent Tax & QA Auditor caught 7 Bucket A/B defects on first audit (overflow/date HTTP 500s, split-rate 6-digit sibling collisions, inverted-duty zero-sales/bad-turnover edge cases, Rs 1L TDS catch-up filter, combo negative remainder & single-SKU apparel threshold, Rule 46(d)/(e) gaps, weak acceptance assertions) — all 7 fixed, verified across 38/38 unit tests, 16/16 locked golden evals (`pass^3=100%`), 9/9 acceptance scenarios, 8/8 gate steps PASS, live browser verified, and Independent Tax/QA Re-Audit verdict: **PASS** (zero blockers).
+
+## Session 4 — 2026-12-14 (Stage 01: Feature F04 — Scattered Purchase Bill Vault & Multimodal Extractor + Approval Queue)
+- Added exact-`Decimal` F04 schemas (`PurchaseBillDraft`, `PurchaseBillResult`, `PurchaseBillBatchResult`, `ExpenseCategory`, `PurchaseBillSource`) in `src/schema.py` (zero floats).
+- Added `AIGateway.complete_multimodal()` in `src/ai/gateway.py` and isolated `src/ai/bill_extractor.py` (cost-first text/digital PDF parser before Gemini 2.5 Flash multimodal vision fallback; zero `src.engine` imports).
+- Created 6 realistic scattered D2C sample purchase bills in `datasets/sample_purchase_bills/` and `src/ingest/purchase_bills.py` (`pdfplumber` digital PDF extraction + MIME/size upload safety guards).
+- Built `src/engine/purchase_bills.py`: pure symbolic verifier enforcing Mod-36 GSTIN checksums, self-GSTIN collision blocking, exact arithmetic within `<= Rs 0.05` rounding drift, strict `CGST == SGST`, Sec 17(5) blocked food/personal ITC protection, Foreign SaaS 18% RCM IGST vs Meta India Sec 194C advisory, other-state CGST+SGST ITC blocking, mandatory `< 0.90` confidence & Rule 36(2) founder approval queue, duplicate bill guard, and balanced `Dr == Cr` ledger booking.
+- Wired `/api/v1/bills/samples`, `/api/v1/bills/extract`, `/api/v1/bills/upload`, `/api/v1/bills/verify`, and `/api/v1/bills/batch` in `src/api/main.py` and shipped the live `Purchase Bill Vault (F04)` screen inside `src/api/static/`.
+- Independent Tax & QA Auditor ran two adversarial passes catching 12 concrete bugs + 1 UI edge case (2 HTTP 500s on `FX Rate > 100k` and tiny zero-RCM vouchers, attribute-injection XSS, USD symbol omission + `$10` promo precedence, `Currency: INR` override, HSN-vs-keyword order, `other_overhead` hint bypassing Sec 17(5), RCM overflow/total checks, `blocked_sec_17_5_itc` batch leak, missing queue edit fields, duplicate key blocking replacement, Pydantic 422 `{detail}` UI handling) — all fixed and verified across 45/45 unit tests, 20/20 golden evals (`pass^3=100%`), 12/12 acceptance scenarios, 8/8 gate steps PASS.
+
+## Session 5 — 2026-12-14 (Stage 01: Feature F05 — GSTR-2B ITC Leak Detector & Tally XML / Zoho / GSTR-3B Export Pack)
+- Added exact-`Decimal` F05 schemas (`GSTR2BInvoice`, `GSTR2BDocument`, `GSTR2BMatchItem`, `VendorWhatsAppNudge`, `GSTR2BReconRequest/Result`, `CAPackFormat`, `CAPackExportRequest`) in `src/schema.py` and exposed balanced `vouchers` on `PurchaseBillBatchResult`.
+- Created realistic Dec 2026 GSTN GSTR-2B JSON (`datasets/sample_gstr2b/gstr2b_dec_2026.json`) and zero-float parser (`src/ingest/gstr2b_json.py`, supporting nested `items`, `cdnr` Credit/Debit Notes, `itcavl`, and malformed/overflow guards).
+- Built `src/engine/gstr2b.py`: Rule 36(4) GSTR-2B vs Books matcher with recipient/supplier GSTIN checks, exact + delimiter/leading-zero invoice matching, Sec 17(5) Table 4(D)(1) block even when portal shows `Y`, tax-head mismatch detection, CDNR Table 4(B) reversals, Foreign RCM Table 4(A)(3) separation, and 1-click WhatsApp vendor nudges.
+- Upgraded `src/export/ca_pack.py` with XML-control-stripped / balanced Tally Prime `<ENVELOPE>` XML (`export_tally_prime_xml`), CSV-formula-injection-safe Zoho Books bills CSV (`export_zoho_books_bills_csv`), GSTR-2B recon CSV, and GSTR-3B Table 3.1(d)/4(A)/4(B)/4(D)(1) JSON summary.
+- Wired `/api/v1/gstr2b/sample`, `/api/v1/gstr2b/reconcile`, `/api/v1/gstr2b/upload`, `/api/v1/export/ca-pack`, and `/api/v1/export/ca-pack/sample/{export_format}` into `src/api/main.py` and shipped the live `GSTR-2B Credit Check (F05)` screen inside `src/api/static/`.
+- Independent Tax & QA Auditor caught 10 edge cases on Pass-1 (unbooked CDNR Debit Notes auto-claiming ITC, `itcavl="N"` Credit Notes subtracting valid ITC, Rs 0 registered book bill swallowing 2B rows, hard-blocked book bill double-listed as ONLY_IN_2B, explicit `bills=[]` export fallback, `\n=` CSV newline formula bypass, `items: "bad"` & UTF-8 BOM GSTR-2B parsing, unapproved Zoho ITC label, domestic `rev="Y"` RCM & mixed tax heads, token boundary collision + UI sync/try-catch) — all 10 fixed and hardened with regression tests.
+
+## Session 6 — 2026-12-15 (Stage 01 MVP Complete: Feature F06 — Local SQLite Persistence, REST API & 2-Pane Chat + Approval Card Cockpit)
+- Hardened AST sensors (`checks/lint_ai_boundary.py`, `checks/lint_decimal_money.py`) to include `src/db/` (zero AI imports, zero float literals/calls) and excluded SQLite database files in `.gitignore`.
+- Added exact-`Decimal` F06 schemas (`BrandProfile`, `StoredPurchaseBill`, `WorkspaceSalesSnapshot`, `WorkspaceGSTR2BSnapshot`, `ChatCitation`, `ChatMessageRecord`, `AuditEventRecord`, `WorkspaceStateResponse`, `BrandProfileUpdateRequest`, `WorkspaceBillSaveRequest`, `WorkspaceBillApproveRequest`, `ChatAskRequest/Response`) in `src/schema.py`.
+- Built stdlib SQLite `WorkspaceStore` (`src/db/store.py`) with WAL mode, parameterized queries, strict `try/finally` connection cleanup, `TEXT` Decimal storage, atomic bill/sales/GSTR-2B persistence, automatic GSTR-2B recalculation upon bill approval/profile change, and immutable audit trail.
+- Built grounded plain-English founder chat (`src/ai/founder_chat.py`, zero `src.engine`/`src.db` imports) with zero-hallucination empty-DB safeguard, deterministic ₹0 Q&A router across all saved D2C metrics, exact Indian Rupee formatting, and fail-closed live Gemini 2.5 Flash transport.
+- Wired 9 F06 REST endpoints (`/api/v1/workspace/*` and `/api/v1/chat/ask`) in `src/api/main.py` (`version="0.6.0"`) and shipped the live 2-pane `Saved Books & AI Chat (F06)` cockpit view inside `src/api/static/` (all 6 Stage 01 MVP tools green).
+
+## Session 7 — 2026-12-15 (Stage 02 Kickoff: Feature F07 — Free Launch Toolkit)
+- Created D2C NIC 2008 & April 1, 2025 MSME dataset (`datasets/udyam_nic_d2c.json`) and Indian Nice Classification + well-known mark conflict dataset (`datasets/trademark_classes_d2c.json`).
+- Added exact-`Decimal` F07 schemas in `src/schema.py` (zero floats).
+- Built `src/engine/launch_toolkit.py`: deterministic Udyam NIC 2008 Advisor (Apr 2025 limits, Trader NIC 47912 warning, Sec 43B(h) Micro/Small boundary, Udyam-before-TM savings), CBIC Instruction 03/2025-GST `REG-01` Pre-Flight Checker (owner-name mismatch, <=60-day utility bill, Rule 8(4A) Aadhaar/co-working risk, Rule 26(1) Director DSC), Launch Coupon Cliff & Dead-Zone Simulator (single-source `compute_apparel_gst`), and Trademark Class + Section 9/11 Phonetic Pre-Check.
+- Wired 6 F07 REST endpoints (`/api/v1/launch/*`) in `src/api/main.py` (`version="0.7.0"`) and shipped the 4-tab `Free Launch Toolkit (F07)` screen inside `src/api/static/`.
+
+## Session 8 — 2026-12-15 (Stage 02: Feature F08 — Two-Way Shopify GraphQL 2026-07+ Compliance Connector)
+- Created realistic Shopify Admin GraphQL 2026-07 sample catalog (`datasets/sample_shopify_catalog/products_2026_07.json`) covering missing HSN, GST 2.0 soap rate cut (`340111`: 18% -> 5%), MRP Dead Zone hoodie, Coupon Cliff co-ord set (`Rs 26,746.00/mo` Sec 76 risk), clean `AUTO_VERIFIED` perfume, and unlisted `340130` body wash sibling hold.
+- Added exact-`Decimal` F08 schemas in `src/schema.py` (zero floats).
+- Built `src/engine/shopify_sync.py`: deterministic Shopify 2026-07+ GST 2.0 compliance diff engine using ONLY non-deprecated `inventoryItemUpdate`, `metafieldsSet`, and composable `collectionUpdate` (`CollectionUpdateInput.sourcesToUpdate` — never deprecated `collectionAddProducts`/`collectionRemoveProducts`, never destructive `CollectionInput.products`, never writes blocked Managed Mode India tax overrides), enforcing SSRF `*.myshopify.com` checks, `>= 2026-07` version gates, multi-variant conflict guards, and explicit founder approval before execution.
+- Built isolated Shopify transport `src/ai/shopify_graphql.py` (strictly inside `src/ai/`, zero `src.engine` imports) supporting `Rs 0` offline dry-run simulation and fail-closed `httpx` GraphQL execution.
+- Added `record_audit_event` in `src/db/store.py`, wired 3 `/api/v1/shopify/*` endpoints in `src/api/main.py` (`version="0.8.0"`), and shipped the live `Shopify 2026-07 Sync (F08)` Policy 1.2.1-clean cockpit screen.
+
+## Session 9 — 2026-12-15 (Stage 02: Feature F09 — Official GSP API Bridge)
+- Created realistic Dec 2026 GSP filing & IMS sample bundle (`datasets/sample_gsp_filing/gsp_dec_2026_bundle.json`) with 6 IMS supplier records, GSTR-1 outward B2B/B2C/CDNR supplies, Foreign SaaS Cash RCM, and late GSTR-1A adjustment preset.
+- Added exact-`Decimal` F09 schemas in `src/schema.py` (zero floats).
+- Built `src/engine/gsp_bridge.py`: deterministic Rule 26(1) Director DSC vs EVC OTP + Rule 67A Nil exception engine, IMS Accept/Reject/Pending/No-Action->GSTR-2B recomputer (forbidding Pending on CN/RCM, isolating Sec 17(5) to Table 4(D)(1), flagging 14th Deemed-Accept trap, moving excess CN to Table 4(B)(2)), Rule 88A IGST-first utilization + Sec 49(4) Cash-only RCM calculator, single-use Form GSTR-1A builder, Rule 88D (DRC-01C) excess ITC blocker, and Sec 37(5)/39(11) 3-year time-bar guard.
+- Built isolated licensed GSP HTTPS client `src/ai/gsp_client.py` (strictly inside `src/ai/`, host allowlist, zero portal automation, `Rs 0` offline Sandbox simulation & malformed-200 fail-closed transport), wired 4 `/api/v1/gsp/*` endpoints in `src/api/main.py` (`version="0.9.0"`), and shipped the interactive `Official GST Bridge (F09)` screen.
+
+## Session 10 — 2026-12-15 (Stage 02: Feature F10 — Compliance Calendar, Regulatory Alerts & Honest Govt Schemes)
+- Created curated Indian statutory datasets: `datasets/compliance_rules_2026.json` (13 D2C rules across GST 2.0, hard-locked GSTR-3B / GSTR-1A, IMS 14th lock, Table 12A/12B, Foreign SaaS cash RCM, Meta India Sec 194C TDS, >5Cr E-Invoicing, Apr 2025 MSME limits, Sec 43B(h), Export LUT RFD-11 & Sec 17(5)) and `datasets/govt_schemes_d2c.json` (7 honest Indian government schemes).
+- Added exact-`Decimal` F10 schemas (`ComplianceProfileRequest`, `ComplianceCalendarResult`, `RegulatoryFeedResult`, `GovtSchemesResult`, `ComplianceOverviewResult`, `WorkspaceComplianceSignals`) in `src/schema.py`.
+- Built deterministic `src/engine/compliance_schemes.py` (zero AI/HTTP, zero floats): entity/state/QRMP-aware calendar (Group 1 22nd vs Group 2 24th, March TDS Apr-30 special due date, OPC Sep-27 vs Pvt Ltd Oct-30 AOC-4, LLP Rule 24, >5Cr QRMP block), ledger-triggered regulatory alerts with optional SQLite workspace hydration, and brutal-honesty scheme eligibility engine (Sole Prop TM/DPIIT exclusions, Pure Trader NIC 47912 IPR/43B(h) exclusions, Medium MSME exclusions, Export LUT cash-flow math).
+- Wired 5 `/api/v1/compliance/*` endpoints into `src/api/main.py` (`version="0.10.0"`) and shipped the live `Calendar, Alerts & Schemes (F10)` view inside `src/api/static/`.
+
+## Session 11 — 2026-12-15 (Stage 02 Complete: Feature F11 — Connected Banking Recon & Salaried 2-GSTP Pod Workbench)
+- Created Dec 2026 HDFC statement (`datasets/sample_banking/hdfc_dec_2026_statement.csv`, opening balance Rs 2,50,000.00 -> closing Rs 1,29,021.41) and 2-GSTP Pod sample queue (`datasets/sample_banking/gstp_pod_sample.json`).
+- Added exact-`Decimal` F11 schemas (`BankRailType`, `BankReconRequest/Result`, `ExpectedBankFlow`, `BankSuspenseResolution`, `Policy121CheckRequest/Result`, `GSTPPodRequest/Result`) in `src/schema.py`.
+- Built Top-8 Indian Bank CSV parser (`src/ingest/bank_csv.py`) and deterministic UTR reconciliation & Dr==Cr ledger engine (`src/engine/bank_recon.py`) enforcing RBI AA FIU hard block, row-by-row running balance integrity, 18% GST bank-charge split, missing COD alert (`Order #1005`), and Suspense protection.
+- Built 2-GSTP Pod capacity/economics & CGST Rule 83(8)/ICAI/Sec 144/Rule 26(1) scope guard (`src/engine/gstp_pod.py`), Shopify Policy 1.2.1 billing isolator, and `src/ai/banking_feed.py` (strictly inside `src/ai/`).
+- Wired 5 `/api/v1/banking/*` & `/api/v1/pod/*` endpoints in `src/api/main.py` (`version="0.11.0"`) and shipped the live 3-tab `Banking Recon & GSTP Pod (F11)` cockpit screen (11 of 13 features live; Stage 02 100% complete).

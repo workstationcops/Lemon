@@ -1,0 +1,152 @@
+{
+  "schema_version": "1.0",
+  "source": "MSME Notification S.O. 1364(E) (effective April 1, 2025) & NIC 2008 D2C Mapping",
+  "msme_thresholds_apr_2025": {
+    "micro": {
+      "max_investment_inr": "25000000.00",
+      "max_turnover_inr": "100000000.00"
+    },
+    "small": {
+      "max_investment_inr": "250000000.00",
+      "max_turnover_inr": "1000000000.00"
+    },
+    "medium": {
+      "max_investment_inr": "1250000000.00",
+      "max_turnover_inr": "5000000000.00"
+    }
+  },
+  "categories": [
+    {
+      "category_key": "apparel",
+      "label": "Apparel, Kurtis, Tees & Fashionwear",
+      "nic_5digit": "14101",
+      "nic_2digit": "14",
+      "title": "Manufacture of all types of textile garments and clothing accessories",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Use 14101 when your brand owns designs/tech-packs and makes garments in-house or via fabricators/job-work. Add 47912 as secondary NIC for D2C online store sales."
+    },
+    {
+      "category_key": "footwear",
+      "label": "Footwear, Sneakers & Sandals",
+      "nic_5digit": "15201",
+      "nic_2digit": "15",
+      "title": "Manufacture of leather footwear and non-leather footwear",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Covers D2C sneaker, chappal, and leather footwear brands manufacturing directly or via contract workshops."
+    },
+    {
+      "category_key": "skincare_cosmetics",
+      "label": "Skincare, Haircare, Serums & Cosmetics",
+      "nic_5digit": "20237",
+      "nic_2digit": "20",
+      "title": "Manufacture of cosmetics and toiletry preparations",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Covers D2C cleansers, serums, hair oils, soaps, and perfumes formulated under your brand/third-party contract manufacturing."
+    },
+    {
+      "category_key": "ayush_wellness",
+      "label": "Ayurvedic, Herbal & Nutrition Supplements",
+      "nic_5digit": "21003",
+      "nic_2digit": "21",
+      "title": "Manufacture of Ayurvedic, Unani, Siddha and herbal medicinal formulations",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Applies to proprietary AYUSH/herbal wellness brands with own formulations or contract manufacturing licenses."
+    },
+    {
+      "category_key": "packaged_food",
+      "label": "Packaged Snacks, Biscuits & D2C Foods",
+      "nic_5digit": "10712",
+      "nic_2digit": "10",
+      "title": "Manufacture of biscuits, cakes, pastries, namkeen and packaged snacks",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Pair with FSSAI manufacturing/repacking registration for D2C healthy snacks, protein bars, and namkeen."
+    },
+    {
+      "category_key": "coffee_tea",
+      "label": "Specialty Coffee & Tea Blends",
+      "nic_5digit": "10791",
+      "nic_2digit": "10",
+      "title": "Processing and blending of tea and roasted coffee",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Covers specialty roasters, matcha/herbal tea blenders, and ready-to-brew D2C beverage sachets."
+    },
+    {
+      "category_key": "bags_leather",
+      "label": "Handbags, Backpacks, Wallets & Luggage",
+      "nic_5digit": "15121",
+      "nic_2digit": "15",
+      "title": "Manufacture of travel goods like suitcases, handbags and leather accessories",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Applies to vegan/genuine leather bags, laptop sleeves, and luggage brands."
+    },
+    {
+      "category_key": "jewellery",
+      "label": "Fashion & Demi-Fine Jewellery",
+      "nic_5digit": "32120",
+      "nic_2digit": "32",
+      "title": "Manufacture of imitation jewellery and related D2C fashion accessories",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Use 32120 for brass/alloy/platted imitation jewellery brands; precious metals fall under 32111."
+    },
+    {
+      "category_key": "home_decor",
+      "label": "Candles, Fragrances & Home Lifestyle Decor",
+      "nic_5digit": "32909",
+      "nic_2digit": "32",
+      "title": "Manufacture of candles, home lifestyle fragrances and decor articles",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Covers scented soy candles, home decor accents, and curated gifting products made to spec."
+    },
+    {
+      "category_key": "electronics_gadgets",
+      "label": "Consumer Electronics & D2C Audio Accessories",
+      "nic_5digit": "26409",
+      "nic_2digit": "26",
+      "title": "Manufacture of consumer electronics, speakers, wearables and accessories",
+      "activity_type": "Manufacturing",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "For OEM/ODM D2C hardware brands owning tooling/firmware/specs (pure importers picking ready boxes without value-add must use Trading NIC 47912)."
+    },
+    {
+      "category_key": "brand_design_services",
+      "label": "Brand Design, Creative Agency & Services Only",
+      "nic_5digit": "74101",
+      "nic_2digit": "74",
+      "title": "Fashion design, industrial design and creative studio services",
+      "activity_type": "Services",
+      "msme_samadhaan_eligible": true,
+      "sec_43bh_eligible": true,
+      "notes": "Service-sector NIC eligible for MSME Samadhaan & Income Tax Sec 43B(h) (for Micro & Small tiers)."
+    },
+    {
+      "category_key": "pure_online_reseller",
+      "label": "Pure Online Reseller / Dropshipper (No Manufacturing)",
+      "nic_5digit": "47912",
+      "nic_2digit": "47",
+      "title": "Retail sale via e-commerce websites and marketplaces (Trading)",
+      "activity_type": "Trading",
+      "msme_samadhaan_eligible": false,
+      "sec_43bh_eligible": false,
+      "notes": "Official RBI/MSME O.M. 5/2(2)/2021-E/P & G allows NIC 45/46/47 traders ONLY for Priority Sector Lending — NOT for MSME Samadhaan delayed-payment protection or Sec 43B(h)."
+    }
+  ]
+}

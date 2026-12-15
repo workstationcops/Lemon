@@ -1,0 +1,11 @@
+Vendor: Facebook India Online Services Pvt. Ltd.
+Vendor GSTIN: 06AABCF9012F1Z0
+Invoice No: FBIN-2627-8841
+Invoice Date: 2026-12-08
+Place of Supply: Maharashtra
+SAC: 998365
+Description: Meta India Instagram & Facebook Ad Spend (Domestic Forward Charge)
+Currency: INR
+Taxable Value: 25000.00
+IGST: 4500.00
+Total: 29500.00

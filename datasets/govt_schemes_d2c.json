@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0",
+  "schemes_version": "2026-12",
+  "schemes": [
+    {
+      "scheme_id": "SCHEME_EXPORT_LUT_RFD11",
+      "name": "GST Zero-Tax Export LUT (Form GST RFD-11)",
+      "authority": "CBIC / GSTN (CGST Rule 96A)",
+      "benefit_type": "working_capital_cashflow",
+      "official_portal_url": "https://www.gst.gov.in",
+      "honest_reality_check": "Instant, ₹0 government fee, and zero discretionary committee approval. Without an active LUT before shipping international orders, you must lock 5%–18% IGST upfront in cash and wait months for a refund."
+    },
+    {
+      "scheme_id": "SCHEME_UDYAM_TM_FEE_REBATE",
+      "name": "Udyam MSME 50% Trademark Govt Fee Rebate (TM-A)",
+      "authority": "Office of CGPDTM (Trade Marks Rules) + Ministry of MSME",
+      "benefit_type": "direct_fee_savings",
+      "official_portal_url": "https://udyamregistration.gov.in",
+      "honest_reality_check": "Real ₹4,500/class saving applies ONLY to Private Limited, LLP, OPC, and Partnership entities that register free Udyam MSME BEFORE filing Form TM-A. Sole Proprietorships already qualify for the ₹4,500 individual slab without Udyam — so Udyam gives ₹0 extra Trademark fee delta for a Sole Proprietor."
+    },
+    {
+      "scheme_id": "SCHEME_MSME_IPR_REIMBURSEMENT",
+      "name": "MSME Innovative Scheme — IPR Trademark Reimbursement",
+      "authority": "Ministry of MSME (MSME Innovative Component)",
+      "benefit_type": "conditional_reimbursement",
+      "official_portal_url": "https://innovative.msme.gov.in",
+      "honest_reality_check": "Offers up to ₹10,000 reimbursement per domestic trademark ONLY for Micro or Small Manufacturing/Service Udyam enterprises (pure retail Traders on NIC 47912 and Medium/Large firms are excluded). Disbursement is post-approval and depends on active scheme window funds — never count it as guaranteed launch cash."
+    },
+    {
+      "scheme_id": "SCHEME_SEC_43BH_PAYMENT_SHIELD",
+      "name": "45-Day Buyer Payment Protection (Sec 43B(h) & MSME Samadhaan)",
+      "authority": "Income Tax Act Sec 43B(h) & MSMED Act Sec 15",
+      "benefit_type": "cashflow_protection",
+      "official_portal_url": "https://samadhaan.msme.gov.in",
+      "honest_reality_check": "Applies strictly to Micro & Small Manufacturing/Service Udyam units (excluded for Medium MSMEs and pure Traders on NIC 47912). B2B wholesale buyers must pay within 45 days or lose tax deductions. Also watch out the other way: paying YOUR Micro/Small fabric or carton vendors past 45 days triggers tax disallowance in your books."
+    },
+    {
+      "scheme_id": "SCHEME_DPIIT_STARTUP_INDIA",
+      "name": "DPIIT Startup India Recognition",
+      "authority": "DPIIT (Ministry of Commerce & Industry)",
+      "benefit_type": "conditional_recognition",
+      "official_portal_url": "https://www.startupindia.gov.in",
+      "honest_reality_check": "Sole Proprietorships are strictly NOT eligible (only Pvt Ltd, OPC, LLP, or Registered Partnership under 10 years old and under ₹100 Cr turnover). Even with DPIIT recognition, Trademark fees match the Udyam ₹4,500/class slab, and the headline 3-year Income Tax holiday (Sec 80-IAC) requires a separate Inter-Ministerial Board approval with <2% approval rate and excludes Partnerships."
+    },
+    {
+      "scheme_id": "SCHEME_CGTMSE_CREDIT_GUARANTEE",
+      "name": "CGTMSE Collateral-Free Working Capital Credit Guarantee",
+      "authority": "CGTMSE (Ministry of MSME & SIDBI)",
+      "benefit_type": "conditional_credit_guarantee",
+      "official_portal_url": "https://www.cgtmse.in",
+      "honest_reality_check": "Covers Micro & Small enterprises (including retail trade activities, unlike Samadhaan) via member banks — NOT free grant cash, and standard annual guarantee fees + bank underwriting/profitability checks still apply."
+    },
+    {
+      "scheme_id": "SCHEME_RODTEP_EXPORT_SCRIPS",
+      "name": "RoDTEP Duty Remission Export Scrips (HSN-Based)",
+      "authority": "DGFT & CBIC ICEGATE",
+      "benefit_type": "conditional_export_rebate",
+      "official_portal_url": "https://www.icegate.gov.in",
+      "honest_reality_check": "Provides transferable customs duty-credit scrips (typically 0.5%–4% depending on HSN) ONLY on eligible physical goods exported under a formal ICEGATE Shipping Bill where RoDTEP is claimed at customs. Informal postal/courier shipments outside RoDTEP courier schedules receive ₹0."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+@import '@astryxdesign/core/reset.css';
+@import '@astryxdesign/core/astryx.css';
+
+.lemon-doc-frame {
+  width: 100%;
+  height: 360px;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 8px;
+}
+
+.lemon-doc-img {
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 8px;
+}

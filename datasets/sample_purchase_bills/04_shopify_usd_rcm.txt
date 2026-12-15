@@ -1,0 +1,11 @@
+Vendor: Shopify International Limited
+Invoice No: SHP-2026-1209
+Invoice Date: 2026-12-09
+Place of Supply: Maharashtra
+SAC: 998314
+Description: Shopify Basic Monthly Subscription (Foreign SaaS)
+Currency: USD
+USD Amount: 39.00
+FX Rate: 85.00
+Taxable Value: 3315.00
+Total: 3315.00

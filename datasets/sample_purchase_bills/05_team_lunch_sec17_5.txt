@@ -1,0 +1,12 @@
+Vendor: Spice Garden Restaurant & Cafe
+Vendor GSTIN: 27AABCG5544H1ZM
+Invoice No: SG/2627/442
+Invoice Date: 2026-12-10
+Place of Supply: Maharashtra
+SAC: 996331
+Description: Team Lunch Food & Beverages (Restaurant Dine-In)
+Currency: INR
+Taxable Value: 4200.00
+CGST: 105.00
+SGST: 105.00
+Total: 4410.00

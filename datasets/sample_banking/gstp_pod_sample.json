@@ -1,0 +1,161 @@
+{
+  "schema_version": "1.0",
+  "bank_meta": {
+    "bank_name": "HDFC Bank",
+    "account_masked": "XXXXXX4821",
+    "opening_balance": "250000.00",
+    "closing_balance": "129021.41",
+    "rail": "csv_statement_upload"
+  },
+  "expected_flows": [
+    {
+      "flow_id": "EXP-RZP-1001",
+      "flow_kind": "razorpay_payout",
+      "direction": "credit",
+      "utr": "RZP20261205001",
+      "reference": "ORDER #1001",
+      "party_name": "Razorpay Software Pvt. Ltd.",
+      "expected_amount": "1951.82",
+      "expected_date": "2026-12-05"
+    },
+    {
+      "flow_id": "EXP-RZP-1004",
+      "flow_kind": "razorpay_payout",
+      "direction": "credit",
+      "utr": "RZP20261208004",
+      "reference": "ORDER #1004",
+      "party_name": "Razorpay Software Pvt. Ltd.",
+      "expected_amount": "3073.59",
+      "expected_date": "2026-12-08"
+    },
+    {
+      "flow_id": "EXP-COD-1002",
+      "flow_kind": "cod_remittance",
+      "direction": "credit",
+      "utr": "SRUTR2026121001",
+      "reference": "ORDER #1002",
+      "party_name": "Shiprocket COD Remittance",
+      "expected_amount": "2499.00",
+      "expected_date": "2026-12-10"
+    },
+    {
+      "flow_id": "EXP-COD-1005",
+      "flow_kind": "cod_remittance",
+      "direction": "credit",
+      "utr": "",
+      "reference": "ORDER #1005",
+      "party_name": "Shiprocket COD Pending Remittance",
+      "expected_amount": "1499.00",
+      "expected_date": "2026-12-14"
+    },
+    {
+      "flow_id": "EXP-BILL-SURAT",
+      "flow_kind": "vendor_bill",
+      "direction": "debit",
+      "utr": "NEFT2026120601",
+      "reference": "SL/2627/1104",
+      "party_name": "Surat Looms Textile",
+      "expected_amount": "84000.00",
+      "expected_date": "2026-12-06"
+    },
+    {
+      "flow_id": "EXP-BILL-META",
+      "flow_kind": "vendor_bill",
+      "direction": "debit",
+      "utr": "CARD2026120902",
+      "reference": "FBIN-2627-8841",
+      "party_name": "Facebook India Online",
+      "expected_amount": "29500.00",
+      "expected_date": "2026-12-09"
+    },
+    {
+      "flow_id": "EXP-BILL-SHOPIFY",
+      "flow_kind": "vendor_bill",
+      "direction": "debit",
+      "utr": "INTL2026121003",
+      "reference": "SHP-2026-1209",
+      "party_name": "Shopify Inc",
+      "expected_amount": "3315.00",
+      "expected_date": "2026-12-10"
+    },
+    {
+      "flow_id": "EXP-TAX-PMT06",
+      "flow_kind": "tax_challan",
+      "direction": "debit",
+      "utr": "CPIN2026121204",
+      "reference": "PMT-06 DEC2026",
+      "party_name": "GST Cash Ledger PMT-06",
+      "expected_amount": "7070.00",
+      "expected_date": "2026-12-12"
+    }
+  ],
+  "pod_default": {
+    "pod_name": "Jaipur Pod #1 (2-GSTP + 1 Jr + 0.25 QA)",
+    "standard_tier2_brands": 32,
+    "scale_multistate_brands": 0,
+    "tier2_monthly_price_inr": "5999.00",
+    "assigned_tasks": [
+      "monthly_bookkeeping_bank_recon",
+      "gst_return_prep_gstr1_3b",
+      "ims_vendor_reconciliation",
+      "tds_194c_26q_prep"
+    ],
+    "brand_queue": [
+      {
+        "brand_id": "BRD-01",
+        "brand_name": "Lemon Apparel Studio Pvt. Ltd.",
+        "entity_type": "private_limited",
+        "assigned_gstp": "Priya Sharma (Enrolled GSTP)",
+        "stage_status": "Awaiting Director Class 3 DSC + ₹4,500 Bank Suspense",
+        "unmatched_bank_suspense_inr": "4500.00",
+        "ims_risk_count": 1,
+        "director_dsc_pending": true,
+        "escalate_to_ca": false
+      },
+      {
+        "brand_id": "BRD-02",
+        "brand_name": "Dilli Glow Skincare LLP",
+        "entity_type": "llp",
+        "assigned_gstp": "Raghav Verma (Enrolled GSTP)",
+        "stage_status": "QRMP PMT-06 Ready — Partner DSC Scheduled Dec 19",
+        "unmatched_bank_suspense_inr": "0.00",
+        "ims_risk_count": 0,
+        "director_dsc_pending": true,
+        "escalate_to_ca": false
+      },
+      {
+        "brand_id": "BRD-03",
+        "brand_name": "Kala Threads Studio",
+        "entity_type": "proprietorship",
+        "assigned_gstp": "Priya Sharma (Enrolled GSTP)",
+        "stage_status": "Books Balanced & Reconciled — Ready for EVC OTP",
+        "unmatched_bank_suspense_inr": "0.00",
+        "ims_risk_count": 0,
+        "director_dsc_pending": false,
+        "escalate_to_ca": false
+      },
+      {
+        "brand_id": "BRD-04",
+        "brand_name": "Aura Botanics India Pvt. Ltd.",
+        "entity_type": "private_limited",
+        "assigned_gstp": "Raghav Verma (Enrolled GSTP)",
+        "stage_status": "Over ₹5 Cr — GSTR-9C & Audit Files Routed to ₹0-Fee CA Room",
+        "unmatched_bank_suspense_inr": "0.00",
+        "ims_risk_count": 0,
+        "director_dsc_pending": false,
+        "escalate_to_ca": true
+      },
+      {
+        "brand_id": "BRD-05",
+        "brand_name": "KoraVibe Lifestyle OPC Pvt. Ltd.",
+        "entity_type": "opc",
+        "assigned_gstp": "Priya Sharma (Enrolled GSTP)",
+        "stage_status": "Bank & IMS Clean — Director DSC Staged for 20th",
+        "unmatched_bank_suspense_inr": "0.00",
+        "ims_risk_count": 0,
+        "director_dsc_pending": false,
+        "escalate_to_ca": false
+      }
+    ]
+  }
+}

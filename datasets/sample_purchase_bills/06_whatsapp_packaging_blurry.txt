@@ -1,0 +1,13 @@
+Vendor: Shree Ganesh Packaging Works
+Vendor GSTIN: 27AABCP3322K1ZI
+Invoice No: SGP/2627/08?9
+Invoice Date: 2026-12-12
+Place of Supply: Maharashtra
+HSN: 481910
+Description: Corrugated 5-Ply Shipping Cartons (WhatsApp Photo Scan)
+Currency: INR
+Taxable Value: 12000.00
+CGST: 300.00
+SGST: 300.00
+Total: 12600.00
+OCR Confidence: 0.72
