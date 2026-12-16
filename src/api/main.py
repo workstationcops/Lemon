@@ -19,8 +19,15 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+
+from src.api.security import (
+    CSRF_HEADER_NAME,
+    LocalSecurityMiddleware,
+    get_csrf_token,
+    inject_csrf_meta,
+)
 
 from src.ai.banking_feed import BankingFeedClient
 from src.ai.bill_extractor import extract_and_screen_purchase_bill, extract_purchase_bill
@@ -223,6 +230,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Lemon D2C OS", version="0.13.0", lifespan=lifespan)
+app.add_middleware(LocalSecurityMiddleware)
 
 
 def set_browser_runtime(runtime: Any) -> None:
@@ -301,8 +309,34 @@ def _safe_response(result_model: Any) -> JSONResponse:
 
 
 @app.get("/", include_in_schema=False)
-def serve_cockpit() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+def serve_cockpit() -> HTMLResponse:
+    index_path = STATIC_DIR / "index.html"
+    if not index_path.exists():
+        return HTMLResponse(content="<!doctype html><html><body><div id=\"root\"></div></body></html>", status_code=200)
+    html_text = index_path.read_text(encoding="utf-8")
+    return HTMLResponse(
+        content=inject_csrf_meta(html_text),
+        status_code=200,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "same-origin",
+        },
+    )
+
+
+@app.get("/api/v1/security/csrf")
+def security_csrf_token() -> JSONResponse:
+    """Return the active per-session CSRF token for same-origin UI helpers."""
+    return JSONResponse(
+        status_code=200,
+        content={
+            "csrf_token": get_csrf_token(),
+            "header_name": CSRF_HEADER_NAME,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/health")
@@ -562,11 +596,11 @@ def extract_purchase_bill_endpoint(payload: PurchaseBillExtractRequest) -> JSONR
 @app.post("/api/v1/bills/upload")
 async def upload_purchase_bill_endpoint(
     file: Annotated[UploadFile, File()],
-    brand_state: Annotated[str, Form()] = "MH",
+    brand_state: Annotated[str, Form()] = "",
     brand_gstin: Annotated[str, Form()] = "",
     save_to_workspace: Annotated[bool, Form()] = False,
 ) -> JSONResponse:
-    """Upload a PDF, image (JPG/PNG/WEBP), or TXT purchase bill and verify deterministically."""
+    """Upload a PDF, image (JPG/PNG/WEBP), or TXT purchase bill, screen for relevance, and verify deterministically."""
     filename = (file.filename or "uploaded_bill").strip()
     ext = Path(filename).suffix.lower()
     mime_type = infer_mime_type(filename, file.content_type or "")
@@ -589,6 +623,7 @@ async def upload_purchase_bill_endpoint(
     raw_text = ""
     file_bytes: bytes | None = raw_bytes
     source = PurchaseBillSource.WHATSAPP_PHOTO
+    is_encrypted = False
 
     if mime_type == "text/plain":
         raw_text = raw_bytes.decode("utf-8", errors="replace")
@@ -603,20 +638,32 @@ async def upload_purchase_bill_endpoint(
                 "Unlock it first or upload an unprotected GST invoice PDF."
             )
 
+    store = get_workspace_store() if save_to_workspace else None
+    profile = store.get_brand_profile() if store is not None else None
+    resolved_brand_gstin = brand_gstin.strip() or (profile.brand_gstin if profile else "")
+    resolved_brand_state = brand_state.strip() or (profile.brand_state if profile else "MH") or "MH"
+    resolved_brand_name = profile.brand_name if profile else ""
+
     doc_sha = hashlib.sha256(raw_bytes).hexdigest()
     target_bill_id = f"UP-{doc_sha[:8].upper()}" if save_to_workspace else ""
 
-    draft = extract_purchase_bill(
+    draft, decision = extract_and_screen_purchase_bill(
         raw_text=raw_text,
         file_bytes=file_bytes,
         mime_type=mime_type,
         filename=filename,
         source=source,
         bill_id=target_bill_id,
-        brand_gstin=brand_gstin,
+        brand_name=resolved_brand_name,
+        brand_gstin=resolved_brand_gstin,
+        is_encrypted=is_encrypted,
     )
-    if save_to_workspace:
-        store = get_workspace_store()
+    if not decision.is_relevant_gst_invoice or draft.extractor_mode == "screened_out":
+        return _bill_upload_error(
+            decision.skip_reason or "This document is not a valid GST purchase invoice for your company."
+        )
+
+    if save_to_workspace and store is not None:
         result, _ = store.save_purchase_bill(draft, booking_date=date.today(), actor="founder")
         store.save_bill_document(
             draft.bill_id,
@@ -627,8 +674,8 @@ async def upload_purchase_bill_endpoint(
     else:
         result = verify_and_book_purchase_bill(
             draft,
-            brand_state=brand_state,
-            brand_gstin=brand_gstin,
+            brand_state=resolved_brand_state,
+            brand_gstin=resolved_brand_gstin,
         )
     return _safe_response(result)
 

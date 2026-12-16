@@ -141,8 +141,11 @@ class TestGuidedBrowserCopilot(unittest.TestCase):
             )
 
         caps = get_runtime_capabilities()
-        self.assertTrue(caps.playwright_installed)
-        self.assertTrue(caps.live_browser_ready)
+        self.assertIsInstance(caps.playwright_installed, bool)
+        self.assertEqual(
+            caps.live_browser_ready,
+            caps.playwright_installed and bool(caps.available_browsers),
+        )
 
     def test_all_four_playbooks_and_reg01_mismatch_hard_block(self) -> None:
         playbooks = list_portal_playbooks()

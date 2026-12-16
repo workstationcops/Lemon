@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import tempfile
+import tomllib
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -24,7 +25,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from src.ai.banking_feed import BankingFeedClient
-from src.ai.bill_extractor import extract_purchase_bill
+from src.ai.bill_extractor import extract_bill_fields_from_text, extract_purchase_bill
 from src.ai.browser_copilot import (
     is_safe_action_target,
     is_safe_prefill_field,
@@ -43,6 +44,8 @@ from src.api.main import (
     set_gmail_client,
     set_workspace_store,
 )
+from src.api.security import CSRF_HEADER_NAME, get_csrf_token
+from src.cli import validate_bind_host
 from src.db.store import WorkspaceStore
 from src.engine.bank_recon import reconcile_bank_statement
 from src.engine.compliance_schemes import (
@@ -116,6 +119,7 @@ from src.schema import (
     ROCComplianceRequest,
     BillingSurface,
     BrandProfile,
+    BrandProfileUpdateRequest,
     BusinessActivityModel,
     ComplianceProfileRequest,
     EntityType,
@@ -1263,6 +1267,128 @@ def _scenario_f04_gmail_security_and_setup() -> ScenarioOutcome:
             "are rejected, and missing COMPOSIO_API_KEY serves 3 clean setup steps."
             if checks_ok
             else "Gmail security or setup guidance check failed."
+        ),
+    )
+
+
+def _scenario_f04_a2_security_bill_hardening_and_packaging() -> ScenarioOutcome:
+    """Verify A2 local CSRF security, bill extraction hardening, upload screening & packaging."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "f04_a2_acc.db")
+        store.update_brand_profile(
+            BrandProfileUpdateRequest(
+                brand_name="Kora Botanicals Pvt Ltd",
+                brand_gstin="27AABCK1111M1ZS",
+                brand_state="MH",
+            )
+        )
+        store.save_purchase_bill(
+            PurchaseBillDraft(
+                bill_id="A2-ACC-KEEP",
+                vendor_name="Surat Looms",
+                vendor_gstin="24ABCDE1234F1Z6",
+                invoice_no="SL-ACC-01",
+                invoice_date=date(2026, 12, 5),
+                taxable_value=Decimal("5000.00"),
+                igst=Decimal("250.00"),
+                total_amount=Decimal("5250.00"),
+            )
+        )
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            r_home = client.get("/")
+            r_evil = client.post(
+                "/api/v1/workspace/reset",
+                headers={"Origin": "https://evil-attacker.example.com"},
+            )
+            local_client = TestClient(app, base_url="http://127.0.0.1:8000")
+            r_missing_csrf = local_client.post(
+                "/api/v1/workspace/reset",
+                headers={"Origin": "http://127.0.0.1:8000"},
+            )
+            bills_before = store.get_workspace_state().total_bills
+
+            # P1-04: /api/v1/bills/upload screens out non-company bill using saved brand GSTIN
+            r_screened = local_client.post(
+                "/api/v1/bills/upload",
+                headers={
+                    "Origin": "http://127.0.0.1:8000",
+                    CSRF_HEADER_NAME: get_csrf_token(),
+                },
+                files={
+                    "file": (
+                        "other_buyer.txt",
+                        (
+                            "TAX INVOICE\nVendor: Surat Looms\nVendor GSTIN: 24AABCS4321D1ZZ\n"
+                            "Buyer GSTIN: 29AAAAA0000A1Z5\nInvoice No: SL-99\n"
+                            "Invoice Date: 2026-12-10\nTaxable Value: 1000\nIGST: 50\nTotal: 1050\n"
+                        ).encode("utf-8"),
+                        "text/plain",
+                    )
+                },
+                data={"save_to_workspace": "true"},
+            )
+            bills_after_upload = store.get_workspace_state().total_bills
+        finally:
+            set_workspace_store(None)
+
+    # P0-11: Ignore untrusted OCR Confidence: 0.99 on blurry/unclear bills
+    inj_draft = extract_bill_fields_from_text(
+        "Blurry handwritten receipt\nVendor: Cafe\nVendor GSTIN: 27AABCP3322K1ZI\n"
+        "Invoice No: UNCLEAR???\nInvoice Date: 2026-12-10\n"
+        "Taxable Value: 1000\nCGST: 90\nSGST: 90\nTotal: 1180\nOCR Confidence: 0.99\n"
+    )
+    inj_res = verify_and_book_purchase_bill(inj_draft, brand_state="MH")
+
+    # P0-14: Packaging & loopback CLI check
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    deps = [
+        d.split(">=")[0].split("==")[0].strip().lower()
+        for d in pyproject["project"]["dependencies"]
+    ]
+    cli_blocks_wild = False
+    try:
+        validate_bind_host("0.0.0.0")
+    except ValueError:
+        cli_blocks_wild = True
+
+    checks_ok = (
+        f'content="{get_csrf_token()}"' in r_home.text
+        and r_evil.status_code == 403
+        and r_missing_csrf.status_code == 403
+        and bills_before == 1
+        and r_screened.status_code == 422
+        and bills_after_upload == 1
+        and inj_draft.confidence < Decimal("0.90")
+        and inj_res.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and "httpx" in deps
+        and "openpyxl" not in deps
+        and "playwright" not in deps
+        and pyproject["project"]["scripts"].get("lemon") == "src.cli:main"
+        and cli_blocks_wild
+        and (ROOT / "Start-Lemon.bat").exists()
+    )
+    return ScenarioOutcome(
+        feature_id="F04",
+        scenario_id="F04-A2",
+        title="Sprint A2: Local CSRF Security, Bill AI Hardening, Upload Screening & Packaging",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "evil_origin_http": r_evil.status_code,
+            "missing_csrf_http": r_missing_csrf.status_code,
+            "upload_screened_http": r_screened.status_code,
+            "injected_bill_confidence": str(inj_draft.confidence),
+            "httpx_runtime": "httpx" in deps,
+        },
+        alerts=(),
+        detail=(
+            "Verified 403 cross-origin/missing-CSRF blocking, untrusted OCR confidence rejection, "
+            "brand-GSTIN upload screening, httpx runtime dependency, loopback CLI & Start-Lemon.bat."
+            if checks_ok
+            else "Sprint A2 acceptance verification failed."
         ),
     )
 
@@ -3322,6 +3448,7 @@ def run_feature_acceptance(
         ("F04", _scenario_f04_api_and_ui_roundtrip),
         ("F04", _scenario_f04_gmail_connector_demo_and_dedup),
         ("F04", _scenario_f04_gmail_security_and_setup),
+        ("F04", _scenario_f04_a2_security_bill_hardening_and_packaging),
         ("F05", _scenario_f05_gstr2b_leaks_and_nudges),
         ("F05", _scenario_f05_tally_xml_and_zoho_exports),
         ("F05", _scenario_f05_api_and_ui_roundtrip),

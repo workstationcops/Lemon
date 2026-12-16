@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.3563`
-- **Summary:** All 46 scenarios across features F01 through F13 passed successfully. The accounting books remain perfectly balanced (Dr == Cr) across all test scenarios, safe end-states are strictly respected and enforced, and founder alerts are clear, actionable, and presented in plain English.
+- **Judge Cost:** `Rs 0.3885`
+- **Summary:** All 47 feature acceptance test scenarios successfully passed across features F01 through F13. Double-entry accounting invariants (Dr == Cr) are strictly maintained in all scenarios and trial balances. Safe end-states (auto_verified, needs_review, hard_integrity_block) are correctly enforced, and founder alerts are clear, actionable, and formatted in plain English.
 
 ## Scenarios Checked
 
@@ -79,7 +79,7 @@
   - Foreign USD bill (Shopify International Limited): confirm FX rate Rs 85.00/USD so Lemon can pay Rs 596.70 18% Reverse Charge IGST in Table 3.1(d) and claim Rs 596.70 back in Table 4(A)(3).
   - Food/hospitality/personal expense (Spice Garden Restaurant & Cafe): Rs 210.00 GST is BLOCKED under Section 17(5). Lemon will book the expense cleanly without falsely claiming this GST credit — approve to confirm.
   - Invoice number 'SGP/2627/08?9' is smudged or missing. Fix the exact invoice number so GSTR-2B matching works cleanly.
-  - Scan confidence is 72.00% (below Lemon's 90% auto-book threshold). Verify the numbers against the original photo and click Approve.
+  - Scan confidence is 76.00% (below Lemon's 90% auto-book threshold). Verify the numbers against the original photo and click Approve.
 
 ### [PASS] F04-S2 — F04 Non-Bypassable Hard Blocks, Other-State CGST Block & Duplicate Prevention
 - **Feature:** `F04` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
@@ -102,6 +102,11 @@
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified read-only Gmail allowlist blocks GMAIL_SEND_EMAIL, SSRF base_url and invalid account IDs are rejected, and missing COMPOSIO_API_KEY serves 3 clean setup steps.
 - **Numbers Verified:** `setup_steps_count=3, write_tool_blocked=True, ssrf_blocked=True, disconnect_traversal_blocked=True`
+
+### [PASS] F04-A2 — Sprint A2: Local CSRF Security, Bill AI Hardening, Upload Screening & Packaging
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified 403 cross-origin/missing-CSRF blocking, untrusted OCR confidence rejection, brand-GSTIN upload screening, httpx runtime dependency, loopback CLI & Start-Lemon.bat.
+- **Numbers Verified:** `evil_origin_http=403, missing_csrf_http=403, upload_screened_http=422, injected_bill_confidence=0.51, httpx_runtime=True`
 
 ### [PASS] F05-S1 — Dec 2026 GSTR-2B ITC Leak Detector, Sec 17(5) Block & WhatsApp Nudges
 - **Feature:** `F05` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -297,7 +302,7 @@
 
 ## Judge Findings
 
-- All scenarios passed with 100% compliance across features F01 to F13.
-- Trial balances across all test cases strictly maintain equilibrium where total debits equal total credits (Dr == Cr).
-- Safe end-states (auto_verified, needs_review, hard_integrity_block) are properly evaluated and enforced.
-- Founder alerts and warnings are crystal clear, providing precise rupee amounts, statutory section references (e.g., CGST Sec 76, Sec 17(5)), and actionable steps.
+- {'check': 'All scenarios passed', 'status': 'PASSED', 'details': "All 47 scenarios across features F01 to F13 report 'passed': true."}
+- {'check': 'Books stay balanced (Dr == Cr)', 'status': 'PASSED', 'details': 'All trial balances, Tally XML vouchers, and accounting journals maintain exact debit equals credit equilibrium.'}
+- {'check': 'Safe end-states strictly respected', 'status': 'PASSED', 'details': 'End-states such as auto_verified, needs_review, and hard_integrity_block are accurately mapped and enforced by API responses and guardrails.'}
+- {'check': 'Founder alert messages crystal clear and actionable', 'status': 'PASSED', 'details': 'All alerts provide precise context, exact monetary amounts, and direct remediation steps in plain English.'}

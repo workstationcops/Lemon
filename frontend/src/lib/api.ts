@@ -33,6 +33,53 @@ function unwrapPayload<T>(raw: unknown): {safeEndState: SafeEndState; data: T; e
   };
 }
 
+const CSRF_HEADER = 'X-Lemon-CSRF';
+let cachedCsrfToken: string | null = null;
+
+function readMetaCsrfToken(): string {
+  if (typeof document === 'undefined') {
+    return '';
+  }
+  const meta = document.querySelector('meta[name="lemon-csrf-token"]');
+  return meta?.getAttribute('content')?.trim() || '';
+}
+
+async function ensureCsrfToken(forceRefresh = false): Promise<string> {
+  if (!forceRefresh && cachedCsrfToken) {
+    return cachedCsrfToken;
+  }
+  if (!forceRefresh) {
+    const metaToken = readMetaCsrfToken();
+    if (metaToken) {
+      cachedCsrfToken = metaToken;
+      return metaToken;
+    }
+  }
+  try {
+    const res = await fetch('/api/v1/security/csrf', {headers: {Accept: 'application/json'}});
+    if (!res.ok) {
+      return '';
+    }
+    const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const token = typeof payload.csrf_token === 'string' ? payload.csrf_token.trim() : '';
+    if (token) {
+      cachedCsrfToken = token;
+    }
+    return token;
+  } catch {
+    return '';
+  }
+}
+
+function isCsrfInvalidResponse(res: Response, raw: unknown): boolean {
+  return (
+    res.status === 403 &&
+    Boolean(raw) &&
+    typeof raw === 'object' &&
+    (raw as Record<string, unknown>).code === 'CSRF_TOKEN_INVALID'
+  );
+}
+
 export async function apiGet<T = Record<string, unknown>>(path: string): Promise<ApiResult<T>> {
   const res = await fetch(path, {headers: {Accept: 'application/json'}});
   const raw = await res.json().catch(() => ({}));
@@ -48,12 +95,26 @@ export async function apiPost<T = Record<string, unknown>>(
   path: string,
   body: unknown = {},
 ): Promise<ApiResult<T>> {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', Accept: 'application/json'},
-    body: JSON.stringify(body),
-  });
-  const raw = await res.json().catch(() => ({}));
+  const send = async (token: string) =>
+    fetch(path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(token ? {[CSRF_HEADER]: token} : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  let res = await send(await ensureCsrfToken());
+  let raw = await res.json().catch(() => ({}));
+  if (isCsrfInvalidResponse(res, raw)) {
+    const refreshed = await ensureCsrfToken(true);
+    if (refreshed) {
+      res = await send(refreshed);
+      raw = await res.json().catch(() => ({}));
+    }
+  }
   const unwrapped = unwrapPayload<T>(raw);
   return {
     ok: res.ok,
@@ -63,8 +124,24 @@ export async function apiPost<T = Record<string, unknown>>(
 }
 
 export async function apiDelete<T = Record<string, unknown>>(path: string): Promise<ApiResult<T>> {
-  const res = await fetch(path, {method: 'DELETE', headers: {Accept: 'application/json'}});
-  const raw = await res.json().catch(() => ({}));
+  const send = async (token: string) =>
+    fetch(path, {
+      method: 'DELETE',
+      headers: {
+        Accept: 'application/json',
+        ...(token ? {[CSRF_HEADER]: token} : {}),
+      },
+    });
+
+  let res = await send(await ensureCsrfToken());
+  let raw = await res.json().catch(() => ({}));
+  if (isCsrfInvalidResponse(res, raw)) {
+    const refreshed = await ensureCsrfToken(true);
+    if (refreshed) {
+      res = await send(refreshed);
+      raw = await res.json().catch(() => ({}));
+    }
+  }
   const unwrapped = unwrapPayload<T>(raw);
   return {
     ok: res.ok,
@@ -77,8 +154,22 @@ export async function apiUpload<T = Record<string, unknown>>(
   path: string,
   formData: FormData,
 ): Promise<ApiResult<T>> {
-  const res = await fetch(path, {method: 'POST', body: formData});
-  const raw = await res.json().catch(() => ({}));
+  const send = async (token: string) =>
+    fetch(path, {
+      method: 'POST',
+      headers: token ? {[CSRF_HEADER]: token} : {},
+      body: formData,
+    });
+
+  let res = await send(await ensureCsrfToken());
+  let raw = await res.json().catch(() => ({}));
+  if (isCsrfInvalidResponse(res, raw)) {
+    const refreshed = await ensureCsrfToken(true);
+    if (refreshed) {
+      res = await send(refreshed);
+      raw = await res.json().catch(() => ({}));
+    }
+  }
   const unwrapped = unwrapPayload<T>(raw);
   return {
     ok: res.ok,
@@ -97,14 +188,27 @@ export async function apiPostStream<T = Record<string, unknown>>(
   },
 ): Promise<void> {
   try {
-    const res = await fetch(path, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-      },
-      body: JSON.stringify(body),
-    });
+    const send = async (token: string) =>
+      fetch(path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          ...(token ? {[CSRF_HEADER]: token} : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    let res = await send(await ensureCsrfToken());
+    if (res.status === 403) {
+      const errRaw = await res.clone().json().catch(() => ({}));
+      if (isCsrfInvalidResponse(res, errRaw)) {
+        const refreshed = await ensureCsrfToken(true);
+        if (refreshed) {
+          res = await send(refreshed);
+        }
+      }
+    }
 
     const ct = res.headers.get('content-type') || '';
     if (!res.ok || !res.body || !ct.includes('text/event-stream')) {
