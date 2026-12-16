@@ -1,0 +1,648 @@
+"""Numbered SQLite schema migration runner with automatic pre-migration snapshots.
+
+Pure deterministic stdlib sqlite3 migrations:
+- Zero AI or HTTP client imports (enforced by checks/lint_ai_boundary.py).
+- Zero float() calls or float literals (enforced by checks/lint_decimal_money.py).
+- Tracks schema version via PRAGMA user_version + schema_migrations audit table.
+- Automatically snapshots existing non-empty databases before applying upgrades.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+DEFAULT_COMPANY_ID = "default"
+LATEST_SCHEMA_VERSION = 2
+
+_MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def date_to_return_period(dt: date | None) -> str:
+    """Convert a date to GST return period string 'MMYYYY', or '' if None."""
+    if dt is None:
+        return ""
+    return f"{dt.month:02d}{dt.year:04d}"
+
+
+def normalize_return_period(raw: str | None) -> str:
+    """Validate and normalize a GST return period ('MMYYYY') or return '' when blank."""
+    if raw is None:
+        return ""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    match = _MMYYYY_RE.match(cleaned)
+    if not match:
+        raise ValueError(
+            f"Return period '{cleaned}' must be 6 digits MMYYYY (e.g. '122026' for Dec 2026)."
+        )
+    year = int(match.group(2))
+    if year < 2017 or year > 2100:
+        raise ValueError(f"Return period year '{year}' is out of supported GST range (2017-2100).")
+    return cleaned
+
+
+def date_to_indian_fy(dt: date | None, fy_start_month: int = 4) -> str:
+    """Convert a date to Indian financial year string (e.g. '2026-27'), or '' if None."""
+    if dt is None:
+        return ""
+    start_year = dt.year if dt.month >= fy_start_month else dt.year - 1
+    end_year_short = (start_year + 1) % 100
+    return f"{start_year:04d}-{end_year_short:02d}"
+
+
+def return_period_to_fy(return_period: str, fy_start_month: int = 4) -> str:
+    """Convert a valid 'MMYYYY' return period into Indian FY string (e.g. '2026-27')."""
+    norm = normalize_return_period(return_period)
+    if not norm:
+        return ""
+    month = int(norm[:2])
+    year = int(norm[2:])
+    start_year = year if month >= fy_start_month else year - 1
+    end_year_short = (start_year + 1) % 100
+    return f"{start_year:04d}-{end_year_short:02d}"
+
+
+def _parse_iso_date(raw: str | None) -> date | None:
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _ensure_column(
+    conn: sqlite3.Connection,
+    table: str,
+    column: str,
+    ddl_type_default: str,
+) -> None:
+    cols = {
+        str(row[1])
+        for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type_default}")
+
+
+def create_db_snapshot(
+    db_path: Path,
+    *,
+    reason: str,
+    from_version: int,
+    to_version: int,
+) -> Path | None:
+    """Create a verified online SQLite snapshot before schema migration or restore."""
+    if not db_path.exists() or db_path.stat().st_size == 0:
+        return None
+
+    src_conn = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        table_count_row = src_conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchone()
+        table_count = int(table_count_row[0]) if table_count_row is not None else 0
+        if table_count == 0:
+            return None
+
+        snap_dir = db_path.parent / "backups"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        utc_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        safe_reason = re.sub(r"[^A-Za-z0-9_-]+", "_", reason).strip("_") or "snapshot"
+        snap_name = (
+            f"{db_path.stem}.{safe_reason}_v{from_version}_to_v{to_version}_"
+            f"{utc_ts}_{uuid.uuid4().hex[:6]}.db"
+        )
+        snap_path = snap_dir / snap_name
+
+        dst_conn = sqlite3.connect(str(snap_path), timeout=30)
+        try:
+            src_conn.backup(dst_conn)
+            integrity_row = dst_conn.execute("PRAGMA integrity_check").fetchone()
+            integrity = str(integrity_row[0]) if integrity_row is not None else ""
+            if integrity.lower() != "ok":
+                raise RuntimeError(f"Pre-migration snapshot failed integrity check: {integrity}")
+        finally:
+            dst_conn.close()
+        return snap_path
+    finally:
+        src_conn.close()
+
+
+def _migrate_v1_initial_schema(conn: sqlite3.Connection) -> None:
+    """Create baseline Lemon workspace tables (equivalent to legacy v0 schema)."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS brand_profile (
+            brand_id TEXT PRIMARY KEY,
+            brand_name TEXT NOT NULL,
+            brand_gstin TEXT NOT NULL,
+            brand_state TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            prior_fy_turnover_inr TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS purchase_bills (
+            bill_id TEXT PRIMARY KEY,
+            sort_order INTEGER NOT NULL,
+            draft_json TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            safe_end_state TEXT NOT NULL,
+            posted_to_ledger INTEGER NOT NULL,
+            founder_approved INTEGER NOT NULL,
+            vendor_name TEXT NOT NULL,
+            invoice_no TEXT NOT NULL,
+            total_amount TEXT NOT NULL,
+            eligible_goods_itc TEXT NOT NULL,
+            eligible_services_itc TEXT NOT NULL,
+            blocked_itc TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sales_recon_runs (
+            run_id TEXT PRIMARY KEY,
+            recon_date TEXT NOT NULL,
+            seller_state TEXT NOT NULL,
+            safe_end_state TEXT NOT NULL,
+            net_gst_sales_total TEXT NOT NULL,
+            cod_pending_total TEXT NOT NULL,
+            bank_received_total TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS gstr2b_recon_runs (
+            run_id TEXT PRIMARY KEY,
+            return_period TEXT NOT NULL,
+            recipient_gstin TEXT NOT NULL,
+            safe_end_state TEXT NOT NULL,
+            safe_claimable_itc TEXT NOT NULL,
+            at_risk_itc TEXT NOT NULL,
+            gstr2b_json TEXT NOT NULL,
+            recon_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            msg_id TEXT PRIMARY KEY,
+            seq_order INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            citations_json TEXT NOT NULL,
+            ai_cost_inr TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS audit_events (
+            event_id TEXT PRIMARY KEY,
+            seq_order INTEGER NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS gmail_synced_attachments (
+            sync_key TEXT PRIMARY KEY,
+            gmail_message_id TEXT NOT NULL,
+            gmail_attachment_id TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            bill_id TEXT NOT NULL,
+            synced_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS browser_sessions (
+            session_id TEXT PRIMARY KEY,
+            portal_type TEXT NOT NULL,
+            session_status TEXT NOT NULL,
+            safe_end_state TEXT NOT NULL,
+            state_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS workspace_meta (
+            meta_key TEXT PRIMARY KEY,
+            meta_value TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS bill_documents (
+            bill_id TEXT PRIMARY KEY,
+            filename TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            file_bytes BLOB NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    row = conn.execute(
+        "SELECT brand_id FROM brand_profile WHERE brand_id = ?",
+        (DEFAULT_COMPANY_ID,),
+    ).fetchone()
+    if row is None:
+        conn.execute(
+            """
+            INSERT INTO brand_profile (
+                brand_id, brand_name, brand_gstin, brand_state,
+                entity_type, prior_fy_turnover_inr, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                DEFAULT_COMPANY_ID,
+                "Lemon Apparel Studio Pvt. Ltd.",
+                "27AABCL1234C1Z4",
+                "MH",
+                "private_limited",
+                "15000000.00",
+                _now_iso(),
+            ),
+        )
+
+
+def _migrate_v2_multi_company_period_and_uniqueness(conn: sqlite3.Connection) -> None:
+    """Add schema_migrations, companies/gstins, return_period partitioning, and bill uniqueness."""
+    now = _now_iso()
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL,
+            pre_migration_snapshot TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS companies (
+            company_id TEXT PRIMARY KEY,
+            brand_name TEXT NOT NULL,
+            gstin TEXT NOT NULL,
+            state_code TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            prior_fy_turnover_inr TEXT NOT NULL,
+            fy_start_month INTEGER NOT NULL DEFAULT 4,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS company_gstins (
+            gstin_id TEXT PRIMARY KEY,
+            company_id TEXT NOT NULL,
+            gstin TEXT NOT NULL,
+            state_code TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT 'Primary',
+            is_primary INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            UNIQUE(company_id, gstin),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    profile_rows = conn.execute(
+        """
+        SELECT brand_id, brand_name, brand_gstin, brand_state,
+               entity_type, prior_fy_turnover_inr, updated_at
+        FROM brand_profile
+        """
+    ).fetchall()
+    for pr in profile_rows:
+        cid = str(pr[0]).strip() or DEFAULT_COMPANY_ID
+        bname = str(pr[1]).strip() or "Lemon Apparel Studio Pvt. Ltd."
+        gstin = str(pr[2]).strip().upper()
+        state = str(pr[3]).strip().upper() or "MH"
+        etype = str(pr[4]).strip() or "private_limited"
+        turnover = str(pr[5]).strip() or "15000000.00"
+        updated = str(pr[6]).strip() or now
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO companies (
+                company_id, brand_name, gstin, state_code, entity_type,
+                prior_fy_turnover_inr, fy_start_month, is_active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 4, 1, ?, ?)
+            """,
+            (cid, bname, gstin, state, etype, turnover, updated, updated),
+        )
+
+    default_comp = conn.execute(
+        "SELECT company_id FROM companies WHERE company_id = ?",
+        (DEFAULT_COMPANY_ID,),
+    ).fetchone()
+    if default_comp is None:
+        conn.execute(
+            """
+            INSERT INTO companies (
+                company_id, brand_name, gstin, state_code, entity_type,
+                prior_fy_turnover_inr, fy_start_month, is_active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 4, 1, ?, ?)
+            """,
+            (
+                DEFAULT_COMPANY_ID,
+                "Lemon Apparel Studio Pvt. Ltd.",
+                "27AABCL1234C1Z4",
+                "MH",
+                "private_limited",
+                "15000000.00",
+                now,
+                now,
+            ),
+        )
+
+    comp_rows = conn.execute(
+        "SELECT company_id, gstin, state_code, created_at FROM companies"
+    ).fetchall()
+    for cr in comp_rows:
+        cid = str(cr[0])
+        gstin = str(cr[1]).strip().upper()
+        state = str(cr[2]).strip().upper() or "MH"
+        created = str(cr[3]).strip() or now
+        if gstin:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO company_gstins (
+                    gstin_id, company_id, gstin, state_code, label, is_primary, created_at
+                ) VALUES (?, ?, ?, ?, 'Primary', 1, ?)
+                """,
+                (f"gstin-{uuid.uuid4().hex[:12]}", cid, gstin, state, created),
+            )
+
+    _ensure_column(conn, "purchase_bills", "company_id", "TEXT NOT NULL DEFAULT 'default'")
+    _ensure_column(conn, "purchase_bills", "return_period", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "purchase_bills", "vendor_gstin", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "purchase_bills", "invoice_fy", "TEXT NOT NULL DEFAULT ''")
+
+    _ensure_column(conn, "sales_recon_runs", "company_id", "TEXT NOT NULL DEFAULT 'default'")
+    _ensure_column(conn, "sales_recon_runs", "return_period", "TEXT NOT NULL DEFAULT ''")
+
+    _ensure_column(conn, "gstr2b_recon_runs", "company_id", "TEXT NOT NULL DEFAULT 'default'")
+    _ensure_column(conn, "chat_messages", "company_id", "TEXT NOT NULL DEFAULT 'default'")
+    _ensure_column(conn, "audit_events", "company_id", "TEXT NOT NULL DEFAULT 'default'")
+    _ensure_column(conn, "gmail_synced_attachments", "company_id", "TEXT NOT NULL DEFAULT 'default'")
+    _ensure_column(conn, "browser_sessions", "company_id", "TEXT NOT NULL DEFAULT 'default'")
+    _ensure_column(conn, "bill_documents", "company_id", "TEXT NOT NULL DEFAULT 'default'")
+
+    # Backfill existing purchase_bills metadata from draft_json
+    bill_rows = conn.execute(
+        "SELECT bill_id, draft_json, vendor_gstin, return_period, invoice_fy FROM purchase_bills"
+    ).fetchall()
+    for br in bill_rows:
+        bid = str(br[0])
+        raw_draft = str(br[1])
+        cur_vgstin = str(br[2] or "").strip().upper()
+        cur_period = str(br[3] or "").strip()
+        cur_fy = str(br[4] or "").strip()
+        try:
+            draft_obj = json.loads(raw_draft)
+        except json.JSONDecodeError:
+            draft_obj = {}
+        if isinstance(draft_obj, dict):
+            if not cur_vgstin:
+                cur_vgstin = str(draft_obj.get("vendor_gstin") or "").strip().upper()
+            inv_dt = _parse_iso_date(draft_obj.get("invoice_date"))
+            if not cur_period and inv_dt is not None:
+                cur_period = date_to_return_period(inv_dt)
+            if not cur_fy:
+                if inv_dt is not None:
+                    cur_fy = date_to_indian_fy(inv_dt)
+                elif cur_period:
+                    cur_fy = return_period_to_fy(cur_period)
+        conn.execute(
+            """
+            UPDATE purchase_bills
+            SET vendor_gstin = ?, return_period = ?, invoice_fy = ?
+            WHERE bill_id = ?
+            """,
+            (cur_vgstin, cur_period, cur_fy, bid),
+        )
+
+    # Backfill return_period on existing sales_recon_runs
+    sales_rows = conn.execute(
+        "SELECT run_id, recon_date, return_period FROM sales_recon_runs"
+    ).fetchall()
+    for sr in sales_rows:
+        rid = str(sr[0])
+        cur_period = str(sr[2] or "").strip()
+        if not cur_period:
+            rd = _parse_iso_date(str(sr[1]))
+            if rd is not None:
+                conn.execute(
+                    "UPDATE sales_recon_runs SET return_period = ? WHERE run_id = ?",
+                    (date_to_return_period(rd), rid),
+                )
+
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_purchase_bills_company_vendor_inv_fy
+        ON purchase_bills (company_id, vendor_gstin, UPPER(TRIM(invoice_no)), invoice_fy)
+        WHERE vendor_gstin != ''
+          AND TRIM(invoice_no) != ''
+          AND INSTR(invoice_no, '?') = 0
+          AND INSTR(UPPER(invoice_no), 'UNCLEAR') = 0
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_purchase_bills_company_period
+        ON purchase_bills (company_id, return_period, sort_order)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_sales_recon_company_period
+        ON sales_recon_runs (company_id, return_period)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_gstr2b_recon_company_period
+        ON gstr2b_recon_runs (company_id, return_period)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_company_seq
+        ON chat_messages (company_id, seq_order)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_audit_events_company_seq
+        ON audit_events (company_id, seq_order)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_gmail_synced_company
+        ON gmail_synced_attachments (company_id, gmail_message_id)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_browser_sessions_company
+        ON browser_sessions (company_id, updated_at)
+        """
+    )
+
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO workspace_meta (meta_key, meta_value)
+        VALUES ('active_company_id', ?)
+        """,
+        (DEFAULT_COMPANY_ID,),
+    )
+
+
+@dataclass(frozen=True)
+class MigrationSpec:
+    version: int
+    name: str
+    apply: Callable[[sqlite3.Connection], None]
+
+
+MIGRATIONS: tuple[MigrationSpec, ...] = (
+    MigrationSpec(
+        version=1,
+        name="initial_workspace_schema",
+        apply=_migrate_v1_initial_schema,
+    ),
+    MigrationSpec(
+        version=2,
+        name="multi_company_period_partitioning_and_bill_uniqueness",
+        apply=_migrate_v2_multi_company_period_and_uniqueness,
+    ),
+)
+
+
+def get_schema_version(db_path: Path) -> int:
+    """Return current PRAGMA user_version for an existing SQLite database (0 if missing)."""
+    if not db_path.exists():
+        return 0
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        row = conn.execute("PRAGMA user_version").fetchone()
+        return int(row[0]) if row is not None else 0
+    finally:
+        conn.close()
+
+
+def run_migrations(db_path: Path) -> tuple[int, Path | None]:
+    """Upgrade SQLite schema atomically to LATEST_SCHEMA_VERSION with pre-migration snapshot."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=30, isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=15000")
+
+        ver_row = conn.execute("PRAGMA user_version").fetchone()
+        current_version = int(ver_row[0]) if ver_row is not None else 0
+        if current_version > LATEST_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Database schema version {current_version} is newer than supported version "
+                f"{LATEST_SCHEMA_VERSION}. Upgrade Lemon before opening this database."
+            )
+
+        if current_version == LATEST_SCHEMA_VERSION:
+            return current_version, None
+
+        snapshot_path = create_db_snapshot(
+            db_path,
+            reason="pre_migration",
+            from_version=current_version,
+            to_version=LATEST_SCHEMA_VERSION,
+        )
+        snap_str = str(snapshot_path) if snapshot_path is not None else ""
+
+        for spec in MIGRATIONS:
+            if spec.version <= current_version:
+                continue
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                spec.apply(conn)
+                conn.execute(f"PRAGMA user_version = {int(spec.version)}")
+                has_mig_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+                ).fetchone()
+                if has_mig_table is not None:
+                    now = _now_iso()
+                    if current_version == 0 and spec.version >= 2:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO schema_migrations (
+                                version, name, applied_at, pre_migration_snapshot
+                            ) VALUES (1, ?, ?, ?)
+                            """,
+                            ("initial_workspace_schema", now, snap_str),
+                        )
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO schema_migrations (
+                            version, name, applied_at, pre_migration_snapshot
+                        ) VALUES (?, ?, ?, ?)
+                        """,
+                        (spec.version, spec.name, now, snap_str),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+        return LATEST_SCHEMA_VERSION, snapshot_path
+    finally:
+        conn.close()

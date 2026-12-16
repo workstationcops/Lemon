@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.3473`
-- **Summary:** All 45 test scenarios across 13 core Lemon D2C features successfully executed and passed. Accounting books remain perfectly balanced (Dr == Cr) in all scenarios, safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and founder alerts are crystal clear and actionable in plain English.
+- **Judge Cost:** `Rs 0.3563`
+- **Summary:** All 46 scenarios across features F01 through F13 passed successfully. The accounting books remain perfectly balanced (Dr == Cr) across all test scenarios, safe end-states are strictly respected and enforced, and founder alerts are clear, actionable, and presented in plain English.
 
 ## Scenarios Checked
 
@@ -137,6 +137,11 @@
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified F06 SQLite workspace APIs, non-bypassable 422 smudge guard, chat persistence & 2-pane UI.
 - **Numbers Verified:** `seed_http=200, bad_approve_http=422, fix_approve_http=200, chat_http=200`
+
+### [PASS] F06-A1 — Sprint A1 Period Partitioning, Vendor Uniqueness, 24-Thread Concurrency & ZIP Backup/Restore
+- **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified PRAGMA user_version>=2, Nov/Dec GSTR-2B period isolation, 2-vendor INV-001 uniqueness, 24-thread BEGIN IMMEDIATE concurrency, and SHA-256 ZIP backup/restore.
+- **Numbers Verified:** `schema_version=2, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
 
 ### [PASS] FOUNDER-UX — Calm Founder OS Inbox, Welcome Trigger & Plain-English Intent Routing
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -292,7 +297,7 @@
 
 ## Judge Findings
 
-- All 13 features (F01 through F13) successfully passed their acceptance tests.
-- Accounting ledger integrity is fully preserved with Dr == Cr verified across all test states.
-- Safe end-states and hard integrity blockades functioned correctly, preventing invalid ledger postings and regulatory non-compliance.
-- Founder alerts and plain-English messaging successfully highlight actionable tax, compliance, and bookkeeping insights.
+- All scenarios passed with 100% compliance across features F01 to F13.
+- Trial balances across all test cases strictly maintain equilibrium where total debits equal total credits (Dr == Cr).
+- Safe end-states (auto_verified, needs_review, hard_integrity_block) are properly evaluated and enforced.
+- Founder alerts and warnings are crystal clear, providing precise rupee amounts, statutory section references (e.g., CGST Sec 76, Sec 17(5)), and actionable steps.

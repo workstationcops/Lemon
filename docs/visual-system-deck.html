@@ -1,0 +1,2919 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Lemon D2C OS — Visual System &amp; Diagnosis Deck</title>
+<style>
+  :root {
+    --bg: #f6f6f3;
+    --surface: #ffffff;
+    --surface-subtle: #f1f1ec;
+    --ink: #16171a;
+    --ink-muted: #555a64;
+    --ink-soft: #7b818d;
+    --border: #e2e4e8;
+    --border-strong: #cbd0d8;
+    --accent: #18181b;
+    --lemon: #ca8a04;
+    --lemon-bg: #fef9c3;
+
+    --green: #059669;
+    --green-bg: #ecfdf5;
+    --green-border: #a7f3d0;
+
+    --amber: #d97706;
+    --amber-bg: #fffbeb;
+    --amber-border: #fde68a;
+
+    --red: #dc2626;
+    --red-bg: #fef2f2;
+    --red-border: #fecaca;
+
+    --teal: #0d9488;
+    --teal-bg: #f0fdfa;
+    --teal-border: #99f6e4;
+
+    --blue: #2563eb;
+    --blue-bg: #eff6ff;
+    --blue-border: #bfdbfe;
+
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
+    --shadow-lg: 0 14px 36px rgba(15, 23, 42, 0.11);
+    --radius: 14px;
+    --font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* App Shell */
+  .app {
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  /* Top Navigation & Controls Bar */
+  .topbar {
+    height: 58px;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    gap: 12px;
+    z-index: 30;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 14px;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #facc15 0%, #eab308 100%);
+    color: #18181b;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 13px;
+    box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.14);
+  }
+
+  .divider-v {
+    width: 1px;
+    height: 22px;
+    background: var(--border);
+    flex-shrink: 0;
+  }
+
+  .breadcrumbs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .crumb {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    padding: 4px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    max-width: 210px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .crumb:hover {
+    background: var(--surface-subtle);
+    color: var(--ink);
+  }
+
+  .crumb.active {
+    background: var(--surface-subtle);
+    border-color: var(--border);
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .crumb-sep {
+    color: var(--ink-soft);
+    font-size: 12px;
+    user-select: none;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  /* Segmented Mode Toggle */
+  .mode-toggle {
+    display: inline-flex;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 3px;
+    gap: 2px;
+  }
+
+  .mode-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    padding: 5px 11px;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.15s ease;
+  }
+
+  .mode-btn.active {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .mode-btn.active[data-mode="diagnosis"] {
+    color: #991b1b;
+  }
+
+  .dot-live {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--red);
+    display: inline-block;
+  }
+
+  /* Flow Tracer Select */
+  .flow-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 0 10px;
+    height: 34px;
+  }
+
+  .flow-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--ink-soft);
+    white-space: nowrap;
+  }
+
+  .flow-select {
+    border: none;
+    background-color: transparent;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
+    outline: none;
+    padding-right: 4px;
+  }
+
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+  }
+
+  .btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--ink-muted);
+  }
+
+  /* Main Split Workspace */
+  .workspace {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    position: relative;
+  }
+
+  /* Canvas Pane */
+  .canvas-pane {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    background-color: var(--bg);
+    background-image: radial-gradient(#d4d7de 1px, transparent 1px);
+    background-size: 24px 24px;
+    cursor: grab;
+    user-select: none;
+  }
+
+  .canvas-pane.panning {
+    cursor: grabbing;
+  }
+
+  /* Floating Level Title Card (strictly narrow max-w-xs to prevent KPI overlap) */
+  .level-card {
+    position: absolute;
+    top: 14px;
+    left: 14px;
+    max-width: 280px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 13px;
+    box-shadow: var(--shadow-sm);
+    z-index: 15;
+    pointer-events: auto;
+  }
+
+  .level-eyebrow {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    margin-bottom: 3px;
+  }
+
+  .level-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    line-height: 1.25;
+  }
+
+  .level-desc {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    margin-top: 4px;
+    line-height: 1.4;
+  }
+
+  /* Top-Right Compact Diagnosis KPI Strip */
+  .kpi-strip {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.95);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 7px 11px;
+    box-shadow: var(--shadow-sm);
+    z-index: 15;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+
+  .kpi-strip.hidden {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-6px);
+  }
+
+  .kpi-item {
+    display: flex;
+    flex-direction: column;
+    padding: 0 7px;
+    border-right: 1px solid var(--border);
+  }
+
+  .kpi-item:last-child {
+    border-right: none;
+    padding-right: 2px;
+  }
+
+  .kpi-item:first-child {
+    padding-left: 2px;
+  }
+
+  .kpi-val {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .kpi-val.red { color: var(--red); }
+  .kpi-val.amber { color: var(--amber); }
+  .kpi-val.green { color: var(--green); }
+
+  .kpi-lbl {
+    font-size: 10px;
+    color: var(--ink-soft);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  /* Bottom-Left Zoom & Legend Controls */
+  .canvas-controls {
+    position: absolute;
+    bottom: 14px;
+    left: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    z-index: 15;
+  }
+
+  .zoom-bar {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(255, 255, 255, 0.95);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 3px;
+    box-shadow: var(--shadow-sm);
+    gap: 2px;
+  }
+
+  .zoom-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    border-radius: 7px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .zoom-btn:hover { background: var(--surface-subtle); }
+
+  .zoom-pct {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-muted);
+    padding: 0 6px;
+    min-width: 44px;
+    text-align: center;
+  }
+
+  .legend-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.95);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 6px 11px;
+    box-shadow: var(--shadow-sm);
+    font-size: 11px;
+    color: var(--ink-muted);
+    font-weight: 500;
+  }
+
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .leg-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+
+  /* Flow Banner (bottom center-right when Flow Tracer active) */
+  .flow-banner {
+    position: absolute;
+    bottom: 14px;
+    right: 14px;
+    max-width: 420px;
+    background: #18181b;
+    color: #fafafa;
+    border-radius: 11px;
+    padding: 10px 13px;
+    box-shadow: var(--shadow-lg);
+    z-index: 16;
+    display: none;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .flow-banner.visible { display: flex; }
+
+  .flow-banner-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #fde047;
+    margin-bottom: 2px;
+  }
+
+  .flow-banner-text {
+    font-size: 11.5px;
+    color: #d4d4d8;
+    line-height: 1.4;
+  }
+
+  .flow-close {
+    appearance: none;
+    border: none;
+    background: rgba(255,255,255,0.12);
+    color: #fff;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .flow-close:hover { background: rgba(255,255,255,0.22); }
+
+  /* SVG Graph Layer */
+  svg.graph-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Edge styles */
+  .edge-path {
+    fill: none;
+    stroke: #94a3b8;
+    stroke-width: 2;
+    transition: opacity 0.25s ease, stroke 0.25s ease, stroke-width 0.25s ease;
+  }
+
+  .edge-path.dashed {
+    stroke-dasharray: 6 5;
+  }
+
+  .edge-path.diag-red { stroke: var(--red); stroke-width: 2.6; }
+  .edge-path.diag-amber { stroke: var(--amber); stroke-width: 2.4; }
+  .edge-path.diag-teal { stroke: var(--teal); stroke-width: 2.4; stroke-dasharray: 6 4; }
+  .edge-path.diag-green { stroke: var(--green); stroke-width: 2; }
+
+  .edge-path.dimmed { opacity: 0.14; }
+
+  .edge-path.flow-active {
+    stroke: var(--blue);
+    stroke-width: 3.2;
+    stroke-dasharray: 9 6;
+    animation: flowDash 0.85s linear infinite;
+  }
+
+  .edge-path.flow-active-red {
+    stroke: var(--red);
+    stroke-width: 3.2;
+    stroke-dasharray: 9 6;
+    animation: flowDash 0.75s linear infinite;
+  }
+
+  @keyframes flowDash {
+    from { stroke-dashoffset: 30; }
+    to { stroke-dashoffset: 0; }
+  }
+
+  .edge-label-bg {
+    fill: #ffffff;
+    stroke: var(--border);
+    stroke-width: 1;
+    rx: 6;
+    ry: 6;
+  }
+
+  .edge-label-text {
+    font-family: var(--font-sans);
+    font-size: 10.5px;
+    font-weight: 600;
+    fill: var(--ink-muted);
+    text-anchor: middle;
+    dominant-baseline: central;
+    pointer-events: none;
+  }
+
+  .edge-group.dimmed { opacity: 0.14; }
+
+  /* Node Cards inside SVG foreignObject */
+  .node-wrapper {
+    width: 100%;
+    height: 100%;
+    padding: 6px;
+  }
+
+  .node-card {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: 13px;
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    box-shadow: var(--shadow-sm);
+    cursor: pointer;
+    transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.2s ease, opacity 0.25s ease;
+    overflow: hidden;
+  }
+
+  .node-card:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
+    border-color: var(--border-strong);
+  }
+
+  .node-card.selected {
+    border-color: var(--ink);
+    box-shadow: 0 0 0 3px rgba(24, 24, 27, 0.12), var(--shadow-md);
+  }
+
+  .node-card.spine {
+    border-width: 2px;
+    padding: 13px 15px;
+  }
+
+  .node-card.satellite {
+    background: #fcfcfb;
+    border-style: solid;
+  }
+
+  .node-card.fix-card {
+    background: var(--teal-bg);
+    border: 2px solid var(--teal);
+  }
+
+  .node-card.dimmed {
+    opacity: 0.2;
+  }
+
+  /* Diagnosis Status Accents */
+  .diag-on .node-card.status-red {
+    border-color: var(--red);
+    background: linear-gradient(180deg, #fffafa 0%, #ffffff 100%);
+    animation: pulseRed 2.1s infinite;
+  }
+
+  .diag-on .node-card.status-amber {
+    border-color: var(--amber);
+    background: linear-gradient(180deg, #fffdf5 0%, #ffffff 100%);
+    animation: pulseAmber 2.5s infinite;
+  }
+
+  .diag-on .node-card.status-green {
+    border-color: var(--green-border);
+  }
+
+  .diag-on .node-card.status-teal {
+    border-color: var(--teal);
+    box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.12);
+  }
+
+  @keyframes pulseRed {
+    0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.34); }
+    70% { box-shadow: 0 0 0 8px rgba(220, 38, 38, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }
+  }
+
+  @keyframes pulseAmber {
+    0% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.28); }
+    70% { box-shadow: 0 0 0 7px rgba(217, 119, 6, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0); }
+  }
+
+  .node-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .node-stage-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .stage-num {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--ink);
+    color: #fff;
+    flex-shrink: 0;
+  }
+
+  .stage-num.sat {
+    background: var(--surface-subtle);
+    color: var(--ink-muted);
+    border: 1px solid var(--border);
+  }
+
+  .stage-num.fix {
+    background: var(--teal);
+    color: #fff;
+  }
+
+  .status-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .status-dot.green { background: var(--green); }
+  .status-dot.amber { background: var(--amber); }
+  .status-dot.red { background: var(--red); }
+  .status-dot.teal { background: var(--teal); }
+
+  .node-body {
+    margin: 6px 0 8px;
+  }
+
+  .node-title {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    line-height: 1.25;
+  }
+
+  .node-card.spine .node-title {
+    font-size: 15.5px;
+  }
+
+  .node-sub {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    margin-top: 3px;
+    line-height: 1.35;
+  }
+
+  .node-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .metric-pill {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    color: var(--ink-muted);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 176px;
+  }
+
+  .metric-pill.red { background: var(--red-bg); color: #b91c1c; border-color: var(--red-border); }
+  .metric-pill.amber { background: var(--amber-bg); color: #b45309; border-color: var(--amber-border); }
+  .metric-pill.green { background: var(--green-bg); color: #047857; border-color: var(--green-border); }
+  .metric-pill.teal { background: #ccfbf1; color: #0f766e; border-color: var(--teal-border); }
+
+  .open-chip {
+    appearance: none;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    transition: all 0.14s ease;
+  }
+
+  .open-chip:hover {
+    background: var(--ink);
+    color: #fff;
+    border-color: var(--ink);
+  }
+
+  /* Spine lane label */
+  .lane-label {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    fill: #94a3b8;
+  }
+
+  /* Right-Hand Inspector Drawer */
+  .inspector {
+    width: 372px;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    z-index: 20;
+  }
+
+  .inspector-head {
+    padding: 16px 18px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .inspector-badges {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+  }
+
+  .status-badge.green { background: var(--green-bg); color: #047857; border-color: var(--green-border); }
+  .status-badge.amber { background: var(--amber-bg); color: #b45309; border-color: var(--amber-border); }
+  .status-badge.red { background: var(--red-bg); color: #b91c1c; border-color: var(--red-border); }
+  .status-badge.teal { background: var(--teal-bg); color: #0f766e; border-color: var(--teal-border); }
+
+  .inspector-title {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    line-height: 1.25;
+  }
+
+  .inspector-sub {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    margin-top: 4px;
+    line-height: 1.4;
+  }
+
+  .inspector-drill-btn {
+    margin-top: 11px;
+    width: 100%;
+    height: 36px;
+    border-radius: 9px;
+    border: none;
+    background: var(--ink);
+    color: #fff;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    transition: opacity 0.15s ease;
+  }
+
+  .inspector-drill-btn:hover { opacity: 0.9; }
+
+  .inspector-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+
+  .info-card {
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 11px 13px;
+    background: #fcfcfb;
+  }
+
+  .info-card.breaks {
+    background: #fffafa;
+    border-color: var(--red-border);
+  }
+
+  .info-card.breaks.warn {
+    background: #fffdf5;
+    border-color: var(--amber-border);
+  }
+
+  .info-card.breaks.clean {
+    background: #f6fef9;
+    border-color: var(--green-border);
+  }
+
+  .info-card.solution {
+    background: var(--teal-bg);
+    border-color: var(--teal-border);
+  }
+
+  .info-card-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-soft);
+    margin-bottom: 5px;
+  }
+
+  .info-card.breaks .info-card-label { color: #b91c1c; }
+  .info-card.breaks.warn .info-card-label { color: #b45309; }
+  .info-card.breaks.clean .info-card-label { color: #047857; }
+  .info-card.solution .info-card-label { color: #0f766e; }
+
+  .info-card-text {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--ink);
+  }
+
+  /* Takes In -> Sends Out Chips */
+  .io-box {
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 10px 12px;
+    background: var(--surface);
+  }
+
+  .io-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin-top: 6px;
+  }
+
+  .io-chip {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--ink);
+  }
+
+  .io-chip.out {
+    background: var(--blue-bg);
+    border-color: var(--blue-border);
+    color: #1d4ed8;
+  }
+
+  .io-arrow {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-soft);
+    padding: 0 2px;
+  }
+
+  /* Source files & metrics */
+  .files-box {
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 10px 12px;
+    background: var(--surface);
+  }
+
+  .file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 6px;
+  }
+
+  .file-item {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-muted);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 8px;
+    word-break: break-all;
+  }
+
+  .metric-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+    margin-top: 6px;
+  }
+
+  .metric-cell {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 9px;
+  }
+
+  .metric-cell-val {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .metric-cell-lbl {
+    font-size: 10px;
+    color: var(--ink-soft);
+    margin-top: 2px;
+  }
+
+  @media (max-width: 1080px) {
+    .inspector { width: 320px; }
+    .kpi-strip { gap: 4px; padding: 6px 8px; }
+    .kpi-item { padding: 0 5px; }
+    .level-card { max-width: 230px; }
+  }
+
+  @media (max-width: 820px) {
+    .workspace { flex-direction: column; }
+    .inspector { width: 100%; height: 42%; border-left: none; border-top: 1px solid var(--border); }
+    .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="app diag-on" id="appRoot">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark">L</span>
+        <span>Lemon D2C OS</span>
+      </div>
+      <span class="divider-v"></span>
+      <nav class="breadcrumbs" id="breadcrumbs" aria-label="Hierarchy Breadcrumbs"></nav>
+    </div>
+
+    <div class="topbar-right">
+      <div class="flow-wrap">
+        <span class="flow-label">Trace</span>
+        <select class="flow-select" id="flowSelect" aria-label="Flow Tracer Scenario">
+          <option value="none">All Paths (No Filter)</option>
+          <option value="happy_pdf">1. Clean PDF Bill (Rs 0 Fast Path)</option>
+          <option value="blurry_ai">2. Blurry WhatsApp Bill (AI Vision + Queue)</option>
+          <option value="hard_block">3. Broken Math / Sec 17(5) Hard Block</option>
+          <option value="gate_crash">4. Quality Gate Step 8 Crash (403 Bug)</option>
+        </select>
+      </div>
+
+      <div class="mode-toggle" role="group" aria-label="View Mode">
+        <button class="mode-btn" data-mode="system" id="btnModeSystem">System</button>
+        <button class="mode-btn active" data-mode="diagnosis" id="btnModeDiagnosis">
+          <span class="dot-live"></span>Diagnosis
+        </button>
+      </div>
+
+      <button class="btn" id="btnZoomOut" disabled title="Go up one level (Esc)">
+        &larr; Zoom Out <span class="kbd">Esc</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <!-- Interactive Canvas -->
+    <section class="canvas-pane" id="canvasPane">
+      <div class="level-card" id="levelCard">
+        <div class="level-eyebrow" id="levelEyebrow">L0 &middot; BIG PICTURE</div>
+        <div class="level-title" id="levelTitle">Lemon End-to-End Architecture</div>
+        <div class="level-desc" id="levelDesc">Click any card to inspect. Click Open or press Enter to drill inside.</div>
+      </div>
+
+      <div class="kpi-strip" id="kpiStrip">
+        <div class="kpi-item">
+          <span class="kpi-val red">7 / 8</span>
+          <span class="kpi-lbl">Quality Gate</span>
+        </div>
+        <div class="kpi-item">
+          <span class="kpi-val green">125 / 125</span>
+          <span class="kpi-lbl">Unit Tests</span>
+        </div>
+        <div class="kpi-item">
+          <span class="kpi-val green">56 / 56</span>
+          <span class="kpi-lbl">Golden pass^3</span>
+        </div>
+        <div class="kpi-item">
+          <span class="kpi-val amber">3.08s / 6.24s</span>
+          <span class="kpi-lbl">AI Avg / p95</span>
+        </div>
+        <div class="kpi-item">
+          <span class="kpi-val">Rs 19.19</span>
+          <span class="kpi-lbl">208 AI Calls</span>
+        </div>
+      </div>
+
+      <svg class="graph-svg" id="graphSvg">
+        <defs>
+          <marker id="arrow-default" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" />
+          </marker>
+          <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626" />
+          </marker>
+          <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+          </marker>
+          <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669" />
+          </marker>
+          <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#0d9488" />
+          </marker>
+          <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb" />
+          </marker>
+        </defs>
+        <g id="viewport">
+          <g id="lanesLayer"></g>
+          <g id="edgesLayer"></g>
+          <g id="nodesLayer"></g>
+        </g>
+      </svg>
+
+      <div class="canvas-controls">
+        <div class="zoom-bar">
+          <button class="zoom-btn" id="btnZoomMinus" title="Zoom out">&minus;</button>
+          <span class="zoom-pct" id="zoomPct">100%</span>
+          <button class="zoom-btn" id="btnZoomPlus" title="Zoom in">+</button>
+          <button class="zoom-btn" id="btnZoomFit" title="Auto-fit graph">Fit</button>
+        </div>
+        <div class="legend-bar">
+          <span class="leg-item"><span class="leg-dot" style="background:var(--green)"></span>Healthy</span>
+          <span class="leg-item"><span class="leg-dot" style="background:var(--amber)"></span>Hotspot</span>
+          <span class="leg-item"><span class="leg-dot" style="background:var(--red)"></span>Blocker</span>
+          <span class="leg-item"><span class="leg-dot" style="background:var(--teal)"></span>Proposed Fix</span>
+        </div>
+      </div>
+
+      <div class="flow-banner" id="flowBanner">
+        <div>
+          <div class="flow-banner-title" id="flowBannerTitle"></div>
+          <div class="flow-banner-text" id="flowBannerText"></div>
+        </div>
+        <button class="flow-close" id="btnFlowClear" title="Clear trace">&times;</button>
+      </div>
+    </section>
+
+    <!-- Right-Hand Inspector Drawer -->
+    <aside class="inspector" id="inspector">
+      <div class="inspector-head">
+        <div class="inspector-badges">
+          <span class="status-badge green" id="inspStatus">Healthy</span>
+          <span style="font-size:11px; color:var(--ink-soft); font-family:var(--font-mono)" id="inspStageTag">STAGE 01</span>
+        </div>
+        <h2 class="inspector-title" id="inspTitle">Select a card</h2>
+        <p class="inspector-sub" id="inspSub">Click any node on the canvas to inspect its behavior, failure points, and exact files.</p>
+        <button class="inspector-drill-btn" id="inspDrillBtn" style="display:none">
+          Open Subsystem Graph &rarr;
+        </button>
+      </div>
+
+      <div class="inspector-body">
+        <div class="info-card">
+          <div class="info-card-label">What It Does</div>
+          <div class="info-card-text" id="inspDoes"></div>
+        </div>
+
+        <div class="info-card breaks" id="inspBreaksCard">
+          <div class="info-card-label">Where It Breaks</div>
+          <div class="info-card-text" id="inspBreaks"></div>
+        </div>
+
+        <div class="info-card solution">
+          <div class="info-card-label">Possible Solution</div>
+          <div class="info-card-text" id="inspSolution"></div>
+        </div>
+
+        <div class="io-box">
+          <div class="info-card-label">Takes In &rarr; Sends Out</div>
+          <div class="io-row" id="inspIO"></div>
+        </div>
+
+        <div class="files-box">
+          <div class="info-card-label">Live Metrics &amp; Source Files</div>
+          <div class="metric-grid" id="inspMetrics"></div>
+          <div class="file-list" id="inspFiles"></div>
+        </div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script>
+// ============================================================================
+// GRAPHS — Grounded 100% in live Lemon repo inspection & checks.gate output
+// ============================================================================
+const GRAPHS = {
+  root: {
+    id: "root",
+    level: "L0 · BIG PICTURE",
+    title: "Lemon D2C OS — End-to-End Architecture",
+    desc: "Core 5-stage compliance spine with UI, API Router, and Quality Gate satellites. Click Open on any card to zoom inside.",
+    defaultNode: "ai_reader",
+    lanes: [
+      { x: 340, y: 20, text: "FOUNDER INTERFACE & TRAFFIC CONTROL (SATELLITES)" },
+      { x: 1510, y: 232, text: "CORE SPINE (01 → 05)" },
+      { x: 704, y: 690, text: "AUTOMATED QUALITY GATE & EVALS" }
+    ],
+    nodes: [
+      // Satellites ABOVE spine (y = 40, h = 128)
+      {
+        id: "ui_cockpit",
+        kind: "satellite",
+        stage: "UI",
+        title: "Founder Cockpit",
+        sub: "Calm 4-tab Astryx React 19 app",
+        x: 340, y: 40, w: 250, h: 128,
+        status: "green",
+        pill: "25 files · 0 jargon",
+        drillTo: "l1_ui",
+        does: "Surfaces all 13 backend compliance engines through 4 calm screens (Ask Lemon, To-Do, Money & Tax, Setup) compiled into static assets served at http://127.0.0.1:8000.",
+        breaks: "HelpersTab.tsx has grown to 916 lines because Launch Toolkit, ROC, and Browser Co-Pilot widgets all live in one component file.",
+        solution: "Split HelpersTab.tsx into lazy-loaded sub-panels per helper so bundle size stays lean and edits stay isolated.",
+        takesIn: ["Founder clicks", "CSV / PDF drops", "Chat questions"],
+        sendsOut: ["REST / SSE calls", "Approval commands"],
+        metrics: [
+          { val: "7,335 LOC", lbl: "frontend/src" },
+          { val: "4 Views", lbl: "Astryx Neutral" }
+        ],
+        files: ["frontend/src/App.tsx", "frontend/src/layout/LemonShell.tsx", "frontend/src/pages/HelpersTab.tsx", "src/api/static/index.html"]
+      },
+      {
+        id: "api_router",
+        kind: "satellite",
+        stage: "API",
+        title: "API Traffic Router",
+        sub: "Fail-closed FastAPI 200 / 422 gate",
+        x: 740, y: 40, w: 260, h: 128,
+        status: "amber",
+        pill: "84 routes · 3,699 LOC",
+        drillTo: "l1_api",
+        does: "Routes every UI request, file upload, SSE chat stream, and export download while enforcing strict 200 (auto_verified) vs 422 (needs_review / hard_integrity_block) HTTP contracts.",
+        breaks: "All 84 routes sit inside a single 3,699-line src/api/main.py paired with a 2,985-line src/schema.py monolith, increasing merge friction and test startup time.",
+        solution: "Split routes into domain FastAPI APIRouter files and break src/schema.py into a re-exported package without changing any public import paths.",
+        takesIn: ["HTTP JSON", "Multipart files", "OAuth callbacks"],
+        sendsOut: ["200 verified JSON", "422 review draft", "SSE stream"],
+        metrics: [
+          { val: "84 Routes", lbl: "Single main.py" },
+          { val: "2,985 LOC", lbl: "src/schema.py" }
+        ],
+        files: ["src/api/main.py", "src/schema.py"]
+      },
+
+      // CORE SPINE (y = 250, h = 166, horizontal gap = 116px >= 110px)
+      {
+        id: "ingest",
+        kind: "spine",
+        stage: "01",
+        title: "Collect & Parse",
+        sub: "Reads CSVs, GSTR-2B JSON & digital PDFs at Rs 0",
+        x: 60, y: 250, w: 244, h: 166,
+        status: "green",
+        pill: "7 parsers · Rs 0.00",
+        drillTo: "l1_ingest",
+        does: "Deterministically parses Shopify Orders, Shiprocket COD/RTO, Razorpay Settlements, Top-8 Bank CSVs, GSTN GSTR-2B JSON, and digital text PDFs using exact Decimal strings.",
+        breaks: "Zero deterministic parse bugs across 125 tests, though scanned WhatsApp photos and blurry camera bills have no selectable text and must detour through AI Vision.",
+        solution: "Keep text-first parsing ahead of vision OCR; add optional client-side image sharpness pre-check before upload.",
+        takesIn: ["Shopify / Bank CSV", "GSTR-2B JSON", "PDF / Photo bills"],
+        sendsOut: ["Exact Decimal Drafts", "Raw bytes to AI"],
+        metrics: [
+          { val: "1,345 LOC", lbl: "src/ingest" },
+          { val: "Rs 0.00", lbl: "Parse cost" }
+        ],
+        files: ["src/ingest/shopify_csv.py", "src/ingest/shiprocket_csv.py", "src/ingest/razorpay_csv.py", "src/ingest/gstr2b_json.py", "src/ingest/bank_csv.py", "src/ingest/purchase_bills.py"]
+      },
+      {
+        id: "ai_reader",
+        kind: "spine",
+        stage: "02",
+        title: "AI Reader & Bridges",
+        sub: "Isolated LLM OCR, Chat, Gmail & Co-Pilot",
+        x: 420, y: 250, w: 250, h: 166,
+        status: "red",
+        pill: "403 crash · 6.2s",
+        drillTo: "l1_ai",
+        does: "Strictly isolated boundary (zero src.engine imports) handling Gemini 3.5 Flash Lite vision OCR, grounded chat, Gmail read-only bill sync, Browser Co-Pilot, and Shopify/GSP HTTP bridges.",
+        breaks: "Live quality gate run caught an unhandled httpx.HTTPStatusError (403 Forbidden on Gemini + Cohere fallback) in AIGateway.complete(), crashing Step 8 instead of falling back to offline rubric mode. Cohere tail latency spikes to 15.76s.",
+        solution: "Catch httpx.HTTPError inside review_harness_dossier() to degrade cleanly to offline_rubric_judge, cap fallback timeouts at 10s, and add per-provider INR pricing.",
+        takesIn: ["Blurry bills", "Chat prompts", "Gmail / Portal feeds"],
+        sendsOut: ["Structured Drafts", "Grounded Replies", "Sandbox payloads"],
+        metrics: [
+          { val: "208 Calls", lbl: "Rs 19.19 total" },
+          { val: "15.76s Max", lbl: "Cohere tail" }
+        ],
+        files: ["src/ai/gateway.py", "src/ai/bill_extractor.py", "src/ai/gmail_connector.py", "src/ai/browser_copilot.py", "src/ai/founder_chat.py"]
+      },
+      {
+        id: "math_bouncer",
+        kind: "spine",
+        stage: "03",
+        title: "Math & Tax Bouncer",
+        sub: "Pure Decimal GST 2.0, ITC & Dr == Cr engines",
+        x: 786, y: 250, w: 250, h: 166,
+        status: "green",
+        pill: "17 engines · 0 float",
+        drillTo: "l1_engine",
+        does: "Runs all Indian D2C tax law and double-entry accounting deterministically: GST 2.0 slabs, Coupon Cliff, Sec 17(5) food block, Mod-36 GSTIN, Sec 194C TDS, GSTR-2B, IMS/Rule 88A, TCS/ISD, and ROC Sec 403.",
+        breaks: "Zero failures: 56/56 golden regression cases pass at pass^3 = 100.0%, and AST sensors confirm 0 float usages and 0 AI imports across 17,057 lines.",
+        solution: "Maintain strict AST guardrails and graduate every newly discovered edge case into reports/dev_regression_lock.json.",
+        takesIn: ["Parsed Drafts", "AI OCR Drafts", "Founder approvals"],
+        sendsOut: ["Balanced Vouchers", "3 Safe End-States", "Plain Alerts"],
+        metrics: [
+          { val: "17,057 LOC", lbl: "17 pure engines" },
+          { val: "56 / 56", lbl: "pass^3 = 100%" }
+        ],
+        files: ["src/engine/gst.py", "src/engine/ledger.py", "src/engine/reconcile_sales.py", "src/engine/purchase_bills.py", "src/engine/gstr2b.py", "src/engine/gsp_bridge.py"]
+      },
+      {
+        id: "vault",
+        kind: "spine",
+        stage: "04",
+        title: "Saved Books Vault",
+        sub: "Local SQLite WAL store with exact TEXT Rupees",
+        x: 1152, y: 250, w: 244, h: 166,
+        status: "amber",
+        pill: "PRAGMA churn · sync",
+        drillTo: "l1_vault",
+        does: "Persists brand profile, purchase bills, approval queue, sales/GSTR-2B snapshots, chat citations, browser sessions, and an immutable audit trail in data/lemon.db.",
+        breaks: "WorkspaceStore._connect() opens a new SQLite connection and executes 3 PRAGMAs on every query, and approvals synchronously re-run full batch + GSTR-2B recon on the request thread.",
+        solution: "Run PRAGMA journal_mode=WAL once at init, reuse thread-local connections, and incrementally diff only modified bills during approval.",
+        takesIn: ["Verified Vouchers", "Pending Drafts", "Audit Events"],
+        sendsOut: ["Workspace Snapshot", "Immutable History"],
+        metrics: [
+          { val: "1,657 LOC", lbl: "src/db/store.py" },
+          { val: "0 Floats", lbl: "TEXT Decimals" }
+        ],
+        files: ["src/db/store.py", "data/lemon.db"]
+      },
+      {
+        id: "export_pack",
+        kind: "spine",
+        stage: "05",
+        title: "CA Packs & Filing",
+        sub: "Tally XML, Zoho CSV, GSTR-3B & SHA-256 Data Room",
+        x: 1512, y: 250, w: 244, h: 166,
+        status: "green",
+        pill: "7/7 balanced · 0 AI",
+        drillTo: "l1_export",
+        does: "Serializes verified books into balanced Tally Prime <ENVELOPE> XML, formula-injection-safe Zoho Books CSV, GSTR-3B Table 3.1/4 JSON, WhatsApp vendor nudges, and 0%-commission CA/CS handoff bundles.",
+        breaks: "Clean across all 4 export formats and SHA-256 data room checks with zero float rounding drift or CSV formula bypasses.",
+        solution: "Add ZIP multi-file bundle download so founders can hand one signed archive to their CA every month.",
+        takesIn: ["Verified Books", "GSTR-2B Matches", "ROC Bundle"],
+        sendsOut: ["Tally Prime XML", "Zoho / Recon CSV", "GSTR-3B JSON"],
+        metrics: [
+          { val: "349 LOC", lbl: "src/export/ca_pack.py" },
+          { val: "4 Formats", lbl: "XML/CSV/JSON" }
+        ],
+        files: ["src/export/ca_pack.py", "src/engine/roc_dataroom.py"]
+      },
+
+      // Satellite BELOW spine (y = 538, h = 132)
+      {
+        id: "quality_gate",
+        kind: "satellite",
+        stage: "GATE",
+        title: "Quality Gate & Evals",
+        sub: "8-step sensors, 125 tests, 56 evals & LLM judge",
+        x: 680, y: 538, w: 300, h: 132,
+        status: "red",
+        pill: "7/8 pass · 403 fail",
+        drillTo: "l1_gate",
+        does: "One-command gate (uv run python -m checks.gate) verifying ruff lint, AI boundary AST, Decimal-only AST, secret hygiene, handoff state, 125 unit tests, 56 k=3 golden evals, and 45 acceptance scenarios.",
+        breaks: "Steps 1 through 7 PASS cleanly (125/125 tests in 30.66s, 56/56 evals at Rs 0.00), and all 45 scenarios pass — but Step 8 exits rc=1 when Gemini/Cohere returns 403 because no fallback catches the HTTP error.",
+        solution: "Add resilient offline rubric fallback in AIGateway.review_harness_dossier() and optimize SQLite test fixtures to drop unit test duration below 10s.",
+        takesIn: ["Full Repo", "Golden Manifest", "45 Scenarios"],
+        sendsOut: ["Gate Pass / Fail", "Harness Report MD"],
+        metrics: [
+          { val: "7 / 8 Pass", lbl: "Live Gate Run" },
+          { val: "30.66s", lbl: "125 Unit Tests" }
+        ],
+        files: ["checks/gate.py", "checks/feature_acceptance.py", "checks/evals/runner.py", "reports/latest_harness_report.md"]
+      }
+    ],
+    edges: [
+      // Top satellites
+      { id: "e_ui_api", from: "ui_cockpit", to: "api_router", label: "JSON / SSE", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "e_api_ingest", from: "api_router", to: "ingest", label: "Upload files", fromSide: "bottom", toSide: "top", route: "curve_left", diag: "green" },
+      { id: "e_api_engine", from: "api_router", to: "math_bouncer", label: "Run rules", fromSide: "bottom", toSide: "top", diag: "amber" },
+      { id: "e_api_vault", from: "api_router", to: "vault", label: "Read / Approve", fromSide: "bottom", toSide: "top", route: "curve_right", diag: "amber" },
+
+      // Core horizontal spine (gaps >= 120px!)
+      { id: "e_ing_ai", from: "ingest", to: "ai_reader", label: "Blurry / OCR", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "e_ing_eng", from: "ingest", to: "math_bouncer", label: "Rs 0 clean path", fromSide: "bottom", toSide: "bottom", route: "arc_below", offset: 48, diag: "green" },
+      { id: "e_ai_eng", from: "ai_reader", to: "math_bouncer", label: "Draft fields", fromSide: "right", toSide: "left", diag: "red" },
+      { id: "e_eng_vault", from: "math_bouncer", to: "vault", label: "Dr == Cr books", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "e_vault_exp", from: "vault", to: "export_pack", label: "Verified books", fromSide: "right", toSide: "left", diag: "green" },
+
+      // Bottom gate satellite
+      { id: "e_gate_eng", from: "quality_gate", to: "math_bouncer", label: "56 evals + AST", fromSide: "top", toSide: "bottom", diag: "green" },
+      { id: "e_gate_ai", from: "quality_gate", to: "ai_reader", label: "Judge 403 crash", fromSide: "left", toSide: "bottom", route: "curve_left_up", diag: "red" }
+    ]
+  },
+
+  // --------------------------------------------------------------------------
+  // L1: 01 Collect & Parse
+  // --------------------------------------------------------------------------
+  l1_ingest: {
+    id: "l1_ingest",
+    parent: "root",
+    level: "L1 · SUBSYSTEM 01",
+    title: "Inside Collect & Parse (Rs 0 Layer)",
+    desc: "Deterministic parsers that normalize raw Indian D2C CSVs, JSONs, and digital PDFs before any AI or tax rule runs.",
+    defaultNode: "ing_sales",
+    nodes: [
+      {
+        id: "ing_guard",
+        kind: "spine",
+        stage: "1A",
+        title: "Upload Safety Gate",
+        sub: "MIME, size cap, UTF-8 BOM & overflow guards",
+        x: 60, y: 180, w: 245, h: 150,
+        status: "green",
+        pill: "0 HTTP 500s",
+        does: "Rejects unsupported MIME types, oversized payloads, invalid encodings, and malformed JSON before parsing begins.",
+        breaks: "No open defects; audited against malformed UTF-8 BOMs, non-string items, and 100k+ numeric overflows.",
+        solution: "Continue rejecting untrusted payloads at the parser boundary with explicit 422 messages.",
+        takesIn: ["Raw Uploaded Bytes"],
+        sendsOut: ["Validated Text / Bytes"],
+        metrics: [{ val: "422 Safe", lbl: "Bad input" }, { val: "10 MB", lbl: "Inline cap" }],
+        files: ["src/ingest/purchase_bills.py", "src/ingest/gstr2b_json.py", "src/ingest/bank_csv.py"]
+      },
+      {
+        id: "ing_sales",
+        kind: "spine",
+        stage: "1B",
+        title: "Sales & Payout Parsers",
+        sub: "Shopify + Shiprocket + Razorpay CSV",
+        x: 425, y: 60, w: 255, h: 145,
+        status: "green",
+        pill: "3 CSV parsers",
+        does: "Groups multi-SKU Shopify orders, detects Prepaid/COD/Partial-COD, extracts GoKwik/Shopflo B2B GSTINs, normalizes Indian state names, and parses paise-exact Razorpay settlements.",
+        breaks: "All 9 historical D2C edge cases (coupon_code matching cod, RTO Undelivered, duplicate UTR/AWB, non-INR) are fixed and locked in golden evals.",
+        solution: "Keep adding new marketplace CSV templates (Meesho/Nykaa) using the exact same Decimal parser pattern.",
+        takesIn: ["Shopify CSV", "Shiprocket CSV", "Razorpay CSV"],
+        sendsOut: ["Order & Settlement Models"],
+        metrics: [{ val: "756 LOC", lbl: "3 parsers" }, { val: "0 Floats", lbl: "Decimal exact" }],
+        files: ["src/ingest/shopify_csv.py", "src/ingest/shiprocket_csv.py", "src/ingest/razorpay_csv.py"]
+      },
+      {
+        id: "ing_g2b_bank",
+        kind: "spine",
+        stage: "1C",
+        title: "GSTR-2B & Bank Parsers",
+        sub: "GSTN JSON (B2B/CDNR) & Top-8 Indian Banks",
+        x: 425, y: 295, w: 255, h: 145,
+        status: "green",
+        pill: "Top-8 Banks + 2B",
+        does: "Parses GSTN GSTR-2B nested items, Credit/Debit Notes (CDNR), itcavl flags, and Indian bank CSV statements (HDFC/ICICI/SBI/Axis) with exact opening/closing balances.",
+        breaks: "Clean on all Dec 2026 sample bundles and adversarial CDNR / balance-tamper tests.",
+        solution: "Extend header alias table as founders upload regional bank formats.",
+        takesIn: ["GSTR-2B JSON", "Bank Statement CSV"],
+        sendsOut: ["GSTR2BDocument", "BankRows"],
+        metrics: [{ val: "403 LOC", lbl: "2 parsers" }, { val: "Rs 0.00", lbl: "Run cost" }],
+        files: ["src/ingest/gstr2b_json.py", "src/ingest/bank_csv.py"]
+      },
+      {
+        id: "ing_pdf",
+        kind: "spine",
+        stage: "1D",
+        title: "Digital PDF vs Photo Router",
+        sub: "pdfplumber text extraction before Vision OCR",
+        x: 800, y: 180, w: 255, h: 150,
+        status: "amber",
+        pill: "Photos -> AI OCR",
+        does: "Extracts selectable text from digital PDFs at Rs 0.00 via pdfplumber; routes scanned images or blurry WhatsApp bill photos to AI Vision.",
+        breaks: "Image-only PDFs and angled WhatsApp photos cannot be read locally, forcing a 2.94s Gemini Vision call and manual founder approval if confidence drops below 90%.",
+        solution: "Add lightweight pre-flight image resolution/blur warning in UI before uploading so founders snap clearer photos.",
+        takesIn: ["PDF / JPG / PNG"],
+        sendsOut: ["Clean Text (Rs 0)", "Image Bytes -> AI"],
+        metrics: [{ val: "100 LOC", lbl: "purchase_bills.py" }, { val: "90% Gate", lbl: "Auto-book cutoff" }],
+        files: ["src/ingest/purchase_bills.py"]
+      }
+    ],
+    edges: [
+      { id: "e1_1", from: "ing_guard", to: "ing_sales", label: "Order CSVs", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "e1_2", from: "ing_guard", to: "ing_g2b_bank", label: "2B / Bank", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "e1_3", from: "ing_sales", to: "ing_pdf", label: "Typed models", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "e1_4", from: "ing_g2b_bank", to: "ing_pdf", label: "Verified text", fromSide: "right", toSide: "left", diag: "green" }
+    ]
+  },
+
+  // --------------------------------------------------------------------------
+  // L1: 02 AI Reader & Bridges
+  // --------------------------------------------------------------------------
+  l1_ai: {
+    id: "l1_ai",
+    parent: "root",
+    level: "L1 · SUBSYSTEM 02",
+    title: "Inside AI Reader & External Bridges",
+    desc: "The ONLY folder allowed to import httpx or talk to LLMs. Click Open on red/amber cards for L2 root-cause magnification.",
+    defaultNode: "ai_gw",
+    nodes: [
+      {
+        id: "ai_bills",
+        kind: "spine",
+        stage: "2A",
+        title: "Bill Screener & OCR",
+        sub: "Filters non-invoices, extracts GST fields",
+        x: 60, y: 65, w: 245, h: 145,
+        status: "green",
+        pill: "1,125 LOC · Cost-1st",
+        does: "Screens out bank statements, loan letters, and quotes before extracting vendor GSTIN, invoice number, FX rate, and tax breakdown — flagging '?' on smudged digits.",
+        breaks: "Zero boundary leaks (no src.engine imports). Relies on AIGateway for blurry image OCR.",
+        solution: "Keep regex/text fast-path ahead of Gemini multimodal vision.",
+        takesIn: ["Text / Image Bill"],
+        sendsOut: ["PurchaseBillDraft"],
+        metrics: [{ val: "1,125 LOC", lbl: "bill_extractor.py" }, { val: "Rs 0.00", lbl: "Text PDF path" }],
+        files: ["src/ai/bill_extractor.py"]
+      },
+      {
+        id: "ai_chat",
+        kind: "spine",
+        stage: "2B",
+        title: "Grounded Founder Chat",
+        sub: "Deterministic Rs 0 router + live LLM fallback",
+        x: 60, y: 295, w: 245, h: 145,
+        status: "green",
+        pill: "0 hallucinations",
+        does: "Answers founder questions strictly from a pre-computed SQLite snapshot with exact Rupee citations; refuses to guess on an empty database.",
+        breaks: "Freeform follow-up questions outside deterministic intent patterns call AIGateway and inherit its 3.08s average latency.",
+        solution: "Expand deterministic intent templates for top 20 Indian D2C filing questions to keep 85%+ of chat at Rs 0.00 and <50ms.",
+        takesIn: ["Question + Snapshot"],
+        sendsOut: ["Cited Plain Reply"],
+        metrics: [{ val: "534 LOC", lbl: "founder_chat.py" }, { val: "Rs 0.00", lbl: "Deterministic path" }],
+        files: ["src/ai/founder_chat.py"]
+      },
+      {
+        id: "ai_gw",
+        kind: "spine",
+        stage: "2C",
+        title: "Isolated LLM Gateway",
+        sub: "Gemini 3.5 Flash Lite + Cohere fallback + ledger",
+        x: 430, y: 175, w: 265, h: 160,
+        status: "red",
+        pill: "403 crash · 15.76s",
+        drillTo: "l2_gateway_crash",
+        does: "Single HTTP transport for Gemini 3.5 Flash Lite (200 calls, avg 2.94s) with Cohere command-a-03-2025 fallback (8 calls, avg 6.77s) and JSONL INR cost logging.",
+        breaks: "CRITICAL: When Gemini returns 403/network error and Cohere also returns 403, complete() raises an unhandled HTTPStatusError that crashes Step 8 of checks.gate instead of falling back to offline_rubric_judge. Also prices Cohere tokens using Gemini rates.",
+        solution: "Click Open to inspect the L2 failure chain and exact graceful-fallback fix.",
+        takesIn: ["Prompts / Images", "Harness Dossier"],
+        sendsOut: ["JSON Response", "Cost Ledger Entry"],
+        metrics: [{ val: "208 Calls", lbl: "Rs 19.19 logged" }, { val: "6.24s p95", lbl: "15.76s max" }],
+        files: ["src/ai/gateway.py", "reports/ai_cost_ledger.jsonl"]
+      },
+      {
+        id: "ai_connectors",
+        kind: "spine",
+        stage: "2D",
+        title: "External Portal Bridges",
+        sub: "Gmail OAuth, Shopify GraphQL, GSP & Bank feed",
+        x: 820, y: 65, w: 260, h: 145,
+        status: "amber",
+        pill: "Sandbox default",
+        drillTo: "l2_sandbox_connectors",
+        does: "Houses read-only Composio Gmail sync, Shopify 2026-07+ GraphQL client, licensed GSP bridge, and banking feed adapter with SSRF host allowlists.",
+        breaks: "Shopify, GSP, and Banking bridges default to Rs 0 offline_simulation until live OAuth/GSP credentials are provisioned, and lack live token-health monitoring.",
+        solution: "Click Open for L2 connector readiness roadmap and live health checks.",
+        takesIn: ["Approved Diffs", "GSTR Payloads", "Gmail Sync"],
+        sendsOut: ["External API Calls", "Imported Bills"],
+        metrics: [{ val: "1,855 LOC", lbl: "4 bridges" }, { val: "SSRF Safe", lbl: "Host allowlists" }],
+        files: ["src/ai/gmail_connector.py", "src/ai/shopify_graphql.py", "src/ai/gsp_client.py", "src/ai/banking_feed.py"]
+      },
+      {
+        id: "ai_browser",
+        kind: "spine",
+        stage: "2E",
+        title: "Guided Browser Co-Pilot",
+        sub: "Visible Playwright + anti-bypass firewall",
+        x: 820, y: 295, w: 260, h: 145,
+        status: "green",
+        pill: "Human-gated",
+        does: "Walks founders step-by-step through Udyam, REG-01, Trademark, and public HTTPS portals in a visible browser while blocking CAPTCHA/OTP/Aadhaar/payment auto-fill.",
+        breaks: "Hardened across 12 security assertions (SSRF localhost/169.254 block, anti-bypass prompt guard, forbidden click tokens).",
+        solution: "Maintain visible-browser human-in-the-loop contract for all government portals.",
+        takesIn: ["Playbook Step", "Public HTTPS URL"],
+        sendsOut: ["Safe Pre-fills", "Page Snapshots"],
+        metrics: [{ val: "688 LOC", lbl: "browser_copilot.py" }, { val: "0 Bypass", lbl: "CAPTCHA locked" }],
+        files: ["src/ai/browser_copilot.py", "src/engine/browser_playbooks.py"]
+      }
+    ],
+    edges: [
+      { id: "e2_1", from: "ai_bills", to: "ai_gw", label: "Vision OCR", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "e2_2", from: "ai_chat", to: "ai_gw", label: "Open Q&A", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "e2_3", from: "ai_gw", to: "ai_connectors", label: "Tool Assist", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "e2_4", from: "ai_gw", to: "ai_browser", label: "Step Help", fromSide: "right", toSide: "left", diag: "green" }
+    ]
+  },
+
+  // --------------------------------------------------------------------------
+  // L1: 03 Math & Tax Bouncer
+  // --------------------------------------------------------------------------
+  l1_engine: {
+    id: "l1_engine",
+    parent: "root",
+    level: "L1 · SUBSYSTEM 03",
+    title: "Inside Math & Tax Bouncer (Pure Symbolic Core)",
+    desc: "17 deterministic Python engines with 0 floats and 0 AI calls. Every rupee passes through the Dr == Cr Double-Entry Enforcer.",
+    defaultNode: "eng_ledger",
+    nodes: [
+      {
+        id: "eng_gst",
+        kind: "spine",
+        stage: "3A",
+        title: "GST 2.0, TDS & Invoices",
+        sub: "Coupon Cliff, Dead Zone, Sec 194C & Rule 46",
+        x: 60, y: 55, w: 255, h: 140,
+        status: "green",
+        pill: "Notification 09/2025",
+        does: "Computes exact GST 2.0 slabs (5%/18%/40%), catches Apparel Coupon Cliff & MRP Dead Zone, validates Mod-36 GSTINs, computes Sec 194C Meta India TDS + Rs 1L catch-up, and renders Rule 46 invoices.",
+        breaks: "Zero defects across 56 locked golden evals.",
+        solution: "Update datasets/hsn_master_d2c.json whenever CBIC issues new rate notifications.",
+        takesIn: ["SKUs & Prices", "Vendor Bills"],
+        sendsOut: ["Exact Tax Splits", "Table 12A/12B"],
+        metrics: [{ val: "3 Engines", lbl: "gst / tds / inv" }, { val: "100%", lbl: "Golden pass" }],
+        files: ["src/engine/gst.py", "src/engine/tds.py", "src/engine/invoices.py", "datasets/hsn_master_d2c.json"]
+      },
+      {
+        id: "eng_recon",
+        kind: "spine",
+        stage: "3B",
+        title: "Sales, Bank & Multi-Channel",
+        sub: "COD/RTO clearing, HDFC UTRs, Sec 52 TCS & ISD",
+        x: 60, y: 265, w: 255, h: 140,
+        status: "green",
+        pill: "3 reconcilers",
+        does: "Reconciles Shopify/Shiprocket/Razorpay clearing, Sec 34 RTO Credit Notes, HDFC UTR bank rows (blocking RBI AA FIU), Amazon/Flipkart 0.5% TCS, Blinkit/Zepto POs, and April 2025 ISD GSTR-6.",
+        breaks: "Zero defects; catches Partial-COD corruption, premature RTO Credit Notes, APOB unregistered warehouses, and >=10Cr 30-day IRP windows.",
+        solution: "Keep clearing-account zeroing invariant enforced across every new channel.",
+        takesIn: ["Orders & Shipments", "Bank & Channel Feeds"],
+        sendsOut: ["Clearing Entries", "Dispute Alerts"],
+        metrics: [{ val: "4,033 LOC", lbl: "3 reconcilers" }, { val: "0.05 Rs", lbl: "Max rounding tol" }],
+        files: ["src/engine/reconcile_sales.py", "src/engine/bank_recon.py", "src/engine/multichannel.py"]
+      },
+      {
+        id: "eng_itc",
+        kind: "spine",
+        stage: "3C",
+        title: "ITC Firewall & Filing",
+        sub: "Sec 17(5) block, GSTR-2B, IMS/Rule 88A & ROC",
+        x: 440, y: 160, w: 265, h: 155,
+        status: "green",
+        pill: "Non-bypassable",
+        does: "Blocks Sec 17(5) food/personal ITC even when portal shows 'Y', reconciles GSTR-2B under Rule 36(4), enforces Rule 26(1) Director DSC & Cash-only Foreign RCM, and tracks uncapped Sec 403 ROC fees.",
+        breaks: "Zero bypasses: founder approval button cannot override broken math, bad GSTINs, or Sec 17(5) blocked credits.",
+        solution: "Preserve non-bypassable hard_integrity_block checks whenever adding new statutory rules.",
+        takesIn: ["Purchase Drafts", "GSTR-2B / IMS", "ROC Bundle"],
+        sendsOut: ["Safe ITC Totals", "Rule 88A Cash Plan"],
+        metrics: [{ val: "6 Engines", lbl: "ITC / GSP / ROC" }, { val: "0 Bypasses", lbl: "Hard blocks" }],
+        files: ["src/engine/purchase_bills.py", "src/engine/gstr2b.py", "src/engine/gsp_bridge.py", "src/engine/roc_dataroom.py", "src/engine/compliance_schemes.py"]
+      },
+      {
+        id: "eng_ledger",
+        kind: "spine",
+        stage: "3D",
+        title: "Double-Entry Enforcer",
+        sub: "Strict Dr == Cr ledger & plain-English inbox",
+        x: 830, y: 160, w: 255, h: 155,
+        status: "green",
+        pill: "Dr == Cr ALWAYS",
+        does: "Verifies every voucher balances to the exact paisa (Dr - Cr == 0.00) and translates pending bills, disputes, and deadlines into a calm To-Do inbox with CA codes tucked inside disclosures.",
+        breaks: "Zero unbalanced postings ever permitted; any imbalance immediately raises hard_integrity_block.",
+        solution: "Keep ledger.py minimal, pure, and locked behind lint_decimal_money.py.",
+        takesIn: ["All Engine Postings"],
+        sendsOut: ["Balanced Vouchers", "Founder To-Do List"],
+        metrics: [{ val: "0.00 Drift", lbl: "Trial balance" }, { val: "3 States", lbl: "Safe outputs" }],
+        files: ["src/engine/ledger.py", "src/engine/founder_inbox.py"]
+      }
+    ],
+    edges: [
+      { id: "e3_1", from: "eng_gst", to: "eng_itc", label: "Tax rules", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "e3_2", from: "eng_recon", to: "eng_itc", label: "Reconciled flows", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "e3_3", from: "eng_itc", to: "eng_ledger", label: "Verified lines", fromSide: "right", toSide: "left", diag: "green" }
+    ]
+  },
+
+  // --------------------------------------------------------------------------
+  // L1: 04 Saved Books Vault
+  // --------------------------------------------------------------------------
+  l1_vault: {
+    id: "l1_vault",
+    parent: "root",
+    level: "L1 · SUBSYSTEM 04",
+    title: "Inside Saved Books Vault (SQLite WAL)",
+    desc: "Zero-float local persistence layer. Click Open on amber nodes for L2 connection-churn & sync-recalc diagnosis.",
+    defaultNode: "v_conn",
+    nodes: [
+      {
+        id: "v_conn",
+        kind: "spine",
+        stage: "4A",
+        title: "Per-Call SQLite Connector",
+        sub: "Opens fresh connection + 3 PRAGMAs every call",
+        x: 60, y: 170, w: 255, h: 150,
+        status: "amber",
+        pill: "3 PRAGMAs / query",
+        drillTo: "l2_sqlite_churn",
+        does: "Context manager opening sqlite3.connect() with row_factory, WAL mode, foreign_keys=ON, busy_timeout=5000, and explicit close in finally.",
+        breaks: "Re-executes PRAGMA journal_mode=WAL and opens/closes OS file handles on every single read/write, adding latency under burst UI polling and making 125 tests take 30.66s.",
+        solution: "Click Open to view L2 root cause and thread-local connection pooling fix.",
+        takesIn: ["Store Method Calls"],
+        sendsOut: ["SQLite Connection"],
+        metrics: [{ val: "1,657 LOC", lbl: "src/db/store.py" }, { val: "3 PRAGMAs", lbl: "Per query" }],
+        files: ["src/db/store.py"]
+      },
+      {
+        id: "v_tables",
+        kind: "spine",
+        stage: "4B",
+        title: "Exact-Decimal TEXT Tables",
+        sub: "Bills, Brand Profile, Snapshots & Chat",
+        x: 440, y: 65, w: 255, h: 140,
+        status: "green",
+        pill: "0 REAL / float cols",
+        does: "Stores every Rupee figure as exact TEXT Decimal strings with parameterized SQL queries only (zero string-interpolated SQL).",
+        breaks: "Zero precision loss or SQL injection risks across all tables.",
+        solution: "Add explicit schema version table before shipping future migrations.",
+        takesIn: ["Parameterized Writes"],
+        sendsOut: ["Exact Decimal Rows"],
+        metrics: [{ val: "TEXT Only", lbl: "Money columns" }, { val: "WAL Mode", lbl: "Safe concurrency" }],
+        files: ["src/db/store.py", "data/lemon.db"]
+      },
+      {
+        id: "v_recalc",
+        kind: "spine",
+        stage: "4C",
+        title: "Sync Approval Recalc Loop",
+        sub: "Re-runs full batch + GSTR-2B on every click",
+        x: 440, y: 285, w: 255, h: 145,
+        status: "amber",
+        pill: "Full-batch O(N)",
+        drillTo: "l2_sqlite_churn",
+        does: "Automatically re-verifies all purchase bills and re-runs GSTR-2B matching whenever a founder approves a bill or updates brand state/GSTIN.",
+        breaks: "Fast for 6 sample bills, but synchronous full-batch recomputation on the FastAPI request thread will degrade as brands reach 500+ monthly invoices.",
+        solution: "Click Open for L2 incremental diff-recalc proposal.",
+        takesIn: ["Bill Approval", "Profile Update"],
+        sendsOut: ["Updated Snapshots"],
+        metrics: [{ val: "Sync Thread", lbl: "Blocks request" }, { val: "O(N) Bills", lbl: "Full re-check" }],
+        files: ["src/db/store.py"]
+      },
+      {
+        id: "v_audit",
+        kind: "spine",
+        stage: "4D",
+        title: "Immutable Audit Trail",
+        sub: "Logs approvals, blocks, GSP & Shopify syncs",
+        x: 820, y: 170, w: 245, h: 150,
+        status: "green",
+        pill: "Append-only",
+        does: "Records every founder approval, hard block, Shopify diff execution, GSP staging event, and ROC handoff with UTC timestamps.",
+        breaks: "Clean and verified across F06 through F13 acceptance scenarios.",
+        solution: "Add optional hash-chaining on audit_events for tamper-evident CA audit packs.",
+        takesIn: ["System Actions"],
+        sendsOut: ["AuditEventRecord"],
+        metrics: [{ val: "UTC ISO", lbl: "Timestamps" }, { val: "Append-Only", lbl: "Traceable" }],
+        files: ["src/db/store.py"]
+      }
+    ],
+    edges: [
+      { id: "e4_1", from: "v_conn", to: "v_tables", label: "Read / Write", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "e4_2", from: "v_conn", to: "v_recalc", label: "On approve", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "e4_3", from: "v_tables", to: "v_audit", label: "Commit log", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "e4_4", from: "v_recalc", to: "v_audit", label: "Recalc event", fromSide: "right", toSide: "left", diag: "green" }
+    ]
+  },
+
+  // --------------------------------------------------------------------------
+  // L1: 05 CA Packs & Filing
+  // --------------------------------------------------------------------------
+  l1_export: {
+    id: "l1_export",
+    parent: "root",
+    level: "L1 · SUBSYSTEM 05",
+    title: "Inside CA Packs & Filing Outputs",
+    desc: "Deterministic zero-AI exporters producing balanced accounting files and signed CA/CS data rooms.",
+    defaultNode: "exp_tally",
+    nodes: [
+      {
+        id: "exp_tally",
+        kind: "spine",
+        stage: "5A",
+        title: "Tally Prime XML",
+        sub: "Control-char stripped, balanced Dr == Cr vouchers",
+        x: 60, y: 120, w: 250, h: 145,
+        status: "green",
+        pill: "7/7 balanced",
+        does: "Emits valid Tally Prime <ENVELOPE> XML vouchers verified by ElementTree parsing so every voucher nets to exactly Rs 0.00.",
+        breaks: "No failures; XML control characters stripped cleanly.",
+        solution: "Add optional Tally ledger-name mapping presets for CA firms.",
+        takesIn: ["Balanced Vouchers"],
+        sendsOut: ["tally_prime.xml"],
+        metrics: [{ val: "0.00 Net", lbl: "Every voucher" }, { val: "0 AI", lbl: "Pure serializer" }],
+        files: ["src/export/ca_pack.py"]
+      },
+      {
+        id: "exp_zoho",
+        kind: "spine",
+        stage: "5B",
+        title: "Zoho & GSTR-2B CSV",
+        sub: "Formula-injection safe (=/+/-/@/newline guard)",
+        x: 430, y: 120, w: 250, h: 145,
+        status: "green",
+        pill: "CSV-safe",
+        does: "Generates Zoho Books import CSV and GSTR-2B reconciliation CSV while neutralizing spreadsheet formula prefixes including newline-prefixed formulas.",
+        breaks: "Hardened after Pass-1 QA caught newline formula injection bypass.",
+        solution: "Keep formula neutralization covered in unit tests.",
+        takesIn: ["Verified Bills", "2B Matches"],
+        sendsOut: ["zoho_bills.csv", "gstr2b_recon.csv"],
+        metrics: [{ val: "Formula Safe", lbl: "Hardened" }, { val: "Decimal Str", lbl: "Exact paise" }],
+        files: ["src/export/ca_pack.py"]
+      },
+      {
+        id: "exp_3b_roc",
+        kind: "spine",
+        stage: "5C",
+        title: "GSTR-3B & CA Data Room",
+        sub: "Table 3.1/4 JSON + SHA-256 0%-commission handoff",
+        x: 800, y: 120, w: 260, h: 145,
+        status: "green",
+        pill: "SHA-256 · 0% fee",
+        does: "Exports GSTR-3B Table 3.1(d)/4(A)/4(B)/4(D)(1) summary JSON plus SHA-256 checksummed ROC data room enforcing ICAI 0%-commission and Sec 144 independence blocks.",
+        breaks: "All 3 F13 scenarios and GSTR-3B checks pass cleanly.",
+        solution: "Add one-click ZIP packaging combining Tally XML + Zoho CSV + 3B JSON + SHA-256 manifest.",
+        takesIn: ["GSTR-3B Totals", "ROC Bundle"],
+        sendsOut: ["gstr3b_ca.json", "Signed CA Handoff"],
+        metrics: [{ val: "64-char SHA", lbl: "Manifest hash" }, { val: "0% Comm", lbl: "ICAI compliant" }],
+        files: ["src/export/ca_pack.py", "src/engine/roc_dataroom.py"]
+      }
+    ],
+    edges: [
+      { id: "e5_1", from: "exp_tally", to: "exp_zoho", label: "Shared CA Pack", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "e5_2", from: "exp_zoho", to: "exp_3b_roc", label: "Filing Summary", fromSide: "right", toSide: "left", diag: "green" }
+    ]
+  },
+
+  // --------------------------------------------------------------------------
+  // L1: Founder Cockpit UI
+  // --------------------------------------------------------------------------
+  l1_ui: {
+    id: "l1_ui",
+    parent: "root",
+    level: "L1 · FRONTEND SATELLITE",
+    title: "Inside Founder Cockpit UI (Astryx Neutral)",
+    desc: "React 19 + TypeScript UI hiding all F01-F13 jargon behind 4 calm destinations.",
+    defaultNode: "ui_helpers",
+    nodes: [
+      {
+        id: "ui_ask",
+        kind: "spine",
+        stage: "TAB 1",
+        title: "Ask Lemon & Trace",
+        sub: "Plain chat, drag-drop file router & live trace",
+        x: 60, y: 110, w: 245, h: 145,
+        status: "green",
+        pill: "686 LOC",
+        does: "Lets founders ask plain-English money questions, drop any CSV/PDF/bill photo via fileRouter.ts, and watch transparent step-by-step agent traces.",
+        breaks: "Clean across all founder UX API and browser checks.",
+        solution: "Keep deterministic quick-action chips synced with pending To-Do alerts.",
+        takesIn: ["Questions", "Dropped Files"],
+        sendsOut: ["/api/v1/founder/assist"],
+        metrics: [{ val: "686 LOC", lbl: "AskLemonPage.tsx" }, { val: "SSE Stream", lbl: "Live trace" }],
+        files: ["frontend/src/pages/AskLemonPage.tsx", "frontend/src/lib/fileRouter.ts", "frontend/src/components/AgentProcessTrace.tsx"]
+      },
+      {
+        id: "ui_todo",
+        kind: "spine",
+        stage: "TAB 2",
+        title: "To-Do Approval Queue",
+        sub: "1-click bill fix/approve & WhatsApp nudges",
+        x: 425, y: 110, w: 245, h: 145,
+        status: "green",
+        pill: "631 LOC",
+        does: "Shows pending low-confidence bills, smudged invoice edits, COD/weight disputes, and collapsed CA technical disclosures.",
+        breaks: "Zero defects; respects 422 fail-closed validation banners cleanly.",
+        solution: "Add keyboard shortcuts for rapid month-end bill review.",
+        takesIn: ["FounderInboxResponse"],
+        sendsOut: ["Approve / Fix POSTs"],
+        metrics: [{ val: "631 LOC", lbl: "TodoInboxPage.tsx" }, { val: "CA Hidden", lbl: "Collapsed drawer" }],
+        files: ["frontend/src/pages/TodoInboxPage.tsx", "frontend/src/components/CADetailsDisclosure.tsx"]
+      },
+      {
+        id: "ui_helpers",
+        kind: "spine",
+        stage: "TAB 3",
+        title: "Money, Tax & Helpers",
+        sub: "Monthly filing, Launch, ROC & Browser Co-Pilot",
+        x: 790, y: 110, w: 255, h: 145,
+        status: "amber",
+        pill: "916 LOC HelpersTab",
+        does: "Combines monthly GST/Bank/CA Pack views with business helpers (Launch Toolkit, Shopify Sync, Multi-channel, ROC, and live Browser Co-Pilot panel).",
+        breaks: "HelpersTab.tsx (916 lines) and MonthlyFilingTab.tsx (675 lines) bundle many distinct forms in single components, making state management dense.",
+        solution: "Extract each helper workflow into its own file under frontend/src/features/helpers/ with React.lazy code-splitting.",
+        takesIn: ["Workspace State", "Helper Forms"],
+        sendsOut: ["Domain API calls"],
+        metrics: [{ val: "916 LOC", lbl: "HelpersTab.tsx" }, { val: "675 LOC", lbl: "MonthlyFilingTab" }],
+        files: ["frontend/src/pages/HelpersTab.tsx", "frontend/src/pages/MonthlyFilingTab.tsx", "frontend/src/pages/MoneyAndTaxPage.tsx"]
+      },
+      {
+        id: "ui_setup",
+        kind: "spine",
+        stage: "TAB 4",
+        title: "Setup & Connections",
+        sub: "Brand profile, Gmail, Shopify, Bank & Channels",
+        x: 1165, y: 110, w: 245, h: 145,
+        status: "green",
+        pill: "4 connect modules",
+        does: "Modular setup hub for business GSTIN/state profile and connecting Gmail, Shopify, Banking, and Marketplace accounts.",
+        breaks: "Cleanly modularized into 4 feature sections under frontend/src/features/setup/.",
+        solution: "Add live connector status pills once production OAuth credentials are wired.",
+        takesIn: ["Brand Profile", "OAuth Return"],
+        sendsOut: ["Profile / Sync APIs"],
+        metrics: [{ val: "526 LOC", lbl: "SetupPage.tsx" }, { val: "4 Modules", lbl: "features/setup" }],
+        files: ["frontend/src/pages/SetupPage.tsx", "frontend/src/features/setup/GmailConnectSection.tsx", "frontend/src/features/setup/ShopifyConnectSection.tsx"]
+      }
+    ],
+    edges: [
+      { id: "eui_1", from: "ui_ask", to: "ui_todo", label: "Surface alerts", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "eui_2", from: "ui_todo", to: "ui_helpers", label: "Deep tools", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "eui_3", from: "ui_helpers", to: "ui_setup", label: "Connect feeds", fromSide: "right", toSide: "left", diag: "green" }
+    ]
+  },
+
+  // --------------------------------------------------------------------------
+  // L1: API Traffic Router
+  // --------------------------------------------------------------------------
+  l1_api: {
+    id: "l1_api",
+    parent: "root",
+    level: "L1 · API SATELLITE",
+    title: "Inside API Traffic Router",
+    desc: "FastAPI contract layer connecting the Astryx frontend to all 17 engines. Click Open on amber nodes for L2 refactoring plan.",
+    defaultNode: "api_mono",
+    nodes: [
+      {
+        id: "api_mono",
+        kind: "spine",
+        stage: "API-1",
+        title: "Single-File Route Monolith",
+        sub: "All 84 FastAPI routes live in src/api/main.py",
+        x: 60, y: 140, w: 265, h: 150,
+        status: "amber",
+        pill: "3,699 LOC · 84 routes",
+        drillTo: "l2_api_monolith",
+        does: "Exposes 84 endpoints across 17 domains (/workspace, /browser, /launch, /bills, /compliance, /gmail, /gsp, /multichannel, /roc, /gst, /gstr2b, /shopify, /banking, /export, /chat).",
+        breaks: "Every new feature appends to the same 3,699-line file, increasing cognitive load, import coupling, and merge conflict risk.",
+        solution: "Click Open for L2 APIRouter modularization plan.",
+        takesIn: ["All HTTP Requests"],
+        sendsOut: ["Engine & AI Calls"],
+        metrics: [{ val: "3,699 LOC", lbl: "src/api/main.py" }, { val: "84 Routes", lbl: "17 prefixes" }],
+        files: ["src/api/main.py"]
+      },
+      {
+        id: "api_schema",
+        kind: "spine",
+        stage: "API-2",
+        title: "Shared Decimal Schema",
+        sub: "All Pydantic v2 models in src/schema.py",
+        x: 455, y: 140, w: 265, h: 150,
+        status: "amber",
+        pill: "2,985 LOC · 0 floats",
+        drillTo: "l2_api_monolith",
+        does: "Defines strict Pydantic v2 exact-Decimal contracts shared across ingest, AI, engine, DB, export, and API without a single float.",
+        breaks: "At 2,985 lines in one file, locating or modifying a domain schema requires scanning dozens of unrelated models.",
+        solution: "Click Open for L2 schema package split preserving backward-compatible re-exports.",
+        takesIn: ["Raw JSON Payloads"],
+        sendsOut: ["Typed Decimal Models"],
+        metrics: [{ val: "2,985 LOC", lbl: "src/schema.py" }, { val: "0 Floats", lbl: "AST verified" }],
+        files: ["src/schema.py"]
+      },
+      {
+        id: "api_contract",
+        kind: "spine",
+        stage: "API-3",
+        title: "Fail-Closed 200 / 422 Gate",
+        sub: "Never returns 200 on review_draft or hard_block",
+        x: 850, y: 140, w: 255, h: 150,
+        status: "green",
+        pill: "Strict HTTP status",
+        does: "Maps auto_verified to HTTP 200 and forces needs_review or hard_integrity_block to HTTP 422 with structured plain-English alert payloads.",
+        breaks: "100% verified by test_api_contract.py and 45 acceptance scenarios; zero silent HTTP 500 leaks.",
+        solution: "Keep this status-code mapper centralized when splitting routers.",
+        takesIn: ["Engine SafeEndState"],
+        sendsOut: ["200 OK", "422 Review/Block"],
+        metrics: [{ val: "0 HTTP 500", lbl: "Overflow safe" }, { val: "3 States", lbl: "Enforced" }],
+        files: ["src/api/main.py", "tests/test_api_contract.py"]
+      }
+    ],
+    edges: [
+      { id: "eapi_1", from: "api_mono", to: "api_schema", label: "Validate body", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "eapi_2", from: "api_schema", to: "api_contract", label: "Map end-state", fromSide: "right", toSide: "left", diag: "green" }
+    ]
+  },
+
+  // --------------------------------------------------------------------------
+  // L1: Quality Gate & Evals
+  // --------------------------------------------------------------------------
+  l1_gate: {
+    id: "l1_gate",
+    parent: "root",
+    level: "L1 · QUALITY GATE SATELLITE",
+    title: "Inside 8-Step Quality Gate",
+    desc: "Steps 1-7 PASS cleanly. Step 8 crashes after 45/45 scenarios pass due to an unhandled live-judge 403 error.",
+    defaultNode: "g_step8",
+    nodes: [
+      {
+        id: "g_static",
+        kind: "spine",
+        stage: "1-5",
+        title: "Lint & AST Sensors",
+        sub: "Ruff, AI-boundary, Decimal-only, secrets, handoff",
+        x: 60, y: 145, w: 245, h: 150,
+        status: "green",
+        pill: "5/5 PASS · 0 viols",
+        does: "Scans every Python AST in src/ to guarantee zero AI/HTTP imports in engine/export/db, zero float literals/calls in money paths, and zero leaked API keys.",
+        breaks: "Zero violations across the entire repository.",
+        solution: "Keep wired as the first fast-fail steps in checks/gate.py.",
+        takesIn: ["src/, checks/, tests/"],
+        sendsOut: ["5x PASS (<2s)"],
+        metrics: [{ val: "0 Viols", lbl: "AST sensors" }, { val: "0 Secrets", lbl: "Clean repo" }],
+        files: ["checks/lint_ai_boundary.py", "checks/lint_decimal_money.py", "checks/lint_secret_hygiene.py", "checks/validate_handoff_state.py"]
+      },
+      {
+        id: "g_tests",
+        kind: "spine",
+        stage: "STEP 6",
+        title: "Unit Test Suite",
+        sub: "125 tests across 18 files (F01-F13 + UX)",
+        x: 425, y: 145, w: 245, h: 150,
+        status: "amber",
+        pill: "125/125 · 30.66s",
+        drillTo: "l2_sqlite_churn",
+        does: "Exercises every parser, tax rule, API contract, SQLite store, Gmail allowlist, and Browser Co-Pilot guardrail end-to-end.",
+        breaks: "100% pass rate, but takes 30.66s because dozens of tests spin up fresh SQLite DB files and FastAPI TestClient instances repeatedly.",
+        solution: "Click Open to see how SQLite connection reuse cuts test latency.",
+        takesIn: ["18 test modules"],
+        sendsOut: ["125/125 OK"],
+        metrics: [{ val: "125 Pass", lbl: "0 Failures" }, { val: "30.66s", lbl: "Suite runtime" }],
+        files: ["tests/test_api_contract.py", "tests/test_harness_sensors.py", "tests/test_f06_sqlite_and_chat.py"]
+      },
+      {
+        id: "g_evals",
+        kind: "spine",
+        stage: "STEP 7",
+        title: "Golden Eval Lock",
+        sub: "56 D2C tax & ledger cases at k=3",
+        x: 790, y: 145, w: 245, h: 150,
+        status: "green",
+        pill: "56/56 · Rs 0.00",
+        does: "Runs all 56 locked Indian D2C scenarios 3 times each (k=3) enforcing pass^3 = 100%, safe_end_state = 100%, and 0 regressions against reports/dev_regression_lock.json.",
+        breaks: "Zero regressions; completely deterministic and offline at Rs 0.00.",
+        solution: "Keep graduating every real-world bug fix into this permanent lock.",
+        takesIn: ["dev_regression_lock.json"],
+        sendsOut: ["pass^3 = 100.0%"],
+        metrics: [{ val: "56 Cases", lbl: "k=3 uncached" }, { val: "Rs 0.00", lbl: "Zero AI cost" }],
+        files: ["checks/evals/runner.py", "checks/evals/suites/gst_d2c_suite.py", "reports/dev_regression_lock.json"]
+      },
+      {
+        id: "g_step8",
+        kind: "spine",
+        stage: "STEP 8",
+        title: "Acceptance & LLM Judge",
+        sub: "45 scenarios PASS -> Judge crashes on 403",
+        x: 1155, y: 145, w: 260, h: 150,
+        status: "red",
+        pill: "FAIL rc=1 (403)",
+        drillTo: "l2_gateway_crash",
+        does: "Runs 45 end-to-end feature scenarios across F01-F13, then sends the dossier to AIGateway.review_harness_dossier() for independent QA sign-off.",
+        breaks: "CRITICAL: All 45 scenarios pass, then review_harness_dossier() calls live Gemini -> 403 -> Cohere -> 403 -> crashes the entire Quality Gate (rc=1) instead of using its built-in offline rubric judge.",
+        solution: "Click Open to inspect the exact L2 crash chain and 12-line resilience fix.",
+        takesIn: ["45 Scenarios Dossier"],
+        sendsOut: ["Unhandled 403 Crash"],
+        metrics: [{ val: "45 / 45", lbl: "Scenarios OK" }, { val: "Exit rc=1", lbl: "Judge crash" }],
+        files: ["checks/feature_acceptance.py", "src/ai/gateway.py", "reports/latest_harness_report.md"]
+      }
+    ],
+    edges: [
+      { id: "eg_1", from: "g_static", to: "g_tests", label: "AST clean", fromSide: "right", toSide: "left", diag: "green" },
+      { id: "eg_2", from: "g_tests", to: "g_evals", label: "125 OK", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "eg_3", from: "g_evals", to: "g_step8", label: "56 locked", fromSide: "right", toSide: "left", diag: "red" }
+    ]
+  },
+
+  // ==========================================================================
+  // L2: ROOT CAUSE MAGNIFIED + PROPOSED FIX (TEAL)
+  // ==========================================================================
+  l2_gateway_crash: {
+    id: "l2_gateway_crash",
+    parent: "l1_ai",
+    level: "L2 · ROOT CAUSE MAGNIFIED",
+    title: "Why Quality Gate Step 8 Crashes on 403",
+    desc: "Exact live failure trace from uv run python -m checks.gate alongside the teal Proposed Fix card.",
+    defaultNode: "fix_gw",
+    nodes: [
+      {
+        id: "rc_1",
+        kind: "spine",
+        stage: "BUG 1",
+        title: "Offline Flag Off in .env",
+        sub: "review_harness_dossier() enters live path",
+        x: 60, y: 90, w: 245, h: 145,
+        status: "amber",
+        pill: "gateway.py:372",
+        does: "When GEMINI_API_KEY exists and LEMON_OFFLINE_MODE=0, review_harness_dossier() skips the offline_rubric_judge block at line 345 and calls self.complete().",
+        breaks: "Assumes external internet and API keys are always reachable, even in sandboxed CI, offline laptops, or during provider quota/403 outages.",
+        solution: "Keep offline_rubric_judge reachable as a fallback whenever live HTTP transport raises httpx.HTTPError.",
+        takesIn: ["45-Scenario JSON"],
+        sendsOut: ["Live HTTP Call"],
+        metrics: [{ val: "Line 372", lbl: "src/ai/gateway.py" }, { val: "11k Tokens", lbl: "Dossier size" }],
+        files: ["src/ai/gateway.py", "checks/feature_acceptance.py"]
+      },
+      {
+        id: "rc_2",
+        kind: "spine",
+        stage: "BUG 2",
+        title: "Gemini 403 -> Cohere 403",
+        sub: "Both providers fail & raise HTTPStatusError",
+        x: 425, y: 90, w: 255, h: 145,
+        status: "red",
+        pill: "HTTP 403 · 15.76s",
+        does: "Line 154 calls http_resp.raise_for_status() on Gemini; line 165 catches httpx.HTTPError and retries Cohere (which also spikes up to 15.76s in ledger); line 186 raises 403 uncaught.",
+        breaks: "No try/except wraps self.complete() in review_harness_dossier(), and Cohere fallback has no tighter timeout or separate INR pricing card.",
+        solution: "Wrap self.complete() in try/except httpx.HTTPError inside review_harness_dossier() and add a 10s fallback cap.",
+        takesIn: ["Gemini 403", "Cohere 403"],
+        sendsOut: ["Uncaught Exception"],
+        metrics: [{ val: "403 Error", lbl: "Both endpoints" }, { val: "15.76s Max", lbl: "Cohere tail" }],
+        files: ["src/ai/gateway.py"]
+      },
+      {
+        id: "rc_3",
+        kind: "spine",
+        stage: "IMPACT",
+        title: "Gate Exits rc=1",
+        sub: "Masks 45/45 passing scenarios & blocks CI",
+        x: 800, y: 90, w: 245, h: 145,
+        status: "red",
+        pill: "7/8 Gate FAIL",
+        does: "checks/feature_acceptance.py aborts before writing reports/latest_harness_report.md, causing checks/gate.py to report FAIL despite 0 real accounting or code defects.",
+        breaks: "Founders and agents get false-red gate signals whenever offline or rate-limited.",
+        solution: "Emit a transparent degraded_offline_rubric verdict so deterministic regressions still fail loud while network 403s do not break local builds.",
+        takesIn: ["Uncaught 403"],
+        sendsOut: ["Gate rc=1"],
+        metrics: [{ val: "45 / 45 OK", lbl: "Hidden by crash" }, { val: "0 Report", lbl: "Write skipped" }],
+        files: ["checks/gate.py", "checks/feature_acceptance.py"]
+      },
+      {
+        id: "fix_gw",
+        kind: "fix",
+        stage: "PROPOSED FIX",
+        title: "Graceful Rubric Fallback + Cost Table",
+        sub: "Catch HTTPError -> offline_rubric_judge + 10s cap",
+        x: 425, y: 315, w: 620, h: 150,
+        status: "teal",
+        pill: "Restores 8/8 Gate",
+        does: "In src/ai/gateway.py: (1) Wrap line 372 self.complete() in try/except httpx.HTTPError and fall back to offline_rubric_judge with mode='offline_rubric_fallback' and a finding noting the HTTP error; (2) cap Cohere fallback timeout at 10s; (3) map model-specific INR token rates.",
+        breaks: "None — deterministic rubric findings (failed scenarios, Dr != Cr, missing end-states) still return FAIL strictly; only transient network/403 crashes are eliminated.",
+        solution: "Apply this 15-line patch in src/ai/gateway.py and add a unit test mocking 403 on both Gemini and Cohere.",
+        takesIn: ["httpx.HTTPError", "Rubric Findings"],
+        sendsOut: ["8/8 Reliable Gate", "Accurate Cost Log"],
+        metrics: [{ val: "~15 Lines", lbl: "Surgical patch" }, { val: "8 / 8 PASS", lbl: "Offline & Live" }],
+        files: ["src/ai/gateway.py", "tests/test_harness_sensors.py"]
+      }
+    ],
+    edges: [
+      { id: "el2_1", from: "rc_1", to: "rc_2", label: "POST generateContent", fromSide: "right", toSide: "left", diag: "red" },
+      { id: "el2_2", from: "rc_2", to: "rc_3", label: "Uncaught 403", fromSide: "right", toSide: "left", diag: "red" },
+      { id: "el2_3", from: "rc_2", to: "fix_gw", label: "Intercept HTTPError", fromSide: "bottom", toSide: "top", diag: "teal" },
+      { id: "el2_4", from: "fix_gw", to: "rc_3", label: "Safe rubric fallback", fromSide: "top", toSide: "bottom", diag: "teal" }
+    ]
+  },
+
+  l2_api_monolith: {
+    id: "l2_api_monolith",
+    parent: "l1_api",
+    level: "L2 · HOTSPOT MAGNIFIED",
+    title: "API & Schema Monolith Growth",
+    desc: "Why src/api/main.py (3,699 lines) and src/schema.py (2,985 lines) are becoming maintenance bottlenecks.",
+    defaultNode: "fix_api",
+    nodes: [
+      {
+        id: "am_1",
+        kind: "spine",
+        stage: "HOTSPOT 1",
+        title: "84 Routes in One File",
+        sub: "src/api/main.py mixes 17 domains + helpers",
+        x: 60, y: 110, w: 265, h: 145,
+        status: "amber",
+        pill: "3,699 LOC",
+        does: "Registers every endpoint from /health to /api/v1/roc/handoff, plus SSE queue threads, file helpers, and static serving inside a single module.",
+        breaks: "High merge-conflict surface area, harder code review, and every test imports all 17 engines + all 9 AI modules up front.",
+        solution: "Extract domain APIRouter modules while keeping main.py as a clean <150-line app assembler.",
+        takesIn: ["17 Feature Domains"],
+        sendsOut: ["Coupled Single File"],
+        metrics: [{ val: "3,699 LOC", lbl: "main.py" }, { val: "84 Routes", lbl: "17 prefixes" }],
+        files: ["src/api/main.py"]
+      },
+      {
+        id: "am_2",
+        kind: "spine",
+        stage: "HOTSPOT 2",
+        title: "2,985-Line Schema File",
+        sub: "Every Pydantic model in src/schema.py",
+        x: 455, y: 110, w: 265, h: 145,
+        status: "amber",
+        pill: "2,985 LOC",
+        does: "Holds every request, response, ledger, GST, GSP, Shopify, Banking, Multi-channel, and ROC model in one flat Python file.",
+        breaks: "Slow to navigate and easy to accidentally duplicate helper validators across sections.",
+        solution: "Convert src/schema.py into src/schema/ package with domain submodules re-exported in __init__.py.",
+        takesIn: ["All F01-F13 Models"],
+        sendsOut: ["Single Giant Module"],
+        metrics: [{ val: "2,985 LOC", lbl: "schema.py" }, { val: "0 Floats", lbl: "Must keep clean" }],
+        files: ["src/schema.py"]
+      },
+      {
+        id: "fix_api",
+        kind: "fix",
+        stage: "PROPOSED FIX",
+        title: "Modular APIRouters + Re-Exported Schema Package",
+        sub: "Zero breaking URLs or imports; AST sensors updated cleanly",
+        x: 220, y: 325, w: 540, h: 145,
+        status: "teal",
+        pill: "0 Breaking Changes",
+        does: "Split src/api/main.py into src/api/routers/{workspace,bills,sales,gst,gsp,shopify,banking,multichannel,roc,browser}.py and split src/schema.py into src/schema/*.py re-exported via __init__.py. Keep lint_decimal_money scanning src/schema/.",
+        breaks: "None — all 84 URL paths and `from src.schema import ...` statements remain 100% identical.",
+        solution: "Migrate one domain router at a time and verify 125/125 unit tests stay green after each move.",
+        takesIn: ["Monolith Files"],
+        sendsOut: ["Clean Domain Modules"],
+        metrics: [{ val: "<200 LOC", lbl: "Target main.py" }, { val: "100% Compat", lbl: "Same routes/imports" }],
+        files: ["src/api/main.py", "src/schema.py", "checks/lint_decimal_money.py"]
+      }
+    ],
+    edges: [
+      { id: "eam_1", from: "am_1", to: "am_2", label: "Tight import coupling", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "eam_2", from: "am_1", to: "fix_api", label: "Split APIRouters", fromSide: "bottom", toSide: "top", diag: "teal" },
+      { id: "eam_3", from: "am_2", to: "fix_api", label: "Split schema pkg", fromSide: "bottom", toSide: "top", diag: "teal" }
+    ]
+  },
+
+  l2_sqlite_churn: {
+    id: "l2_sqlite_churn",
+    parent: "l1_vault",
+    level: "L2 · PERFORMANCE MAGNIFIED",
+    title: "SQLite Connection Churn & Sync Recalc",
+    desc: "Why approvals do O(N) synchronous work and 125 unit tests take 30.66s to finish.",
+    defaultNode: "fix_sql",
+    nodes: [
+      {
+        id: "sq_1",
+        kind: "spine",
+        stage: "PERF 1",
+        title: "Fresh Connect + 3 PRAGMAs",
+        sub: "WorkspaceStore._connect() runs on every call",
+        x: 60, y: 110, w: 265, h: 145,
+        status: "amber",
+        pill: "store.py:70-79",
+        does: "Every read/write opens a brand-new sqlite3.connect() handle, re-sets WAL/foreign_keys/busy_timeout, executes SQL, and tears down the connection.",
+        breaks: "Adds OS file-open overhead on every API call and amplifies Windows file-lock latency during the 125-test suite (30.66s).",
+        solution: "Set WAL once in _init_schema() and reuse a thread-local connection pool with safe shutdown.",
+        takesIn: ["Every Store Call"],
+        sendsOut: ["Repeated OS Opens"],
+        metrics: [{ val: "30.66s", lbl: "125 unit tests" }, { val: "3 PRAGMAs", lbl: "Repeated per call" }],
+        files: ["src/db/store.py"]
+      },
+      {
+        id: "sq_2",
+        kind: "spine",
+        stage: "PERF 2",
+        title: "Full-Batch Sync Recalc",
+        sub: "Re-verifies all bills + GSTR-2B on 1 approval",
+        x: 455, y: 110, w: 265, h: 145,
+        status: "amber",
+        pill: "Blocks Request",
+        does: "Approving one pending bill triggers a full deserialize + reconcile_purchase_bill_batch() + reconcile_gstr2b() across the entire workspace.",
+        breaks: "Unnoticeable at 6 demo bills, but scales linearly with bill count and blocks the UI response thread on large D2C accounts.",
+        solution: "Re-verify only the edited bill_id and incrementally update cached GSTR-2B match rows.",
+        takesIn: ["Single Bill Approve"],
+        sendsOut: ["O(N) Recompute"],
+        metrics: [{ val: "O(N) Work", lbl: "Per click" }, { val: "Sync I/O", lbl: "Main thread" }],
+        files: ["src/db/store.py", "src/engine/gstr2b.py"]
+      },
+      {
+        id: "fix_sql",
+        kind: "fix",
+        stage: "PROPOSED FIX",
+        title: "Init-Once WAL + Thread-Local Pool + Incremental Recon",
+        sub: "Cuts test time ~60% and keeps approvals instant at 1,000+ bills",
+        x: 200, y: 325, w: 560, h: 145,
+        status: "teal",
+        pill: "Target <10s Tests",
+        does: "Move PRAGMA journal_mode=WAL to _init_schema() only, add a lightweight thread-local SQLite connection cache in WorkspaceStore with explicit close(), and update only affected bill/2B records on single-bill approval.",
+        breaks: "None — exact TEXT Decimal storage, parameterized SQL, and full Dr == Cr verification remain unchanged.",
+        solution: "Implement inside src/db/store.py and verify Windows file-handle cleanup in test_f06_sqlite_and_chat.py.",
+        takesIn: ["Churn + O(N) Recon"],
+        sendsOut: ["Fast Pooled SQLite"],
+        metrics: [{ val: "~60% Faster", lbl: "Projected tests" }, { val: "O(1) Approve", lbl: "Single bill diff" }],
+        files: ["src/db/store.py", "tests/test_f06_sqlite_and_chat.py"]
+      }
+    ],
+    edges: [
+      { id: "esq_1", from: "sq_1", to: "sq_2", label: "Amplifies write cost", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "esq_2", from: "sq_1", to: "fix_sql", label: "Pool connections", fromSide: "bottom", toSide: "top", diag: "teal" },
+      { id: "esq_3", from: "sq_2", to: "fix_sql", label: "Incremental diff", fromSide: "bottom", toSide: "top", diag: "teal" }
+    ]
+  },
+
+  l2_sandbox_connectors: {
+    id: "l2_sandbox_connectors",
+    parent: "l1_ai",
+    level: "L2 · PRODUCTION READINESS",
+    title: "External Connectors: Sandbox vs Live",
+    desc: "Shopify, GSP, and Banking bridges are security-hardened but currently default to offline simulation.",
+    defaultNode: "fix_conn",
+    nodes: [
+      {
+        id: "sc_1",
+        kind: "spine",
+        stage: "GAP 1",
+        title: "Offline Sandbox Defaults",
+        sub: "GSP, Shopify 2026-07 & Bank feeds simulate Rs 0",
+        x: 60, y: 110, w: 265, h: 145,
+        status: "amber",
+        pill: "Offline Safe",
+        does: "Every external write bridge (Shopify GraphQL mutations, GSP GSTR staging, Bank feed polling) runs safely in offline_simulation mode without live merchant tokens.",
+        breaks: "Founders cannot tell at a glance in Setup which integrations are connected to live credentials vs running in local sandbox mode.",
+        solution: "Surface per-connector Live vs Sandbox status pills and credential health checks in SetupPage.tsx.",
+        takesIn: [".env / OAuth Config"],
+        sendsOut: ["Simulation Mode"],
+        metrics: [{ val: "3 Bridges", lbl: "Sandbox default" }, { val: "0 Leaks", lbl: "SSRF blocked" }],
+        files: ["src/ai/shopify_graphql.py", "src/ai/gsp_client.py", "src/ai/banking_feed.py"]
+      },
+      {
+        id: "sc_2",
+        kind: "spine",
+        stage: "GAP 2",
+        title: "Single-Model Cost Rate Card",
+        sub: "Cohere fallback billed at Gemini token rates",
+        x: 455, y: 110, w: 265, h: 145,
+        status: "amber",
+        pill: "gateway.py:198",
+        does: "Logs every live AI call to reports/ai_cost_ledger.jsonl with prompt/output tokens, latency, and estimated INR cost.",
+        breaks: "Lines 197-200 apply Gemini 3.5 Flash Lite pricing ($0.30/$2.50 per 1M) even when used_model is Cohere command-a-03-2025.",
+        solution: "Add a per-model pricing dictionary in src/ai/gateway.py so INR spend telemetry stays exact across providers.",
+        takesIn: ["Token Counts"],
+        sendsOut: ["Skewed Fallback INR"],
+        metrics: [{ val: "8 Calls", lbl: "Cohere fallback" }, { val: "Rs 0.91", lbl: "Est. fallback spend" }],
+        files: ["src/ai/gateway.py", "reports/ai_cost_ledger.jsonl"]
+      },
+      {
+        id: "fix_conn",
+        kind: "fix",
+        stage: "PROPOSED FIX",
+        title: "Live Health Pills + Provider Pricing Map",
+        sub: "Clear Live/Sandbox visibility + exact multi-provider INR ledger",
+        x: 200, y: 325, w: 560, h: 145,
+        status: "teal",
+        pill: "Launch Ready",
+        does: "Expose GET /api/v1/connectors/health reporting Live vs Sandbox status per bridge (Gmail, Shopify, GSP, Bank) with token expiry checks, and add a MODEL_PRICING_USD dict in src/ai/gateway.py.",
+        breaks: "None — preserves strict SSRF allowlists and zero-network default in offline tests.",
+        solution: "Wire health endpoint into SetupPage.tsx and add provider-specific cost unit tests.",
+        takesIn: ["Connector Configs"],
+        sendsOut: ["Live Health Badges", "Exact INR Spend"],
+        metrics: [{ val: "4 Connectors", lbl: "Live health check" }, { val: "Exact INR", lbl: "All models" }],
+        files: ["src/ai/gateway.py", "frontend/src/pages/SetupPage.tsx"]
+      }
+    ],
+    edges: [
+      { id: "esc_1", from: "sc_1", to: "sc_2", label: "Shared HTTP layer", fromSide: "right", toSide: "left", diag: "amber" },
+      { id: "esc_2", from: "sc_1", to: "fix_conn", label: "Add health probes", fromSide: "bottom", toSide: "top", diag: "teal" },
+      { id: "esc_3", from: "sc_2", to: "fix_conn", label: "Add rate map", fromSide: "bottom", toSide: "top", diag: "teal" }
+    ]
+  }
+};
+
+// ============================================================================
+// FLOW TRACER SCENARIOS (Highlights exact path across L0 / L1 / L2)
+// ============================================================================
+const FLOWS = {
+  happy_pdf: {
+    title: "Scenario 1 — Clean Fabric PDF Bill (Rs 0.00 Fast Path)",
+    text: "01_surat_looms_fabric.txt is parsed locally at Rs 0.00 (skipping AI Vision completely), verified by Math & Tax Bouncer (Mod-36 GSTIN + Dr == Cr), saved to SQLite Vault as 200 auto_verified, and ready for Tally XML / Zoho CSV.",
+    tone: "blue",
+    nodes: ["ui_cockpit", "api_router", "ingest", "math_bouncer", "vault", "export_pack", "ing_guard", "ing_pdf", "eng_gst", "eng_itc", "eng_ledger", "v_conn", "v_tables", "v_audit", "exp_tally", "exp_zoho"],
+    edges: ["e_ui_api", "e_api_ingest", "e_ing_eng", "e_eng_vault", "e_vault_exp", "e1_3", "e3_1", "e3_3", "e4_1", "e4_3", "e5_1"]
+  },
+  blurry_ai: {
+    title: "Scenario 2 — Blurry WhatsApp Bill (AI Vision + Approval Queue)",
+    text: "06_whatsapp_packaging_blurry.txt ('SGP/2627/08?9', 72% confidence) routes to Gemini 3.5 Flash Lite (~2.94s, ~Rs 0.09) -> Math Bouncer holds it as 422 needs_review -> lands in Founder To-Do -> Founder fixes '089' & approves -> unlocks Rs 600.00 Goods ITC.",
+    tone: "blue",
+    nodes: ["ui_cockpit", "api_router", "ingest", "ai_reader", "math_bouncer", "vault", "ai_bills", "ai_gw", "eng_itc", "eng_ledger", "v_conn", "v_recalc", "v_audit", "ui_todo"],
+    edges: ["e_ui_api", "e_api_ingest", "e_ing_ai", "e_ai_eng", "e_eng_vault", "e_api_vault", "e2_1", "e3_3", "e4_2", "e4_4"]
+  },
+  hard_block: {
+    title: "Scenario 3 — Broken Math / Sec 17(5) Hard Integrity Block",
+    text: "A tampered bill (Taxable Rs 10,000 + GST Rs 500 != Total Rs 9,000) or Pvt Ltd trying EVC OTP instead of Director DSC hits Math & Tax Bouncer -> posted_to_ledger=False -> 422 hard_integrity_block -> zero corruption in Saved Books Vault.",
+    tone: "red",
+    nodes: ["ui_cockpit", "api_router", "math_bouncer", "vault", "api_mono", "api_schema", "api_contract", "eng_itc", "eng_ledger", "v_audit"],
+    edges: ["e_ui_api", "e_api_engine", "e_eng_vault", "eapi_1", "eapi_2", "e3_3"]
+  },
+  gate_crash: {
+    title: "Scenario 4 — Live Quality Gate Step 8 Crash (Active 403 Bug)",
+    text: "uv run python -m checks.gate passes Steps 1-7 (125/125 tests, 56/56 evals) and all 45 acceptance scenarios -> calls AIGateway.review_harness_dossier() -> Gemini 403 -> Cohere 403 -> crashes Step 8 (rc=1) instead of using offline_rubric_judge.",
+    tone: "red",
+    nodes: ["quality_gate", "math_bouncer", "ai_reader", "g_static", "g_tests", "g_evals", "g_step8", "ai_gw", "rc_1", "rc_2", "rc_3", "fix_gw"],
+    edges: ["e_gate_eng", "e_gate_ai", "eg_1", "eg_2", "eg_3", "el2_1", "el2_2", "el2_3", "el2_4"]
+  }
+};
+
+// ============================================================================
+// INTERACTIVE STATE & RENDER ENGINE
+// ============================================================================
+const state = {
+  history: ["root"],
+  selectedNodeId: "ai_reader",
+  mode: "diagnosis", // "system" | "diagnosis"
+  flow: "none",
+  tx: 0,
+  ty: 0,
+  scale: 1,
+  isPanning: false,
+  panStartX: 0,
+  panStartY: 0
+};
+
+const appRoot = document.getElementById("appRoot");
+const canvasPane = document.getElementById("canvasPane");
+const graphSvg = document.getElementById("graphSvg");
+const viewport = document.getElementById("viewport");
+const lanesLayer = document.getElementById("lanesLayer");
+const edgesLayer = document.getElementById("edgesLayer");
+const nodesLayer = document.getElementById("nodesLayer");
+const breadcrumbsEl = document.getElementById("breadcrumbs");
+const btnZoomOut = document.getElementById("btnZoomOut");
+const zoomPctEl = document.getElementById("zoomPct");
+const flowSelect = document.getElementById("flowSelect");
+const flowBanner = document.getElementById("flowBanner");
+const kpiStrip = document.getElementById("kpiStrip");
+
+function currentGraph() {
+  return GRAPHS[state.history[state.history.length - 1]];
+}
+
+function getNodeById(graph, id) {
+  return graph.nodes.find((n) => n.id === id) || graph.nodes[0];
+}
+
+function anchorPoint(node, side) {
+  if (side === "left") return { x: node.x + 6, y: node.y + node.h / 2 };
+  if (side === "right") return { x: node.x + node.w - 6, y: node.y + node.h / 2 };
+  if (side === "top") return { x: node.x + node.w / 2, y: node.y + 6 };
+  return { x: node.x + node.w / 2, y: node.y + node.h - 6 };
+}
+
+function buildEdgePath(edge, fromNode, toNode) {
+  const p1 = anchorPoint(fromNode, edge.fromSide || "right");
+  const p2 = anchorPoint(toNode, edge.toSide || "left");
+  let d = "";
+  let lx = (p1.x + p2.x) / 2;
+  let ly = (p1.y + p2.y) / 2;
+
+  if (edge.route === "arc_below") {
+    const drop = Math.max(fromNode.y + fromNode.h, toNode.y + toNode.h) + (edge.offset || 48);
+    d = `M ${p1.x} ${p1.y} C ${p1.x} ${drop}, ${p2.x} ${drop}, ${p2.x} ${p2.y}`;
+    lx = (p1.x + p2.x) / 2;
+    ly = drop - 6;
+  } else if (edge.route === "curve_left") {
+    const midY = (p1.y + p2.y) / 2;
+    d = `M ${p1.x} ${p1.y} C ${p1.x} ${midY}, ${p2.x} ${midY - 20}, ${p2.x} ${p2.y}`;
+    lx = (p1.x + p2.x) / 2 - 20;
+    ly = midY - 6;
+  } else if (edge.route === "curve_right") {
+    const midY = (p1.y + p2.y) / 2;
+    d = `M ${p1.x} ${p1.y} C ${p1.x} ${midY}, ${p2.x} ${midY - 20}, ${p2.x} ${p2.y}`;
+    lx = (p1.x + p2.x) / 2 + 24;
+    ly = midY - 6;
+  } else if (edge.route === "curve_left_up") {
+    const bendX = p2.x;
+    const bendY = p1.y;
+    d = `M ${p1.x} ${p1.y} Q ${bendX} ${bendY} ${p2.x} ${p2.y}`;
+    lx = (p1.x + bendX) / 2 - 8;
+    ly = bendY - 12;
+  } else if ((edge.fromSide === "right" && edge.toSide === "left") || (!edge.fromSide && !edge.toSide)) {
+    const dx = Math.max(40, Math.abs(p2.x - p1.x) * 0.45);
+    d = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}`;
+    lx = (p1.x + p2.x) / 2;
+    ly = (p1.y + p2.y) / 2;
+  } else {
+    const dy = Math.max(36, Math.abs(p2.y - p1.y) * 0.45);
+    const c1y = edge.fromSide === "bottom" ? p1.y + dy : p1.y - dy;
+    const c2y = edge.toSide === "top" ? p2.y - dy : p2.y + dy;
+    d = `M ${p1.x} ${p1.y} C ${p1.x} ${c1y}, ${p2.x} ${c2y}, ${p2.x} ${p2.y}`;
+    lx = (p1.x + p2.x) / 2;
+    ly = (p1.y + p2.y) / 2;
+  }
+
+  return { d, lx, ly };
+}
+
+function renderGraph(autoFit = false) {
+  const g = currentGraph();
+  const activeFlow = state.flow !== "none" ? FLOWS[state.flow] : null;
+  const diagOn = state.mode === "diagnosis";
+
+  // Update header & breadcrumbs
+  document.getElementById("levelEyebrow").textContent = g.level;
+  document.getElementById("levelTitle").textContent = g.title;
+  document.getElementById("levelDesc").textContent = g.desc;
+  btnZoomOut.disabled = state.history.length <= 1;
+
+  breadcrumbsEl.innerHTML = "";
+  state.history.forEach((gid, idx) => {
+    if (idx > 0) {
+      const sep = document.createElement("span");
+      sep.className = "crumb-sep";
+      sep.textContent = "/";
+      breadcrumbsEl.appendChild(sep);
+    }
+    const btn = document.createElement("button");
+    btn.className = "crumb" + (idx === state.history.length - 1 ? " active" : "");
+    btn.textContent = GRAPHS[gid].title.replace(/^Inside /, "").replace(/ — End-to-End Architecture$/, "");
+    btn.addEventListener("click", () => {
+      if (idx < state.history.length - 1) {
+        state.history = state.history.slice(0, idx + 1);
+        state.selectedNodeId = GRAPHS[gid].defaultNode;
+        renderGraph(true);
+      }
+    });
+    breadcrumbsEl.appendChild(btn);
+  });
+
+  // Render lanes
+  lanesLayer.innerHTML = "";
+  (g.lanes || []).forEach((lane) => {
+    const txt = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    txt.setAttribute("x", lane.x);
+    txt.setAttribute("y", lane.y);
+    txt.setAttribute("class", "lane-label");
+    txt.textContent = lane.text;
+    lanesLayer.appendChild(txt);
+  });
+
+  // Render edges
+  edgesLayer.innerHTML = "";
+  g.edges.forEach((edge) => {
+    const fromN = getNodeById(g, edge.from);
+    const toN = getNodeById(g, edge.to);
+    if (!fromN || !toN) return;
+
+    const { d, lx, ly } = buildEdgePath(edge, fromN, toN);
+    const inFlow = !activeFlow || activeFlow.edges.includes(edge.id);
+
+    const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    group.setAttribute("class", "edge-group" + (activeFlow && !inFlow ? " dimmed" : ""));
+
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+
+    let cls = "edge-path";
+    let marker = "url(#arrow-default)";
+
+    if (activeFlow && inFlow) {
+      cls += activeFlow.tone === "red" ? " flow-active-red" : " flow-active";
+      marker = activeFlow.tone === "red" ? "url(#arrow-red)" : "url(#arrow-blue)";
+    } else if (diagOn && edge.diag) {
+      cls += " diag-" + edge.diag;
+      marker = `url(#arrow-${edge.diag})`;
+    }
+
+    path.setAttribute("class", cls);
+    path.setAttribute("marker-end", marker);
+    group.appendChild(path);
+
+    if (edge.label) {
+      const w = Math.max(66, edge.label.length * 6.4 + 16);
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("x", lx - w / 2);
+      rect.setAttribute("y", ly - 10);
+      rect.setAttribute("width", w);
+      rect.setAttribute("height", 20);
+      rect.setAttribute("class", "edge-label-bg");
+      group.appendChild(rect);
+
+      const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      text.setAttribute("x", lx);
+      text.setAttribute("y", ly);
+      text.setAttribute("class", "edge-label-text");
+      text.textContent = edge.label;
+      group.appendChild(text);
+    }
+
+    edgesLayer.appendChild(group);
+  });
+
+  // Render nodes
+  nodesLayer.innerHTML = "";
+  const validSelected = g.nodes.some((n) => n.id === state.selectedNodeId);
+  if (!validSelected) state.selectedNodeId = g.defaultNode || g.nodes[0].id;
+
+  g.nodes.forEach((node) => {
+    const fo = document.createElementNS("http://www.w3.org/2000/svg", "foreignObject");
+    fo.setAttribute("x", node.x);
+    fo.setAttribute("y", node.y);
+    fo.setAttribute("width", node.w);
+    fo.setAttribute("height", node.h);
+
+    const inFlow = !activeFlow || activeFlow.nodes.includes(node.id);
+    const isSel = node.id === state.selectedNodeId;
+    const isFix = node.kind === "fix";
+
+    const cardCls = [
+      "node-card",
+      node.kind === "spine" ? "spine" : "",
+      node.kind === "satellite" ? "satellite" : "",
+      isFix ? "fix-card" : "",
+      "status-" + node.status,
+      isSel ? "selected" : "",
+      activeFlow && !inFlow ? "dimmed" : ""
+    ].filter(Boolean).join(" ");
+
+    const stageCls = isFix ? "stage-num fix" : (node.kind === "satellite" ? "stage-num sat" : "stage-num");
+    const pillCls = "metric-pill " + (diagOn || isFix ? node.status : "");
+
+    const wrap = document.createElement("div");
+    wrap.className = "node-wrapper";
+    wrap.innerHTML = `
+      <div class="${cardCls}" data-node-id="${node.id}" tabindex="0" role="button" aria-label="${node.title}">
+        <div class="node-top">
+          <div class="node-stage-wrap">
+            <span class="${stageCls}">${node.stage}</span>
+          </div>
+          <span class="status-dot ${node.status}" title="Status: ${node.status}"></span>
+        </div>
+        <div class="node-body">
+          <div class="node-title">${node.title}</div>
+          <div class="node-sub">${node.sub}</div>
+        </div>
+        <div class="node-footer">
+          <span class="${pillCls}">${node.pill}</span>
+          ${node.drillTo ? `<button class="open-chip" data-drill="${node.drillTo}" type="button">Open &rarr;</button>` : ""}
+        </div>
+      </div>
+    `;
+
+    const card = wrap.querySelector(".node-card");
+    card.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const drillBtn = e.target.closest("[data-drill]");
+      if (drillBtn) {
+        drillInto(drillBtn.getAttribute("data-drill"));
+        return;
+      }
+      state.selectedNodeId = node.id;
+      renderGraph(false);
+    });
+
+    card.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      if (node.drillTo) drillInto(node.drillTo);
+    });
+
+    fo.appendChild(wrap);
+    nodesLayer.appendChild(fo);
+  });
+
+  renderInspector(getNodeById(g, state.selectedNodeId));
+
+  // Flow banner
+  if (activeFlow) {
+    document.getElementById("flowBannerTitle").textContent = activeFlow.title;
+    document.getElementById("flowBannerText").textContent = activeFlow.text;
+    flowBanner.classList.add("visible");
+  } else {
+    flowBanner.classList.remove("visible");
+  }
+
+  if (autoFit) fitToViewport();
+}
+
+function renderInspector(node) {
+  if (!node) return;
+  const statusMap = {
+    green: "Healthy",
+    amber: "Cost / Complexity Hotspot",
+    red: "Active Blocker",
+    teal: "Proposed Fix"
+  };
+
+  const badge = document.getElementById("inspStatus");
+  badge.className = "status-badge " + node.status;
+  badge.textContent = statusMap[node.status] || "Healthy";
+
+  document.getElementById("inspStageTag").textContent = node.stage;
+  document.getElementById("inspTitle").textContent = node.title;
+  document.getElementById("inspSub").textContent = node.sub;
+
+  const drillBtn = document.getElementById("inspDrillBtn");
+  if (node.drillTo) {
+    drillBtn.style.display = "inline-flex";
+    drillBtn.onclick = () => drillInto(node.drillTo);
+  } else {
+    drillBtn.style.display = "none";
+  }
+
+  document.getElementById("inspDoes").textContent = node.does;
+
+  const breaksCard = document.getElementById("inspBreaksCard");
+  breaksCard.className = "info-card breaks" + (node.status === "amber" ? " warn" : (node.status === "green" || node.status === "teal" ? " clean" : ""));
+  document.getElementById("inspBreaks").textContent = node.breaks;
+  document.getElementById("inspSolution").textContent = node.solution;
+
+  const ioEl = document.getElementById("inspIO");
+  ioEl.innerHTML = "";
+  (node.takesIn || []).forEach((item) => {
+    const s = document.createElement("span");
+    s.className = "io-chip";
+    s.textContent = item;
+    ioEl.appendChild(s);
+  });
+  const arr = document.createElement("span");
+  arr.className = "io-arrow";
+  arr.textContent = "→";
+  ioEl.appendChild(arr);
+  (node.sendsOut || []).forEach((item) => {
+    const s = document.createElement("span");
+    s.className = "io-chip out";
+    s.textContent = item;
+    ioEl.appendChild(s);
+  });
+
+  const metricsEl = document.getElementById("inspMetrics");
+  metricsEl.innerHTML = (node.metrics || []).map((m) => `
+    <div class="metric-cell">
+      <div class="metric-cell-val">${m.val}</div>
+      <div class="metric-cell-lbl">${m.lbl}</div>
+    </div>
+  `).join("");
+
+  const filesEl = document.getElementById("inspFiles");
+  filesEl.innerHTML = (node.files || []).map((f) => `<div class="file-item">${f}</div>`).join("");
+}
+
+function drillInto(graphId) {
+  if (!GRAPHS[graphId]) return;
+  state.history.push(graphId);
+  state.selectedNodeId = GRAPHS[graphId].defaultNode;
+  renderGraph(true);
+}
+
+function zoomOutLevel() {
+  if (state.history.length > 1) {
+    state.history.pop();
+    const g = currentGraph();
+    state.selectedNodeId = g.defaultNode;
+    renderGraph(true);
+  }
+}
+
+function applyTransform() {
+  viewport.setAttribute("transform", `translate(${state.tx}, ${state.ty}) scale(${state.scale})`);
+  zoomPctEl.textContent = Math.round(state.scale * 100) + "%";
+}
+
+function fitToViewport() {
+  const g = currentGraph();
+  const rect = canvasPane.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  g.nodes.forEach((n) => {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y - 24);
+    maxX = Math.max(maxX, n.x + n.w);
+    maxY = Math.max(maxY, n.y + n.h + 24);
+  });
+
+  const padLeft = 40;
+  const padRight = 40;
+  const padTop = 98; // leaves room below level card + KPI strip
+  const padBottom = 72; // leaves room above zoom controls + flow banner
+
+  const availW = Math.max(200, rect.width - padLeft - padRight);
+  const availH = Math.max(200, rect.height - padTop - padBottom);
+  const contentW = Math.max(100, maxX - minX);
+  const contentH = Math.max(100, maxY - minY);
+
+  const scale = Math.min(1.08, Math.max(0.45, Math.min(availW / contentW, availH / contentH)));
+  state.scale = scale;
+  state.tx = padLeft + (availW - contentW * scale) / 2 - minX * scale;
+  state.ty = padTop + (availH - contentH * scale) / 2 - minY * scale;
+  applyTransform();
+}
+
+// ============================================================================
+// EVENTS (Pan, Zoom, Mode Toggle, Flow Tracer, Keyboard)
+// ============================================================================
+canvasPane.addEventListener("mousedown", (e) => {
+  if (e.target.closest(".node-card") || e.target.closest(".level-card") || e.target.closest(".kpi-strip") || e.target.closest(".canvas-controls") || e.target.closest(".flow-banner")) return;
+  state.isPanning = true;
+  state.panStartX = e.clientX - state.tx;
+  state.panStartY = e.clientY - state.ty;
+  canvasPane.classList.add("panning");
+});
+
+window.addEventListener("mousemove", (e) => {
+  if (!state.isPanning) return;
+  state.tx = e.clientX - state.panStartX;
+  state.ty = e.clientY - state.panStartY;
+  applyTransform();
+});
+
+window.addEventListener("mouseup", () => {
+  state.isPanning = false;
+  canvasPane.classList.remove("panning");
+});
+
+canvasPane.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const rect = canvasPane.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const factor = e.deltaY < 0 ? 1.1 : 0.91;
+  const nextScale = Math.min(1.8, Math.max(0.4, state.scale * factor));
+  const ratio = nextScale / state.scale;
+  state.tx = mx - (mx - state.tx) * ratio;
+  state.ty = my - (my - state.ty) * ratio;
+  state.scale = nextScale;
+  applyTransform();
+}, { passive: false });
+
+document.getElementById("btnZoomPlus").addEventListener("click", () => {
+  state.scale = Math.min(1.8, state.scale * 1.15);
+  applyTransform();
+});
+document.getElementById("btnZoomMinus").addEventListener("click", () => {
+  state.scale = Math.max(0.4, state.scale / 1.15);
+  applyTransform();
+});
+document.getElementById("btnZoomFit").addEventListener("click", fitToViewport);
+btnZoomOut.addEventListener("click", zoomOutLevel);
+
+function setMode(mode) {
+  state.mode = mode;
+  document.getElementById("btnModeSystem").classList.toggle("active", mode === "system");
+  document.getElementById("btnModeDiagnosis").classList.toggle("active", mode === "diagnosis");
+  appRoot.classList.toggle("diag-on", mode === "diagnosis");
+  kpiStrip.classList.toggle("hidden", mode !== "diagnosis");
+  renderGraph(false);
+}
+
+document.getElementById("btnModeSystem").addEventListener("click", () => setMode("system"));
+document.getElementById("btnModeDiagnosis").addEventListener("click", () => setMode("diagnosis"));
+
+flowSelect.addEventListener("change", () => {
+  state.flow = flowSelect.value;
+  renderGraph(false);
+});
+
+document.getElementById("btnFlowClear").addEventListener("click", () => {
+  state.flow = "none";
+  flowSelect.value = "none";
+  renderGraph(false);
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    zoomOutLevel();
+  } else if (e.key === "Enter" && document.activeElement?.tagName !== "SELECT") {
+    const n = getNodeById(currentGraph(), state.selectedNodeId);
+    if (n && n.drillTo) drillInto(n.drillTo);
+  }
+});
+
+window.addEventListener("resize", () => fitToViewport());
+
+// Initial Render
+renderGraph(true);
+</script>
+</body>
+</html>

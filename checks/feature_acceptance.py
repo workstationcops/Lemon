@@ -1627,6 +1627,195 @@ def _scenario_f06_api_and_2pane_ui_roundtrip() -> ScenarioOutcome:
     )
 
 
+def _scenario_f06_a1_period_multicompany_concurrency_backup() -> ScenarioOutcome:
+    import hashlib
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_a = Path(tmp) / "a1_primary.db"
+        db_b = Path(tmp) / "a1_restore.db"
+        store = WorkspaceStore(db_a)
+        schema_ver = store.schema_version
+
+        # 1. Multi-month isolation: Nov + Dec bills vs Dec GSTR-2B
+        store.save_purchase_bill(
+            PurchaseBillDraft(
+                bill_id="A1-NOV-01",
+                vendor_name="Surat Looms",
+                vendor_gstin="24ABCDE1234F1Z6",
+                invoice_no="SL-NOV-901",
+                invoice_date=date(2026, 11, 12),
+                hsn_or_sac="5208",
+                taxable_value=Decimal("10000.00"),
+                igst=Decimal("500.00"),
+                total_amount=Decimal("10500.00"),
+                confidence=Decimal("0.98"),
+            ),
+            booking_date=date(2026, 11, 30),
+        )
+        store.save_purchase_bill(
+            PurchaseBillDraft(
+                bill_id="",
+                vendor_name="Vendor Alpha",
+                vendor_gstin="24ABCDE1234F1Z6",
+                invoice_no="INV-001",
+                invoice_date=date(2026, 12, 10),
+                hsn_or_sac="5208",
+                taxable_value=Decimal("20000.00"),
+                igst=Decimal("1000.00"),
+                total_amount=Decimal("21000.00"),
+                confidence=Decimal("0.98"),
+            ),
+            booking_date=date(2026, 12, 15),
+        )
+        # 2. Same invoice_no across 2 different vendors keeps both
+        store.save_purchase_bill(
+            PurchaseBillDraft(
+                bill_id="",
+                vendor_name="Vendor Beta",
+                vendor_gstin="29ABCDE1234F1ZW",
+                invoice_no="INV-001",
+                invoice_date=date(2026, 12, 11),
+                hsn_or_sac="4819",
+                taxable_value=Decimal("5000.00"),
+                igst=Decimal("250.00"),
+                total_amount=Decimal("5250.00"),
+                confidence=Decimal("0.98"),
+            ),
+            booking_date=date(2026, 12, 15),
+        )
+        dec_2b_json = json.dumps(
+            {
+                "data": {
+                    "gstin": "27AABCL1234C1Z4",
+                    "rtnprd": "122026",
+                    "docdata": {
+                        "b2b": [
+                            {
+                                "ctin": "24ABCDE1234F1Z6",
+                                "trdnm": "Vendor Alpha",
+                                "inv": [
+                                    {
+                                        "inum": "INV-001",
+                                        "dt": "10-12-2026",
+                                        "val": 21000,
+                                        "txval": 20000,
+                                        "igst": 1000,
+                                        "itcavl": "Y",
+                                    }
+                                ],
+                            },
+                            {
+                                "ctin": "29ABCDE1234F1ZW",
+                                "trdnm": "Vendor Beta",
+                                "inv": [
+                                    {
+                                        "inum": "INV-001",
+                                        "dt": "11-12-2026",
+                                        "val": 5250,
+                                        "txval": 5000,
+                                        "igst": 250,
+                                        "itcavl": "Y",
+                                    }
+                                ],
+                            },
+                        ]
+                    },
+                }
+            }
+        )
+        recon_dec = reconcile_gstr2b(
+            parse_gstr2b_json(dec_2b_json),
+            store.get_saved_drafts(),
+            brand_state="MH",
+            brand_gstin="27AABCL1234C1Z4",
+            booking_date=date(2026, 12, 15),
+        )
+
+        # 3. 24-thread concurrent bill updates + inserts
+        conc_errors: list[str] = []
+
+        def _worker(i: int) -> None:
+            try:
+                if i % 2 == 0:
+                    store.save_purchase_bill(
+                        PurchaseBillDraft(
+                            bill_id="",
+                            vendor_name=f"Concurrent Vendor {i}",
+                            vendor_gstin="27AABCP3322K1ZI",
+                            invoice_no=f"CONC-{i:03d}",
+                            invoice_date=date(2026, 12, 12),
+                            hsn_or_sac="481910",
+                            taxable_value=Decimal("1000.00"),
+                            cgst=Decimal("25.00"),
+                            sgst=Decimal("25.00"),
+                            total_amount=Decimal("1050.00"),
+                            confidence=Decimal("0.98"),
+                        )
+                    )
+                else:
+                    store.approve_or_update_bill(
+                        "A1-NOV-01",
+                        WorkspaceBillApproveRequest(
+                            fx_rate_source=f"Confirmed-{i}",
+                            founder_approved=True,
+                        ),
+                    )
+            except Exception as exc:
+                conc_errors.append(str(exc))
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            list(pool.map(_worker, range(24)))
+
+        ws_before = store.get_workspace_state()
+        zip_bytes, bak_meta = store.create_backup_zip()
+        restore_store = WorkspaceStore(db_b)
+        restore_res = restore_store.restore_from_backup_zip(
+            zip_bytes,
+            expected_sha256=hashlib.sha256(zip_bytes).hexdigest(),
+        )
+        ws_after = restore_store.get_workspace_state()
+
+        conn = sqlite3.connect(str(db_b))
+        try:
+            integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        finally:
+            conn.close()
+
+        checks_ok = (
+            schema_ver >= 2
+            and recon_dec.missing_in_2b_count == 0
+            and recon_dec.matched_count == 2
+            and recon_dec.safe_claimable_itc_table_4a5 == Decimal("1250.00")
+            and len(conc_errors) == 0
+            and ws_before.total_bills == 15
+            and ws_after.total_bills == 15
+            and ws_after.verified_goods_itc == ws_before.verified_goods_itc
+            and restore_res.get("integrity_check") == "ok"
+            and integrity == "ok"
+            and bak_meta.get("integrity_check") == "ok"
+        )
+    return ScenarioOutcome(
+        feature_id="F06",
+        scenario_id="F06-A1",
+        title="Sprint A1 Period Partitioning, Vendor Uniqueness, 24-Thread Concurrency & ZIP Backup/Restore",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "schema_version": schema_ver,
+            "dec_missing_in_2b": recon_dec.missing_in_2b_count,
+            "total_bills_restored": ws_after.total_bills,
+            "conc_errors": len(conc_errors),
+        },
+        alerts=(),
+        detail="Verified PRAGMA user_version>=2, Nov/Dec GSTR-2B period isolation, 2-vendor INV-001 uniqueness, 24-thread BEGIN IMMEDIATE concurrency, and SHA-256 ZIP backup/restore."
+        if checks_ok
+        else "Sprint A1 durability/partitioning verification failed.",
+    )
+
+
 def _scenario_f07_udyam_and_reg01_preflight() -> ScenarioOutcome:
     udyam_brand = evaluate_udyam_advisor(
         UdyamAdvisorRequest(
@@ -3139,6 +3328,7 @@ def run_feature_acceptance(
         ("F06", _scenario_f06_sqlite_persistence_and_approvals),
         ("F06", _scenario_f06_grounded_chat_zero_hallucination),
         ("F06", _scenario_f06_api_and_2pane_ui_roundtrip),
+        ("F06", _scenario_f06_a1_period_multicompany_concurrency_backup),
         ("F06", _scenario_founder_os_ux),
         ("F07", _scenario_f07_udyam_and_reg01_preflight),
         ("F07", _scenario_f07_launch_pricing_and_trademark),

@@ -54,6 +54,21 @@ def _inv_tax(inv: GSTR2BInvoice) -> Decimal:
     return _q(inv.cgst + inv.sgst + inv.igst)
 
 
+def _bill_return_period(dt: date | None) -> str:
+    if dt is None:
+        return ""
+    return f"{dt.month:02d}{dt.year:04d}"
+
+
+def _is_valid_mmyyyy(raw: str) -> bool:
+    cleaned = raw.strip()
+    if len(cleaned) != 6 or not cleaned.isdigit():
+        return False
+    month = int(cleaned[:2])
+    year = int(cleaned[2:])
+    return 1 <= month <= 12 and 2017 <= year <= 2100
+
+
 def _add_ex(
     exceptions: list[ReconciliationException],
     *,
@@ -127,6 +142,8 @@ def reconcile_gstr2b(
     brand_state: str = "MH",
     brand_gstin: str = "",
     booking_date: date | None = None,
+    carry_forward_bill_ids: set[str] | frozenset[str] | None = None,
+    scope_to_return_period: bool = True,
 ) -> GSTR2BReconResult:
     """Reconcile verified purchase bills against GSTN GSTR-2B JSON and generate CA/WhatsApp actions."""
     norm_brand_state = normalize_state_code(brand_state)
@@ -333,9 +350,38 @@ def reconcile_gstr2b(
                 return idx
         return None
 
+    def _has_unconsumed_2b_match(vendor_gstin: str, invoice_no: str) -> bool:
+        if not vendor_gstin or not invoice_no:
+            return False
+        for idx in exact_index.get((vendor_gstin, _norm_exact_inv(invoice_no)), []):
+            if idx not in consumed_2b and idx not in duplicate_2b_indices:
+                return True
+        for idx in relaxed_index.get((vendor_gstin, _norm_relaxed_inv(invoice_no)), []):
+            if idx not in consumed_2b and idx not in duplicate_2b_indices:
+                return True
+        return False
+
+    doc_period = gstr2b_doc.return_period.strip()
+    carry_forward_set = frozenset(carry_forward_bill_ids or ())
+    out_of_period_skipped = 0
+
     for bill in verified_bills:
         if any(e.code == "DUPLICATE_PURCHASE_BILL" for e in bill.exceptions):
             continue
+
+        if (
+            scope_to_return_period
+            and _is_valid_mmyyyy(doc_period)
+            and bill.invoice_date is not None
+        ):
+            bill_period = _bill_return_period(bill.invoice_date)
+            if (
+                bill_period != doc_period
+                and bill.bill_id not in carry_forward_set
+                and not _has_unconsumed_2b_match(bill.vendor_gstin, bill.invoice_no)
+            ):
+                out_of_period_skipped += 1
+                continue
 
         books_tax = _q(bill.cgst + bill.sgst + bill.igst)
 
@@ -1010,7 +1056,7 @@ def reconcile_gstr2b(
         safe_end_state=safe_end_state,
         recipient_gstin=doc_gstin or norm_brand_gstin,
         return_period=gstr2b_doc.return_period,
-        total_books_bills=len(verified_bills),
+        total_books_bills=max(0, len(verified_bills) - out_of_period_skipped),
         total_2b_invoices=len(gstr2b_doc.invoices),
         matched_count=matched_cnt,
         value_mismatch_count=mismatch_cnt,

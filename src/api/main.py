@@ -6,12 +6,12 @@ import base64
 import binascii
 import hashlib
 import json
-import os
 import queue
 import re
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from urllib.parse import urlparse
 from decimal import ROUND_HALF_UP, Decimal
@@ -37,7 +37,7 @@ from src.ai.gateway import AIGateway
 from src.ai.gmail_connector import ComposioGmailClient
 from src.ai.gsp_client import GSPClient
 from src.ai.shopify_graphql import ShopifyGraphQLClient
-from src.db.store import DEFAULT_BOOKING_DATE, WorkspaceStore
+from src.db.store import DEFAULT_BOOKING_DATE, WorkspaceStore, resolve_default_db_path
 from src.engine.bank_recon import reconcile_bank_statement
 from src.engine.browser_playbooks import (
     advance_portal_session,
@@ -150,6 +150,8 @@ from src.schema import (
     CAPackFormat,
     ChatAskRequest,
     ChatAskResponse,
+    CompanyCreateRequest,
+    CompanyGSTINCreateRequest,
     ComplianceProfileRequest,
     Dir3KycRequest,
     EInvoicePreFlightRequest,
@@ -201,12 +203,26 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 SAMPLE_DIR = ROOT / "datasets" / "sample_d2c_month"
 FEATURE_LIST_PATH = ROOT / "feature_list.json"
 HARNESS_REPORT_PATH = ROOT / "reports" / "latest_harness_report.md"
-DEFAULT_DB_PATH = ROOT / "data" / "lemon.db"
+DEFAULT_DB_PATH = resolve_default_db_path()
 _WORKSPACE_STORE_OVERRIDE: WorkspaceStore | None = None
+_WORKSPACE_STORE_CACHE: WorkspaceStore | None = None
+_WORKSPACE_STORE_CACHE_PATH: Path | None = None
+_WORKSPACE_STORE_LOCK = threading.Lock()
 _GMAIL_CLIENT_OVERRIDE: ComposioGmailClient | None = None
 _BROWSER_RUNTIME_OVERRIDE: Any = None
 
-app = FastAPI(title="Lemon D2C OS", version="0.13.0")
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Initialize singleton WorkspaceStore once on startup and release on shutdown."""
+    if _WORKSPACE_STORE_OVERRIDE is None:
+        application.state.workspace_store = get_workspace_store()
+    yield
+    application.state.workspace_store = None
+    clear_workspace_store_cache()
+
+
+app = FastAPI(title="Lemon D2C OS", version="0.13.0", lifespan=lifespan)
 
 
 def set_browser_runtime(runtime: Any) -> None:
@@ -235,19 +251,36 @@ def get_gmail_client() -> ComposioGmailClient:
     return ComposioGmailClient()
 
 
+def clear_workspace_store_cache() -> None:
+    """Clear the cached singleton WorkspaceStore (used on shutdown or path/override changes)."""
+    global _WORKSPACE_STORE_CACHE, _WORKSPACE_STORE_CACHE_PATH
+    with _WORKSPACE_STORE_LOCK:
+        _WORKSPACE_STORE_CACHE = None
+        _WORKSPACE_STORE_CACHE_PATH = None
+
+
 def set_workspace_store(store: WorkspaceStore | None) -> None:
     """Override the process SQLite store (used by isolated tests and evals)."""
     global _WORKSPACE_STORE_OVERRIDE
     _WORKSPACE_STORE_OVERRIDE = store
+    if store is None:
+        clear_workspace_store_cache()
 
 
 def get_workspace_store() -> WorkspaceStore:
-    """Return the active WorkspaceStore without touching test DBs."""
+    """Return the active singleton WorkspaceStore without re-running migrations per request."""
+    global _WORKSPACE_STORE_CACHE, _WORKSPACE_STORE_CACHE_PATH
     if _WORKSPACE_STORE_OVERRIDE is not None:
         return _WORKSPACE_STORE_OVERRIDE
-    env_db = os.getenv("LEMON_DB_PATH", "").strip()
-    db_path = Path(env_db) if env_db else DEFAULT_DB_PATH
-    return WorkspaceStore(db_path)
+    db_path = resolve_default_db_path()
+    with _WORKSPACE_STORE_LOCK:
+        if _WORKSPACE_STORE_CACHE is not None and _WORKSPACE_STORE_CACHE_PATH == db_path:
+            return _WORKSPACE_STORE_CACHE
+        store = WorkspaceStore(db_path)
+        _WORKSPACE_STORE_CACHE = store
+        _WORKSPACE_STORE_CACHE_PATH = db_path
+        app.state.workspace_store = store
+        return store
 
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -1524,10 +1557,148 @@ def _build_initial_sample_drafts(brand_gstin: str = "27AABCL1234C1Z4") -> list[P
 
 
 @app.get("/api/v1/workspace/state")
-def get_workspace_state_endpoint() -> JSONResponse:
-    """Return complete persisted SQLite workspace state."""
-    ws = get_workspace_store().get_workspace_state()
+def get_workspace_state_endpoint(
+    company_id: str | None = None,
+    return_period: str | None = None,
+) -> JSONResponse:
+    """Return complete persisted SQLite workspace state, optionally scoped by company and return_period."""
+    try:
+        ws = get_workspace_store().get_workspace_state(
+            company_id=company_id,
+            return_period=return_period,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
     return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@app.get("/api/v1/workspace/companies")
+def list_workspace_companies_endpoint() -> JSONResponse:
+    """List all registered companies, active company ID, and per-company GSTINs."""
+    store = get_workspace_store()
+    companies = store.list_companies()
+    active_id = store.get_active_company_id()
+    gstins_by_company = {
+        comp.company_id: [g.model_dump(mode="json") for g in store.list_company_gstins(comp.company_id)]
+        for comp in companies
+    }
+    return JSONResponse(
+        status_code=200,
+        content={
+            "active_company_id": active_id,
+            "companies": [c.model_dump(mode="json") for c in companies],
+            "gstins_by_company": gstins_by_company,
+        },
+    )
+
+
+@app.post("/api/v1/workspace/companies")
+def create_workspace_company_endpoint(payload: CompanyCreateRequest) -> JSONResponse:
+    """Create a new company entity in SQLite for multi-company / CA firm isolation."""
+    store = get_workspace_store()
+    try:
+        comp = store.create_company(payload)
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "created",
+            "company": comp.model_dump(mode="json"),
+        },
+    )
+
+
+@app.post("/api/v1/workspace/companies/{company_id}/activate")
+def activate_workspace_company_endpoint(company_id: str) -> JSONResponse:
+    """Switch the active workspace company and return its isolated workspace state."""
+    store = get_workspace_store()
+    try:
+        comp = store.set_active_company_id(company_id)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": str(exc)},
+        )
+    ws = store.get_workspace_state(company_id=comp.company_id)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "activated",
+            "active_company_id": comp.company_id,
+            "company": comp.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@app.post("/api/v1/workspace/companies/{company_id}/gstins")
+def add_company_gstin_endpoint(
+    company_id: str, payload: CompanyGSTINCreateRequest
+) -> JSONResponse:
+    """Register an additional state GSTIN under a company."""
+    store = get_workspace_store()
+    try:
+        rec = store.add_company_gstin(company_id, payload)
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "added",
+            "gstin": rec.model_dump(mode="json"),
+        },
+    )
+
+
+@app.post("/api/v1/workspace/backup")
+def backup_workspace_endpoint(format: str = "zip") -> Response:
+    """Create a verified SQLite online backup ZIP + SHA-256 checksum."""
+    store = get_workspace_store()
+    zip_bytes, meta = store.create_backup_zip()
+    if format.strip().lower() == "json":
+        return JSONResponse(
+            status_code=200,
+            content={
+                **meta,
+                "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
+            },
+        )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{meta["filename"]}"',
+            "X-Lemon-Backup-SHA256": str(meta["zip_sha256"]),
+            "X-Lemon-DB-SHA256": str(meta["db_sha256"]),
+            "X-Lemon-Schema-Version": str(meta["schema_version"]),
+        },
+    )
+
+
+@app.post("/api/v1/workspace/restore")
+async def restore_workspace_endpoint(
+    file: Annotated[UploadFile, File()],
+    expected_sha256: Annotated[str, Form()] = "",
+) -> JSONResponse:
+    """Restore SQLite workspace atomically from a verified Lemon backup ZIP."""
+    raw_bytes = await file.read()
+    store = get_workspace_store()
+    try:
+        report = store.restore_from_backup_zip(
+            raw_bytes,
+            expected_sha256=expected_sha256,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    ws = store.get_workspace_state()
+    return JSONResponse(
+        status_code=200,
+        content={
+            **report,
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
 
 
 @app.post("/api/v1/workspace/profile")
@@ -1594,6 +1765,8 @@ def save_workspace_bill_endpoint(payload: WorkspaceBillSaveRequest) -> JSONRespo
         bill_res, ws = store.save_purchase_bill(
             payload.draft,
             booking_date=payload.booking_date,
+            return_period=payload.return_period,
+            company_id=payload.company_id,
         )
     except ValueError as exc:
         return _bill_upload_error(str(exc))
@@ -1851,8 +2024,13 @@ def save_workspace_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
         brand_state=active_state,
         brand_gstin=active_gstin,
         booking_date=payload.booking_date or date(2026, 12, 14),
+        scope_to_return_period=True,
     )
-    store.save_gstr2b_recon(payload.gstr2b_json, recon)
+    store.save_gstr2b_recon(
+        payload.gstr2b_json,
+        recon,
+        return_period=doc.return_period or None,
+    )
     ws = store.get_workspace_state()
     if recon.safe_end_state == SafeEndState.AUTO_VERIFIED:
         return JSONResponse(

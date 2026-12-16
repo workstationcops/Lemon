@@ -946,7 +946,7 @@ def reconcile_purchase_bill_batch(
     ledger = Ledger()
     results: list[PurchaseBillResult] = []
     all_exceptions: list[ReconciliationException] = []
-    seen_invoice_keys: set[tuple[str, str]] = set()
+    seen_invoice_keys: set[tuple[str, str, str]] = set()
 
     auto_cnt = 0
     review_cnt = 0
@@ -971,12 +971,18 @@ def reconcile_purchase_bill_batch(
             or " ".join(work_draft.vendor_name.strip().upper().split())
         )
         inv_key = work_draft.invoice_no.strip().upper()
+        if work_draft.invoice_date is not None:
+            dt = work_draft.invoice_date
+            start_yr = dt.year if dt.month >= 4 else dt.year - 1
+            fy_key = f"{start_yr:04d}-{(start_yr + 1) % 100:02d}"
+        else:
+            fy_key = ""
         is_dup = bool(
             vendor_key
             and inv_key
             and "?" not in inv_key
             and "UNCLEAR" not in inv_key
-            and (vendor_key, inv_key) in seen_invoice_keys
+            and (vendor_key, inv_key, fy_key) in seen_invoice_keys
         )
 
         if is_dup:
@@ -1031,7 +1037,7 @@ def reconcile_purchase_bill_batch(
                 and "?" not in inv_key
                 and "UNCLEAR" not in inv_key
             ):
-                seen_invoice_keys.add((vendor_key, inv_key))
+                seen_invoice_keys.add((vendor_key, inv_key, fy_key))
 
         results.append(res)
         all_exceptions.extend(res.exceptions)

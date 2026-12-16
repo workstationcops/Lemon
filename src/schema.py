@@ -794,6 +794,58 @@ class CAPackExportRequest(BaseModel):
 # --- F06 Schemas: Persistent Workspace, Approval Cards & Grounded Founder Chat ---
 
 
+class CompanyRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str
+    brand_name: str
+    gstin: str = ""
+    state_code: str = "MH"
+    entity_type: EntityType = EntityType.PRIVATE_LIMITED
+    prior_fy_turnover_inr: Decimal = Field(
+        default=Decimal("15000000.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    fy_start_month: int = Field(default=4, ge=1, le=12)
+    is_active: bool = True
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class CompanyCreateRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str = ""
+    brand_name: str = Field(..., min_length=1, max_length=200)
+    gstin: str = ""
+    state_code: str = "MH"
+    entity_type: EntityType = EntityType.PRIVATE_LIMITED
+    prior_fy_turnover_inr: Decimal = Field(
+        default=Decimal("15000000.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    fy_start_month: int = Field(default=4, ge=1, le=12)
+
+
+class CompanyGSTINRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    gstin_id: str
+    company_id: str
+    gstin: str
+    state_code: str
+    label: str = "Primary"
+    is_primary: bool = False
+    created_at: str = ""
+
+
+class CompanyGSTINCreateRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    gstin: str = Field(..., min_length=15, max_length=15)
+    state_code: str = ""
+    label: str = "Additional State"
+    is_primary: bool = False
+
+
 class BrandProfile(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -816,6 +868,9 @@ class StoredPurchaseBill(BaseModel):
     result: PurchaseBillResult
     has_document: bool = False
     updated_at: str = ""
+    company_id: str = "default"
+    return_period: str = ""
+    invoice_fy: str = ""
 
 
 class WorkspaceSalesSnapshot(BaseModel):
@@ -833,6 +888,8 @@ class WorkspaceSalesSnapshot(BaseModel):
     exceptions_count: int = 0
     exceptions: tuple[ReconciliationException, ...] = ()
     created_at: str = ""
+    company_id: str = "default"
+    return_period: str = ""
 
 
 class WorkspaceGSTR2BSnapshot(BaseModel):
@@ -850,6 +907,7 @@ class WorkspaceGSTR2BSnapshot(BaseModel):
     whatsapp_nudges: tuple[VendorWhatsAppNudge, ...] = ()
     plain_english_summary: str = ""
     created_at: str = ""
+    company_id: str = "default"
 
 
 class ChatCitation(BaseModel):
@@ -890,6 +948,10 @@ class WorkspaceStateResponse(BaseModel):
     safe_end_state: SafeEndState
     db_engine: str = "sqlite_local"
     seeded: bool = False
+    active_company_id: str = "default"
+    active_return_period: str = ""
+    available_return_periods: tuple[str, ...] = ()
+    schema_version: int = 2
     brand_profile: BrandProfile
     total_bills: int = 0
     auto_verified_bills_count: int = 0
@@ -929,6 +991,8 @@ class WorkspaceBillSaveRequest(BaseModel):
     booking_date: date | None = Field(
         default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
+    return_period: str | None = None
+    company_id: str | None = None
 
 
 class WorkspaceBillApproveRequest(BaseModel):
