@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4294`
-- **Summary:** All 54 scenarios across features F01 through F13 passed successfully. The double-entry bookkeeping remains perfectly balanced (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and all founder alert messages are crystal clear, actionable, and formatted in plain English.
+- **Judge Cost:** `Rs 0.4515`
+- **Summary:** All 55 test scenarios across features F01 through F13 successfully passed acceptance criteria. Accounting books remain perfectly balanced (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and all founder alerts are crystal clear, actionable, and presented in plain English.
 
 ## Scenarios Checked
 
@@ -331,6 +331,13 @@
 - **Detail:** Verified Rule 39(1) ISD IGST/CGST/SGST pro-rata split, Apr 2025 cross-charge block, SHA-256 IRN & >=Rs 10Cr 30-day block.
 - **Numbers Verified:** `isd_eligible=28000.00, isd_ineligible=1000.00, irn_len=64, irp_30d_blocked=True`
 
+### [PASS] F12-B1b — Amazon/Flipkart CSV Parsers, Multichannel Dr==Cr E2E & Official NIC E-Invoice v1.1
+- **Feature:** `F12` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified real Amazon MTR (B2C+B2B, UTC boundary -> IST) + Settlement V2 TSV and Flipkart Sales/Tax + Settlement CSV parsing through Dr==Cr reconciliation with 0.5% Sec 52 TCS and TDS 194-O, plus numeric NIC v1.1 payload validation, STF->B2B, export SupTyp, foreign buyer placeholders, PIN block and preview labels.
+- **Numbers Verified:** `tot_inv_val=157500, seller_pin=400051, buyer_pin=560001, stf_suptyp=B2B, export_lut_suptyp=EXPWOP, reported_tds_194o=180.00, amazon_lines=2, amazon_statutory_tcs=750.00, amazon_reported_tds_194o=150.00, flipkart_lines=1, flipkart_statutory_tcs=500.00`
+- **Alerts Verified:**
+  - Supplier PIN '12345' must be a valid 6-digit Indian PIN and cannot be 999999 (the exporter is located in India).
+
 ### [PASS] F12-S3 — F12 Multi-Channel, ISD & E-Invoice REST APIs, SQLite Audit & Live Cockpit View
 - **Feature:** `F12` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified all F12 REST endpoints, SQLite audit trail events & live #view-f12 UI.
@@ -357,7 +364,7 @@
 
 ## Judge Findings
 
-- All 54 test scenarios verified with zero failures across the entire dossier.
-- Trial balance books remain perfectly balanced (Dr == Cr) in all evaluated scenarios and SQLite checkpoints.
-- Safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly enforced according to Lemon OS guidelines.
-- Founder alerts and plain-English recommendations are clear, actionable, and free of technical jargon.
+- All 55 scenarios across F01 to F13 passed without errors.
+- Trial balance books remain perfectly balanced across all transactional and reconciled states (Dr == Cr verified in every scenario).
+- Safe end-states (auto_verified, needs_review, hard_integrity_block) correctly triggered based on risk, discrepancy, or incomplete compliance checks.
+- Founder alert messages provide clear, plain-English guidance with specific statutory citations (e.g., CGST Sec 76, Sec 17(5), Sec 403, Rule 89(5), Udyam NIC 47912) and exact financial impacts.

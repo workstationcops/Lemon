@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from datetime import date
@@ -17,6 +18,7 @@ from src.engine.multichannel import (
     generate_einvoice_irn_preflight,
     load_sample_multichannel_bundle,
     reconcile_multichannel_and_tcs,
+    validate_nic_einvoice_v1_1_payload,
 )
 from src.schema import (
     ChannelOperatingModel,
@@ -110,6 +112,55 @@ class TestF12MultiChannelAndQuickCommerce(unittest.TestCase):
         self.assertIn("INVALID_OR_MISSING_B2B_BUYER_GSTIN", codes)
         self.assertIn("CHANNEL_SETTLEMENT_OVERPAY_OR_MATH_ERROR", codes)
         self.assertTrue(res.books_balanced)
+
+    def test_reported_tds_194o_asset_posting_and_negative_guard(self) -> None:
+        bundle = load_sample_multichannel_bundle()
+        mc = dict(bundle["multichannel_default"])
+        reg = dict(mc["registered_state_gstins"])
+        reg["HR"] = "06AABCL1234C1Z8"
+        mc["registered_state_gstins"] = reg
+        mc["lines"] = [
+            {**ln, "reported_tcs_deducted": "500.00", "net_payout_received": "86800.00"}
+            if ln["line_id"] == "MC-FLK-02"
+            else (
+                {
+                    **ln,
+                    "po_short_receipt_deduction": "0.00",
+                    "reported_tds_194o_deducted": "200.00",
+                    "net_payout_received": "157300.00",
+                }
+                if ln["line_id"] == "MC-BLK-03"
+                else ln
+            )
+            for ln in mc["lines"]
+        ]
+        res = reconcile_multichannel_and_tcs(MultiChannelReconRequest.model_validate(mc))
+        self.assertEqual(res.safe_end_state, SafeEndState.AUTO_VERIFIED)
+        self.assertEqual(res.total_reported_tds_194o_inr, Decimal("200.00"))
+        self.assertTrue(res.books_balanced)
+        tds_postings = [
+            p for p in res.trial_balance if p.account == "TDS_194O_Receivable_Asset"
+        ]
+        self.assertEqual(len(tds_postings), 1)
+        self.assertEqual(tds_postings[0].dr, Decimal("200.00"))
+
+        negative_mc = {
+            **mc,
+            "lines": [
+                {
+                    **mc["lines"][0],
+                    "reported_tds_194o_deducted": "-1.00",
+                }
+            ],
+        }
+        neg_res = reconcile_multichannel_and_tcs(
+            MultiChannelReconRequest.model_validate(negative_mc)
+        )
+        self.assertEqual(neg_res.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
+        self.assertIn(
+            "NEGATIVE_CHANNEL_LINE_VALUE",
+            {ex.code for ex in neg_res.exceptions},
+        )
 
 
 class TestF12ISDGstr6Mandatory(unittest.TestCase):
@@ -215,7 +266,56 @@ class TestF12EInvoicingIRN(unittest.TestCase):
         self.assertTrue(res_ok.applicable_for_this_doc)
         self.assertEqual(len(res_ok.irn_preview), 64)
         self.assertEqual(res_ok.fin_year, "2026-27")
-        self.assertEqual(res_ok.nic_schema_payload["ValDtls"]["TotInvVal"], "157500.00")
+        self.assertEqual(
+            res_ok.irn_status_label, "Pre-Flight Preview — Upload to NIC IRP"
+        )
+        self.assertFalse(res_ok.is_live_irp_registered)
+        self.assertEqual(res_ok.mode, "preflight_preview_upload_to_nic_irp")
+        self.assertFalse(res_ok.used_default_address_placeholders)
+
+        nic_payload = res_ok.nic_schema_payload
+        val_dtls = nic_payload["ValDtls"]
+        self.assertEqual(val_dtls["TotInvVal"], 157500)
+        self.assertIsInstance(val_dtls["TotInvVal"], (int, float))
+        self.assertNotIsInstance(val_dtls["TotInvVal"], str)
+        self.assertNotIn("Irn", nic_payload)
+        self.assertEqual(validate_nic_einvoice_v1_1_payload(nic_payload), [])
+
+        seller = nic_payload["SellerDtls"]
+        self.assertEqual(seller["Addr1"], "Bandra Kurla Complex")
+        self.assertEqual(seller["Loc"], "Mumbai")
+        self.assertEqual(seller["Pin"], 400051)
+        self.assertIsInstance(seller["Pin"], int)
+        self.assertEqual(seller["Stcd"], "27")
+
+        buyer = nic_payload["BuyerDtls"]
+        self.assertEqual(buyer["Addr1"], "MG Road")
+        self.assertEqual(buyer["Loc"], "Bengaluru")
+        self.assertEqual(buyer["Pin"], 560001)
+        self.assertIsInstance(buyer["Pin"], int)
+        self.assertEqual(buyer["Pos"], "29")
+
+        item0 = nic_payload["ItemList"][0]
+        self.assertEqual(item0["UnitPrice"], 1000)
+        self.assertEqual(item0["TotAmt"], 150000)
+        self.assertEqual(item0["AssAmt"], 150000)
+        self.assertIsInstance(item0["AssAmt"], (int, float))
+        self.assertEqual(item0["Discount"], 0)
+        self.assertEqual(item0["CesAmt"], 0)
+        self.assertEqual(item0["TotItemVal"], 157500)
+
+        # QR preview is explicitly a pre-flight preview, never a live IRN
+        qr_preview = json.loads(res_ok.signed_qr_payload_preview)
+        self.assertEqual(qr_preview["Status"], "Pre-Flight Preview — Upload to NIC IRP")
+        self.assertFalse(qr_preview["IsLiveIrpRegistered"])
+        self.assertEqual(qr_preview["IrnPreviewHash"], res_ok.irn_preview)
+        self.assertNotIn("Irn", qr_preview)
+        self.assertIn("Pre-flight preview only", qr_preview["Note"])
+        self.assertTrue(
+            res_ok.plain_english_summary.startswith(
+                "Pre-Flight Preview — Upload to NIC IRP: "
+            )
+        )
 
         # Under Rs 5 Cr everywhere -> not mandatory
         res_small = generate_einvoice_irn_preflight(
@@ -282,6 +382,160 @@ class TestF12EInvoicingIRN(unittest.TestCase):
         bad_codes = {ex.code for ex in bad_hsn.exceptions}
         self.assertIn("INVALID_EINVOICE_DOC_NO", bad_codes)
         self.assertIn("EINVOICE_HSN_INVALID_6DIGIT", bad_codes)
+
+    def test_nic_v1_1_default_placeholders_and_invalid_address_guards(self) -> None:
+        bundle = load_sample_multichannel_bundle()
+        base = dict(bundle["einvoice_default"])
+        no_addr = {
+            k: v
+            for k, v in base.items()
+            if k
+            not in {
+                "supplier_addr1",
+                "supplier_loc",
+                "supplier_pin",
+                "buyer_addr1",
+                "buyer_loc",
+                "buyer_pin",
+            }
+        }
+        res = generate_einvoice_irn_preflight(EInvoicePreFlightRequest.model_validate(no_addr))
+        self.assertEqual(res.safe_end_state, SafeEndState.AUTO_VERIFIED)
+        self.assertTrue(res.used_default_address_placeholders)
+        self.assertEqual(res.irn_status_label, "Pre-Flight Preview — Upload to NIC IRP")
+        self.assertFalse(res.is_live_irp_registered)
+        self.assertEqual(res.nic_schema_payload["SellerDtls"]["Pin"], 400051)
+        self.assertEqual(res.nic_schema_payload["BuyerDtls"]["Pin"], 560001)
+        self.assertEqual(validate_nic_einvoice_v1_1_payload(res.nic_schema_payload), [])
+
+        bad_pin = generate_einvoice_irn_preflight(
+            EInvoicePreFlightRequest.model_validate({**base, "supplier_pin": "12345"})
+        )
+        self.assertEqual(bad_pin.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
+        self.assertIn(
+            "INVALID_EINVOICE_PIN_CODE", {ex.code for ex in bad_pin.exceptions}
+        )
+        self.assertEqual(bad_pin.irn_status_label, "Blocked")
+
+        bad_loc = generate_einvoice_irn_preflight(
+            EInvoicePreFlightRequest.model_validate({**base, "buyer_loc": "KA"})
+        )
+        self.assertEqual(bad_loc.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
+        self.assertIn(
+            "INVALID_EINVOICE_ADDRESS", {ex.code for ex in bad_loc.exceptions}
+        )
+
+    def test_nic_v1_1_stock_transfer_export_suptyp_discount_cess_and_tamper(self) -> None:
+        bundle = load_sample_multichannel_bundle()
+        base = dict(bundle["einvoice_default"])
+
+        # Stock transfer must map to official SupTyp "B2B", never "STF"
+        stf = generate_einvoice_irn_preflight(
+            EInvoicePreFlightRequest.model_validate(
+                {
+                    **base,
+                    "supply_category": EInvoiceSupplyCategory.STOCK_TRANSFER.value,
+                    "buyer_gstin": "29AABCL1234C1Z0",
+                    "buyer_state": "KA",
+                }
+            )
+        )
+        self.assertEqual(stf.safe_end_state, SafeEndState.AUTO_VERIFIED)
+        self.assertEqual(stf.nic_schema_payload["TranDtls"]["SupTyp"], "B2B")
+        self.assertEqual(validate_nic_einvoice_v1_1_payload(stf.nic_schema_payload), [])
+
+        # Export under LUT gets EXPWOP & foreign buyer placeholder address
+        exp_lut_data = {
+            **base,
+            "supply_category": EInvoiceSupplyCategory.EXPORT_LUT.value,
+            "buyer_name": "Global Retail LLC",
+            "buyer_gstin": "",
+            "reverse_charge": True,
+            "items": [{**base["items"][0], "igst": "0.00"}],
+        }
+        for key in ("buyer_addr1", "buyer_loc", "buyer_pin"):
+            exp_lut_data.pop(key, None)
+        exp_lut = generate_einvoice_irn_preflight(
+            EInvoicePreFlightRequest.model_validate(exp_lut_data)
+        )
+        self.assertEqual(exp_lut.safe_end_state, SafeEndState.AUTO_VERIFIED)
+        self.assertTrue(exp_lut.used_default_address_placeholders)
+        self.assertEqual(exp_lut.nic_schema_payload["TranDtls"]["SupTyp"], "EXPWOP")
+        self.assertEqual(exp_lut.nic_schema_payload["TranDtls"]["RegRev"], "Y")
+        buyer_dtls = exp_lut.nic_schema_payload["BuyerDtls"]
+        self.assertEqual(buyer_dtls["Addr1"], "Foreign Buyer Address")
+        self.assertEqual(buyer_dtls["Loc"], "Foreign")
+        self.assertEqual(buyer_dtls["Pin"], 999999)
+
+        exp_wp = generate_einvoice_irn_preflight(
+            EInvoicePreFlightRequest.model_validate(
+                {
+                    **base,
+                    "supply_category": EInvoiceSupplyCategory.EXPORT_WITH_TAX.value,
+                    "buyer_name": "Global Retail DM LLC",
+                    "buyer_gstin": "",
+                }
+            )
+        )
+        self.assertEqual(exp_wp.safe_end_state, SafeEndState.AUTO_VERIFIED)
+        self.assertEqual(exp_wp.nic_schema_payload["TranDtls"]["SupTyp"], "EXPWP")
+
+        # UnitPrice mismatch > Rs 1 hard blocks
+        bad_unit = generate_einvoice_irn_preflight(
+            EInvoicePreFlightRequest.model_validate(
+                {
+                    **base,
+                    "items": [{**base["items"][0], "unit_price": "100.00"}],
+                }
+            )
+        )
+        self.assertEqual(bad_unit.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
+        self.assertIn(
+            "EINVOICE_UNIT_PRICE_TOTAL_MISMATCH",
+            {ex.code for ex in bad_unit.exceptions},
+        )
+
+        # Discount & cess flow through as exact numeric NIC v1.1 fields
+        disc_cess = generate_einvoice_irn_preflight(
+            EInvoicePreFlightRequest.model_validate(
+                {
+                    **base,
+                    "items": [
+                        {
+                            **base["items"][0],
+                            "quantity": "1",
+                            "unit_price": "150500.00",
+                            "discount": "500.00",
+                            "cess_rate_pct": "12.00",
+                            "cess_amt": "100.00",
+                        }
+                    ],
+                }
+            )
+        )
+        self.assertEqual(disc_cess.safe_end_state, SafeEndState.AUTO_VERIFIED)
+        payload = disc_cess.nic_schema_payload
+        self.assertEqual(validate_nic_einvoice_v1_1_payload(payload), [])
+        self.assertEqual(payload["ItemList"][0]["TotAmt"], 150500)
+        self.assertEqual(payload["ItemList"][0]["AssAmt"], 150000)
+        self.assertEqual(payload["ItemList"][0]["Discount"], 500)
+        self.assertEqual(payload["ItemList"][0]["CesRt"], 12)
+        self.assertEqual(payload["ItemList"][0]["CesAmt"], 100)
+        self.assertEqual(payload["ValDtls"]["Discount"], 500)
+        self.assertEqual(payload["ValDtls"]["CesVal"], 100)
+        self.assertEqual(payload["ValDtls"]["TotInvVal"], 157600)
+
+        # Tampered payload fails official NIC v1.1 validator
+        tampered = json.loads(json.dumps(payload))
+        tampered["Irn"] = "FAKE"
+        tampered["TranDtls"]["SupTyp"] = "STF"
+        tampered["SellerDtls"]["Pin"] = "400051"
+        tampered["ValDtls"]["TotInvVal"] = 157601
+        errs = " | ".join(validate_nic_einvoice_v1_1_payload(tampered))
+        self.assertIn("'Irn'", errs)
+        self.assertIn("SupTyp", errs)
+        self.assertIn("Pin must be an integer", errs)
+        self.assertIn("TotInvVal must equal", errs)
 
 
 class TestF12RestApiAndCockpitUI(unittest.TestCase):

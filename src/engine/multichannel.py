@@ -16,6 +16,7 @@ import json
 import re
 from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ from src.schema import (
 )
 
 PAISE = Decimal("0.01")
+THOUSANDTH = Decimal("0.001")
 ZERO = Decimal("0.00")
 ONE = Decimal("1.00")
 TWO = Decimal("2")
@@ -55,6 +57,49 @@ TCS_RATE_PCT = Decimal("0.50")
 
 MANDATORY_ISD_START_DATE = date(2025, 4, 1)
 NIC_DOC_NO_RE = re.compile(r"^[A-Za-z1-9][A-Za-z0-9/-]{0,15}$")
+NIC_PIN_RE = re.compile(r"^[1-9][0-9]{5}$")
+NIC_ALLOWED_SUP_TYP = frozenset({"B2B", "SEZWP", "SEZWOP", "EXPWP", "EXPWOP", "DEXP"})
+
+STATE_DEFAULT_ADDRESS_MAP: dict[str, tuple[str, str, int]] = {
+    "AN": ("1st Floor, Haddo", "Port Blair", 744101),
+    "AP": ("Plot 12, MG Road", "Vijayawada", 520001),
+    "AR": ("Bank Tinali Main Road", "Itanagar", 791111),
+    "AS": ("GS Road, Dispur", "Guwahati", 781006),
+    "BR": ("Fraser Road", "Patna", 800001),
+    "CH": ("Sector 17 Plaza", "Chandigarh", 160017),
+    "CG": ("Marine Drive", "Raipur", 492001),
+    "DN": ("Main Road, Daman", "Daman", 396210),
+    "DL": ("Connaught Place", "New Delhi", 110001),
+    "GA": ("18th June Road", "Panaji", 403001),
+    "GJ": ("Ashram Road", "Ahmedabad", 380009),
+    "HR": ("Sector 14 Market", "Gurugram", 122001),
+    "HP": ("Mall Road", "Shimla", 171001),
+    "JK": ("Residency Road", "Srinagar", 190001),
+    "JH": ("Main Road, Ranchi", "Ranchi", 834001),
+    "KA": ("MG Road", "Bengaluru", 560001),
+    "KL": ("MG Road, Ernakulam", "Kochi", 682016),
+    "LA": ("Leh Main Market", "Leh", 194101),
+    "LD": ("Beach Road", "Kavaratti", 682555),
+    "MP": ("AB Road", "Indore", 452001),
+    "MH": ("Bandra Kurla Complex", "Mumbai", 400051),
+    "MN": ("Kangla Fort Road", "Imphal", 795001),
+    "ML": ("Police Bazar", "Shillong", 793001),
+    "MZ": ("Zarkawt Main Road", "Aizawl", 796001),
+    "NL": ("Dimapur Main Road", "Kohima", 797001),
+    "OD": ("Saheed Nagar", "Bhubaneswar", 751007),
+    "PY": ("Goubert Avenue", "Puducherry", 605001),
+    "PB": ("Sector 17 Market", "Ludhiana", 141001),
+    "RJ": ("MI Road", "Jaipur", 302001),
+    "SK": ("MG Marg", "Gangtok", 737101),
+    "TN": ("Anna Salai", "Chennai", 600002),
+    "TS": ("Banjara Hills", "Hyderabad", 500034),
+    "TR": ("Akhaura Road", "Agartala", 799001),
+    "UP": ("Hazratganj", "Lucknow", 226001),
+    "UK": ("Rajpur Road", "Dehradun", 248001),
+    "WB": ("Park Street", "Kolkata", 700016),
+    "OT": ("Main Road", "Other Territory", 110001),
+    "CI": ("Foreign Trade Centre", "Other Country", 999999),
+}
 
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_MULTICHANNEL_PATH = (
@@ -69,6 +114,18 @@ def _q(amount: Decimal) -> Decimal:
         return amount.quantize(PAISE, rounding=ROUND_HALF_UP)
     except InvalidOperation as exc:
         raise ValueError(f"Monetary value out of range: {amount}") from exc
+
+
+def _to_nic_json_number(value: Decimal, *, places: Decimal = PAISE) -> Any:
+    """Emit an unquoted JSON number for NIC payloads without float() or float literals."""
+    q = value.quantize(places, rounding=ROUND_HALF_UP)
+    if q == q.to_integral_value():
+        return int(q)
+    return json.loads(format(q.normalize(), "f"))
+
+
+def _is_json_number(val: Any) -> bool:
+    return isinstance(val, Real) and not isinstance(val, bool)
 
 
 def _parse_return_period(return_period: str) -> tuple[bool, int, int]:
@@ -215,6 +272,7 @@ def reconcile_multichannel_and_tcs(
     total_tcs_sgst = ZERO
     total_tcs_igst = ZERO
     total_rep_tcs = ZERO
+    total_rep_tds_194o = ZERO
     total_comm_fee = ZERO
     total_comm_gst = ZERO
     total_short_receipt = ZERO
@@ -264,6 +322,7 @@ def reconcile_multichannel_and_tcs(
             or line.commission_fee < ZERO
             or line.commission_gst < ZERO
             or line.reported_tcs_deducted < ZERO
+            or line.reported_tds_194o_deducted < ZERO
             or line.po_short_receipt_deduction < ZERO
         ):
             line_hard_block = True
@@ -623,6 +682,7 @@ def reconcile_multichannel_and_tcs(
                 - line.commission_fee
                 - line.commission_gst
                 - line.reported_tcs_deducted
+                - line.reported_tds_194o_deducted
                 - line.po_short_receipt_deduction
             )
             payout_diff = _q(expected_net - line.net_payout_received)
@@ -726,6 +786,16 @@ def reconcile_multichannel_and_tcs(
                             account="TCS_Electronic_Cash_Ledger_Asset",
                             dr=_q(line.reported_tcs_deducted),
                         )
+                    )
+                if line.reported_tds_194o_deducted > ZERO:
+                    v_lines.append(
+                        Posting(
+                            account="TDS_194O_Receivable_Asset",
+                            dr=_q(line.reported_tds_194o_deducted),
+                        )
+                    )
+                    total_rep_tds_194o = _q(
+                        total_rep_tds_194o + line.reported_tds_194o_deducted
                     )
                 if line.po_short_receipt_deduction > ZERO:
                     v_lines.append(
@@ -851,6 +921,7 @@ def reconcile_multichannel_and_tcs(
         tcs_sgst_inr=total_tcs_sgst,
         tcs_igst_inr=total_tcs_igst,
         total_reported_tcs_inr=total_rep_tcs,
+        total_reported_tds_194o_inr=total_rep_tds_194o,
         tcs_variance_inr=tcs_variance,
         total_commission_expense_inr=total_comm_fee,
         total_commission_gst_itc_inr=total_comm_gst,
@@ -1254,6 +1325,314 @@ def compute_isd_gstr6_distribution(req: ISDGstr6Request) -> ISDGstr6Result:
 # ---------------------------------------------------------------------------
 
 
+def validate_nic_einvoice_v1_1_payload(payload: dict[str, Any]) -> list[str]:
+    """Validate an unsigned NIC IRP Schema v1.1 payload (pre-flight, exact Decimal checks)."""
+    errors: list[str] = []
+    if not isinstance(payload, dict):
+        return ["NIC payload must be a JSON object."]
+
+    if "Irn" in payload:
+        errors.append("Top-level 'Irn' is forbidden in an unsigned NIC pre-flight payload.")
+    if payload.get("Version") != "1.1":
+        errors.append("Version must be '1.1'.")
+
+    for key in ("TranDtls", "DocDtls", "SellerDtls", "BuyerDtls", "ItemList", "ValDtls"):
+        if key not in payload:
+            errors.append(f"Missing mandatory top-level key '{key}'.")
+
+    def _require_numeric(obj: dict[str, Any], key: str, path: str) -> Decimal | None:
+        if key not in obj:
+            errors.append(f"{path}.{key} is missing.")
+            return None
+        val = obj[key]
+        if not _is_json_number(val):
+            errors.append(
+                f"{path}.{key} must be an unquoted JSON number, got {type(val).__name__}."
+            )
+            return None
+        dec = Decimal(str(val))
+        if not dec.is_finite():
+            errors.append(f"{path}.{key} must be finite.")
+            return None
+        return dec
+
+    tran = payload.get("TranDtls")
+    if not isinstance(tran, dict):
+        errors.append("TranDtls must be an object.")
+    else:
+        if tran.get("TaxSch") != "GST":
+            errors.append("TranDtls.TaxSch must be 'GST'.")
+        if tran.get("SupTyp") not in NIC_ALLOWED_SUP_TYP:
+            errors.append(
+                f"TranDtls.SupTyp must be one of {sorted(NIC_ALLOWED_SUP_TYP)}, "
+                f"got {tran.get('SupTyp')!r}."
+            )
+        if tran.get("RegRev") not in {"Y", "N"}:
+            errors.append("TranDtls.RegRev must be 'Y' or 'N'.")
+        if tran.get("IgstOnIntra") not in {"Y", "N"}:
+            errors.append("TranDtls.IgstOnIntra must be 'Y' or 'N'.")
+
+    doc = payload.get("DocDtls")
+    if not isinstance(doc, dict):
+        errors.append("DocDtls must be an object.")
+    else:
+        for key in ("Typ", "No", "Dt"):
+            val = doc.get(key)
+            if not isinstance(val, str) or not val.strip():
+                errors.append(f"DocDtls.{key} must be a non-empty string.")
+        if isinstance(doc.get("Typ"), str) and doc["Typ"] not in {"INV", "CRN", "DBN"}:
+            errors.append("DocDtls.Typ must be one of INV, CRN, DBN.")
+        if isinstance(doc.get("No"), str) and not NIC_DOC_NO_RE.match(doc["No"]):
+            errors.append("DocDtls.No breaks NIC document-number rules.")
+        if isinstance(doc.get("Dt"), str):
+            match = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})", doc["Dt"])
+            if not match:
+                errors.append("DocDtls.Dt must be DD/MM/YYYY.")
+            else:
+                try:
+                    date(int(match.group(3)), int(match.group(2)), int(match.group(1)))
+                except ValueError:
+                    errors.append("DocDtls.Dt is not a valid calendar date.")
+
+    party_requirements: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+        (
+            "SellerDtls",
+            ("Gstin", "LglNm", "Addr1", "Loc", "Pin", "Stcd"),
+            ("Gstin", "LglNm", "Addr1", "Loc", "Stcd"),
+        ),
+        (
+            "BuyerDtls",
+            ("Gstin", "LglNm", "Addr1", "Loc", "Pin", "Pos", "Stcd"),
+            ("Gstin", "LglNm", "Addr1", "Loc", "Pos", "Stcd"),
+        ),
+    )
+    for party_name, required_keys, string_keys in party_requirements:
+        dtls = payload.get(party_name)
+        if not isinstance(dtls, dict):
+            errors.append(f"{party_name} must be an object.")
+            continue
+        for key in required_keys:
+            if key not in dtls:
+                errors.append(f"{party_name}.{key} is required.")
+        for key in string_keys:
+            val = dtls.get(key)
+            if not isinstance(val, str) or not val.strip():
+                errors.append(f"{party_name}.{key} must be a non-empty string.")
+        lgl_nm = dtls.get("LglNm")
+        if isinstance(lgl_nm, str) and len(lgl_nm.strip()) < 3:
+            errors.append(f"{party_name}.LglNm must be at least 3 characters.")
+        loc = dtls.get("Loc")
+        if isinstance(loc, str) and 0 < len(loc.strip()) < 3:
+            errors.append(f"{party_name}.Loc must be at least 3 characters.")
+        for opt in ("TrdNm", "Addr2"):
+            if opt in dtls and not isinstance(dtls[opt], str):
+                errors.append(f"{party_name}.{opt} must be a string.")
+        pin = dtls.get("Pin")
+        if not (isinstance(pin, int) and not isinstance(pin, bool)):
+            errors.append(f"{party_name}.Pin must be an integer (not string/float/bool).")
+        elif not (100000 <= pin <= 999999):
+            errors.append(f"{party_name}.Pin must be a 6-digit PIN in 100000..999999.")
+        elif pin == 999999:
+            if party_name == "SellerDtls":
+                errors.append("SellerDtls.Pin must be a real Indian PIN, not 999999.")
+            else:
+                tran_obj = payload.get("TranDtls")
+                sup_typ_val = (
+                    tran_obj.get("SupTyp") if isinstance(tran_obj, dict) else None
+                )
+                if sup_typ_val not in {"EXPWP", "EXPWOP", "DEXP"}:
+                    errors.append(
+                        "BuyerDtls.Pin must be a real Indian PIN for domestic invoices "
+                        "(not 999999)."
+                    )
+        gstin = dtls.get("Gstin")
+        stcd = dtls.get("Stcd")
+        if isinstance(gstin, str):
+            if party_name == "SellerDtls":
+                if not validate_gstin(gstin).valid:
+                    errors.append("SellerDtls.Gstin must be a valid 15-char GSTIN.")
+                elif isinstance(stcd, str) and stcd.strip() != gstin.strip()[:2]:
+                    errors.append(
+                        "SellerDtls.Stcd must match the first 2 digits of SellerDtls.Gstin."
+                    )
+            elif gstin != "URP":
+                if not validate_gstin(gstin).valid:
+                    errors.append("BuyerDtls.Gstin must be 'URP' or a valid 15-char GSTIN.")
+                elif isinstance(stcd, str) and stcd.strip() != gstin.strip()[:2]:
+                    errors.append(
+                        "BuyerDtls.Stcd must match the first 2 digits of BuyerDtls.Gstin."
+                    )
+
+    items = payload.get("ItemList")
+    sum_ass = ZERO
+    sum_discount = ZERO
+    sum_cgst = ZERO
+    sum_sgst = ZERO
+    sum_igst = ZERO
+    sum_ces = ZERO
+    sum_item_val = ZERO
+    item_sums_complete = isinstance(items, list) and len(items) > 0
+    if not isinstance(items, list):
+        errors.append("ItemList must be a list.")
+    elif not items:
+        errors.append("ItemList must contain at least one item.")
+    else:
+        for idx, item in enumerate(items):
+            path = f"ItemList[{idx}]"
+            if not isinstance(item, dict):
+                errors.append(f"{path} must be an object.")
+                item_sums_complete = False
+                continue
+            for key in ("SlNo", "PrdDesc", "IsServc", "HsnCd", "Unit"):
+                val = item.get(key)
+                if key == "SlNo":
+                    if not (
+                        (isinstance(val, str) and val.strip())
+                        or (isinstance(val, int) and not isinstance(val, bool))
+                    ):
+                        errors.append(f"{path}.SlNo must be a non-empty string or integer.")
+                elif not isinstance(val, str) or not val.strip():
+                    errors.append(f"{path}.{key} must be a non-empty string.")
+            if isinstance(item.get("IsServc"), str) and item["IsServc"] not in {"Y", "N"}:
+                errors.append(f"{path}.IsServc must be 'Y' or 'N'.")
+            hsn = item.get("HsnCd")
+            if isinstance(hsn, str) and (
+                not hsn.isascii() or not hsn.isdigit() or len(hsn) not in {4, 6, 8}
+            ):
+                errors.append(f"{path}.HsnCd must be 4, 6 or 8 ASCII digits.")
+
+            qty = _require_numeric(item, "Qty", path)
+            unit_price = _require_numeric(item, "UnitPrice", path)
+            tot_amt = _require_numeric(item, "TotAmt", path)
+            discount = _require_numeric(item, "Discount", path)
+            ass_amt = _require_numeric(item, "AssAmt", path)
+            gst_rt = _require_numeric(item, "GstRt", path)
+            igst_amt = _require_numeric(item, "IgstAmt", path)
+            cgst_amt = _require_numeric(item, "CgstAmt", path)
+            sgst_amt = _require_numeric(item, "SgstAmt", path)
+            ces_rt = _require_numeric(item, "CesRt", path)
+            ces_amt = _require_numeric(item, "CesAmt", path)
+            tot_item_val = _require_numeric(item, "TotItemVal", path)
+
+            if qty is not None and qty <= Decimal("0"):
+                errors.append(f"{path}.Qty must be greater than 0.")
+            non_negative_fields = (
+                ("UnitPrice", unit_price),
+                ("TotAmt", tot_amt),
+                ("Discount", discount),
+                ("AssAmt", ass_amt),
+                ("GstRt", gst_rt),
+                ("IgstAmt", igst_amt),
+                ("CgstAmt", cgst_amt),
+                ("SgstAmt", sgst_amt),
+                ("CesRt", ces_rt),
+                ("CesAmt", ces_amt),
+                ("TotItemVal", tot_item_val),
+            )
+            for fname, fval in non_negative_fields:
+                if fval is not None and fval < ZERO:
+                    errors.append(f"{path}.{fname} must be >= 0.")
+
+            if None not in (
+                qty,
+                unit_price,
+                tot_amt,
+                discount,
+                ass_amt,
+                igst_amt,
+                cgst_amt,
+                sgst_amt,
+                ces_amt,
+                tot_item_val,
+            ):
+                assert qty is not None and unit_price is not None
+                assert tot_amt is not None and discount is not None and ass_amt is not None
+                assert igst_amt is not None and cgst_amt is not None and sgst_amt is not None
+                assert ces_amt is not None and tot_item_val is not None
+                if abs(tot_amt - (unit_price * qty)) > ONE:
+                    errors.append(
+                        f"{path}: UnitPrice * Qty must match TotAmt within Rs 1.00."
+                    )
+                if ass_amt != tot_amt - discount:
+                    errors.append(f"{path}: AssAmt must equal TotAmt - Discount.")
+                if tot_item_val != ass_amt + igst_amt + cgst_amt + sgst_amt + ces_amt:
+                    errors.append(
+                        f"{path}: TotItemVal must equal AssAmt + CGST + SGST + IGST + Cess."
+                    )
+                sum_ass += ass_amt
+                sum_discount += discount
+                sum_cgst += cgst_amt
+                sum_sgst += sgst_amt
+                sum_igst += igst_amt
+                sum_ces += ces_amt
+                sum_item_val += tot_item_val
+            else:
+                item_sums_complete = False
+
+    val_dtls = payload.get("ValDtls")
+    if not isinstance(val_dtls, dict):
+        errors.append("ValDtls must be an object.")
+    else:
+        ass_val = _require_numeric(val_dtls, "AssVal", "ValDtls")
+        cgst_val = _require_numeric(val_dtls, "CgstVal", "ValDtls")
+        sgst_val = _require_numeric(val_dtls, "SgstVal", "ValDtls")
+        igst_val = _require_numeric(val_dtls, "IgstVal", "ValDtls")
+        ces_val = _require_numeric(val_dtls, "CesVal", "ValDtls")
+        discount_val = _require_numeric(val_dtls, "Discount", "ValDtls")
+        tot_inv_val = _require_numeric(val_dtls, "TotInvVal", "ValDtls")
+
+        val_fields = (
+            ("AssVal", ass_val),
+            ("CgstVal", cgst_val),
+            ("SgstVal", sgst_val),
+            ("IgstVal", igst_val),
+            ("CesVal", ces_val),
+            ("Discount", discount_val),
+            ("TotInvVal", tot_inv_val),
+        )
+        for fname, fval in val_fields:
+            if fval is not None and fval < ZERO:
+                errors.append(f"ValDtls.{fname} must be >= 0.")
+
+        if None not in (
+            ass_val,
+            cgst_val,
+            sgst_val,
+            igst_val,
+            ces_val,
+            discount_val,
+            tot_inv_val,
+        ):
+            assert ass_val is not None and cgst_val is not None and sgst_val is not None
+            assert igst_val is not None and ces_val is not None and discount_val is not None
+            assert tot_inv_val is not None
+            if tot_inv_val != ass_val + cgst_val + sgst_val + igst_val + ces_val:
+                errors.append(
+                    "ValDtls.TotInvVal must equal AssVal + CgstVal + SgstVal + IgstVal + CesVal."
+                )
+            if item_sums_complete:
+                if ass_val != sum_ass:
+                    errors.append("ValDtls.AssVal must equal the sum of ItemList AssAmt.")
+                if cgst_val != sum_cgst:
+                    errors.append("ValDtls.CgstVal must equal the sum of ItemList CgstAmt.")
+                if sgst_val != sum_sgst:
+                    errors.append("ValDtls.SgstVal must equal the sum of ItemList SgstAmt.")
+                if igst_val != sum_igst:
+                    errors.append("ValDtls.IgstVal must equal the sum of ItemList IgstAmt.")
+                if ces_val != sum_ces:
+                    errors.append("ValDtls.CesVal must equal the sum of ItemList CesAmt.")
+                if discount_val != sum_discount:
+                    errors.append(
+                        "ValDtls.Discount must equal the sum of ItemList Discount."
+                    )
+                if tot_inv_val != sum_item_val:
+                    errors.append(
+                        "ValDtls.TotInvVal must equal the sum of ItemList TotItemVal."
+                    )
+
+    return errors
+
+
 def generate_einvoice_irn_preflight(
     req: EInvoicePreFlightRequest,
 ) -> EInvoicePreFlightResult:
@@ -1336,6 +1715,7 @@ def generate_einvoice_irn_preflight(
             invoice_age_days=invoice_age_days,
             irp_30day_window_enforced=irp_30day_enforced,
             fin_year=fin_year,
+            irn_status_label="Not Applicable",
             mode="not_applicable_b2c",
             warnings=(msg,),
             exceptions=tuple(exceptions),
@@ -1354,6 +1734,21 @@ def generate_einvoice_irn_preflight(
                 narration=(
                     f"Invoice number '{req.doc_no}' breaks NIC IRP Schema: max 16 chars, "
                     "alphanumeric with '/' or '-', and cannot start with '0', '/', or '-'."
+                ),
+            )
+        )
+
+    if len(req.brand_name.strip()) < 3 or len(req.buyer_name.strip()) < 3:
+        exceptions.append(
+            ReconciliationException(
+                source="einvoice_engine",
+                code="INVALID_EINVOICE_LEGAL_NAME",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration=(
+                    "Seller legal name and buyer legal name must each be at least 3 "
+                    "characters for NIC IRP Schema v1.1."
                 ),
             )
         )
@@ -1421,6 +1816,122 @@ def generate_einvoice_irn_preflight(
                 )
         buy_state_disp = buyer_gstin_clean[:2] if len(buyer_gstin_clean) >= 2 else buy_state
 
+    # Resolve NIC v1.1 SellerDtls / BuyerDtls addresses with state-default placeholders.
+    used_placeholders = False
+    sup_default_addr1, sup_default_loc, sup_default_pin = STATE_DEFAULT_ADDRESS_MAP.get(
+        sup_state, ("Default Address", "India", 110001)
+    )
+    sup_addr1_raw = req.supplier_addr1.strip()
+    sup_addr2_raw = req.supplier_addr2.strip()
+    sup_loc_raw = req.supplier_loc.strip()
+    sup_pin_raw = req.supplier_pin.strip()
+    sup_trade_raw = req.supplier_trade_name.strip()
+    if not sup_addr1_raw:
+        used_placeholders = True
+        sup_addr1 = sup_default_addr1
+    else:
+        sup_addr1 = sup_addr1_raw
+    if not sup_loc_raw:
+        used_placeholders = True
+        sup_loc = sup_default_loc
+    else:
+        sup_loc = sup_loc_raw
+        if len(sup_loc) < 3:
+            exceptions.append(
+                ReconciliationException(
+                    source="einvoice_engine",
+                    code="INVALID_EINVOICE_ADDRESS",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration="Supplier address locality must be at least 3 characters.",
+                )
+            )
+    if not sup_pin_raw:
+        used_placeholders = True
+        sup_pin = sup_default_pin
+    else:
+        sup_pin_valid = (
+            bool(NIC_PIN_RE.fullmatch(sup_pin_raw)) and sup_pin_raw != "999999"
+        )
+        if not sup_pin_valid:
+            exceptions.append(
+                ReconciliationException(
+                    source="einvoice_engine",
+                    code="INVALID_EINVOICE_PIN_CODE",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration=(
+                        f"Supplier PIN '{sup_pin_raw}' must be a valid 6-digit Indian PIN "
+                        "and cannot be 999999 (the exporter is located in India)."
+                    ),
+                )
+            )
+        sup_pin = int(sup_pin_raw) if sup_pin_valid else sup_default_pin
+
+    if is_export:
+        buyer_default_addr1, buyer_default_loc, buyer_default_pin = (
+            "Foreign Buyer Address",
+            "Foreign",
+            999999,
+        )
+    else:
+        buyer_default_addr1, buyer_default_loc, buyer_default_pin = (
+            STATE_DEFAULT_ADDRESS_MAP.get(buy_state, ("Default Address", "India", 110001))
+        )
+    buy_addr1_raw = req.buyer_addr1.strip()
+    buy_addr2_raw = req.buyer_addr2.strip()
+    buy_loc_raw = req.buyer_loc.strip()
+    buy_pin_raw = req.buyer_pin.strip()
+    buy_trade_raw = req.buyer_trade_name.strip()
+    if not buy_addr1_raw:
+        used_placeholders = True
+        buy_addr1 = buyer_default_addr1
+    else:
+        buy_addr1 = buy_addr1_raw
+    if not buy_loc_raw:
+        used_placeholders = True
+        buy_loc = buyer_default_loc
+    else:
+        buy_loc = buy_loc_raw
+        if len(buy_loc) < 3:
+            exceptions.append(
+                ReconciliationException(
+                    source="einvoice_engine",
+                    code="INVALID_EINVOICE_ADDRESS",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration="Buyer address locality must be at least 3 characters.",
+                )
+            )
+    if not buy_pin_raw:
+        used_placeholders = True
+        buy_pin = buyer_default_pin
+    else:
+        if is_export:
+            buy_pin_valid = buy_pin_raw == "999999" or bool(NIC_PIN_RE.fullmatch(buy_pin_raw))
+        else:
+            buy_pin_valid = (
+                bool(NIC_PIN_RE.fullmatch(buy_pin_raw)) and buy_pin_raw != "999999"
+            )
+        if not buy_pin_valid:
+            exceptions.append(
+                ReconciliationException(
+                    source="einvoice_engine",
+                    code="INVALID_EINVOICE_PIN_CODE",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration=(
+                        f"Buyer PIN '{buy_pin_raw}' must be a valid 6-digit Indian PIN "
+                        "(or 999999 for exports)."
+                    ),
+                )
+            )
+        buy_pin = int(buy_pin_raw) if buy_pin_valid else buyer_default_pin
+
     if not req.items:
         exceptions.append(
             ReconciliationException(
@@ -1438,10 +1949,22 @@ def generate_einvoice_irn_preflight(
     total_cgst = ZERO
     total_sgst = ZERO
     total_igst = ZERO
+    total_cess = ZERO
+    total_discount = ZERO
     nic_items: list[dict[str, Any]] = []
 
     for idx, item in enumerate(req.items, start=1):
-        if item.quantity <= ZERO or item.taxable_value < ZERO or item.cgst < ZERO or item.sgst < ZERO or item.igst < ZERO:
+        if (
+            item.quantity <= ZERO
+            or item.taxable_value < ZERO
+            or item.cgst < ZERO
+            or item.sgst < ZERO
+            or item.igst < ZERO
+            or item.discount < ZERO
+            or item.cess_amt < ZERO
+            or item.cess_rate_pct < ZERO
+            or (item.unit_price is not None and item.unit_price < ZERO)
+        ):
             exceptions.append(
                 ReconciliationException(
                     source="einvoice_engine",
@@ -1449,7 +1972,10 @@ def generate_einvoice_irn_preflight(
                     severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                     bucket=TriageBucket.A,
                     amount_diff=ZERO,
-                    narration=f"Item #{idx} ('{item.description}') has non-positive qty or negative tax/value.",
+                    narration=(
+                        f"Item #{idx} ('{item.description}') has non-positive qty or negative "
+                        "tax/value/discount/cess/unit price."
+                    ),
                 )
             )
             continue
@@ -1543,25 +2069,62 @@ def generate_einvoice_irn_preflight(
                 )
             )
 
-        line_tot = _q(item.taxable_value + item.cgst + item.sgst + item.igst)
-        total_ass_val = _q(total_ass_val + item.taxable_value)
-        total_cgst = _q(total_cgst + item.cgst)
-        total_sgst = _q(total_sgst + item.sgst)
-        total_igst = _q(total_igst + item.igst)
+        ass_amt = _q(item.taxable_value)
+        discount = _q(item.discount)
+        tot_amt = _q(ass_amt + discount)
+        if item.unit_price is not None:
+            unit_price = item.unit_price.quantize(THOUSANDTH, rounding=ROUND_HALF_UP)
+            unit_price_delta = abs(_q(unit_price * item.quantity) - tot_amt)
+            if unit_price_delta > ONE:
+                exceptions.append(
+                    ReconciliationException(
+                        source="einvoice_engine",
+                        code="EINVOICE_UNIT_PRICE_TOTAL_MISMATCH",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=unit_price_delta,
+                        narration=(
+                            f"Item '{item.description}': UnitPrice Rs {unit_price} x Qty "
+                            f"{item.quantity} does not match gross line total Rs {tot_amt} "
+                            f"(difference Rs {unit_price_delta} exceeds Rs 1.00)."
+                        ),
+                    )
+                )
+        else:
+            unit_price = (tot_amt / item.quantity).quantize(
+                THOUSANDTH, rounding=ROUND_HALF_UP
+            )
+
+        cgst_q = _q(item.cgst)
+        sgst_q = _q(item.sgst)
+        igst_q = _q(item.igst)
+        cess_q = _q(item.cess_amt)
+        line_tot = _q(ass_amt + cgst_q + sgst_q + igst_q + cess_q)
+        total_ass_val = _q(total_ass_val + ass_amt)
+        total_cgst = _q(total_cgst + cgst_q)
+        total_sgst = _q(total_sgst + sgst_q)
+        total_igst = _q(total_igst + igst_q)
+        total_cess = _q(total_cess + cess_q)
+        total_discount = _q(total_discount + discount)
         nic_items.append(
             {
                 "SlNo": str(idx),
                 "PrdDesc": item.description[:300],
                 "IsServc": "Y" if item.hsn_code.strip().startswith("99") else "N",
                 "HsnCd": item.hsn_code.strip(),
-                "Qty": str(item.quantity),
+                "Qty": _to_nic_json_number(item.quantity, places=THOUSANDTH),
                 "Unit": item.unit.strip().upper(),
-                "AssAmt": str(_q(item.taxable_value)),
-                "GstRt": str(_q(item.gst_rate_pct)),
-                "IgstAmt": str(_q(item.igst)),
-                "CgstAmt": str(_q(item.cgst)),
-                "SgstAmt": str(_q(item.sgst)),
-                "TotItemVal": str(line_tot),
+                "UnitPrice": _to_nic_json_number(unit_price, places=THOUSANDTH),
+                "TotAmt": _to_nic_json_number(tot_amt),
+                "Discount": _to_nic_json_number(discount),
+                "AssAmt": _to_nic_json_number(ass_amt),
+                "GstRt": _to_nic_json_number(item.gst_rate_pct),
+                "IgstAmt": _to_nic_json_number(igst_q),
+                "CgstAmt": _to_nic_json_number(cgst_q),
+                "SgstAmt": _to_nic_json_number(sgst_q),
+                "CesRt": _to_nic_json_number(item.cess_rate_pct),
+                "CesAmt": _to_nic_json_number(cess_q),
+                "TotItemVal": _to_nic_json_number(line_tot),
             }
         )
 
@@ -1575,6 +2138,8 @@ def generate_einvoice_irn_preflight(
                 max_historical_aato_inr=max_aato,
                 invoice_age_days=invoice_age_days,
                 irp_30day_window_enforced=False,
+                irn_status_label="Blocked",
+                used_default_address_placeholders=used_placeholders,
                 fin_year=fin_year,
                 mode="blocked",
                 exceptions=tuple(exceptions),
@@ -1591,6 +2156,8 @@ def generate_einvoice_irn_preflight(
             max_historical_aato_inr=max_aato,
             invoice_age_days=invoice_age_days,
             irp_30day_window_enforced=False,
+            irn_status_label="Not Applicable",
+            used_default_address_placeholders=used_placeholders,
             fin_year=fin_year,
             mode="not_mandatory_under_5cr",
             warnings=(msg,),
@@ -1638,6 +2205,8 @@ def generate_einvoice_irn_preflight(
             max_historical_aato_inr=max_aato,
             invoice_age_days=invoice_age_days,
             irp_30day_window_enforced=irp_30day_enforced,
+            irn_status_label="Blocked",
+            used_default_address_placeholders=used_placeholders,
             fin_year=fin_year,
             mode="blocked",
             warnings=tuple(warnings),
@@ -1645,57 +2214,134 @@ def generate_einvoice_irn_preflight(
             plain_english_summary=exceptions[0].narration,
         )
 
-    grand_total = _q(total_ass_val + total_cgst + total_sgst + total_igst)
+    grand_total = _q(
+        total_ass_val + total_cgst + total_sgst + total_igst + total_cess
+    )
     irn_seed = f"{sup_chk.gstin}|{req.doc_type.value}|{doc_no_clean}|{fin_year}"
     irn_preview = hashlib.sha256(irn_seed.encode("utf-8")).hexdigest()
 
+    sup_typ_map = {
+        EInvoiceSupplyCategory.STOCK_TRANSFER: "B2B",
+        EInvoiceSupplyCategory.B2B: "B2B",
+        EInvoiceSupplyCategory.EXPORT_LUT: "EXPWOP",
+        EInvoiceSupplyCategory.EXPORT_WITH_TAX: "EXPWP",
+    }
+    sup_typ = sup_typ_map.get(req.supply_category, "B2B")
+
+    seller_dtls: dict[str, Any] = {
+        "Gstin": sup_chk.gstin,
+        "LglNm": req.brand_name.strip()[:100],
+        "Addr1": sup_addr1[:100],
+        "Loc": sup_loc[:100],
+        "Pin": int(sup_pin),
+        "Stcd": sup_chk.gstin[:2],
+    }
+    if sup_addr2_raw:
+        seller_dtls["Addr2"] = sup_addr2_raw[:100]
+    if sup_trade_raw:
+        seller_dtls["TrdNm"] = sup_trade_raw[:100]
+    buyer_dtls: dict[str, Any] = {
+        "Gstin": buyer_gstin_clean,
+        "LglNm": req.buyer_name.strip()[:100],
+        "Pos": buy_state_disp,
+        "Addr1": buy_addr1[:100],
+        "Loc": buy_loc[:100],
+        "Pin": int(buy_pin),
+        "Stcd": buy_state_disp,
+    }
+    if buy_addr2_raw:
+        buyer_dtls["Addr2"] = buy_addr2_raw[:100]
+    if buy_trade_raw:
+        buyer_dtls["TrdNm"] = buy_trade_raw[:100]
+
     nic_payload: dict[str, Any] = {
         "Version": "1.1",
-        "TranDtls": {"TaxSch": "GST", "SupTyp": req.supply_category.value},
+        "TranDtls": {
+            "TaxSch": "GST",
+            "SupTyp": sup_typ,
+            "RegRev": "Y" if req.reverse_charge else "N",
+            "IgstOnIntra": "N",
+        },
         "DocDtls": {
             "Typ": req.doc_type.value,
             "No": doc_no_clean,
             "Dt": req.doc_date.strftime("%d/%m/%Y"),
         },
-        "SellerDtls": {
-            "Gstin": sup_chk.gstin,
-            "LglNm": req.brand_name.strip(),
-            "Stcd": sup_chk.gstin[:2],
-        },
-        "BuyerDtls": {
-            "Gstin": buyer_gstin_clean,
-            "LglNm": req.buyer_name.strip(),
-            "Pos": buy_state_disp,
-            "Stcd": buy_state_disp,
-        },
+        "SellerDtls": seller_dtls,
+        "BuyerDtls": buyer_dtls,
         "ItemList": nic_items,
         "ValDtls": {
-            "AssVal": str(total_ass_val),
-            "CgstVal": str(total_cgst),
-            "SgstVal": str(total_sgst),
-            "IgstVal": str(total_igst),
-            "TotInvVal": str(grand_total),
+            "AssVal": _to_nic_json_number(total_ass_val),
+            "CgstVal": _to_nic_json_number(total_cgst),
+            "SgstVal": _to_nic_json_number(total_sgst),
+            "IgstVal": _to_nic_json_number(total_igst),
+            "CesVal": _to_nic_json_number(total_cess),
+            "Discount": _to_nic_json_number(total_discount),
+            "TotInvVal": _to_nic_json_number(grand_total),
         },
     }
+    nic_errors = validate_nic_einvoice_v1_1_payload(nic_payload)
+    if nic_errors:
+        exceptions.append(
+            ReconciliationException(
+                source="einvoice_engine",
+                code="NIC_SCHEMA_VALIDATION_FAILED",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration=(
+                    "NIC IRP v1.1 schema validation failed: " + "; ".join(nic_errors)
+                ),
+                metadata={"errors": nic_errors},
+            )
+        )
+        return EInvoicePreFlightResult(
+            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+            einvoice_mandatory=True,
+            applicable_for_this_doc=True,
+            max_historical_aato_inr=max_aato,
+            invoice_age_days=invoice_age_days,
+            irp_30day_window_enforced=irp_30day_enforced,
+            irn_status_label="Blocked",
+            used_default_address_placeholders=used_placeholders,
+            irn_preview=irn_preview,
+            fin_year=fin_year,
+            nic_schema_payload=nic_payload,
+            mode="blocked",
+            warnings=tuple(warnings),
+            exceptions=tuple(exceptions),
+            plain_english_summary=(
+                "Blocked: NIC IRP v1.1 schema validation failed — "
+                + "; ".join(nic_errors)
+            ),
+        )
+
     qr_preview = json.dumps(
         {
+            "Status": "Pre-Flight Preview — Upload to NIC IRP",
+            "IsLiveIrpRegistered": False,
+            "IrnPreviewHash": irn_preview,
             "SellerGstin": sup_chk.gstin,
             "BuyerGstin": buyer_gstin_clean,
             "DocNo": doc_no_clean,
             "DocTyp": req.doc_type.value,
             "DocDt": req.doc_date.strftime("%d/%m/%Y"),
-            "TotInvVal": str(grand_total),
+            "TotInvVal": _to_nic_json_number(grand_total),
             "ItemCnt": len(nic_items),
             "MainHsnCode": nic_items[0]["HsnCd"] if nic_items else "",
-            "Irn": irn_preview,
-            "Mode": "offline_irp_simulation",
+            "Note": (
+                "Pre-flight preview only — upload nic_schema_payload to NIC IRP / "
+                "Bulk Generation Tool for a live signed IRN."
+            ),
         }
     )
 
     final_state = SafeEndState.NEEDS_REVIEW if warnings else SafeEndState.AUTO_VERIFIED
     summary = (
-        f"E-Invoice NIC v1.1 payload ready ({req.doc_type.value} {doc_no_clean}, Rs {grand_total}, "
-        f"{invoice_age_days} days old, FY {fin_year}). Deterministic SHA-256 IRN preview generated."
+        "Pre-Flight Preview — Upload to NIC IRP: "
+        f"E-Invoice NIC v1.1 payload ready ({req.doc_type.value} {doc_no_clean}, "
+        f"Rs {grand_total}, {invoice_age_days} days old, FY {fin_year}). "
+        "Deterministic SHA-256 IRN preview generated; not registered with NIC IRP."
     )
     return EInvoicePreFlightResult(
         safe_end_state=final_state,
@@ -1704,11 +2350,14 @@ def generate_einvoice_irn_preflight(
         max_historical_aato_inr=max_aato,
         invoice_age_days=invoice_age_days,
         irp_30day_window_enforced=irp_30day_enforced,
+        is_live_irp_registered=False,
+        irn_status_label="Pre-Flight Preview — Upload to NIC IRP",
+        used_default_address_placeholders=used_placeholders,
         irn_preview=irn_preview,
         fin_year=fin_year,
         nic_schema_payload=nic_payload,
         signed_qr_payload_preview=qr_preview,
-        mode="offline_irp_simulation",
+        mode="preflight_preview_upload_to_nic_irp",
         warnings=tuple(warnings),
         exceptions=tuple(exceptions),
         plain_english_summary=summary,

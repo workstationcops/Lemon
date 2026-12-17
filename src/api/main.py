@@ -149,6 +149,14 @@ from src.ingest.purchase_bills import (
     inspect_pdf_bytes,
     load_sample_purchase_bill_texts,
 )
+from src.ingest.marketplace_csv import (
+    build_amazon_multichannel_lines,
+    build_flipkart_multichannel_lines,
+    parse_amazon_mtr_csv,
+    parse_amazon_settlement_csv,
+    parse_flipkart_sales_csv,
+    parse_flipkart_settlement_csv,
+)
 from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
 from src.ingest.shiprocket_csv import parse_shiprocket_csv
 from src.ingest.shopify_csv import normalize_state_code, parse_shopify_orders
@@ -199,6 +207,8 @@ from src.schema import (
     InvertedDutyCheckRequest,
     ISDGstr6Request,
     LaunchPricingSimRequest,
+    MarketplaceCSVImportRequest,
+    MarketplaceCSVImportResponse,
     MAX_SAFE_MONEY,
     MultiChannelReconRequest,
     MultiSlabCheckRequest,
@@ -215,6 +225,7 @@ from src.schema import (
     ROCComplianceRequest,
     Rule46InvoiceRequest,
     SafeEndState,
+    SalesChannel,
     SalesReconRequest,
     SKUHsnOverrideUpsertRequest,
     ShopifyApplyDiffsRequest,
@@ -4529,6 +4540,284 @@ def multichannel_einvoice_irn_endpoint(payload: EInvoicePreFlightRequest) -> JSO
             ),
         )
     return _safe_response(res)
+
+
+@app.post("/api/v1/multichannel/import-csv")
+def multichannel_import_csv_endpoint(
+    payload: MarketplaceCSVImportRequest,
+) -> JSONResponse:
+    """Import real Amazon/Flipkart tax & settlement CSVs and optionally reconcile 0.5% TCS."""
+    if payload.channel not in {SalesChannel.AMAZON_IN, SalesChannel.FLIPKART}:
+        ex = ReconciliationException(
+            source="marketplace_csv_api",
+            code="UNSUPPORTED_MARKETPLACE_CSV_CHANNEL",
+            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+            bucket=TriageBucket.A,
+            amount_diff=Decimal("0.00"),
+            narration=(
+                "UNSUPPORTED_MARKETPLACE_CSV_CHANNEL: CSV import supports only "
+                f"amazon_in and flipkart, got '{payload.channel.value}'."
+            ),
+        )
+        return _safe_response(
+            MarketplaceCSVImportResponse(
+                safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+                channel=payload.channel,
+                exceptions=(ex,),
+                plain_english_summary=ex.narration,
+            )
+        )
+
+    try:
+        parse_exceptions: list[ReconciliationException] = []
+        warnings: list[str] = []
+        parse_summary: dict[str, Any] = {}
+
+        if payload.channel == SalesChannel.AMAZON_IN:
+            mtr = parse_amazon_mtr_csv(payload.tax_report_csv)
+            settlement = (
+                parse_amazon_settlement_csv(payload.settlement_csv)
+                if payload.settlement_csv.strip()
+                else None
+            )
+            tax_report_exceptions = list(mtr.exceptions)
+            parse_exceptions.extend(tax_report_exceptions)
+            warnings.extend(mtr.warnings)
+            rows_parsed = len(mtr.rows)
+            if settlement is not None:
+                parse_exceptions.extend(settlement.exceptions)
+                warnings.extend(settlement.warnings)
+            lines, bridge_exceptions = build_amazon_multichannel_lines(
+                mtr,
+                settlement,
+                default_dispatch_state=payload.default_dispatch_state,
+            )
+            parse_exceptions.extend(bridge_exceptions)
+            parse_summary = {
+                "parser": "amazon_mtr",
+                "detected_segment": mtr.detected_segment,
+                "rows_parsed": rows_parsed,
+                "b2b_row_count": mtr.b2b_row_count,
+                "b2c_row_count": mtr.b2c_row_count,
+                "shipment_rows": mtr.shipment_rows,
+                "refund_rows": mtr.refund_rows,
+                "cancelled_rows_skipped": mtr.cancelled_rows_skipped,
+                "free_replacement_rows_skipped": mtr.free_replacement_rows_skipped,
+                "gross_taxable_value": str(mtr.gross_taxable_value),
+                "returns_taxable_value": str(mtr.returns_taxable_value),
+                "net_taxable_value": str(mtr.net_taxable_value),
+                "net_cgst": str(mtr.net_cgst),
+                "net_sgst": str(mtr.net_sgst),
+                "net_igst": str(mtr.net_igst),
+                "net_cess": str(mtr.net_cess),
+                "net_total_tax": str(mtr.net_total_tax),
+                "tcs_reported_in_mtr": str(mtr.tcs_reported_in_mtr),
+                "tax_report_safe_end_state": mtr.safe_end_state.value,
+            }
+            if settlement is not None:
+                parse_summary.update(
+                    {
+                        "settlement_format_detected": settlement.format_detected,
+                        "settlement_safe_end_state": settlement.safe_end_state.value,
+                        "settlement_rows_parsed": len(settlement.rows),
+                        "settlement_currency": settlement.currency,
+                        "settlement_gross_product_sales": str(
+                            settlement.gross_product_sales
+                        ),
+                        "settlement_refund_product_sales": str(
+                            settlement.refund_product_sales
+                        ),
+                        "settlement_commission_and_selling_fees": str(
+                            settlement.commission_and_selling_fees
+                        ),
+                        "settlement_commission_gst": str(settlement.commission_gst),
+                        "settlement_tcs_deducted": str(settlement.tcs_deducted),
+                        "settlement_tds_194o_deducted": str(
+                            settlement.tds_194o_deducted
+                        ),
+                        "settlement_net_payout_amount": str(
+                            settlement.net_payout_amount
+                        ),
+                    }
+                )
+        else:
+            sales = parse_flipkart_sales_csv(payload.tax_report_csv)
+            settlement = (
+                parse_flipkart_settlement_csv(payload.settlement_csv)
+                if payload.settlement_csv.strip()
+                else None
+            )
+            parse_exceptions.extend(sales.exceptions)
+            warnings.extend(sales.warnings)
+            rows_parsed = len(sales.rows)
+            if settlement is not None:
+                parse_exceptions.extend(settlement.exceptions)
+                warnings.extend(settlement.warnings)
+            lines, bridge_exceptions = build_flipkart_multichannel_lines(
+                sales,
+                settlement,
+                default_dispatch_state=payload.default_dispatch_state,
+            )
+            parse_exceptions.extend(bridge_exceptions)
+            parse_summary = {
+                "parser": "flipkart_sales",
+                "rows_parsed": rows_parsed,
+                "sale_rows": sales.sale_rows,
+                "return_rows": sales.return_rows,
+                "cancelled_rows_skipped": sales.cancelled_rows_skipped,
+                "b2b_row_count": sales.b2b_row_count,
+                "b2c_row_count": sales.b2c_row_count,
+                "gross_taxable_value": str(sales.gross_taxable_value),
+                "returns_taxable_value": str(sales.returns_taxable_value),
+                "net_taxable_value": str(sales.net_taxable_value),
+                "net_cgst": str(sales.net_cgst),
+                "net_sgst": str(sales.net_sgst),
+                "net_igst": str(sales.net_igst),
+                "net_cess": str(sales.net_cess),
+                "net_total_tax": str(sales.net_total_tax),
+                "tcs_total": str(sales.tcs_total),
+                "tcs_cgst": str(sales.tcs_cgst),
+                "tcs_sgst": str(sales.tcs_sgst),
+                "tcs_igst": str(sales.tcs_igst),
+                "tds_194o_total": str(sales.tds_194o_total),
+                "marketplace_fee_total": str(sales.marketplace_fee_total),
+                "marketplace_fee_gst_total": str(sales.marketplace_fee_gst_total),
+                "bank_settlement_total": str(sales.bank_settlement_total),
+                "has_settlement_columns": sales.has_settlement_columns,
+                "tax_report_safe_end_state": sales.safe_end_state.value,
+            }
+            if settlement is not None:
+                parse_summary.update(
+                    {
+                        "settlement_rows_parsed": len(settlement.rows),
+                        "settlement_safe_end_state": settlement.safe_end_state.value,
+                        "settlement_total_marketplace_fee": str(
+                            settlement.total_marketplace_fee
+                        ),
+                        "settlement_total_marketplace_fee_gst": str(
+                            settlement.total_marketplace_fee_gst
+                        ),
+                        "settlement_total_tcs": str(settlement.total_tcs),
+                        "settlement_total_tds_194o": str(settlement.total_tds_194o),
+                        "settlement_total_bank_settlement": str(
+                            settlement.total_bank_settlement
+                        ),
+                    }
+                )
+    except ValueError as exc:
+        ex = ReconciliationException(
+            source="marketplace_csv_api",
+            code="INVALID_MARKETPLACE_CSV_FORMAT",
+            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+            bucket=TriageBucket.A,
+            amount_diff=Decimal("0.00"),
+            narration=f"INVALID_MARKETPLACE_CSV_FORMAT: {exc}",
+        )
+        return _safe_response(
+            MarketplaceCSVImportResponse(
+                safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+                channel=payload.channel,
+                exceptions=(ex,),
+                plain_english_summary=ex.narration,
+            )
+        )
+
+    reconciliation = None
+    has_hard_parse_block = any(
+        ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK for ex in parse_exceptions
+    )
+    if len(lines) == 0 and not has_hard_parse_block:
+        parse_exceptions.append(
+            ReconciliationException(
+                source="marketplace_csv_api",
+                code="EMPTY_MARKETPLACE_CSV_DATA",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=Decimal("0.00"),
+                narration=(
+                    "No reconcilable marketplace sales/return lines were produced from "
+                    "the uploaded CSV."
+                ),
+            )
+        )
+    if payload.reconcile and not has_hard_parse_block and len(lines) >= 1:
+        reconciliation = reconcile_multichannel_and_tcs(
+            MultiChannelReconRequest(
+                brand_name=payload.brand_name,
+                return_period=payload.return_period,
+                recon_date=payload.recon_date,
+                aato_inr=payload.aato_inr,
+                ever_crossed_5cr_since_2017=payload.ever_crossed_5cr_since_2017,
+                registered_state_gstins=payload.registered_state_gstins,
+                lines=lines,
+                persist_audit=False,
+            )
+        )
+        parse_exceptions.extend(reconciliation.exceptions)
+        warnings.extend(reconciliation.warnings)
+
+    if any(
+        ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK for ex in parse_exceptions
+    ) or (
+        reconciliation is not None
+        and (
+            reconciliation.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+            or not reconciliation.books_balanced
+        )
+    ):
+        final_state = SafeEndState.HARD_INTEGRITY_BLOCK
+    elif any(
+        ex.severity == SafeEndState.NEEDS_REVIEW for ex in parse_exceptions
+    ) or (
+        reconciliation is not None
+        and reconciliation.safe_end_state == SafeEndState.NEEDS_REVIEW
+    ):
+        final_state = SafeEndState.NEEDS_REVIEW
+    else:
+        final_state = SafeEndState.AUTO_VERIFIED
+
+    if final_state == SafeEndState.AUTO_VERIFIED:
+        summary = (
+            f"Imported {rows_parsed} {payload.channel.value} CSV row(s) into {len(lines)} "
+            "grouped channel line(s)"
+        )
+        if reconciliation is not None:
+            summary += (
+                f"; reconciled with Rs {reconciliation.net_sales_revenue_inr} net sales, "
+                f"Rs {reconciliation.total_statutory_tcs_inr} statutory 0.5% TCS and "
+                "Dr == Cr books balanced."
+            )
+        else:
+            summary += "."
+    elif parse_exceptions:
+        summary = parse_exceptions[0].narration
+    else:
+        summary = "Marketplace CSV import requires review."
+
+    if payload.persist_audit and final_state == SafeEndState.AUTO_VERIFIED:
+        get_workspace_store().record_audit_event(
+            entity_type="marketplace_csv_import",
+            entity_id=f"{payload.channel.value}:{payload.return_period}",
+            action="marketplace_csv_import_verified",
+            actor="founder",
+            detail=(
+                f"Imported {rows_parsed} {payload.channel.value} CSV rows into "
+                f"{len(lines)} lines; final state auto_verified."
+            ),
+        )
+
+    response = MarketplaceCSVImportResponse(
+        safe_end_state=final_state,
+        channel=payload.channel,
+        rows_parsed=rows_parsed,
+        lines_generated=tuple(lines),
+        parse_summary=parse_summary,
+        reconciliation=reconciliation,
+        warnings=tuple(warnings),
+        exceptions=tuple(parse_exceptions),
+        plain_english_summary=summary,
+    )
+    return _safe_response(response)
 
 
 # --- F13 Endpoints: ROC Compliance Data Room, DIR-3 KYC & 0%-Commission CA/CS Handoff ---

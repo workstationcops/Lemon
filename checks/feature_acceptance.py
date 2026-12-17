@@ -82,6 +82,7 @@ from src.engine.multichannel import (
     generate_einvoice_irn_preflight,
     load_sample_multichannel_bundle,
     reconcile_multichannel_and_tcs,
+    validate_nic_einvoice_v1_1_payload,
 )
 from src.engine.purchase_bills import (
     reconcile_purchase_bill_batch,
@@ -109,6 +110,14 @@ from src.ingest.bank_csv import (
     parse_bank_statement_csv,
 )
 from src.ingest.gstr2b_json import load_sample_gstr2b_json, parse_gstr2b_json
+from src.ingest.marketplace_csv import (
+    build_amazon_multichannel_lines,
+    build_flipkart_multichannel_lines,
+    parse_amazon_mtr_csv,
+    parse_amazon_settlement_csv,
+    parse_flipkart_sales_csv,
+    parse_flipkart_settlement_csv,
+)
 from src.ingest.purchase_bills import load_sample_purchase_bill_texts
 from src.ingest.razorpay_csv import (
     parse_razorpay_recon_api_payload,
@@ -4851,6 +4860,242 @@ def _scenario_f12_isd_gstr6_and_einvoice_30day() -> ScenarioOutcome:
     )
 
 
+def _scenario_f12_b1b_nic_v1_1_and_tds_194o() -> ScenarioOutcome:
+    b = load_sample_multichannel_bundle()
+    e_ok = generate_einvoice_irn_preflight(
+        EInvoicePreFlightRequest.model_validate(b["einvoice_default"])
+    )
+    payload = e_ok.nic_schema_payload
+    stf = generate_einvoice_irn_preflight(
+        EInvoicePreFlightRequest.model_validate(
+            {
+                **b["einvoice_default"],
+                "supply_category": "STF",
+                "buyer_gstin": "29AABCL1234C1Z0",
+                "buyer_state": "KA",
+            }
+        )
+    )
+    exp_lut_data = {
+        **b["einvoice_default"],
+        "supply_category": "EXPWOP",
+        "buyer_name": "Global Retail LLC",
+        "buyer_gstin": "",
+        "items": [{**b["einvoice_default"]["items"][0], "igst": "0.00"}],
+    }
+    for key in ("buyer_addr1", "buyer_loc", "buyer_pin"):
+        exp_lut_data.pop(key, None)
+    exp_lut = generate_einvoice_irn_preflight(
+        EInvoicePreFlightRequest.model_validate(exp_lut_data)
+    )
+    bad_pin = generate_einvoice_irn_preflight(
+        EInvoicePreFlightRequest.model_validate(
+            {**b["einvoice_default"], "supplier_pin": "12345"}
+        )
+    )
+    mc = dict(b["multichannel_default"])
+    mc["lines"] = [
+        {
+            **mc["lines"][0],
+            "reported_tds_194o_deducted": "180.00",
+            "net_payout_received": "156060.00",
+        }
+    ]
+    tds_res = reconcile_multichannel_and_tcs(
+        MultiChannelReconRequest.model_validate(mc)
+    )
+
+    # Real Amazon MTR (B2C + B2B, IST boundary) + Settlement V2 TSV -> reconcile.
+    amz_mtr_csv = "\n".join(
+        [
+            "Seller GSTIN,Invoice Number,Invoice Date,Transaction Type,Order ID,Ship From State,Ship To State,Customer Bill To GSTID,Invoice Amount,Tax Exclusive Gross,Total Tax Amount,CGST Tax,SGST Tax,IGST Tax,TCS CGST Amount,TCS SGST Amount,TCS IGST Amount,SKU,HSN/SAC,Quantity",
+            "27AABCL1234C1Z4,INV-F12-1,2026-03-31T19:30:00Z,Shipment,AMZ-F12-1,MH,KA,,105000.00,100000.00,5000.00,0,0,5000.00,0,0,500.00,SKU-A,610910,1",
+            "27AABCL1234C1Z4,INV-F12-2,01/04/2026,Shipment,AMZ-F12-2,MH,MH,27AABCZ5544K1ZW,52500.00,50000.00,2500.00,1250.00,1250.00,0,125.00,125.00,0,SKU-B,610910,2",
+        ]
+    )
+    amz_settlement_rows = [
+        [
+            "Settlement ID",
+            "Settlement Start Date",
+            "Settlement End Date",
+            "Deposit Date",
+            "Total Amount",
+            "Currency",
+            "Transaction Type",
+            "Order ID",
+            "SKU",
+            "Posted Date",
+            "Amount Type",
+            "Amount Description",
+            "Amount",
+        ],
+        [
+            "SET-F12",
+            "30.03.2026",
+            "31.03.2026",
+            "31.03.2026 19:30:00 UTC",
+            "130640.00",
+            "INR",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        ],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-1", "SKU-A", "31.03.2026 19:30:00 UTC", "ItemPrice", "Principal", "100000.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-1", "SKU-A", "31.03.2026 19:30:00 UTC", "ItemPrice", "Tax", "5000.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-1", "SKU-A", "31.03.2026 19:30:00 UTC", "ItemFees", "Commission", "-15000.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-1", "SKU-A", "31.03.2026 19:30:00 UTC", "ItemFees", "GST on Commission", "-2700.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-1", "SKU-A", "31.03.2026 19:30:00 UTC", "ItemWithheldTax", "TCS IGST", "-500.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-1", "SKU-A", "31.03.2026 19:30:00 UTC", "ItemWithheldTax", "TDS Section 194-O", "-100.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-2", "SKU-B", "31.03.2026 19:30:00 UTC", "ItemPrice", "Principal", "50000.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-2", "SKU-B", "31.03.2026 19:30:00 UTC", "ItemPrice", "Tax", "2500.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-2", "SKU-B", "31.03.2026 19:30:00 UTC", "ItemFees", "Commission", "-7000.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-2", "SKU-B", "31.03.2026 19:30:00 UTC", "ItemFees", "GST on Commission", "-1260.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-2", "SKU-B", "31.03.2026 19:30:00 UTC", "ItemWithheldTax", "TCS CGST", "-125.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-2", "SKU-B", "31.03.2026 19:30:00 UTC", "ItemWithheldTax", "TCS SGST", "-125.00"],
+        ["", "", "", "", "", "", "Order", "AMZ-F12-2", "SKU-B", "31.03.2026 19:30:00 UTC", "ItemWithheldTax", "TDS Section 194-O", "-50.00"],
+    ]
+    amz_settlement_tsv = "\n".join("\t".join(r) for r in amz_settlement_rows)
+    amz_mtr = parse_amazon_mtr_csv(amz_mtr_csv)
+    amz_settlement = parse_amazon_settlement_csv(amz_settlement_tsv)
+    amz_lines, amz_bridge_ex = build_amazon_multichannel_lines(amz_mtr, amz_settlement)
+    amz_res = reconcile_multichannel_and_tcs(
+        MultiChannelReconRequest(
+            brand_name="Lemon Apparel Studio Pvt. Ltd.",
+            return_period="042026",
+            recon_date="2026-04-30",
+            aato_inr=Decimal("65000000.00"),
+            ever_crossed_5cr_since_2017=True,
+            registered_state_gstins={
+                "MH": "27AABCL1234C1Z4",
+                "KA": "29AABCL1234C1Z0",
+            },
+            lines=amz_lines,
+        )
+    )
+
+    # Real Flipkart Sales/Tax CSV + Flipkart Settlement CSV -> reconcile.
+    fk_sales_csv = "\n".join(
+        [
+            "Seller GSTIN,Order ID,Order Item ID,Buyer Invoice ID (Invoice Number),Buyer Invoice Date,Event Type,Event Sub Type,SKU,HSN Code (HSN/SAC),Item Quantity,Order Shipped From State,Customer's Delivery State,Customer's GSTIN,Final Invoice Amount (Buyer Invoice Amount),Taxable Value (Final Invoice Amount -Taxes),IGST Amount (Rs.),TCS IGST Amount (Rs.),TDS 194O Amount (Rs.),Commission,Taxes on Marketplace Fee (GST),Bank Settlement Value (Settlement)",
+            "27AABCL1234C1Z4,FK-1,FK-1-1,FLK-INV-F12,2026-03-31T19:30:00Z,Sale,Sale,SKU-A,610910,1,MH,KA,,105000.00,100000.00,5000.00,500.00,100.00,-10000.00,-1800.00,92600.00",
+        ]
+    )
+    fk_settlement_csv = "\n".join(
+        [
+            "NEFT ID,Payment Date,Order ID,Order Item ID,Order Item Value,Marketplace Fee,Taxes on Marketplace Fee,TDS 194O,TCS,Bank Settlement Value",
+            "NEFT-F12,02-04-2026,FK-1,FK-1-1,100000.00,-10000.00,-1800.00,100.00,-500.00,92600.00",
+        ]
+    )
+    fk_sales = parse_flipkart_sales_csv(fk_sales_csv)
+    fk_settlement = parse_flipkart_settlement_csv(fk_settlement_csv)
+    fk_lines, fk_bridge_ex = build_flipkart_multichannel_lines(fk_sales, fk_settlement)
+    fk_res = reconcile_multichannel_and_tcs(
+        MultiChannelReconRequest(
+            brand_name="Lemon Apparel Studio Pvt. Ltd.",
+            return_period="042026",
+            recon_date="2026-04-30",
+            aato_inr=Decimal("65000000.00"),
+            ever_crossed_5cr_since_2017=True,
+            registered_state_gstins={
+                "MH": "27AABCL1234C1Z4",
+                "KA": "29AABCL1234C1Z0",
+            },
+            lines=fk_lines,
+        )
+    )
+
+    buyer_dtls = payload.get("BuyerDtls", {})
+    seller_dtls = payload.get("SellerDtls", {})
+    item0 = (payload.get("ItemList") or [{}])[0]
+    val_dtls = payload.get("ValDtls", {})
+    passed = (
+        e_ok.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and e_ok.is_live_irp_registered is False
+        and e_ok.irn_status_label == "Pre-Flight Preview — Upload to NIC IRP"
+        and "Irn" not in payload
+        and validate_nic_einvoice_v1_1_payload(payload) == []
+        and val_dtls.get("TotInvVal") == 157500
+        and isinstance(val_dtls.get("TotInvVal"), (int, float))
+        and not isinstance(val_dtls.get("TotInvVal"), str)
+        and seller_dtls.get("Addr1") == "Bandra Kurla Complex"
+        and seller_dtls.get("Loc") == "Mumbai"
+        and seller_dtls.get("Pin") == 400051
+        and buyer_dtls.get("Addr1") == "MG Road"
+        and buyer_dtls.get("Loc") == "Bengaluru"
+        and buyer_dtls.get("Pin") == 560001
+        and item0.get("UnitPrice") == 1000
+        and item0.get("TotAmt") == 150000
+        and item0.get("AssAmt") == 150000
+        and isinstance(item0.get("AssAmt"), (int, float))
+        and stf.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and stf.nic_schema_payload["TranDtls"]["SupTyp"] == "B2B"
+        and validate_nic_einvoice_v1_1_payload(stf.nic_schema_payload) == []
+        and exp_lut.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and exp_lut.used_default_address_placeholders
+        and exp_lut.nic_schema_payload["TranDtls"]["SupTyp"] == "EXPWOP"
+        and validate_nic_einvoice_v1_1_payload(exp_lut.nic_schema_payload) == []
+        and exp_lut.nic_schema_payload["BuyerDtls"]["Addr1"]
+        == "Foreign Buyer Address"
+        and exp_lut.nic_schema_payload["BuyerDtls"]["Pin"] == 999999
+        and bad_pin.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(ex.code == "INVALID_EINVOICE_PIN_CODE" for ex in bad_pin.exceptions)
+        and tds_res.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and tds_res.total_reported_tds_194o_inr == Decimal("180.00")
+        and tds_res.books_balanced
+        and any(
+            p.account == "TDS_194O_Receivable_Asset" and p.dr == Decimal("180.00")
+            for p in tds_res.trial_balance
+        )
+        and amz_mtr.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and amz_settlement.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and amz_bridge_ex == []
+        and amz_res.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and amz_res.books_balanced
+        and amz_res.total_statutory_tcs_inr == Decimal("750.00")
+        and amz_res.total_reported_tds_194o_inr == Decimal("150.00")
+        and fk_sales.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and fk_settlement.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and fk_bridge_ex == []
+        and fk_res.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and fk_res.books_balanced
+        and fk_res.total_reported_tds_194o_inr == Decimal("100.00")
+    )
+    return ScenarioOutcome(
+        feature_id="F12",
+        scenario_id="F12-B1b",
+        title="Amazon/Flipkart CSV Parsers, Multichannel Dr==Cr E2E & Official NIC E-Invoice v1.1",
+        passed=passed,
+        safe_end_state="auto_verified" if passed else "hard_integrity_block",
+        books_balanced=tds_res.books_balanced and amz_res.books_balanced and fk_res.books_balanced,
+        metrics={
+            "tot_inv_val": str(val_dtls.get("TotInvVal")),
+            "seller_pin": str(seller_dtls.get("Pin")),
+            "buyer_pin": str(buyer_dtls.get("Pin")),
+            "stf_suptyp": str(stf.nic_schema_payload.get("TranDtls", {}).get("SupTyp")),
+            "export_lut_suptyp": str(
+                exp_lut.nic_schema_payload.get("TranDtls", {}).get("SupTyp")
+            ),
+            "reported_tds_194o": str(tds_res.total_reported_tds_194o_inr),
+            "amazon_lines": str(len(amz_lines)),
+            "amazon_statutory_tcs": str(amz_res.total_statutory_tcs_inr),
+            "amazon_reported_tds_194o": str(amz_res.total_reported_tds_194o_inr),
+            "flipkart_lines": str(len(fk_lines)),
+            "flipkart_statutory_tcs": str(fk_res.total_statutory_tcs_inr),
+        },
+        alerts=tuple(ex.narration for ex in bad_pin.exceptions),
+        detail=(
+            "Verified real Amazon MTR (B2C+B2B, UTC boundary -> IST) + Settlement V2 TSV and "
+            "Flipkart Sales/Tax + Settlement CSV parsing through Dr==Cr reconciliation with "
+            "0.5% Sec 52 TCS and TDS 194-O, plus numeric NIC v1.1 payload validation, "
+            "STF->B2B, export SupTyp, foreign buyer placeholders, PIN block and preview labels."
+        ),
+    )
+
+
 def _scenario_f12_api_audit_and_ui() -> ScenarioOutcome:
     b = load_sample_multichannel_bundle()
     mc = dict(b["multichannel_default"])
@@ -5185,6 +5430,7 @@ def run_feature_acceptance(
         ("F11", _scenario_f11_b1a_top6_banks_cc_od_and_unverified_itc),
         ("F12", _scenario_f12_multichannel_tcs_and_apob),
         ("F12", _scenario_f12_isd_gstr6_and_einvoice_30day),
+        ("F12", _scenario_f12_b1b_nic_v1_1_and_tds_194o),
         ("F12", _scenario_f12_api_audit_and_ui),
         ("F13", _scenario_f13_roc_sec403_and_llp_rule24),
         ("F13", _scenario_f13_dir3_kyc_and_zero_comm_handoff),
