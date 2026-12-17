@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4187`
-- **Summary:** All 50 scenarios across 13 acceptance test features (F01 to F13) successfully executed with exact double-entry balance (Dr == Cr), strict safe end-state transitions, and crystal-clear, actionable plain-English founder alerts.
+- **Judge Cost:** `Rs 0.4070`
+- **Summary:** All 51 feature acceptance scenarios successfully passed with rigorous validation. Double-entry bookkeeping rules (Dr == Cr) are strictly respected across all modules, safe end-states (auto_verified, needs_review, hard_integrity_block) are properly enforced, and founder alerts are exceptionally clear, actionable, and formatted in plain English.
 
 ## Scenarios Checked
 
@@ -170,7 +170,7 @@
 ### [PASS] F06-A1 — Sprint A1 Period Partitioning, Vendor Uniqueness, 24-Thread Concurrency & ZIP Backup/Restore
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified PRAGMA user_version>=2, Nov/Dec GSTR-2B period isolation, 2-vendor INV-001 uniqueness, 24-thread BEGIN IMMEDIATE concurrency, and SHA-256 ZIP backup/restore.
-- **Numbers Verified:** `schema_version=4, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
+- **Numbers Verified:** `schema_version=5, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
 
 ### [PASS] FOUNDER-UX — Calm Founder OS Inbox, Welcome Trigger & Plain-English Intent Routing
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -253,6 +253,14 @@
 - **Detail:** Verified sample-bundle, prepare-returns, Rs 0 GSP sandbox staging & live F09 UI.
 - **Numbers Verified:** `sample_http=200, prep_http=200, stage_http=200`
 
+### [PASS] F09-A5a — F09-A5a Official GSTN GSTR-1/3B Compiler, Opening Credit Ledger & Idempotent Tally Masters
+- **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Compiled from SQLite books, validated official GSTR-1/GSTR-3B JSON schemas, and verified idempotent Tally XML LEDGER masters + GUID/REMOTEID.
+- **Numbers Verified:** `prep_http=200, outward_lines=2, rcm_igst=1530.00, opening_igst=500.00, gstr1_schema_errors=0, gstr3b_schema_errors=0, tally_masters_before_vouchers=True`
+- **Alerts Verified:**
+  - Official GSTN GSTR-1 B2CL > Rs 1L & Table 3.2 inter-state supplies verified.
+  - Opening Electronic Credit Ledger & Foreign SaaS RCM cash settled cleanly.
+
 ### [PASS] F10-S1 — F10 Statutory Calendar: QRMP 22nd vs 24th Groups, March TDS Apr-30 & OPC Sep-27 AOC-4
 - **Feature:** `F10` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified QRMP state groups (24th DL vs 22nd MH), March TDS Apr-30, OPC Sep-27 & >5Cr QRMP block.
@@ -326,7 +334,7 @@
 
 ## Judge Findings
 
-- {'check': 'All scenarios passed', 'status': 'PASS', 'details': "All 13 features and 50 scenarios report explicit 'passed: true' status without errors."}
-- {'check': 'Books stay balanced (Dr == Cr)', 'status': 'PASS', 'details': 'Trial balances and voucher checks consistently maintain exact equality between debit and credit sums across all test ledgers.'}
-- {'check': 'Safe end-states strictly respected', 'status': 'PASS', 'details': 'Transitions between auto_verified, needs_review, and hard_integrity_block accurately reflect ledger discrepancies, OCR confidence thresholds, and adversarial inputs.'}
-- {'check': 'Founder alert messages are crystal clear and actionable', 'status': 'PASS', 'details': 'Alert strings provide precise legal context, exact rupee amounts, and direct steps for resolution (e.g., GST Section 76, Rule 89(5), MSME-1, Sec 43B(h)).'}
+- Every single scenario in the dossier reported 'passed: true' with verified trial balances ensuring total debits equal total credits.
+- Safe end-states (auto_verified, needs_review, hard_integrity_block) are correctly governed by underlying data integrity checks and strict business rules.
+- Founder alerts provide precise financial and regulatory figures (e.g., Sec 76 tax leakages, TDS calculations, Sec 17(5) ITC blocks) in clear, plain English without ambiguity.
+- Robust API response codes (200, 422, 403) and SQLite database persistence layers operate reliably across concurrency and edge case scenarios.

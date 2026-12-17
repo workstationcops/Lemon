@@ -215,6 +215,9 @@ class CreditNote(BaseModel):
     sgst: Decimal = Field(default=Decimal("0.00"))
     igst: Decimal = Field(default=Decimal("0.00"))
     total_value: Decimal
+    hsn_code: str = ""
+    uqc: str = "PCS"
+    quantity: Decimal = Field(default=Decimal("1"))
 
 
 class SalesReconRequest(BaseModel):
@@ -519,6 +522,29 @@ class Rule46InvoiceResult(BaseModel):
     html_preview: str = ""
 
 
+class GSPOutwardSupplyLine(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    doc_no: str = Field(..., min_length=1, max_length=64)
+    supply_kind: str = "b2c"  # "b2b" | "b2c" | "cdnr_credit_note" | expanded GSTN kinds
+    recipient_gstin: str = ""
+    place_of_supply: str = "27"
+    hsn_code: str = ""
+    taxable_value: Decimal = Field(..., ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    cgst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    sgst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    igst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    doc_date: date | None = None
+    uqc: str = ""
+    quantity: Decimal = Field(default=Decimal("1"), ge=Decimal("0"), le=MAX_SAFE_QTY)
+    gst_rate_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
+    cess: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    reverse_charge: bool = False
+    inv_typ: str = "R"  # "R", "SEWP", "SEWOP", "DE", "CBW"
+    orig_doc_no: str = ""
+    cdnur_typ: str = ""  # "B2CL", "EXPWP", "EXPWOP"
+
+
 class SalesReconSummary(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -543,6 +569,7 @@ class SalesReconSummary(BaseModel):
     weight_discrepancy_total: Decimal = Field(default=Decimal("0.00"))
     rounding_drift_total: Decimal = Field(default=Decimal("0.00"))
     credit_notes: tuple[CreditNote, ...] = ()
+    outward_lines: tuple[GSPOutwardSupplyLine, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
     vouchers_posted: int = 0
     trial_balance: tuple[Posting, ...] = ()
@@ -858,6 +885,7 @@ class GSTR2BReconRequest(BaseModel):
     booking_date: date | None = Field(
         default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
+    company_id: str | None = None
 
 
 class GSTR2BReconResult(BaseModel):
@@ -893,6 +921,7 @@ class GSTR2BReconResult(BaseModel):
     itcsumm_verified: bool = True
     section_counts: dict[str, int] = Field(default_factory=dict)
     gstr3b_table_totals: dict[str, Decimal] = Field(default_factory=dict)
+    gstr3b_table_heads: dict[str, GSTR2BTaxHeads] = Field(default_factory=dict)
 
 
 class CAPackFormat(str, Enum):
@@ -1651,25 +1680,14 @@ class IMSRecomputeResult(BaseModel):
     table_4b2_sgst_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4b2_itc_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4d1_ineligible_itc: Decimal = Field(default=Decimal("0.00"))
+    table_4d1_igst: Decimal = Field(default=Decimal("0.00"))
+    table_4d1_cgst: Decimal = Field(default=Decimal("0.00"))
+    table_4d1_sgst: Decimal = Field(default=Decimal("0.00"))
     held_pending_itc: Decimal = Field(default=Decimal("0.00"))
     items: tuple[IMSProcessedItem, ...] = ()
     warnings: tuple[str, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
     plain_english_summary: str = ""
-
-
-class GSPOutwardSupplyLine(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    doc_no: str = Field(..., min_length=1, max_length=64)
-    supply_kind: str = "b2c"  # "b2b" | "b2c" | "cdnr_credit_note"
-    recipient_gstin: str = ""
-    place_of_supply: str = "27"
-    hsn_code: str = ""
-    taxable_value: Decimal = Field(..., ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
-    cgst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
-    sgst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
-    igst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
 
 
 class Rule26AuthRoutingResult(BaseModel):
@@ -1691,6 +1709,8 @@ class GSTR3BCashUtilization(BaseModel):
     output_cgst: Decimal = Field(default=Decimal("0.00"))
     output_sgst: Decimal = Field(default=Decimal("0.00"))
     rcm_igst_cash_mandatory: Decimal = Field(default=Decimal("0.00"))
+    rcm_cgst_cash_mandatory: Decimal = Field(default=Decimal("0.00"))
+    rcm_sgst_cash_mandatory: Decimal = Field(default=Decimal("0.00"))
     itc_igst_available: Decimal = Field(default=Decimal("0.00"))
     itc_cgst_available: Decimal = Field(default=Decimal("0.00"))
     itc_sgst_available: Decimal = Field(default=Decimal("0.00"))
@@ -1709,6 +1729,18 @@ class GSTR3BCashUtilization(BaseModel):
     table_4a5_eligible_itc: Decimal = Field(default=Decimal("0.00"))
     table_4b2_itc_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4d1_ineligible_itc: Decimal = Field(default=Decimal("0.00"))
+    opening_itc_igst: Decimal = Field(default=Decimal("0.00"))
+    opening_itc_cgst: Decimal = Field(default=Decimal("0.00"))
+    opening_itc_sgst: Decimal = Field(default=Decimal("0.00"))
+    table_4a1_import_goods_itc: Decimal = Field(default=Decimal("0.00"))
+    table_4a4_isd_itc: Decimal = Field(default=Decimal("0.00"))
+    igst_itc_used_for_igst: Decimal = Field(default=Decimal("0.00"))
+    igst_itc_used_for_cgst: Decimal = Field(default=Decimal("0.00"))
+    igst_itc_used_for_sgst: Decimal = Field(default=Decimal("0.00"))
+    cgst_itc_used_for_igst: Decimal = Field(default=Decimal("0.00"))
+    cgst_itc_used_for_cgst: Decimal = Field(default=Decimal("0.00"))
+    sgst_itc_used_for_igst: Decimal = Field(default=Decimal("0.00"))
+    sgst_itc_used_for_sgst: Decimal = Field(default=Decimal("0.00"))
 
 
 class GSPFilingPrepareRequest(BaseModel):
@@ -1726,7 +1758,7 @@ class GSPFilingPrepareRequest(BaseModel):
     gstr1_already_filed: bool = False
     gstr1a_already_filed: bool = False
     gstr3b_already_filed: bool = False
-    outward_lines: list[GSPOutwardSupplyLine] = Field(default_factory=list, max_length=500)
+    outward_lines: list[GSPOutwardSupplyLine] = Field(default_factory=list, max_length=50000)
     late_adjustments: list[GSPOutwardSupplyLine] = Field(default_factory=list, max_length=200)
     rcm_taxable_value: Decimal = Field(
         default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
@@ -1734,6 +1766,30 @@ class GSPFilingPrepareRequest(BaseModel):
     rcm_igst: Decimal = Field(
         default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
     )
+    rcm_cgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    rcm_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    opening_itc_igst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    opening_itc_cgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    opening_itc_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    import_goods_itc_igst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    import_goods_itc_cess: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    isd_itc_igst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    isd_itc_cgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    isd_itc_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    direct_gstr2b_itc_igst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    direct_gstr2b_itc_cgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    direct_gstr2b_itc_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    direct_gstr2b_rev_igst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    direct_gstr2b_rev_cgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    direct_gstr2b_rev_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    direct_gstr2b_inelig_igst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    direct_gstr2b_inelig_cgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    direct_gstr2b_inelig_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    export_zero_rated_taxable: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    export_zero_rated_igst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    nil_exempt_taxable: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    non_gst_taxable: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    cancelled_doc_nos: list[str] = Field(default_factory=list, max_length=10000)
     ims_records: list[IMSInvoiceRecord] = Field(default_factory=list, max_length=500)
     claimed_itc_override: Decimal | None = Field(
         default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
@@ -1762,6 +1818,45 @@ class GSPFilingPrepareResult(BaseModel):
     warnings: tuple[str, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
     plain_english_summary: str = ""
+
+
+class OpeningCreditLedgerRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str = "default"
+    return_period: str = ""
+    opening_itc_igst: Decimal = Field(default=Decimal("0.00"))
+    opening_itc_cgst: Decimal = Field(default=Decimal("0.00"))
+    opening_itc_sgst: Decimal = Field(default=Decimal("0.00"))
+    updated_at: str = ""
+
+
+class OpeningCreditLedgerUpdateRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str | None = None
+    opening_itc_igst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    opening_itc_cgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    opening_itc_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+
+
+class UnifiedFilingPrepareRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str | None = None
+    as_of_date: date | None = None
+    auth_mode: GSPAuthMode | None = None
+    opening_itc_igst: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    opening_itc_cgst: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    opening_itc_sgst: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    persist_opening_itc: bool = False
+    ims_records: list[IMSInvoiceRecord] | None = None
+    late_adjustments: list[GSPOutwardSupplyLine] = Field(default_factory=list, max_length=500)
+    gstr1_already_filed: bool = False
+    gstr1a_already_filed: bool = False
+    gstr3b_already_filed: bool = False
+    claimed_itc_override: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    carry_forward_bill_ids: list[str] = Field(default_factory=list, max_length=500)
 
 
 class GSPSubmitRequest(GSPFilingPrepareRequest):

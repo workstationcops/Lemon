@@ -19,11 +19,17 @@ from collections.abc import Callable
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-from src.engine.gst import THRESHOLD_RATE_RULES, _normalize_gst_state, lookup_hsn
+from src.engine.gst import (
+    GST_STATE_PREFIX_MAP,
+    THRESHOLD_RATE_RULES,
+    _normalize_gst_state,
+    lookup_hsn,
+)
 from src.engine.ledger import Ledger
 from src.ingest.shopify_csv import INDIAN_STATE_CODES
 from src.schema import (
     CreditNote,
+    GSPOutwardSupplyLine,
     PaymentMode,
     Posting,
     RazorpaySettlement,
@@ -49,6 +55,9 @@ ROUNDING_TOLERANCE = Decimal("0.05")
 VALID_CANONICAL_STATES = set(INDIAN_STATE_CODES.values())
 CANCELLED_FINANCIAL_STATUSES = {"voided"}
 CANCELLED_FULFILLMENT_STATUSES = {"cancelled", "canceled"}
+STATE_CODE_TO_GST_PREFIX: dict[str, str] = {
+    code: prefix for prefix, (code, _name) in GST_STATE_PREFIX_MAP.items() if prefix != "28"
+}
 
 
 def _q(amount: Decimal) -> Decimal:
@@ -451,6 +460,7 @@ def reconcile_d2c_sales(
     ledger = Ledger()
     exceptions: list[ReconciliationException] = []
     credit_notes: list[CreditNote] = []
+    outward_supply_lines: list[GSPOutwardSupplyLine] = []
 
     clean_cn_prefix = re.sub(r"[^A-Z0-9]", "", credit_note_prefix.strip().upper()) or "CN"
     stateless_cn_counters: dict[tuple[str, int], int] = {}
@@ -1051,6 +1061,56 @@ def reconcile_d2c_sales(
                 buyer_code=effective_buyer_state,
             )
 
+        # Resolve primary HSN/UQC/quantity for GSTR-1 Table 12 & Credit Notes (never fabricate HSNs).
+        order_hsn = ""
+        order_uqc = "PCS"
+        order_qty = ONE
+        if order.lines:
+            first_line = order.lines[0]
+            entry, _custom_rate, hsn_display = _resolve_line_hsn_rate_source(
+                first_line, order, sku_overrides
+            )
+            if entry is not None:
+                order_hsn = entry.code
+                order_uqc = (entry.uqc or "PCS").strip().upper() or "PCS"
+            elif first_line.hsn_code.strip():
+                order_hsn = first_line.hsn_code.strip()
+            total_order_qty = ZERO
+            for ln in order.lines:
+                total_order_qty = _q(
+                    total_order_qty + (ln.quantity if ln.quantity > ZERO else ONE)
+                )
+            if total_order_qty > ZERO:
+                order_qty = total_order_qty
+            elif hsn_display:
+                order_hsn = hsn_display
+
+        if not buyer_state_missing:
+            recipient_gstin = order.buyer_gstin.strip().upper()
+            outward_supply_lines.append(
+                GSPOutwardSupplyLine.model_construct(
+                    doc_no=order.order_id,
+                    doc_date=order.order_date,
+                    supply_kind="b2b" if recipient_gstin else "b2c",
+                    recipient_gstin=recipient_gstin,
+                    place_of_supply=STATE_CODE_TO_GST_PREFIX.get(
+                        effective_buyer_state, "27"
+                    ),
+                    hsn_code=order_hsn,
+                    uqc=order_uqc,
+                    quantity=order_qty,
+                    taxable_value=taxable_value,
+                    cgst=cgst,
+                    sgst=sgst,
+                    igst=igst,
+                    cess=ZERO,
+                    reverse_charge=False,
+                    inv_typ="R",
+                    orig_doc_no="",
+                    cdnur_typ="",
+                )
+            )
+
         # 1. Book original GST sales invoice voucher (strict Dr == Cr and CGST == SGST).
         sale_entries: list[tuple[str, Decimal]] = []
         if prepaid_part > ZERO:
@@ -1167,6 +1227,9 @@ def reconcile_d2c_sales(
                     sgst=sgst,
                     igst=igst,
                     total_value=order.total,
+                    hsn_code=order_hsn,
+                    uqc=order_uqc,
+                    quantity=order_qty,
                 )
                 credit_notes.append(cn)
                 rto_credit_notes_total = _q(rto_credit_notes_total + order.total)
@@ -1491,6 +1554,9 @@ def reconcile_d2c_sales(
                     sgst=cn_sgst,
                     igst=cn_igst,
                     total_value=partial_return_total,
+                    hsn_code=order_hsn,
+                    uqc=order_uqc,
+                    quantity=_q(order_qty * partial_return_total / order.total),
                 )
                 credit_notes.append(cn)
                 rto_credit_notes_total = _q(rto_credit_notes_total + partial_return_total)
@@ -1847,6 +1913,7 @@ def reconcile_d2c_sales(
         weight_discrepancy_total=weight_discrepancy_total,
         rounding_drift_total=rounding_drift_total,
         credit_notes=tuple(credit_notes),
+        outward_lines=tuple(outward_supply_lines),
         exceptions=tuple(exceptions),
         vouchers_posted=len(ledger.vouchers),
         trial_balance=ledger.trial_balance(),

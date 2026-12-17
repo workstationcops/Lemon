@@ -285,8 +285,8 @@ class TestA3bSalesIstCnTaxPartial(unittest.TestCase):
             self.assertEqual(get_schema_version(db_path), 3)
 
             upgraded = WorkspaceStore(db_path)
-            self.assertEqual(upgraded.schema_version, 4)
-            self.assertEqual(get_schema_version(db_path), 4)
+            self.assertEqual(upgraded.schema_version, LATEST_SCHEMA_VERSION)
+            self.assertEqual(get_schema_version(db_path), LATEST_SCHEMA_VERSION)
             self.assertIsNotNone(upgraded.last_migration_snapshot)
             assert upgraded.last_migration_snapshot is not None
             self.assertTrue(upgraded.last_migration_snapshot.exists())
@@ -492,7 +492,7 @@ class TestA3bSalesIstCnTaxPartial(unittest.TestCase):
             prev_count = store.get_credit_note_sequence(financial_year="2627")
             zip_bytes, meta = store.create_backup_zip()
             self.assertGreaterEqual(meta["counts"]["credit_note_sequences"], 1)
-            self.assertEqual(meta["schema_version"], 4)
+            self.assertEqual(meta["schema_version"], LATEST_SCHEMA_VERSION)
             restored = WorkspaceStore(Path(tmp) / "restored_cn.db")
             restored.restore_from_backup_zip(zip_bytes)
             self.assertEqual(

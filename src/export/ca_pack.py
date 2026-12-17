@@ -7,6 +7,7 @@ zero floats, formula-injection sanitized CSV cells, and strict Dr == Cr Tally XM
 from __future__ import annotations
 
 import csv
+import hashlib
 import re
 from decimal import Decimal
 from io import StringIO
@@ -100,15 +101,237 @@ def export_gst_check_csv(results: list[GSTCheckResult]) -> str:
     return buf.getvalue()
 
 
+def _tally_parent_group(account: str) -> str:
+    acc = account.strip()
+    low = acc.lower()
+    tax_tokens = (
+        "cgst",
+        "sgst",
+        "igst",
+        "gst",
+        "tds",
+    )
+    if (
+        acc
+        in {
+            "Output_CGST",
+            "Output_SGST",
+            "Output_IGST",
+            "RCM_GST_Payable",
+            "Sales_Tax_Suspense",
+        }
+        or acc.startswith("Input_GST_ITC_")
+        or acc.startswith("Blocked_ITC_") and "gst" in low
+        or any(tok in low for tok in tax_tokens)
+    ):
+        return "Duties & Taxes"
+    if acc in {"Sales_Revenue", "Sales_Returns_RTO"} or acc.startswith("Sales_") or low.startswith(
+        "sales "
+    ):
+        return "Sales Accounts"
+    if acc == "Bank_Account" or "bank" in low:
+        return "Bank Accounts"
+    if "cash" in low:
+        return "Cash-in-Hand"
+    if acc.startswith("Accounts_Payable") or "payable" in low or acc.startswith("Vendor_"):
+        return "Sundry Creditors"
+    if acc.startswith("Accounts_Receivable") or "Clearing_Asset" in acc:
+        return "Sundry Debtors"
+    if (
+        acc.startswith("Purchase_")
+        or acc.startswith("Inventory_")
+        or acc.startswith("Raw_Material")
+        or acc.startswith("Packaging_")
+        or acc.startswith("COGS")
+    ):
+        return "Purchase Accounts"
+    if "_Suspense" in acc:
+        return "Suspense A/c"
+    return "Indirect Expenses"
+
+
+def _tally_gst_duty_head(account: str, parent: str) -> str:
+    low = account.lower()
+    if "cgst" in low or "central" in low:
+        return "Central Tax"
+    if "sgst" in low or "state" in low:
+        return "State Tax"
+    if "igst" in low or "integrated" in low or "rcm" in low or "gst" in low:
+        return "Integrated Tax"
+    if parent == "Duties & Taxes":
+        return "Integrated Tax"
+    return ""
+
+
+def _infer_tally_voucher_type(v: Voucher, explicit_voucher_type: str | None) -> str:
+    if explicit_voucher_type is not None:
+        cleaned = explicit_voucher_type.strip()
+        if cleaned and cleaned.lower() != "auto":
+            return cleaned
+    purpose = v.purpose.lower()
+    dr_accounts = [line.account for line in v.lines if line.dr > ZERO]
+    cr_accounts = [line.account for line in v.lines if line.cr > ZERO]
+    all_accounts = [line.account for line in v.lines]
+
+    rto_is_credit_note = "rto" in purpose and not any(
+        w in purpose for w in ("freight", "charge", "weight", "discrepancy")
+    )
+    if (
+        any(k in purpose for k in ("credit note", "sales return"))
+        or rto_is_credit_note
+        or any(acc.startswith("Sales_Returns") for acc in all_accounts)
+    ):
+        return "Credit Note"
+    if (
+        any(k in purpose for k in ("sale", "shopify", "sales invoice"))
+        or any(acc.startswith("Sales_Revenue") for acc in cr_accounts)
+    ):
+        return "Sales"
+    if (
+        any(k in purpose for k in ("remittance", "settlement", "payout", "receipt"))
+        or (
+            any("Bank_Account" in acc for acc in dr_accounts)
+            and any(
+                ("Clearing" in acc or "Receivable" in acc or "Debtor" in acc)
+                for acc in cr_accounts
+            )
+        )
+    ):
+        return "Receipt"
+    if (
+        any(k in purpose for k in ("refund", "payment", "paid", "challan", "deposit"))
+        or (
+            any("Bank_Account" in acc for acc in cr_accounts)
+            and any(
+                ("Payable" in acc or "Refund" in acc or "Vendor" in acc or "Creditor" in acc)
+                for acc in dr_accounts
+            )
+        )
+    ):
+        return "Payment"
+    purchase_by_purpose = any(
+        k in purpose for k in ("purchase", "bill", "vendor", "rcm", "saas")
+    )
+    purchase_by_accounts = (
+        any(
+            acc.startswith(("Input_GST_ITC_", "Purchase_"))
+            for acc in dr_accounts
+        )
+        or any(acc.startswith("Accounts_Payable") for acc in cr_accounts)
+    ) and not any("Bank_Account" in acc for acc in cr_accounts)
+    if purchase_by_purpose or purchase_by_accounts:
+        return "Purchase"
+    return "Journal"
+
+
+def _choose_party_ledger(v: Voucher, resolved_vtype: str) -> str:
+    accounts = [line.account for line in v.lines]
+    preferred_patterns: dict[str, tuple[str, ...]] = {
+        "Sales": ("Clearing_Asset", "Receivable", "Customer", "Debtor", "Bank_Account"),
+        "Credit Note": (
+            "Customer_Refund",
+            "Refund",
+            "Receivable",
+            "Clearing_Asset",
+            "Customer",
+            "Debtor",
+        ),
+        "Purchase": ("Accounts_Payable", "Payable", "Vendor", "Creditor", "Bank_Account"),
+        "Payment": ("Payable", "Vendor", "Creditor", "Refund", "Bank_Account"),
+        "Receipt": ("Clearing_Asset", "Receivable", "Debtor", "Customer", "Bank_Account"),
+        "Journal": ("Payable", "Receivable", "Bank_Account", "Suspense"),
+    }
+    patterns = preferred_patterns.get(
+        resolved_vtype,
+        ("Payable", "Receivable", "Clearing_Asset", "Bank_Account"),
+    )
+    for pattern in patterns:
+        for account in accounts:
+            if pattern.lower() in account.lower():
+                return account
+    internal_tokens = (
+        "sales_revenue",
+        "sales_returns",
+        "output_cgst",
+        "output_sgst",
+        "output_igst",
+        "input_gst",
+        "input_gst_itc",
+    )
+    for account in accounts:
+        low = account.lower()
+        if not any(tok in low for tok in internal_tokens):
+            return account
+    return accounts[0]
+
+
+def _extract_tally_voucher_number(
+    purpose: str,
+    resolved_vtype: str,
+    posting_date_str: str,
+    idx: int,
+) -> str:
+    text = purpose.strip()
+    match = re.search(
+        r"(?i)(?:invoice|inv|credit note|cn|debit note|dn|order|bill|ref)"
+        r"\s*(?:no\.?|number)?\s*[:#-]?\s*([A-Za-z0-9][A-Za-z0-9/_\-]{1,31})",
+        text,
+    )
+    if match is None:
+        match = re.search(r"#\s*([A-Za-z0-9][A-Za-z0-9/_\-]{1,31})", text)
+    if match is not None:
+        return match.group(1)
+    prefix_map = {
+        "Sales": "SAL",
+        "Purchase": "PUR",
+        "Credit Note": "CN",
+        "Receipt": "RCPT",
+        "Payment": "PMT",
+        "Journal": "JRNL",
+    }
+    prefix = prefix_map.get(resolved_vtype, "VCH")
+    return f"{prefix}-{posting_date_str}-{idx:04d}"
+
+
 def export_tally_prime_xml(
     vouchers: list[Voucher],
     *,
     company_name: str = "Lemon Apparel Studio Pvt. Ltd.",
-    voucher_type: str = "Journal",
+    voucher_type: str | None = None,
+    company_id: str = "default",
 ) -> str:
-    """Generate Tally Prime XML Voucher Import envelope with verified Dr == Cr lines."""
+    """Generate idempotent Tally Prime XML with LEDGER masters, GUID/REMOTEID and Dr == Cr."""
     safe_company = _sanitize_xml_text(company_name or "Lemon D2C Brand")
-    safe_vtype = _sanitize_xml_text(voucher_type or "Journal")
+    company_slug = (
+        re.sub(r"[^a-z0-9]+", "-", (company_id or "default").strip().lower()).strip("-")
+        or "default"
+    )
+
+    ledger_names: set[str] = set()
+    validated: list[tuple[int, Voucher, str, str, list[str]]] = []
+    for idx, v in enumerate(vouchers, start=1):
+        if not v.lines:
+            raise ValueError(f"Voucher #{idx} ('{v.purpose}') has zero ledger lines.")
+        dr_sum = ZERO
+        cr_sum = ZERO
+        for line in v.lines:
+            if line.dr < ZERO or line.cr < ZERO or (line.dr > ZERO and line.cr > ZERO):
+                raise ValueError(
+                    f"Invalid Dr/Cr amounts in voucher #{idx} ('{line.account}')."
+                )
+            dr_sum += line.dr
+            cr_sum += line.cr
+            ledger_names.add(line.account)
+        if dr_sum != cr_sum or dr_sum <= ZERO:
+            raise ValueError(
+                f"Unbalanced voucher #{idx} ('{v.purpose}'): Dr={dr_sum} != Cr={cr_sum}."
+            )
+        resolved_vtype = _infer_tally_voucher_type(v, voucher_type)
+        tally_date = v.posting_date.strftime("%Y%m%d")
+        lines_canonical = "|".join(
+            f"{line.account}:{line.dr}:{line.cr}" for line in v.lines
+        )
+        validated.append((idx, v, resolved_vtype, tally_date, [lines_canonical]))
 
     parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -127,31 +350,88 @@ def export_tally_prime_xml(
         "      <REQUESTDATA>",
     ]
 
-    for idx, v in enumerate(vouchers, start=1):
-        if not v.lines:
-            raise ValueError(f"Voucher #{idx} ('{v.purpose}') has zero ledger lines.")
-        dr_sum = ZERO
-        cr_sum = ZERO
-        for line in v.lines:
-            if line.dr < ZERO or line.cr < ZERO or (line.dr > ZERO and line.cr > ZERO):
-                raise ValueError(
-                    f"Invalid Dr/Cr amounts in voucher #{idx} ('{line.account}')."
-                )
-            dr_sum += line.dr
-            cr_sum += line.cr
-        if dr_sum != cr_sum or dr_sum <= ZERO:
-            raise ValueError(
-                f"Unbalanced voucher #{idx} ('{v.purpose}'): Dr={dr_sum} != Cr={cr_sum}."
-            )
-
-        tally_date = v.posting_date.strftime("%Y%m%d")
-        safe_narration = _sanitize_xml_text(v.purpose)
+    # Emit deterministic LEDGER masters BEFORE voucher entries for clean idempotent imports.
+    for account in sorted(ledger_names):
+        parent = _tally_parent_group(account)
+        safe_acc = _sanitize_xml_text(account)
+        safe_parent = _sanitize_xml_text(parent)
+        billwise = "Yes" if parent in {"Sundry Creditors", "Sundry Debtors"} else "No"
         parts.extend(
             [
                 '        <TALLYMESSAGE xmlns:UDF="TallyUDF">',
-                f'          <VOUCHER VCHTYPE="{safe_vtype}" ACTION="Create">',
+                f'          <LEDGER NAME="{safe_acc}" ACTION="Alter">',
+                f"            <NAME.LIST><NAME>{safe_acc}</NAME></NAME.LIST>",
+                f"            <PARENT>{safe_parent}</PARENT>",
+                f"            <ISBILLWISEON>{billwise}</ISBILLWISEON>",
+                "            <AFFECTSSTOCK>No</AFFECTSSTOCK>",
+            ]
+        )
+        if parent == "Duties & Taxes":
+            if "tds" in account.lower():
+                parts.append("            <TAXTYPE>TDS</TAXTYPE>")
+            else:
+                duty_head = _tally_gst_duty_head(account, parent)
+                parts.extend(
+                    [
+                        "            <TAXTYPE>GST</TAXTYPE>",
+                        f"            <GSTDUTYHEAD>{_sanitize_xml_text(duty_head)}</GSTDUTYHEAD>",
+                    ]
+                )
+        elif parent in {"Sales Accounts", "Purchase Accounts"}:
+            parts.append("            <ISGSTAPPLICABLE>Applicable</ISGSTAPPLICABLE>")
+        parts.extend(
+            [
+                "          </LEDGER>",
+                "        </TALLYMESSAGE>",
+            ]
+        )
+
+    occurrence_counters: dict[tuple[str, str, str, str, str], int] = {}
+    for idx, v, resolved_vtype, tally_date, canonical_list in validated:
+        lines_canonical = canonical_list[0]
+        base_key = (
+            company_slug,
+            v.posting_date.isoformat(),
+            resolved_vtype,
+            v.purpose,
+            lines_canonical,
+        )
+        occurrence_idx = occurrence_counters.get(base_key, 0) + 1
+        occurrence_counters[base_key] = occurrence_idx
+        digest_input = "|".join(
+            [
+                company_slug,
+                v.posting_date.isoformat(),
+                resolved_vtype,
+                v.purpose,
+                lines_canonical,
+                str(occurrence_idx),
+            ]
+        )
+        digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
+        guid = f"lemon-{company_slug}-{digest[:24]}"
+        safe_guid = _sanitize_xml_text(guid)
+        safe_remote = safe_guid
+        safe_vtype = _sanitize_xml_text(resolved_vtype)
+        safe_narration = _sanitize_xml_text(v.purpose)
+        voucher_number = _extract_tally_voucher_number(
+            v.purpose, resolved_vtype, tally_date, idx
+        )
+        safe_vnum = _sanitize_xml_text(voucher_number)
+        party_ledger = _choose_party_ledger(v, resolved_vtype)
+        safe_party = _sanitize_xml_text(party_ledger)
+
+        parts.extend(
+            [
+                '        <TALLYMESSAGE xmlns:UDF="TallyUDF">',
+                f'          <VOUCHER REMOTEID="{safe_remote}" VCHTYPE="{safe_vtype}" ACTION="Alter">',
+                f"            <GUID>{safe_guid}</GUID>",
+                f"            <REMOTEID>{safe_remote}</REMOTEID>",
                 f"            <DATE>{tally_date}</DATE>",
+                f"            <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>",
                 f"            <VOUCHERTYPENAME>{safe_vtype}</VOUCHERTYPENAME>",
+                f"            <VOUCHERNUMBER>{safe_vnum}</VOUCHERNUMBER>",
+                f"            <PARTYLEDGERNAME>{safe_party}</PARTYLEDGERNAME>",
                 f"            <NARRATION>{safe_narration}</NARRATION>",
             ]
         )

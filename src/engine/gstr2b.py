@@ -28,6 +28,7 @@ from src.schema import (
     GSTR2BMatchItem,
     GSTR2BMatchStatus,
     GSTR2BReconResult,
+    GSTR2BTaxHeads,
     MAX_SAFE_MONEY,
     PurchaseBillDraft,
     PurchaseBillResult,
@@ -527,7 +528,6 @@ def reconcile_gstr2b(
     only_2b_cnt = 0
     rcm_cnt = 0
 
-    safe_4a5 = ZERO
     rcm_4a3 = ZERO
     import_4a1 = ZERO
     isd_4a4 = ZERO
@@ -536,6 +536,72 @@ def reconcile_gstr2b(
     only_2b_total = ZERO
     import_goods_count = 0
     isd_credit_count = 0
+
+    _HEAD_KEYS = ("igst", "cgst", "sgst", "cess")
+
+    def _zero_heads() -> dict[str, Decimal]:
+        return {"igst": ZERO, "cgst": ZERO, "sgst": ZERO, "cess": ZERO}
+
+    def _heads_from_inv(inv: GSTR2BInvoice) -> dict[str, Decimal]:
+        return {
+            "igst": _q(inv.igst),
+            "cgst": _q(inv.cgst),
+            "sgst": _q(inv.sgst),
+            "cess": _q(inv.cess),
+        }
+
+    def _heads_from_bill(bill: PurchaseBillResult) -> dict[str, Decimal]:
+        return {
+            "igst": _q(bill.igst),
+            "cgst": _q(bill.cgst),
+            "sgst": _q(bill.sgst),
+            "cess": ZERO,
+        }
+
+    def _add_heads(
+        bucket: dict[str, Decimal],
+        vector: dict[str, Decimal],
+        *,
+        sign: Decimal = Decimal("1"),
+        target_total: Decimal | None = None,
+    ) -> None:
+        added: dict[str, Decimal] = {}
+        for key in _HEAD_KEYS:
+            delta = _q(sign * vector.get(key, ZERO))
+            bucket[key] = _q(bucket[key] + delta)
+            added[key] = delta
+        if target_total is not None:
+            diff = _q(_q(target_total) - sum((added[k] for k in _HEAD_KEYS), ZERO))
+            if diff != ZERO:
+                bucket["igst"] = _q(bucket["igst"] + diff)
+
+    def _sum_heads(bucket: dict[str, Decimal]) -> Decimal:
+        return _q(sum((bucket[k] for k in _HEAD_KEYS), ZERO))
+
+    heads_4a1 = _zero_heads()
+    heads_4a3 = _zero_heads()
+    heads_4a4 = _zero_heads()
+    heads_4a5 = _zero_heads()
+    heads_4b = _zero_heads()
+    heads_4d1 = _zero_heads()
+
+    def _clamp_heads_to_4b(bucket: dict[str, Decimal]) -> Decimal:
+        overflow = ZERO
+        for key in _HEAD_KEYS:
+            if bucket[key] < ZERO:
+                amt = _q(-bucket[key])
+                heads_4b[key] = _q(heads_4b[key] + amt)
+                bucket[key] = ZERO
+                overflow = _q(overflow + amt)
+        return overflow
+
+    def _heads_model(bucket: dict[str, Decimal]) -> GSTR2BTaxHeads:
+        return GSTR2BTaxHeads(
+            igst=_q(bucket["igst"]),
+            cgst=_q(bucket["cgst"]),
+            sgst=_q(bucket["sgst"]),
+            cess=_q(bucket["cess"]),
+        )
 
     def _pop_matching_2b(vendor_gstin: str, invoice_no: str) -> int | None:
         if not vendor_gstin or not invoice_no:
@@ -664,7 +730,10 @@ def reconcile_gstr2b(
                 gstr2b_doc.invoices[rcm_2b_idx].section if rcm_2b_idx is not None else "b2b"
             )
             if bill.posted_to_ledger:
-                rcm_4a3 += bill.rcm_igst_payable
+                _add_heads(
+                    heads_4a3,
+                    {"igst": _q(bill.rcm_igst_payable), "cgst": ZERO, "sgst": ZERO, "cess": ZERO},
+                )
                 items.append(
                     GSTR2BMatchItem(
                         status=GSTR2BMatchStatus.RCM_SELF_ASSESSED,
@@ -726,7 +795,10 @@ def reconcile_gstr2b(
         if bill.sec_17_5_blocked or bill.blocked_itc > ZERO:
             ineligible_cnt += 1
             ineligible_amt = max(bill.blocked_itc, g2b_tax)
-            ineligible_4d1 += ineligible_amt
+            if g2b_inv is not None and g2b_tax >= bill.blocked_itc:
+                _add_heads(heads_4d1, _heads_from_inv(g2b_inv))
+            else:
+                _add_heads(heads_4d1, _heads_from_bill(bill), target_total=ineligible_amt)
             if g2b_inv is not None and g2b_inv.itc_available:
                 _add_ex(
                     exceptions,
@@ -858,7 +930,7 @@ def reconcile_gstr2b(
 
         if not g2b_inv.itc_available:
             ineligible_cnt += 1
-            ineligible_4d1 += books_tax
+            _add_heads(heads_4d1, _heads_from_bill(bill), target_total=books_tax)
             _add_ex(
                 exceptions,
                 code="GSTR2B_PORTAL_INELIGIBLE",
@@ -986,7 +1058,10 @@ def reconcile_gstr2b(
         if tax_diff <= TOLERANCE_INR and taxable_diff <= TOLERANCE_INR:
             matched_cnt += 1
             safe_amt = min(books_tax, g2b_tax)
-            safe_4a5 += safe_amt
+            if books_tax <= g2b_tax:
+                _add_heads(heads_4a5, _heads_from_bill(bill), target_total=safe_amt)
+            else:
+                _add_heads(heads_4a5, _heads_from_inv(g2b_inv), target_total=safe_amt)
             items.append(
                 GSTR2BMatchItem(
                     status=GSTR2BMatchStatus.MATCHED,
@@ -1007,9 +1082,12 @@ def reconcile_gstr2b(
             )
         else:
             mismatch_cnt += 1
-            # CGST Rule 36(4): cap claim at the LOWER of Books and GSTR-2B
+            # CGST Rule 36(4): cap claim at the LOWER of Books and GSTR-2B per tax head
             safe_amt = min(books_tax, g2b_tax)
-            safe_4a5 += safe_amt
+            if books_tax <= g2b_tax:
+                _add_heads(heads_4a5, _heads_from_bill(bill), target_total=safe_amt)
+            else:
+                _add_heads(heads_4a5, _heads_from_inv(g2b_inv), target_total=safe_amt)
             shortfall = max(ZERO, books_tax - g2b_tax)
             at_risk_amt = shortfall if shortfall > ZERO else (g2b_tax - books_tax)
             at_risk_total += shortfall
@@ -1072,7 +1150,7 @@ def reconcile_gstr2b(
         name = inv.supplier_name or ctin
         if not inv.itc_available:
             ineligible_cnt += 1
-            ineligible_4d1 += g2b_tax
+            _add_heads(heads_4d1, _heads_from_inv(inv))
             items.append(
                 GSTR2BMatchItem(
                     status=GSTR2BMatchStatus.INELIGIBLE_SEC_17_5,
@@ -1180,7 +1258,7 @@ def reconcile_gstr2b(
             f"Customs ICEGATE ({boe.port_code})" if boe.port_code else "Customs ICEGATE"
         )
         if not boe.itc_available:
-            ineligible_4d1 += boe_tax
+            _add_heads(heads_4d1, _heads_from_inv(boe))
             ineligible_cnt += 1
             items.append(
                 GSTR2BMatchItem(
@@ -1201,7 +1279,7 @@ def reconcile_gstr2b(
                 )
             )
             continue
-        import_4a1 += boe_tax
+        _add_heads(heads_4a1, _heads_from_inv(boe))
         import_goods_count += 1
         items.append(
             GSTR2BMatchItem(
@@ -1267,7 +1345,7 @@ def reconcile_gstr2b(
         if not doc.itc_available:
             ineligible_cnt += 1
             if doc.doc_type != "ISDC":
-                ineligible_4d1 += doc_tax
+                _add_heads(heads_4d1, _heads_from_inv(doc))
             items.append(
                 GSTR2BMatchItem(
                     status=GSTR2BMatchStatus.INELIGIBLE_SEC_17_5,
@@ -1288,7 +1366,7 @@ def reconcile_gstr2b(
             )
             continue
         if doc.doc_type == "ISDI":
-            isd_4a4 += doc_tax
+            _add_heads(heads_4a4, _heads_from_inv(doc))
             isd_credit_count += 1
             items.append(
                 GSTR2BMatchItem(
@@ -1309,8 +1387,8 @@ def reconcile_gstr2b(
                 )
             )
             continue
-        # ISDC (ISD Credit Note): reduce Table 4(A)(4) and flag Table 4(B) review
-        isd_4a4 -= doc_tax
+        # ISDC (ISD Credit Note): reduce Table 4(A)(4) per tax head and flag Table 4(B) review
+        _add_heads(heads_4a4, _heads_from_inv(doc), sign=Decimal("-1"))
         isd_credit_count += 1
         _add_ex(
             exceptions,
@@ -1371,13 +1449,14 @@ def reconcile_gstr2b(
                 )
                 continue
             if note.reverse_charge:
-                rcm_4a3 -= n_tax
+                _add_heads(heads_4a3, _heads_from_inv(note), sign=Decimal("-1"))
                 cn_narration = (
                     f"RCM Supplier Credit Note {note.invoice_no} from {name} reduces your "
                     f"RCM ITC in Table 4(A)(3) by Rs {n_tax} (routed to Table 4(B))."
                 )
             else:
-                cdnr_adj -= n_tax
+                cdnr_adj = _q(cdnr_adj - n_tax)
+                _add_heads(heads_4a5, _heads_from_inv(note), sign=Decimal("-1"))
                 cn_narration = (
                     f"Supplier Credit Note {note.invoice_no} from {name} reduces your "
                     f"eligible GSTR-2B ITC by Rs {n_tax}."
@@ -1412,7 +1491,7 @@ def reconcile_gstr2b(
             # Debit Note (DN): NEVER auto-claim unbooked DN directly without verifying in Books!
             if not note.itc_available:
                 ineligible_cnt += 1
-                ineligible_4d1 += n_tax
+                _add_heads(heads_4d1, _heads_from_inv(note))
                 items.append(
                     GSTR2BMatchItem(
                         status=GSTR2BMatchStatus.INELIGIBLE_SEC_17_5,
@@ -1461,61 +1540,59 @@ def reconcile_gstr2b(
                     )
                 )
 
-    net_4a5 = safe_4a5 + cdnr_adj
-    net_reversal_4b = ZERO
+    overflow_4a5 = _clamp_heads_to_4b(heads_4a5)
     net_reversal_emitted = False
-    if net_4a5 < ZERO:
-        net_reversal_4b = abs(net_4a5)
-        net_4a5 = ZERO
+    if overflow_4a5 > ZERO:
         net_reversal_emitted = True
         _add_ex(
             exceptions,
             code="NET_ITC_REVERSAL_REQUIRED",
             severity=SafeEndState.NEEDS_REVIEW,
             bucket=TriageBucket.C,
-            amount_diff=net_reversal_4b,
+            amount_diff=overflow_4a5,
             narration=(
-                f"Supplier Credit Notes exceed current-month eligible ITC by Rs {net_reversal_4b}; "
-                "report net reversal in GSTR-3B Table 4(B)(2)."
+                f"Supplier Credit Notes exceed current-month eligible ITC by Rs {overflow_4a5}; "
+                "report net reversal in GSTR-3B Table 4(B)(2) under the same tax head."
             ),
             ref="CDNR",
         )
-    if isd_4a4 < ZERO:
-        isd_overflow = abs(isd_4a4)
-        net_reversal_4b += isd_overflow
-        isd_4a4 = ZERO
-        if not net_reversal_emitted:
-            net_reversal_emitted = True
-            _add_ex(
-                exceptions,
-                code="NET_ITC_REVERSAL_REQUIRED",
-                severity=SafeEndState.NEEDS_REVIEW,
-                bucket=TriageBucket.C,
-                amount_diff=isd_overflow,
-                narration=(
-                    f"ISD Credit Notes exceed available ISD ITC by Rs {isd_overflow}; "
-                    "report net reversal in GSTR-3B Table 4(B)(2)."
-                ),
-                ref="ISD",
-            )
-    if rcm_4a3 < ZERO:
-        rcm_overflow = abs(rcm_4a3)
-        net_reversal_4b += rcm_overflow
-        rcm_4a3 = ZERO
-        if not net_reversal_emitted:
-            net_reversal_emitted = True
-            _add_ex(
-                exceptions,
-                code="NET_ITC_REVERSAL_REQUIRED",
-                severity=SafeEndState.NEEDS_REVIEW,
-                bucket=TriageBucket.C,
-                amount_diff=rcm_overflow,
-                narration=(
-                    f"RCM Credit Notes exceed available RCM ITC by Rs {rcm_overflow}; "
-                    "report net reversal in GSTR-3B Table 4(B)(2)."
-                ),
-                ref="RCM",
-            )
+    isd_overflow = _clamp_heads_to_4b(heads_4a4)
+    if isd_overflow > ZERO and not net_reversal_emitted:
+        net_reversal_emitted = True
+        _add_ex(
+            exceptions,
+            code="NET_ITC_REVERSAL_REQUIRED",
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=isd_overflow,
+            narration=(
+                f"ISD Credit Notes exceed available ISD ITC by Rs {isd_overflow}; "
+                "report net reversal in GSTR-3B Table 4(B)(2) under the same tax head."
+            ),
+            ref="ISD",
+        )
+    rcm_overflow = _clamp_heads_to_4b(heads_4a3)
+    if rcm_overflow > ZERO and not net_reversal_emitted:
+        net_reversal_emitted = True
+        _add_ex(
+            exceptions,
+            code="NET_ITC_REVERSAL_REQUIRED",
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=rcm_overflow,
+            narration=(
+                f"RCM Credit Notes exceed available RCM ITC by Rs {rcm_overflow}; "
+                "report net reversal in GSTR-3B Table 4(B)(2) under the same tax head."
+            ),
+            ref="RCM",
+        )
+
+    net_4a5 = _sum_heads(heads_4a5)
+    isd_4a4 = _sum_heads(heads_4a4)
+    rcm_4a3 = _sum_heads(heads_4a3)
+    import_4a1 = _sum_heads(heads_4a1)
+    ineligible_4d1 = _sum_heads(heads_4d1)
+    net_reversal_4b = _sum_heads(heads_4b)
 
     has_block = any(e.severity == SafeEndState.HARD_INTEGRITY_BLOCK for e in exceptions)
     has_review = any(e.severity == SafeEndState.NEEDS_REVIEW for e in exceptions)
@@ -1609,5 +1686,13 @@ def reconcile_gstr2b(
             "4(A)(5)": _q(net_4a5),
             "4(B)": _q(net_reversal_4b),
             "4(D)(1)": _q(ineligible_4d1),
+        },
+        gstr3b_table_heads={
+            "4(A)(1)": _heads_model(heads_4a1),
+            "4(A)(3)": _heads_model(heads_4a3),
+            "4(A)(4)": _heads_model(heads_4a4),
+            "4(A)(5)": _heads_model(heads_4a5),
+            "4(B)": _heads_model(heads_4b),
+            "4(D)(1)": _heads_model(heads_4d1),
         },
     )

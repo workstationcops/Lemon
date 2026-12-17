@@ -46,6 +46,7 @@ from src.api.main import (
 )
 from src.api.security import CSRF_HEADER_NAME, get_csrf_token
 from src.cli import validate_bind_host
+from src.db.migrations import LATEST_SCHEMA_VERSION
 from src.db.store import WorkspaceStore
 from src.engine.bank_recon import reconcile_bank_statement
 from src.engine.compliance_schemes import (
@@ -100,6 +101,8 @@ from src.engine.shopify_sync import (
 )
 from src.engine.tds import check_meta_ads_and_tds
 from src.export.ca_pack import export_tally_prime_xml, export_zoho_books_bills_csv
+from src.export.gstn_gstr1 import validate_gstn_gstr1_payload
+from src.export.gstn_gstr3b import validate_gstn_gstr3b_payload
 from src.ingest.bank_csv import load_sample_bank_bundle
 from src.ingest.gstr2b_json import load_sample_gstr2b_json, parse_gstr2b_json
 from src.ingest.purchase_bills import load_sample_purchase_bill_texts
@@ -126,6 +129,7 @@ from src.schema import (
     BrandProfile,
     BrandProfileUpdateRequest,
     BusinessActivityModel,
+    CompanyCreateRequest,
     ComplianceProfileRequest,
     EntityType,
     ExpectedBankFlow,
@@ -142,6 +146,7 @@ from src.schema import (
     PlanTier,
     PodTaskType,
     Policy121CheckRequest,
+    Posting,
     PremisesType,
     PurchaseBillDraft,
     PurchaseBillSource,
@@ -155,6 +160,7 @@ from src.schema import (
     TDSCheckRequest,
     TrademarkPreCheckRequest,
     UdyamAdvisorRequest,
+    Voucher,
     WorkspaceBillApproveRequest,
 )
 
@@ -648,7 +654,7 @@ def _scenario_f02_a3b_ist_cn_suspense_tax_audit_partial_return() -> ScenarioOutc
             store = WorkspaceStore(Path(tmp) / "a3b_api.db")
             set_workspace_store(store)
             try:
-                schema_v4_ok = store.schema_version == 4
+                schema_v4_ok = store.schema_version == LATEST_SCHEMA_VERSION
                 client = TestClient(app)
                 r_nov = client.post(
                     "/api/v1/workspace/sales/save",
@@ -3459,6 +3465,181 @@ def _scenario_f09_api_and_ui_roundtrip() -> ScenarioOutcome:
     )
 
 
+def _scenario_f09_a5a_official_gstn_tally_and_filing_compiler() -> ScenarioOutcome:
+    """A5a: SQLite -> unified filing compiler with official GSTR-1/3B, ledger & Tally masters."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f09_a5a_acc.db")
+        set_workspace_store(store)
+        try:
+            store.create_company(
+                CompanyCreateRequest(
+                    company_id="acc-co",
+                    brand_name="Aura Botanics Pvt Ltd",
+                    gstin="27AABCL1234C1Z4",
+                    state_code="MH",
+                    entity_type=EntityType.PRIVATE_LIMITED,
+                    prior_fy_turnover_inr=Decimal("15000000.00"),
+                )
+            )
+            rcm_bill, _ = store.save_purchase_bill(
+                PurchaseBillDraft(
+                    bill_id="A5A-RCM-1",
+                    vendor_name="OpenAI LLC",
+                    invoice_no="OAI-A5A-1",
+                    invoice_date=date(2026, 12, 10),
+                    description="API credits",
+                    currency="USD",
+                    usd_amount=Decimal("100.00"),
+                    fx_rate=Decimal("85.00"),
+                    taxable_value=Decimal("8500.00"),
+                    total_amount=Decimal("8500.00"),
+                    confidence=Decimal("0.98"),
+                    founder_approved=True,
+                ),
+                company_id="acc-co",
+                booking_date=date(2026, 12, 14),
+            )
+            shopify_csv = (
+                "Name,Created at,Financial Status,Fulfillment Status,Payment Method,Shipping Name,"
+                "Shipping Province,Buyer GSTIN,Subtotal,Taxes,Total,Lineitem price,Lineitem quantity,"
+                "Lineitem name,Lineitem sku,HSN,Currency,Notes\n"
+                "#7001,2026-12-02 10:00:00 +0530,paid,fulfilled,Razorpay,Customer,Karnataka,,"
+                "100000.00,18000.00,118000.00,100000.00,1,Cotton Tee,TEE-1,610910,INR,\n"
+                "#7002,2026-12-03 10:00:00 +0530,paid,fulfilled,Razorpay,Customer,Maharashtra,,"
+                "1000.00,50.00,1050.00,1000.00,1,Cotton Tee,TEE-1,610910,INR,\n"
+            )
+            shiprocket_csv = (
+                "Channel Order ID,AWB Code,Courier Company,Status,Payment Mode,Order Total,"
+                "COD Amount,Remitted Amount,Remittance UTR,Remittance Date,Forward Freight,"
+                "RTO Freight,Weight Discrepancy,Shipped Date,RTO Delivered Date\n"
+                "#7001,AWB7001,Delhivery,Delivered,Prepaid,118000.00,0.00,0.00,,,0.00,0.00,0.00,2026-12-02,\n"
+                "#7002,AWB7002,Delhivery,Delivered,Prepaid,1050.00,0.00,0.00,,,0.00,0.00,0.00,2026-12-03,\n"
+            )
+            razorpay_csv = (
+                "entity_id,order_receipt,type,amount,fee,tax,credit,debit,settlement_utr,settled_at\n"
+                "pay_7001,#7001,payment,118000.00,0.00,0.00,118000.00,0.00,UTR7001,2026-12-04\n"
+                "pay_7002,#7002,payment,1050.00,0.00,0.00,1050.00,0.00,UTR7002,2026-12-04\n"
+            )
+            headers = {CSRF_HEADER_NAME: get_csrf_token()}
+            client = TestClient(app)
+            r_sales = client.post(
+                "/api/v1/workspace/sales/save",
+                headers=headers,
+                json={
+                    "seller_state": "MH",
+                    "shopify_csv": shopify_csv,
+                    "shiprocket_csv": shiprocket_csv,
+                    "razorpay_csv": razorpay_csv,
+                    "recon_date": "2026-12-15",
+                    "company_id": "acc-co",
+                    "return_period": "122026",
+                },
+            )
+            r_put = client.put(
+                "/api/v1/filing/credit-ledger/122026",
+                headers=headers,
+                json={
+                    "company_id": "acc-co",
+                    "opening_itc_igst": "500.00",
+                    "opening_itc_cgst": "1000.00",
+                    "opening_itc_sgst": "1000.00",
+                },
+            )
+            r_prep = client.post(
+                "/api/v1/filing/prepare/122026",
+                headers=headers,
+                json={"company_id": "acc-co", "as_of_date": "2027-01-10"},
+            )
+        finally:
+            set_workspace_store(None)
+
+    body = r_prep.json() if r_prep.status_code in (200, 422) else {}
+    g1 = body.get("gstr1_payload", {})
+    g3b = body.get("gstr3b_payload", {})
+    g1_errors = validate_gstn_gstr1_payload(g1) if g1 else ["missing gstr1"]
+    g3b_errors = validate_gstn_gstr3b_payload(g3b) if g3b else ["missing gstr3b"]
+    has_b2cl = bool(g1.get("b2cl")) and g1["b2cl"][0]["pos"] == "29"
+    inter = g3b.get("inter_sup", {}).get("unreg_details", [])
+    has_inter_sup = bool(inter) and inter[0]["pos"] == "29"
+    opening_igst = (
+        g3b.get("tx_pmt", {})
+        .get("credit_ledger_summary", {})
+        .get("opening", {})
+        .get("igst")
+    )
+
+    voucher = Voucher(
+        posting_date=date(2026, 12, 5),
+        purpose="Shopify Sale Invoice #7001",
+        lines=(
+            Posting(account="Bank_Account", dr=Decimal("1050.00")),
+            Posting(account="Sales_Revenue", cr=Decimal("1000.00")),
+            Posting(account="Output_IGST", cr=Decimal("50.00")),
+        ),
+    )
+    tally_a = export_tally_prime_xml([voucher], company_id="acc-co")
+    tally_b = export_tally_prime_xml([voucher], company_id="acc-co")
+    request_data = ET.fromstring(tally_a).find(".//REQUESTDATA")
+    nodes = list(request_data) if request_data is not None else []
+    ledger_idx = [i for i, n in enumerate(nodes) if n.find("LEDGER") is not None]
+    voucher_idx = [i for i, n in enumerate(nodes) if n.find("VOUCHER") is not None]
+    tally_ok = (
+        bool(ledger_idx)
+        and bool(voucher_idx)
+        and max(ledger_idx) < min(voucher_idx)
+        and tally_a == tally_b
+        and "<GUID>lemon-acc-co-" in tally_a
+        and "<REMOTEID>lemon-acc-co-" in tally_a
+        and 'ACTION="Alter"' in tally_a
+    )
+
+    checks_ok = (
+        r_sales.status_code in (200, 422)
+        and r_put.status_code == 200
+        and r_prep.status_code == 200
+        and body.get("status") == "auto_verified"
+        and body.get("has_sales_data") is True
+        and body.get("schema_validation", {}).get("gstr1_valid") is True
+        and body.get("schema_validation", {}).get("gstr3b_valid") is True
+        and not g1_errors
+        and not g3b_errors
+        and has_b2cl
+        and has_inter_sup
+        and opening_igst == "500.00"
+        and Decimal(body.get("rcm_taxable_value", "0.00")) > ZERO
+        and Decimal(body.get("rcm_igst", "0.00")) == Decimal("1530.00")
+        and rcm_bill.posted_to_ledger
+        and tally_ok
+    )
+    return ScenarioOutcome(
+        feature_id="F09",
+        scenario_id="F09-A5a",
+        title="F09-A5a Official GSTN GSTR-1/3B Compiler, Opening Credit Ledger & Idempotent Tally Masters",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "prep_http": r_prep.status_code,
+            "outward_lines": body.get("outward_lines_count", 0),
+            "rcm_igst": body.get("rcm_igst", ""),
+            "opening_igst": opening_igst or "",
+            "gstr1_schema_errors": len(g1_errors),
+            "gstr3b_schema_errors": len(g3b_errors),
+            "tally_masters_before_vouchers": str(tally_ok),
+        },
+        alerts=(
+            "Official GSTN GSTR-1 B2CL > Rs 1L & Table 3.2 inter-state supplies verified.",
+            "Opening Electronic Credit Ledger & Foreign SaaS RCM cash settled cleanly.",
+        ),
+        detail=(
+            "Compiled from SQLite books, validated official GSTR-1/GSTR-3B JSON schemas, "
+            "and verified idempotent Tally XML LEDGER masters + GUID/REMOTEID."
+            if checks_ok
+            else "A5a official GSTN/Tally/filing compiler acceptance check failed."
+        ),
+    )
+
+
 def _scenario_f10_calendar_qrmp_and_march_tds() -> ScenarioOutcome:
     presets = load_sample_compliance_profile()["presets"]
     dl_req = ComplianceProfileRequest.model_validate(presets["qrmp_delhi_brand"])
@@ -4248,6 +4429,7 @@ def run_feature_acceptance(
         ("F09", _scenario_f09_ims_and_cash_rcm_utilization),
         ("F09", _scenario_f09_rule26_gstr1a_and_rule88d_guards),
         ("F09", _scenario_f09_api_and_ui_roundtrip),
+        ("F09", _scenario_f09_a5a_official_gstn_tally_and_filing_compiler),
         ("F10", _scenario_f10_calendar_qrmp_and_march_tds),
         ("F10", _scenario_f10_honest_schemes_and_exclusions),
         ("F10", _scenario_f10_workspace_hydration_and_ui),

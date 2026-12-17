@@ -19,7 +19,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 DEFAULT_COMPANY_ID = "default"
-LATEST_SCHEMA_VERSION = 4
+LATEST_SCHEMA_VERSION = 5
 
 _MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
 
@@ -602,6 +602,24 @@ def _migrate_v4_credit_note_sequences(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v5_opening_credit_ledger(conn: sqlite3.Connection) -> None:
+    """Add per-company per-period opening Electronic Credit Ledger balance table."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS electronic_credit_ledger_opening (
+            company_id TEXT NOT NULL DEFAULT 'default',
+            return_period TEXT NOT NULL,
+            opening_itc_igst TEXT NOT NULL DEFAULT '0.00',
+            opening_itc_cgst TEXT NOT NULL DEFAULT '0.00',
+            opening_itc_sgst TEXT NOT NULL DEFAULT '0.00',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, return_period),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+
+
 @dataclass(frozen=True)
 class MigrationSpec:
     version: int
@@ -629,6 +647,11 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version=4,
         name="credit_note_sequences_table",
         apply=_migrate_v4_credit_note_sequences,
+    ),
+    MigrationSpec(
+        version=5,
+        name="electronic_credit_ledger_opening_table",
+        apply=_migrate_v5_opening_credit_ledger,
     ),
 )
 

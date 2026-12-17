@@ -58,6 +58,7 @@ from src.schema import (
     EntityType,
     ExpenseCategory,
     GSTR2BReconResult,
+    OpeningCreditLedgerRecord,
     PurchaseBillDraft,
     PurchaseBillResult,
     SafeEndState,
@@ -716,6 +717,210 @@ class WorkspaceStore:
                     (cid,),
                 ).fetchone()
             return str(row["gstr2b_json"]) if row is not None else None
+
+    def get_opening_credit_ledger(
+        self,
+        return_period: str,
+        *,
+        company_id: str | None = None,
+    ) -> OpeningCreditLedgerRecord:
+        """Return the saved opening Electronic Credit Ledger for a period (zeros if unset)."""
+        period = normalize_return_period(return_period)
+        if not period:
+            raise ValueError("return_period must be MMYYYY (e.g. '122026').")
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                """
+                SELECT * FROM electronic_credit_ledger_opening
+                WHERE company_id = ? AND return_period = ?
+                """,
+                (cid, period),
+            ).fetchone()
+            if row is None:
+                return OpeningCreditLedgerRecord(
+                    company_id=cid,
+                    return_period=period,
+                    opening_itc_igst=ZERO,
+                    opening_itc_cgst=ZERO,
+                    opening_itc_sgst=ZERO,
+                    updated_at="",
+                )
+            return OpeningCreditLedgerRecord(
+                company_id=cid,
+                return_period=period,
+                opening_itc_igst=_q(Decimal(str(row["opening_itc_igst"]))),
+                opening_itc_cgst=_q(Decimal(str(row["opening_itc_cgst"]))),
+                opening_itc_sgst=_q(Decimal(str(row["opening_itc_sgst"]))),
+                updated_at=str(row["updated_at"] or ""),
+            )
+
+    def save_opening_credit_ledger(
+        self,
+        return_period: str,
+        *,
+        opening_itc_igst: Decimal,
+        opening_itc_cgst: Decimal,
+        opening_itc_sgst: Decimal,
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> OpeningCreditLedgerRecord:
+        """Persist opening Electronic Credit Ledger balances with validation and audit trail."""
+        period = normalize_return_period(return_period)
+        if not period:
+            raise ValueError("return_period must be MMYYYY (e.g. '122026').")
+        for label, val in (
+            ("opening_itc_igst", opening_itc_igst),
+            ("opening_itc_cgst", opening_itc_cgst),
+            ("opening_itc_sgst", opening_itc_sgst),
+        ):
+            if not isinstance(val, Decimal) or not val.is_finite() or val < ZERO:
+                raise ValueError(f"{label} must be a non-negative finite Decimal.")
+        igst = _q(opening_itc_igst)
+        cgst = _q(opening_itc_cgst)
+        sgst = _q(opening_itc_sgst)
+        now = _now_iso()
+        with self._write_tx() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            conn.execute(
+                """
+                INSERT INTO electronic_credit_ledger_opening (
+                    company_id, return_period, opening_itc_igst,
+                    opening_itc_cgst, opening_itc_sgst, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(company_id, return_period) DO UPDATE SET
+                    opening_itc_igst = excluded.opening_itc_igst,
+                    opening_itc_cgst = excluded.opening_itc_cgst,
+                    opening_itc_sgst = excluded.opening_itc_sgst,
+                    updated_at = excluded.updated_at
+                """,
+                (cid, period, str(igst), str(cgst), str(sgst), now),
+            )
+            self._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="opening_credit_ledger",
+                entity_id=f"{cid}:{period}",
+                action="opening_credit_ledger_saved",
+                actor=actor,
+                detail=(
+                    f"Saved opening Electronic Credit Ledger for {period}: IGST Rs {igst}, "
+                    f"CGST Rs {cgst}, SGST Rs {sgst}."
+                ),
+                created_at=now,
+            )
+        return OpeningCreditLedgerRecord(
+            company_id=cid,
+            return_period=period,
+            opening_itc_igst=igst,
+            opening_itc_cgst=cgst,
+            opening_itc_sgst=sgst,
+            updated_at=now,
+        )
+
+    def get_latest_sales_summary(
+        self,
+        *,
+        return_period: str,
+        company_id: str | None = None,
+    ) -> tuple[SalesReconSummary, date, str] | None:
+        """Return (summary, recon_date, run_id) for the latest sales run in a period."""
+        period = normalize_return_period(return_period)
+        if not period:
+            raise ValueError("return_period must be MMYYYY (e.g. '122026').")
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                """
+                SELECT run_id, recon_date, summary_json
+                FROM sales_recon_runs
+                WHERE company_id = ? AND return_period = ?
+                ORDER BY rowid DESC LIMIT 1
+                """,
+                (cid, period),
+            ).fetchone()
+            if row is None:
+                return None
+            summary = SalesReconSummary.model_validate_json(str(row["summary_json"]))
+            recon_dt = date.fromisoformat(str(row["recon_date"]))
+            return summary, recon_dt, str(row["run_id"])
+
+    def get_latest_gstr2b_run(
+        self,
+        *,
+        return_period: str,
+        company_id: str | None = None,
+    ) -> tuple[GSTR2BReconResult, str, str] | None:
+        """Return (recon, raw_gstr2b_json, run_id) for the latest GSTR-2B run in a period."""
+        period = normalize_return_period(return_period)
+        if not period:
+            raise ValueError("return_period must be MMYYYY (e.g. '122026').")
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                """
+                SELECT run_id, gstr2b_json, recon_json
+                FROM gstr2b_recon_runs
+                WHERE company_id = ? AND return_period = ?
+                ORDER BY rowid DESC LIMIT 1
+                """,
+                (cid, period),
+            ).fetchone()
+            if row is None:
+                return None
+            recon = GSTR2BReconResult.model_validate_json(str(row["recon_json"]))
+            return recon, str(row["gstr2b_json"]), str(row["run_id"])
+
+    def get_period_stored_bills(
+        self,
+        *,
+        return_period: str,
+        company_id: str | None = None,
+    ) -> list[StoredPurchaseBill]:
+        """Return persisted purchase bills for a company and MMYYYY return period."""
+        period = normalize_return_period(return_period)
+        if not period:
+            raise ValueError("return_period must be MMYYYY (e.g. '122026').")
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            rows = conn.execute(
+                """
+                SELECT bill_id, draft_json, result_json, updated_at,
+                       company_id, return_period, invoice_fy
+                FROM purchase_bills
+                WHERE company_id = ? AND return_period = ?
+                ORDER BY sort_order ASC
+                """,
+                (cid, period),
+            ).fetchall()
+            doc_ids = {
+                str(r["bill_id"])
+                for r in conn.execute(
+                    "SELECT bill_id FROM bill_documents WHERE company_id = ?",
+                    (cid,),
+                ).fetchall()
+            }
+        stored: list[StoredPurchaseBill] = []
+        for row in rows:
+            raw_result = str(row["result_json"] or "").strip()
+            if not raw_result or raw_result == "{}":
+                continue
+            draft = PurchaseBillDraft.model_validate_json(str(row["draft_json"]))
+            result = PurchaseBillResult.model_validate_json(raw_result)
+            bill_id = str(row["bill_id"])
+            stored.append(
+                StoredPurchaseBill(
+                    bill_id=bill_id,
+                    draft=draft,
+                    result=result,
+                    has_document=bill_id in doc_ids,
+                    updated_at=str(row["updated_at"] or ""),
+                    company_id=str(row["company_id"]),
+                    return_period=str(row["return_period"]),
+                    invoice_fy=str(row["invoice_fy"]),
+                )
+            )
+        return stored
 
     def record_audit_event(
         self,
@@ -1979,6 +2184,7 @@ class WorkspaceStore:
             conn.execute("DELETE FROM browser_sessions WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM sku_hsn_overrides WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM credit_note_sequences WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM electronic_credit_ledger_opening WHERE company_id = ?", (cid,))
 
             if cid == DEFAULT_COMPANY_ID:
                 conn.execute(
@@ -2056,6 +2262,7 @@ class WorkspaceStore:
             conn.execute("DELETE FROM browser_sessions WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM sku_hsn_overrides WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM credit_note_sequences WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM electronic_credit_ledger_opening WHERE company_id = ?", (cid,))
 
             norm_gstin = brand_profile.brand_gstin.strip().upper()
             norm_state = normalize_state_code(brand_profile.brand_state)
@@ -2943,6 +3150,7 @@ class WorkspaceStore:
             "audit_events",
             "sku_hsn_overrides",
             "credit_note_sequences",
+            "electronic_credit_ledger_opening",
         ):
             row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
             counts[table] = int(row[0]) if row is not None else 0
