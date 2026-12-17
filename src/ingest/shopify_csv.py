@@ -4,13 +4,53 @@ from __future__ import annotations
 
 import csv
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal, InvalidOperation
 from io import StringIO
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.schema import PaymentMode, ShopifyOrder, ShopifyOrderLine
 
 ZERO = Decimal("0.00")
+
+try:
+    IST_TZ: tzinfo = ZoneInfo("Asia/Kolkata")
+except ZoneInfoNotFoundError:  # Windows Python without tzdata package installed
+    IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
+
+INVALID_ORDER_DATE_SENTINEL = date(1900, 1, 1)
+
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?$"
+)
+_PURE_INDIAN_DATE_FORMATS: tuple[str, ...] = (
+    "%d-%m-%Y",
+    "%d/%m/%Y",
+    "%d-%b-%Y",
+    "%d/%b/%Y",
+    "%d-%B-%Y",
+    "%d %b %Y",
+    "%d %B %Y",
+)
+_INDIAN_DATE_FORMATS: tuple[str, ...] = (
+    "%d-%m-%Y",
+    "%d/%m/%Y",
+    "%d-%b-%Y",
+    "%d/%b/%Y",
+    "%d-%B-%Y",
+    "%d %b %Y",
+    "%d %B %Y",
+)
+_INDIAN_TIME_FORMATS: tuple[str, ...] = (
+    "%H:%M",
+    "%H:%M:%S",
+    "%H:%M:%S.%f",
+    "%I:%M %p",
+    "%I:%M:%S %p",
+    "%I:%M%p",
+    "%I:%M:%S%p",
+)
 
 # Valid Indian GST state codes: 01-38, 97 (Other Territory), 99 (Centre Jurisdiction)
 GSTIN_PATTERN = re.compile(
@@ -155,23 +195,103 @@ def parse_decimal(raw: str | None, default: Decimal = ZERO) -> Decimal:
     return value
 
 
-def parse_date_safe(raw: str | None, fallback: date) -> date:
-    """Parse ISO, Shopify timestamp, DD-MM-YYYY, or DD-Mon-YYYY date string cleanly."""
-    if not raw or not raw.strip():
-        return fallback
-    token = raw.strip()
-    if len(token) >= 10 and token[4] == "-" and token[7] == "-":
+def _parse_tz_token(tz_token: str) -> tzinfo:
+    token = tz_token.strip().upper()
+    if token in {"Z", "UTC", "GMT"}:
+        return timezone.utc
+    if token == "IST":
+        return IST_TZ
+    match = re.fullmatch(r"([+-])(\d{2}):?(\d{2})", token)
+    if not match:
+        raise ValueError(f"Unsupported timezone offset: {tz_token!r}")
+    sign = 1 if match.group(1) == "+" else -1
+    hours = int(match.group(2))
+    minutes = int(match.group(3))
+    if hours > 23 or minutes > 59:
+        raise ValueError(f"Out-of-range timezone offset: {tz_token!r}")
+    return timezone(sign * timedelta(hours=hours, minutes=minutes))
+
+
+def parse_ist_date(raw: str | None) -> date:
+    """Strictly parse ISO/Indian timestamps to an IST (Asia/Kolkata) calendar date.
+
+    Rejects blank strings, US MM/DD/YYYY dates, impossible dates, and any trailing garbage.
+    """
+    if raw is None or not str(raw).strip():
+        raise ValueError("Date/timestamp is blank.")
+    token = str(raw).strip()
+
+    # 1. Exact ISO calendar date.
+    if _ISO_DATE_RE.fullmatch(token):
+        return date.fromisoformat(token)
+
+    # 2. Strict unambiguous Indian pure-date formats.
+    for fmt in _PURE_INDIAN_DATE_FORMATS:
         try:
-            return date.fromisoformat(token[:10])
-        except ValueError:
-            pass
-    date_part = token.split()[0]
-    for fmt in ("%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y", "%d/%b/%Y", "%d-%B-%Y"):
-        try:
-            return datetime.strptime(date_part, fmt).date()
+            return datetime.strptime(token, fmt).date()
         except ValueError:
             continue
-    return fallback
+
+    # 3. Normalize trailing timezone labels/spacing, then parse ISO-8601 datetime.
+    normalized = re.sub(r"\s+(UTC|GMT)$", "+00:00", token, flags=re.IGNORECASE)
+    normalized = re.sub(r"\s+IST$", "+05:30", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(r"\s+(?=(?:[Zz]|[+-]\d{2}:?\d{2})$)", "", normalized)
+    if _ISO_DATETIME_RE.fullmatch(normalized):
+        iso_token = normalized
+        if iso_token.endswith(("Z", "z")):
+            iso_token = iso_token[:-1] + "+00:00"
+        dt = datetime.fromisoformat(iso_token)
+        if dt.tzinfo is not None:
+            return dt.astimezone(IST_TZ).date()
+        return dt.date()
+
+    # 4. Strict Indian date + time (24h or 12h AM/PM) with optional timezone suffix.
+    body = token
+    tz_token = ""
+    label_match = re.search(r"\s+(UTC|GMT|IST)$", body, flags=re.IGNORECASE)
+    if label_match:
+        tz_token = label_match.group(1)
+        body = body[: label_match.start()].strip()
+    else:
+        offset_match = re.search(r"\s*(Z|[+-]\d{2}:?\d{2})$", body, flags=re.IGNORECASE)
+        if offset_match and ":" in body[: offset_match.start()]:
+            tz_token = offset_match.group(1)
+            body = body[: offset_match.start()].strip()
+
+    compact_body = " ".join(body.split())
+    for date_fmt in _INDIAN_DATE_FORMATS:
+        for time_fmt in _INDIAN_TIME_FORMATS:
+            full_fmt = f"{date_fmt} {time_fmt}"
+            try:
+                dt = datetime.strptime(compact_body, full_fmt)
+            except ValueError:
+                continue
+            if tz_token:
+                tz = _parse_tz_token(tz_token)
+                return dt.replace(tzinfo=tz).astimezone(IST_TZ).date()
+            return dt.date()
+
+    raise ValueError(
+        f"Unrecognized or malformed date/timestamp {raw!r}. "
+        "Use ISO-8601, DD-MM-YYYY, DD/MM/YYYY, DD-Mon-YYYY, or a 24h/12h IST timestamp "
+        "(US MM/DD/YYYY is rejected)."
+    )
+
+
+def parse_optional_ist_date(raw: str | None) -> date | None:
+    """Parse an optional date/timestamp; blank/None returns None, malformed raises ValueError."""
+    if raw is None or not str(raw).strip():
+        return None
+    return parse_ist_date(raw)
+
+
+def parse_date_safe(raw: str | None, fallback: date | None = None) -> date:
+    """Parse a date strictly: blank may use fallback, but non-blank invalid dates NEVER fall back."""
+    if raw is None or not str(raw).strip():
+        if fallback is not None:
+            return fallback
+        raise ValueError("Date/timestamp is blank.")
+    return parse_ist_date(raw)
 
 
 def _detect_payment_mode(
@@ -227,7 +347,7 @@ def parse_shopify_orders(
     if not csv_text or not csv_text.strip():
         return []
 
-    fallback_date = default_date or date.today()
+    _ = default_date  # preserved for API compatibility; invalid dates never silently fall back
     reader = csv.DictReader(StringIO(csv_text.lstrip("\ufeff")))
 
     entries: list[dict[str, object]] = []
@@ -299,17 +419,46 @@ def parse_shopify_orders(
             raw.get("Shipping Name") or raw.get("Billing Name") or raw.get("Email") or ""
         ).strip()
 
+        raw_order_date = ""
+        for date_key in ("Created at", "Paid at", "Order Date"):
+            candidate = raw.get(date_key)
+            if candidate is not None and str(candidate).strip():
+                raw_order_date = str(candidate).strip()
+                break
+        date_parse_error = ""
+        order_date_valid = True
+        try:
+            order_date = parse_ist_date(raw_order_date)
+        except ValueError as exc:
+            order_date = INVALID_ORDER_DATE_SENTINEL
+            order_date_valid = False
+            date_parse_error = f"Created at={raw_order_date!r}: {exc}"
+
+        cancelled_at: date | None = None
+        if cancelled_at_raw:
+            try:
+                cancelled_at = parse_ist_date(cancelled_at_raw)
+            except ValueError as exc:
+                cancelled_at = None
+                order_date_valid = False
+                cancelled_err = f"Cancelled at={cancelled_at_raw!r}: {exc}"
+                date_parse_error = (
+                    f"{date_parse_error}; {cancelled_err}" if date_parse_error else cancelled_err
+                )
+
+        refunded_raw = raw.get("Refunded Amount")
+        if refunded_raw is None:
+            refunded_raw = raw.get("Refund Amount")
+
         entry: dict[str, object] = {
             "order_id": raw_name,
-            "order_date": parse_date_safe(
-                raw.get("Created at") or raw.get("Paid at") or raw.get("Order Date"),
-                fallback_date,
-            ),
+            "order_date": order_date,
+            "order_date_valid": order_date_valid,
+            "raw_order_date": raw_order_date,
+            "date_parse_error": date_parse_error,
             "financial_status": financial_status,
             "fulfillment_status": fulfillment_status,
-            "cancelled_at": (
-                parse_date_safe(cancelled_at_raw, fallback_date) if cancelled_at_raw else None
-            ),
+            "cancelled_at": cancelled_at,
             "payment_mode": _detect_payment_mode(payment_gateway, financial_status, tags),
             "payment_gateway": payment_gateway,
             "buyer_name": buyer_name,
@@ -320,6 +469,7 @@ def parse_shopify_orders(
             "discount_amount": parse_decimal(raw.get("Discount Amount"), ZERO),
             "taxes": parse_decimal(raw.get("Taxes"), ZERO),
             "total": parse_decimal(raw.get("Total"), ZERO),
+            "refunded_amount": parse_decimal(refunded_raw, ZERO),
             "currency": (raw.get("Currency") or "INR").strip().upper() or "INR",
             "notes": notes,
             "lines": [line_obj] if line_obj else [],
@@ -335,6 +485,9 @@ def parse_shopify_orders(
             ShopifyOrder(
                 order_id=str(entry["order_id"]),
                 order_date=entry["order_date"],  # type: ignore[arg-type]
+                order_date_valid=bool(entry["order_date_valid"]),
+                raw_order_date=str(entry["raw_order_date"]),
+                date_parse_error=str(entry["date_parse_error"]),
                 financial_status=str(entry["financial_status"]),
                 fulfillment_status=str(entry["fulfillment_status"]),
                 cancelled_at=entry["cancelled_at"],  # type: ignore[arg-type]
@@ -348,6 +501,7 @@ def parse_shopify_orders(
                 discount_amount=entry["discount_amount"],  # type: ignore[arg-type]
                 taxes=entry["taxes"],  # type: ignore[arg-type]
                 total=entry["total"],  # type: ignore[arg-type]
+                refunded_amount=entry["refunded_amount"],  # type: ignore[arg-type]
                 currency=str(entry["currency"]),
                 lines=tuple(lines_list),
                 notes=str(entry["notes"]),

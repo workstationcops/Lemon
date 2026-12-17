@@ -8,7 +8,7 @@ from datetime import date
 from decimal import Decimal
 from io import StringIO
 
-from src.ingest.shopify_csv import parse_date_safe, parse_decimal
+from src.ingest.shopify_csv import parse_decimal, parse_optional_ist_date
 from src.schema import PaymentMode, ShipmentStatus, ShiprocketShipment
 
 ZERO = Decimal("0.00")
@@ -68,6 +68,20 @@ def _parse_payment_mode(raw_mode: str, cod_amount: Decimal) -> PaymentMode:
     return PaymentMode.COD if cod_amount > ZERO else PaymentMode.PREPAID
 
 
+def _parse_shiprocket_date(
+    field_name: str,
+    raw_value: str,
+    errors: list[str],
+) -> date | None:
+    if not raw_value.strip():
+        return None
+    try:
+        return parse_optional_ist_date(raw_value)
+    except ValueError:
+        errors.append(f"{field_name}={raw_value!r}")
+        return None
+
+
 def parse_shiprocket_csv(
     csv_text: str,
     default_date: date | None = None,
@@ -76,7 +90,7 @@ def parse_shiprocket_csv(
     if not csv_text or not csv_text.strip():
         return []
 
-    fallback_date = default_date or date.today()
+    _ = default_date  # preserved for API compatibility; invalid dates never silently fall back
     reader = csv.DictReader(StringIO(csv_text.lstrip("\ufeff")))
     shipments: list[ShiprocketShipment] = []
 
@@ -147,6 +161,17 @@ def parse_shiprocket_csv(
             "rto_delivered_date",
         )
 
+        date_parse_errors: list[str] = []
+        remittance_date = _parse_shiprocket_date(
+            "Remittance Date", remittance_date_raw, date_parse_errors
+        )
+        dispatch_date = _parse_shiprocket_date(
+            "Shipped Date", dispatch_date_raw, date_parse_errors
+        )
+        rto_delivered_date = _parse_shiprocket_date(
+            "RTO Delivered Date", rto_date_raw, date_parse_errors
+        )
+
         shipments.append(
             ShiprocketShipment(
                 order_id=order_id,
@@ -158,11 +183,7 @@ def parse_shiprocket_csv(
                 cod_amount=cod_amount,
                 cod_remitted_amount=remitted_amount,
                 remittance_utr=remittance_utr,
-                remittance_date=(
-                    parse_date_safe(remittance_date_raw, fallback_date)
-                    if remittance_date_raw
-                    else None
-                ),
+                remittance_date=remittance_date,
                 forward_freight=parse_decimal(
                     _first_present(
                         raw,
@@ -187,14 +208,9 @@ def parse_shiprocket_csv(
                     ),
                     ZERO,
                 ),
-                dispatch_date=(
-                    parse_date_safe(dispatch_date_raw, fallback_date)
-                    if dispatch_date_raw
-                    else None
-                ),
-                rto_delivered_date=(
-                    parse_date_safe(rto_date_raw, fallback_date) if rto_date_raw else None
-                ),
+                dispatch_date=dispatch_date,
+                rto_delivered_date=rto_delivered_date,
+                date_parse_errors=tuple(date_parse_errors),
             )
         )
 

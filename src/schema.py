@@ -141,6 +141,9 @@ class ShopifyOrder(BaseModel):
 
     order_id: str
     order_date: date
+    order_date_valid: bool = True
+    raw_order_date: str = ""
+    date_parse_error: str = ""
     financial_status: str = ""
     fulfillment_status: str = ""
     cancelled_at: date | None = None
@@ -154,6 +157,7 @@ class ShopifyOrder(BaseModel):
     discount_amount: Decimal = Field(default=Decimal("0.00"))
     taxes: Decimal = Field(default=Decimal("0.00"))
     total: Decimal = Field(default=Decimal("0.00"))
+    refunded_amount: Decimal = Field(default=Decimal("0.00"))
     currency: str = "INR"
     lines: tuple[ShopifyOrderLine, ...] = ()
     notes: str = ""
@@ -177,6 +181,7 @@ class ShiprocketShipment(BaseModel):
     weight_discrepancy_charge: Decimal = Field(default=Decimal("0.00"))
     dispatch_date: date | None = None
     rto_delivered_date: date | None = None
+    date_parse_errors: tuple[str, ...] = ()
 
 
 class RazorpaySettlement(BaseModel):
@@ -191,6 +196,7 @@ class RazorpaySettlement(BaseModel):
     net_credit: Decimal = Field(default=Decimal("0.00"))
     settlement_utr: str = ""
     settlement_date: date | None = None
+    date_parse_errors: tuple[str, ...] = ()
 
 
 class CreditNote(BaseModel):
@@ -219,6 +225,8 @@ class SalesReconRequest(BaseModel):
     shiprocket_csv: str = ""
     razorpay_csv: str = ""
     recon_date: date | None = None
+    company_id: str | None = None
+    return_period: str | None = None
 
 
 class RCMCheckRequest(BaseModel):

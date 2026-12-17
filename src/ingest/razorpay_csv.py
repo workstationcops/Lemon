@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import csv
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from io import StringIO
 from typing import Any
 
-from src.ingest.shopify_csv import parse_date_safe, parse_decimal
+from src.ingest.shopify_csv import IST_TZ, parse_decimal, parse_optional_ist_date
 from src.schema import RazorpaySettlement
 
 ZERO = Decimal("0.00")
 PAISE_DIVISOR = Decimal("100")
-IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
 
 def _first_present(row: dict[str, str | None], *keys: str) -> str:
@@ -53,7 +52,7 @@ def parse_razorpay_settlement_csv(
     if not csv_text or not csv_text.strip():
         return []
 
-    fallback_date = default_date or date.today()
+    _ = default_date  # preserved for API compatibility; invalid dates never silently fall back
     reader = csv.DictReader(StringIO(csv_text.lstrip("\ufeff")))
     settlements: list[RazorpaySettlement] = []
 
@@ -120,6 +119,15 @@ def parse_razorpay_settlement_csv(
             "Settlement Date",
         )
 
+        date_parse_errors: list[str] = []
+        settlement_date: date | None = None
+        if settled_at_raw:
+            try:
+                settlement_date = parse_optional_ist_date(settled_at_raw)
+            except ValueError:
+                settlement_date = None
+                date_parse_errors.append(f"settled_at={settled_at_raw!r}")
+
         settlements.append(
             RazorpaySettlement(
                 entity_id=entity_id,
@@ -130,9 +138,8 @@ def parse_razorpay_settlement_csv(
                 gateway_tax=gateway_tax,
                 net_credit=net_credit,
                 settlement_utr=settlement_utr,
-                settlement_date=(
-                    parse_date_safe(settled_at_raw, fallback_date) if settled_at_raw else None
-                ),
+                settlement_date=settlement_date,
+                date_parse_errors=tuple(date_parse_errors),
             )
         )
 
@@ -177,10 +184,26 @@ def parse_razorpay_recon_api_payload(payload: dict[str, Any]) -> list[RazorpaySe
         else:
             net_credit = gross - fee - tax
 
-        settled_ts = item.get("settled_at")
+        settled_raw = item.get("settled_at")
         settled_date: date | None = None
-        if isinstance(settled_ts, int) and settled_ts > 0:
-            settled_date = datetime.fromtimestamp(settled_ts, tz=IST_TZ).date()
+        date_parse_errors: list[str] = []
+        if settled_raw is not None and not (
+            isinstance(settled_raw, str) and not settled_raw.strip()
+        ):
+            if (
+                isinstance(settled_raw, int)
+                and not isinstance(settled_raw, bool)
+                and settled_raw > 0
+            ):
+                settled_date = datetime.fromtimestamp(settled_raw, tz=IST_TZ).date()
+            elif isinstance(settled_raw, str):
+                try:
+                    settled_date = parse_optional_ist_date(settled_raw)
+                except ValueError:
+                    settled_date = None
+                    date_parse_errors.append(f"settled_at={settled_raw!r}")
+            else:
+                date_parse_errors.append(f"settled_at={settled_raw!r}")
 
         settlements.append(
             RazorpaySettlement(
@@ -193,6 +216,7 @@ def parse_razorpay_recon_api_payload(payload: dict[str, Any]) -> list[RazorpaySe
                 net_credit=net_credit,
                 settlement_utr=str(item.get("settlement_utr") or ""),
                 settlement_date=settled_date,
+                date_parse_errors=tuple(date_parse_errors),
             )
         )
 

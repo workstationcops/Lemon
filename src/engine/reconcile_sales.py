@@ -14,11 +14,14 @@ Implements exact Decimal double-entry clearing for Indian D2C brands:
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
+from src.engine.gst import THRESHOLD_RATE_RULES, _normalize_gst_state, lookup_hsn
 from src.engine.ledger import Ledger
-from src.ingest.shopify_csv import INDIAN_STATE_CODES, normalize_state_code
+from src.ingest.shopify_csv import INDIAN_STATE_CODES
 from src.schema import (
     CreditNote,
     PaymentMode,
@@ -30,6 +33,8 @@ from src.schema import (
     ShipmentStatus,
     ShiprocketShipment,
     ShopifyOrder,
+    ShopifyOrderLine,
+    SKUHsnOverrideRecord,
     TaxSupplyType,
     TriageBucket,
     Voucher,
@@ -38,6 +43,7 @@ from src.schema import (
 ZERO = Decimal("0.00")
 PAISE = Decimal("0.01")
 TWO = Decimal("2")
+ONE = Decimal("1")
 ROUNDING_TOLERANCE = Decimal("0.05")
 
 VALID_CANONICAL_STATES = set(INDIAN_STATE_CODES.values())
@@ -130,6 +136,298 @@ def _check_order_math(order: ShopifyOrder) -> Decimal:
     return min(candidates)
 
 
+def _order_style_diffs(order: ShopifyOrder) -> tuple[Decimal, Decimal]:
+    """Return (exclusive_style_diff, inclusive_style_diff) for Shopify pricing detection."""
+    base = order.subtotal + order.shipping
+    exc_diff = abs(_q(order.total - (base + order.taxes)))
+    inc_diff = abs(_q(order.total - base))
+    if order.discount_amount > ZERO:
+        disc_base = order.subtotal - order.discount_amount + order.shipping
+        exc_diff = min(exc_diff, abs(_q(order.total - (disc_base + order.taxes))))
+        inc_diff = min(inc_diff, abs(_q(order.total - disc_base)))
+    return exc_diff, inc_diff
+
+
+def _is_tax_inclusive(order: ShopifyOrder) -> bool:
+    """True when line prices include GST; False when order math adds GST on top."""
+    if order.taxes > ZERO:
+        exc_diff, inc_diff = _order_style_diffs(order)
+        if exc_diff <= ROUNDING_TOLERANCE and inc_diff > ROUNDING_TOLERANCE:
+            return False
+    return True
+
+
+def _resolve_line_hsn_rate_source(
+    line: ShopifyOrderLine,
+    order: ShopifyOrder,
+    sku_overrides: dict[str, SKUHsnOverrideRecord] | None,
+) -> tuple[object | None, Decimal | None, str]:
+    """Return (HSNEntry | None, custom_rate | None, hsn_code_display)."""
+    sku_norm = line.sku.strip().upper()
+    if sku_norm and sku_overrides:
+        override = sku_overrides.get(sku_norm)
+        if override is None:
+            for key, candidate in sku_overrides.items():
+                if key.strip().upper() == sku_norm:
+                    override = candidate
+                    break
+        if override is not None:
+            eff_from = override.effective_from
+            eff_to = override.effective_to
+            active = (eff_from is None or order.order_date >= eff_from) and (
+                eff_to is None or order.order_date <= eff_to
+            )
+            if active:
+                override_hsn = override.hsn_code.strip()
+                entry = (
+                    lookup_hsn(override_hsn, supply_date=order.order_date)
+                    if override_hsn
+                    else None
+                )
+                if override.custom_gst_rate is not None:
+                    return entry, override.custom_gst_rate, override_hsn or (
+                        entry.code if entry is not None else ""
+                    )
+                if entry is not None:
+                    return entry, None, entry.code
+    hsn_clean = line.hsn_code.strip()
+    if hsn_clean:
+        entry = lookup_hsn(hsn_clean, supply_date=order.order_date)
+        if entry is not None:
+            return entry, None, entry.code
+    return None, None, ""
+
+
+def _audit_shopify_order_tax(
+    order: ShopifyOrder,
+    sku_overrides: dict[str, SKUHsnOverrideRecord] | None,
+) -> list[ReconciliationException]:
+    """Audit Shopify collected tax against HSN effective-date rate slabs using exact Decimal."""
+    if not order.lines:
+        if order.taxes == ZERO and order.total > ZERO:
+            return [
+                ReconciliationException(
+                    source="shopify",
+                    code="ZERO_TAX_ON_TAXABLE_GOODS",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=order.total,
+                    narration=(
+                        f"Order {order.order_id} is priced at Rs {order.total} with Rs 0.00 GST "
+                        "collected and no HSN annotation. Verify whether goods are 0% exempt or "
+                        "GST was under-collected."
+                    ),
+                    metadata={
+                        "order_id": order.order_id,
+                        "collected_tax": str(_q(order.taxes)),
+                        "expected_tax": str(ZERO),
+                        "hsn_codes": [],
+                    },
+                )
+            ]
+        return []
+
+    tax_inclusive = _is_tax_inclusive(order)
+    line_grosses: list[Decimal] = []
+    line_resolved: list[bool] = []
+    fallback_flags: list[bool] = []
+    line_hsns: list[str] = []
+
+    for line in order.lines:
+        qty = line.quantity if line.quantity > ZERO else ONE
+        used_fallback = False
+        if line.unit_price > ZERO:
+            gross = _q(line.unit_price * qty - line.line_discount)
+            if gross < ZERO:
+                gross = ZERO
+        elif len(order.lines) == 1:
+            used_fallback = True
+            if tax_inclusive:
+                fallback = _q(order.total - order.shipping)
+                if fallback <= ZERO:
+                    fallback = _q(order.subtotal)
+            else:
+                fallback = _q(order.subtotal)
+                if fallback <= ZERO:
+                    fallback = _q(order.total - order.shipping)
+            gross = fallback if fallback > ZERO else ZERO
+        else:
+            gross = ZERO
+        line_grosses.append(gross)
+        fallback_flags.append(used_fallback)
+
+        entry, custom_rate, hsn_display = _resolve_line_hsn_rate_source(
+            line, order, sku_overrides
+        )
+        resolved = entry is not None or custom_rate is not None
+        line_resolved.append(resolved)
+        line_hsns.append(hsn_display)
+
+    # Apply pro-rata order-level discount when not already captured by line discounts.
+    if order.discount_amount > ZERO:
+        line_discount_total = ZERO
+        for line in order.lines:
+            if line.unit_price > ZERO and line.line_discount > ZERO:
+                line_discount_total = _q(line_discount_total + line.line_discount)
+        remaining_discount = _q(order.discount_amount - line_discount_total)
+        raw_line_total = ZERO
+        for gross, used_fb in zip(line_grosses, fallback_flags, strict=True):
+            if not used_fb:
+                raw_line_total = _q(raw_line_total + gross)
+        expected_goods_base = (
+            _q(order.total - order.shipping)
+            if tax_inclusive
+            else _q(order.total - order.shipping - order.taxes)
+        )
+        discount_not_already_applied = (
+            remaining_discount > ZERO
+            and raw_line_total > ZERO
+            and abs(_q((raw_line_total - remaining_discount) - expected_goods_base))
+            < abs(_q(raw_line_total - expected_goods_base))
+        )
+        if discount_not_already_applied:
+            shares: list[Decimal] = []
+            for gross, used_fb in zip(line_grosses, fallback_flags, strict=True):
+                if used_fb:
+                    shares.append(ZERO)
+                else:
+                    shares.append(_q(remaining_discount * gross / raw_line_total))
+            allocated = _q(sum(shares, ZERO))
+            residual = _q(remaining_discount - allocated)
+            if residual != ZERO:
+                for idx, (gross, used_fb) in enumerate(
+                    zip(line_grosses, fallback_flags, strict=True)
+                ):
+                    if not used_fb and gross > ZERO:
+                        shares[idx] = _q(shares[idx] + residual)
+                        break
+            line_grosses = [
+                max(ZERO, _q(gross - share))
+                for gross, share in zip(line_grosses, shares, strict=True)
+            ]
+
+    expected_total_tax = ZERO
+    resolved_rates: list[Decimal] = []
+    all_resolved = True
+    principal_rate: Decimal | None = None
+    principal_basis = ZERO
+
+    for line, gross, resolved, _hsn_display in zip(
+        order.lines, line_grosses, line_resolved, line_hsns, strict=True
+    ):
+        if not resolved:
+            all_resolved = False
+            continue
+        entry, custom_rate, _ = _resolve_line_hsn_rate_source(line, order, sku_overrides)
+        if custom_rate is not None:
+            rate = custom_rate
+        elif entry is not None and entry.rate_rule in THRESHOLD_RATE_RULES:
+            qty = line.quantity if line.quantity > ZERO else ONE
+            if tax_inclusive:
+                unit_paid = gross / qty
+                max_low_inclusive = _q(entry.threshold_pretax * (ONE + entry.low_rate))
+                rate = entry.low_rate if unit_paid <= max_low_inclusive else entry.high_rate
+            else:
+                unit_pretax = gross / qty
+                rate = entry.low_rate if unit_pretax <= entry.threshold_pretax else entry.high_rate
+        elif entry is not None:
+            rate = entry.flat_rate
+        else:
+            all_resolved = False
+            continue
+
+        resolved_rates.append(rate)
+        if tax_inclusive:
+            taxable = _q(gross / (ONE + rate))
+            line_tax = _q(gross - taxable)
+        else:
+            line_tax = _q(gross * rate)
+        expected_total_tax = _q(expected_total_tax + line_tax)
+
+        if gross > principal_basis or (
+            principal_rate is None and gross >= principal_basis
+        ):
+            principal_basis = gross
+            principal_rate = rate
+
+    if order.shipping > ZERO and principal_rate is not None:
+        if tax_inclusive:
+            ship_taxable = _q(order.shipping / (ONE + principal_rate))
+            ship_tax = _q(order.shipping - ship_taxable)
+        else:
+            ship_tax = _q(order.shipping * principal_rate)
+        expected_total_tax = _q(expected_total_tax + ship_tax)
+
+    exceptions: list[ReconciliationException] = []
+    hsn_codes = [code for code in line_hsns if code]
+
+    if order.taxes == ZERO and order.total > ZERO:
+        all_exempt = (
+            len(order.lines) > 0
+            and all_resolved
+            and bool(resolved_rates)
+            and all(rate == ZERO for rate in resolved_rates)
+        )
+        if not all_exempt:
+            amount_diff = expected_total_tax if expected_total_tax > ZERO else order.total
+            exceptions.append(
+                ReconciliationException(
+                    source="shopify",
+                    code="ZERO_TAX_ON_TAXABLE_GOODS",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=amount_diff,
+                    narration=(
+                        f"Order {order.order_id} (Rs {order.total}) collected Rs 0.00 GST "
+                        f"against expected slab tax of Rs {expected_total_tax}. Check whether "
+                        "the HSN actually attracts 0% GST or charge/remit the shortfall."
+                    ),
+                    metadata={
+                        "order_id": order.order_id,
+                        "collected_tax": str(_q(order.taxes)),
+                        "expected_tax": str(_q(expected_total_tax)),
+                        "hsn_codes": hsn_codes,
+                    },
+                )
+            )
+    elif order.taxes > ZERO and len(order.lines) > 0 and all_resolved:
+        tolerance = max(Decimal("0.10"), Decimal("0.02") * Decimal(len(order.lines)))
+        diff = _q(order.taxes - expected_total_tax)
+        if abs(diff) > tolerance:
+            direction = "over_collected" if diff > ZERO else "under_collected"
+            if diff > ZERO:
+                narration = (
+                    f"Order {order.order_id} collected GST Rs {order.taxes} vs expected slab "
+                    f"tax Rs {expected_total_tax} (over-collected by Rs {diff}). Review CGST "
+                    "Sec 76 over-collection risk and refund/reissue the tax invoice at the "
+                    "correct HSN rate."
+                )
+            else:
+                narration = (
+                    f"Order {order.order_id} collected GST Rs {order.taxes} vs expected slab "
+                    f"tax Rs {expected_total_tax} (under-collected by Rs {abs(diff)}). Review "
+                    "HSN rate and remit the shortfall."
+                )
+            exceptions.append(
+                ReconciliationException(
+                    source="shopify",
+                    code="TAX_RATE_MISMATCH",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=abs(diff),
+                    narration=narration,
+                    metadata={
+                        "order_id": order.order_id,
+                        "expected_tax": str(_q(expected_total_tax)),
+                        "collected_tax": str(_q(order.taxes)),
+                        "direction": direction,
+                        "hsn_codes": hsn_codes,
+                    },
+                )
+            )
+    return exceptions
+
+
 def _validate_refund_math(rf: RazorpaySettlement) -> bool:
     """Verify refund net debit matches gross + fee + tax (or gross when fee/tax are 0)."""
     abs_net = abs(_q(rf.net_credit))
@@ -144,13 +442,33 @@ def reconcile_d2c_sales(
     seller_state: str,
     recon_date: date | None = None,
     credit_note_prefix: str = "CN",
+    cn_number_allocator: Callable[[date, str], str] | None = None,
+    sku_overrides: dict[str, SKUHsnOverrideRecord] | None = None,
 ) -> SalesReconSummary:
     """Reconcile Shopify orders against Shiprocket COD/RTO shipments and Razorpay settlements."""
     as_of_date = recon_date or date.today()
-    seller_code = normalize_state_code(seller_state)
+    seller_code = _normalize_gst_state(seller_state)
     ledger = Ledger()
     exceptions: list[ReconciliationException] = []
     credit_notes: list[CreditNote] = []
+
+    clean_cn_prefix = re.sub(r"[^A-Z0-9]", "", credit_note_prefix.strip().upper()) or "CN"
+    stateless_cn_counters: dict[tuple[str, int], int] = {}
+
+    def _allocate_cn_no(cn_date: date) -> str:
+        if cn_number_allocator is not None:
+            return cn_number_allocator(cn_date, credit_note_prefix)
+        fy_tag = _indian_fy_code(cn_date)
+        counter_key = (fy_tag, cn_date.month)
+        seq = stateless_cn_counters.get(counter_key, 0) + 1
+        stateless_cn_counters[counter_key] = seq
+        seq_str = f"{seq:04d}"
+        max_prefix_len = 16 - len(fy_tag) - 5 - len(seq_str)
+        if max_prefix_len < 1:
+            raise ValueError(
+                "Credit note sequence exceeds the 16-character GSTN Rule 53(1A) limit."
+            )
+        return f"{clean_cn_prefix[:max_prefix_len]}-{fy_tag}-{cn_date.month:02d}-{seq_str}"
 
     if seller_code not in VALID_CANONICAL_STATES:
         exceptions.append(
@@ -175,6 +493,26 @@ def reconcile_d2c_sales(
     sr_utr_dates: dict[str, date] = {}
     for ship in shipments:
         key = _norm_id(ship.order_id)
+        if ship.date_parse_errors:
+            exceptions.append(
+                ReconciliationException(
+                    source="shiprocket",
+                    code="INVALID_ORDER_DATE",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ship.order_amount,
+                    narration=(
+                        f"Shiprocket shipment {ship.awb or ship.order_id} has malformed date "
+                        f"value(s) ({'; '.join(ship.date_parse_errors)}). Fix the courier "
+                        "export before posting GST or COD entries."
+                    ),
+                    metadata={
+                        "order_id": ship.order_id,
+                        "awb": ship.awb,
+                        "date_parse_errors": list(ship.date_parse_errors),
+                    },
+                )
+            )
         awb_key = ship.awb.strip().upper()
         if awb_key:
             prev_order = seen_awbs.get(awb_key)
@@ -242,6 +580,26 @@ def reconcile_d2c_sales(
     seen_entity_ids: set[str] = set()
     rzp_utr_dates: dict[str, date] = {}
     for st in settlements:
+        if st.date_parse_errors:
+            exceptions.append(
+                ReconciliationException(
+                    source="razorpay",
+                    code="INVALID_ORDER_DATE",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=abs(st.net_credit) if st.net_credit else st.gross_amount,
+                    narration=(
+                        f"Razorpay entry {st.entity_id or st.order_id} has malformed settlement "
+                        f"date value(s) ({'; '.join(st.date_parse_errors)}). Fix the settlement "
+                        "export before reconciling bank cash or GST periods."
+                    ),
+                    metadata={
+                        "order_id": st.order_id,
+                        "entity_id": st.entity_id,
+                        "date_parse_errors": list(st.date_parse_errors),
+                    },
+                )
+            )
         eid = st.entity_id.strip()
         if eid:
             if eid in seen_entity_ids:
@@ -323,8 +681,6 @@ def reconcile_d2c_sales(
     weight_discrepancy_total = ZERO
     rounding_drift_total = ZERO
 
-    cn_seq = 0
-
     for order in orders:
         key = _norm_id(order.order_id)
         if key in known_order_keys:
@@ -345,6 +701,34 @@ def reconcile_d2c_sales(
             continue
         known_order_keys.add(key)
 
+        if (
+            not order.order_date_valid
+            or bool(order.date_parse_error)
+            or order.order_date < date(2017, 7, 1)
+        ):
+            exceptions.append(
+                ReconciliationException(
+                    source="shopify",
+                    code="INVALID_ORDER_DATE",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=order.total,
+                    narration=(
+                        f"Order {order.order_id} has an invalid or pre-GST order date "
+                        f"('{order.raw_order_date or order.order_date.isoformat()}'). "
+                        f"{order.date_parse_error or 'Date precedes GST inception.'} "
+                        "Fix the Shopify export before booking this sale to the ledger."
+                    ),
+                    metadata={
+                        "order_id": order.order_id,
+                        "order_date": order.order_date.isoformat(),
+                        "raw_order_date": order.raw_order_date,
+                        "date_parse_error": order.date_parse_error,
+                    },
+                )
+            )
+            continue
+
         ship = shipment_by_order.get(key)
         order_settlements = settlements_by_order.get(key, [])
 
@@ -360,7 +744,7 @@ def reconcile_d2c_sales(
             cancelled_or_unshipped_orders += 1
 
             # Audit any courier charges or COD remittances on cancelled shipments.
-            if ship is not None:
+            if ship is not None and not ship.date_parse_errors:
                 cancelled_freight = _q(ship.forward_freight + ship.rto_freight)
                 if cancelled_freight > ZERO:
                     _post_balanced(
@@ -418,6 +802,8 @@ def reconcile_d2c_sales(
                 cancelled_paid = ZERO
                 cancelled_refunded = ZERO
                 for st in order_settlements:
+                    if st.date_parse_errors:
+                        continue
                     if st.transaction_type == "payment":
                         expected_net = _q(st.gross_amount - st.gateway_fee - st.gateway_tax)
                         if expected_net != _q(st.net_credit):
@@ -553,25 +939,27 @@ def reconcile_d2c_sales(
             )
             continue
 
-        # Validate Indian Place-of-Supply state (never silently assume intra-state if blank!).
-        buyer_code = normalize_state_code(order.buyer_state)
-        if not buyer_code or buyer_code not in VALID_CANONICAL_STATES:
+        # Validate Indian Place-of-Supply state (quarantine GST to suspense if blank/invalid).
+        buyer_code = _normalize_gst_state(order.buyer_state)
+        buyer_state_missing = not buyer_code or buyer_code not in VALID_CANONICAL_STATES
+        if buyer_state_missing:
             exceptions.append(
                 ReconciliationException(
                     source="shopify",
                     code="MISSING_BUYER_STATE",
                     severity=SafeEndState.NEEDS_REVIEW,
                     bucket=TriageBucket.C,
-                    amount_diff=order.taxes,
+                    amount_diff=order.taxes if order.taxes > ZERO else order.total,
                     narration=(
                         f"Order {order.order_id} is missing a valid Indian delivery state "
-                        f"('{order.buyer_state}'). Add the buyer's state so CGST/SGST vs IGST "
-                        "is filed under the right GST head."
+                        f"('{order.buyer_state}'). GST tax of Rs {order.taxes} is quarantined "
+                        "in Sales_Tax_Suspense (not posted to Output CGST/SGST/IGST) until the "
+                        "buyer's state is fixed."
                     ),
                     metadata={"order_id": order.order_id, "buyer_state": order.buyer_state},
                 )
             )
-            effective_buyer_state = seller_code if seller_code in VALID_CANONICAL_STATES else "MH"
+            effective_buyer_state = ""
         else:
             effective_buyer_state = buyer_code
 
@@ -594,6 +982,9 @@ def reconcile_d2c_sales(
                         metadata={"order_id": order.order_id},
                     )
                 )
+
+        # Audit collected Shopify GST against effective-date HSN rate slabs.
+        exceptions.extend(_audit_shopify_order_tax(order, sku_overrides))
 
         # Split receivable safely into Prepaid vs COD (strict Partial-COD validation).
         if order.payment_mode == PaymentMode.PARTIAL_COD:
@@ -644,12 +1035,21 @@ def reconcile_d2c_sales(
             prepaid_orders += 1
 
         effective_seller = seller_code if seller_code in VALID_CANONICAL_STATES else "MH"
-        supply_type, taxable_value, cgst, sgst, igst = _split_gst_and_taxable(
-            order_total=order.total,
-            raw_tax=order.taxes,
-            seller_code=effective_seller,
-            buyer_code=effective_buyer_state,
-        )
+        suspense_tax = ZERO
+        if buyer_state_missing:
+            supply_type = TaxSupplyType.INTRA_STATE
+            taxable_value = _q(order.total - order.taxes)
+            suspense_tax = _q(order.taxes)
+            cgst = ZERO
+            sgst = ZERO
+            igst = ZERO
+        else:
+            supply_type, taxable_value, cgst, sgst, igst = _split_gst_and_taxable(
+                order_total=order.total,
+                raw_tax=order.taxes,
+                seller_code=effective_seller,
+                buyer_code=effective_buyer_state,
+            )
 
         # 1. Book original GST sales invoice voucher (strict Dr == Cr and CGST == SGST).
         sale_entries: list[tuple[str, Decimal]] = []
@@ -658,12 +1058,16 @@ def reconcile_d2c_sales(
         if cod_part > ZERO:
             sale_entries.append(("Shiprocket_COD_Clearing_Asset", cod_part))
         sale_entries.append(("Sales_Revenue", -taxable_value))
-        if cgst > ZERO:
-            sale_entries.append(("Output_CGST", -cgst))
-        if sgst > ZERO:
-            sale_entries.append(("Output_SGST", -sgst))
-        if igst > ZERO:
-            sale_entries.append(("Output_IGST", -igst))
+        if buyer_state_missing:
+            if suspense_tax > ZERO:
+                sale_entries.append(("Sales_Tax_Suspense", -suspense_tax))
+        else:
+            if cgst > ZERO:
+                sale_entries.append(("Output_CGST", -cgst))
+            if sgst > ZERO:
+                sale_entries.append(("Output_SGST", -sgst))
+            if igst > ZERO:
+                sale_entries.append(("Output_IGST", -igst))
 
         _post_balanced(
             ledger,
@@ -677,7 +1081,7 @@ def reconcile_d2c_sales(
         credit_note_refund_liability = ZERO
 
         # 2. Reconcile Shiprocket shipment status, RTO Credit Notes, Freight & COD remittance.
-        if ship is not None:
+        if ship is not None and not ship.date_parse_errors:
             # Note: Freight & weight entries are provisional gross accruals reconciled against
             # the monthly Shiprocket GST tax invoice in F04/F05 to avoid double-counting ITC.
             freight_total = _q(ship.forward_freight + ship.rto_freight)
@@ -746,17 +1150,15 @@ def reconcile_d2c_sales(
 
             if ship.status == ShipmentStatus.RTO_DELIVERED:
                 rto_orders += 1
-                cn_seq += 1
                 raw_cn_date = ship.rto_delivered_date or as_of_date
                 cn_date = max(raw_cn_date, order.order_date)
-                fy_tag = _indian_fy_code(cn_date)
-                cn_no = f"{credit_note_prefix}-{fy_tag}-{cn_seq:04d}"
+                cn_no = _allocate_cn_no(cn_date)
                 cn = CreditNote(
                     credit_note_no=cn_no,
                     credit_note_date=cn_date,
                     original_order_id=order.order_id,
                     awb=ship.awb,
-                    buyer_state=effective_buyer_state,
+                    buyer_state="" if buyer_state_missing else effective_buyer_state,
                     buyer_gstin=order.buyer_gstin,
                     reason="RTO Delivered — Section 34 CGST Act Sales Return",
                     supply_type=supply_type,
@@ -773,12 +1175,16 @@ def reconcile_d2c_sales(
                 cn_entries: list[tuple[str, Decimal]] = [
                     ("Sales_Returns_RTO", taxable_value),
                 ]
-                if cgst > ZERO:
-                    cn_entries.append(("Output_CGST", cgst))
-                if sgst > ZERO:
-                    cn_entries.append(("Output_SGST", sgst))
-                if igst > ZERO:
-                    cn_entries.append(("Output_IGST", igst))
+                if buyer_state_missing:
+                    if suspense_tax > ZERO:
+                        cn_entries.append(("Sales_Tax_Suspense", suspense_tax))
+                else:
+                    if cgst > ZERO:
+                        cn_entries.append(("Output_CGST", cgst))
+                    if sgst > ZERO:
+                        cn_entries.append(("Output_SGST", sgst))
+                    if igst > ZERO:
+                        cn_entries.append(("Output_IGST", igst))
                 if cod_part > ZERO:
                     cn_entries.append(("Shiprocket_COD_Clearing_Asset", -cod_part))
                 if prepaid_part > ZERO:
@@ -925,7 +1331,7 @@ def reconcile_d2c_sales(
                                 metadata={"order_id": order.order_id, "awb": ship.awb},
                             )
                         )
-        else:
+        elif ship is None:
             if cod_part > ZERO:
                 cod_expected_total = _q(cod_expected_total + cod_part)
                 cod_pending_total = _q(cod_pending_total + cod_part)
@@ -944,11 +1350,189 @@ def reconcile_d2c_sales(
                 )
             )
 
+        # 2b. Partial returns / partially_refunded orders -> proportional Sec 34 Credit Note.
+        ship_blocks_partial = ship is not None and (
+            bool(ship.date_parse_errors)
+            or ship.status
+            in {
+                ShipmentStatus.RTO_DELIVERED,
+                ShipmentStatus.RTO_IN_TRANSIT,
+                ShipmentStatus.LOST,
+            }
+        )
+        is_partial_return = (
+            not ship_blocks_partial
+            and (
+                order.financial_status == "partially_refunded"
+                or order.refunded_amount != ZERO
+            )
+        )
+        if is_partial_return:
+            valid_refund_rows = [
+                rf
+                for rf in order_settlements
+                if rf.transaction_type == "refund"
+                and not rf.date_parse_errors
+                and _validate_refund_math(rf)
+            ]
+            latest_valid_refund_date: date | None = None
+            valid_refund_gross = ZERO
+            for rf in valid_refund_rows:
+                valid_refund_gross = _q(valid_refund_gross + rf.gross_amount)
+                if rf.settlement_date is not None and (
+                    latest_valid_refund_date is None
+                    or rf.settlement_date > latest_valid_refund_date
+                ):
+                    latest_valid_refund_date = rf.settlement_date
+
+            partial_return_total = ZERO
+            if order.refunded_amount < ZERO or order.refunded_amount > order.total:
+                exceptions.append(
+                    ReconciliationException(
+                        source="shopify",
+                        code="INVALID_PARTIAL_REFUND_AMOUNT",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=abs(order.refunded_amount),
+                        narration=(
+                            f"Order {order.order_id} has refunded amount Rs "
+                            f"{order.refunded_amount}, which is outside valid range Rs 0.00 to "
+                            f"Rs {order.total}. Fix the Shopify refund export before issuing a "
+                            "Section 34 Credit Note."
+                        ),
+                        metadata={
+                            "order_id": order.order_id,
+                            "refunded_amount": str(order.refunded_amount),
+                            "order_total": str(order.total),
+                        },
+                    )
+                )
+            elif order.refunded_amount > ZERO:
+                partial_return_total = _q(order.refunded_amount)
+            elif valid_refund_gross > order.total:
+                exceptions.append(
+                    ReconciliationException(
+                        source="razorpay",
+                        code="INVALID_PARTIAL_REFUND_AMOUNT",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=valid_refund_gross,
+                        narration=(
+                            f"Order {order.order_id} has Razorpay refunds totaling Rs "
+                            f"{valid_refund_gross}, exceeding order total Rs {order.total}. "
+                            "Fix the refund entries before issuing a Credit Note."
+                        ),
+                        metadata={
+                            "order_id": order.order_id,
+                            "razorpay_refunds": str(valid_refund_gross),
+                            "order_total": str(order.total),
+                        },
+                    )
+                )
+            elif valid_refund_gross > ZERO:
+                partial_return_total = _q(valid_refund_gross)
+            else:
+                exceptions.append(
+                    ReconciliationException(
+                        source="shopify",
+                        code="PARTIAL_REFUND_AMOUNT_UNKNOWN",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=order.total,
+                        narration=(
+                            f"Order {order.order_id} is marked partially_refunded, but neither "
+                            "Shopify's Refunded Amount column nor Razorpay refund rows show "
+                            "how much was refunded. Add the refund amount before issuing a "
+                            "Section 34 Credit Note."
+                        ),
+                        metadata={"order_id": order.order_id},
+                    )
+                )
+
+            if partial_return_total > ZERO:
+                raw_cn_tax = _q((order.taxes * partial_return_total) / order.total)
+                cn_suspense_tax = ZERO
+                if buyer_state_missing:
+                    cn_cgst = ZERO
+                    cn_sgst = ZERO
+                    cn_igst = ZERO
+                    cn_suspense_tax = raw_cn_tax
+                    cn_taxable = _q(partial_return_total - raw_cn_tax)
+                    cn_supply_type = supply_type
+                    cn_buyer_state = ""
+                else:
+                    (
+                        cn_supply_type,
+                        cn_taxable,
+                        cn_cgst,
+                        cn_sgst,
+                        cn_igst,
+                    ) = _split_gst_and_taxable(
+                        order_total=partial_return_total,
+                        raw_tax=raw_cn_tax,
+                        seller_code=effective_seller,
+                        buyer_code=effective_buyer_state,
+                    )
+                    cn_buyer_state = effective_buyer_state
+
+                cn_date = max(latest_valid_refund_date or as_of_date, order.order_date)
+                cn_no = _allocate_cn_no(cn_date)
+                cn = CreditNote(
+                    credit_note_no=cn_no,
+                    credit_note_date=cn_date,
+                    original_order_id=order.order_id,
+                    awb=ship.awb if ship is not None else "",
+                    buyer_state=cn_buyer_state,
+                    buyer_gstin=order.buyer_gstin,
+                    reason="Partial Return / Refund — Section 34 CGST Act Credit Note",
+                    supply_type=cn_supply_type,
+                    taxable_value=cn_taxable,
+                    cgst=cn_cgst,
+                    sgst=cn_sgst,
+                    igst=cn_igst,
+                    total_value=partial_return_total,
+                )
+                credit_notes.append(cn)
+                rto_credit_notes_total = _q(rto_credit_notes_total + partial_return_total)
+                credit_note_refund_liability = partial_return_total
+
+                partial_cn_entries: list[tuple[str, Decimal]] = [
+                    ("Sales_Returns_RTO", cn_taxable),
+                ]
+                if buyer_state_missing:
+                    if cn_suspense_tax > ZERO:
+                        partial_cn_entries.append(("Sales_Tax_Suspense", cn_suspense_tax))
+                else:
+                    if cn_cgst > ZERO:
+                        partial_cn_entries.append(("Output_CGST", cn_cgst))
+                    if cn_sgst > ZERO:
+                        partial_cn_entries.append(("Output_SGST", cn_sgst))
+                    if cn_igst > ZERO:
+                        partial_cn_entries.append(("Output_IGST", cn_igst))
+                partial_cn_entries.append(("Customer_Refund_Payable", -partial_return_total))
+                _post_balanced(
+                    ledger,
+                    posting_date=cn_date,
+                    purpose=f"Partial Return Credit Note {cn_no} for {order.order_id}",
+                    entries=partial_cn_entries,
+                )
+
         # 3. Reconcile Razorpay payments, refunds, and unexpected transaction types.
-        payment_rows = [s for s in order_settlements if s.transaction_type == "payment"]
-        refund_rows = [s for s in order_settlements if s.transaction_type == "refund"]
+        payment_rows = [
+            s
+            for s in order_settlements
+            if s.transaction_type == "payment" and not s.date_parse_errors
+        ]
+        refund_rows = [
+            s
+            for s in order_settlements
+            if s.transaction_type == "refund" and not s.date_parse_errors
+        ]
         other_rows = [
-            s for s in order_settlements if s.transaction_type not in {"payment", "refund"}
+            s
+            for s in order_settlements
+            if s.transaction_type not in {"payment", "refund"}
+            and not s.date_parse_errors
         ]
 
         for other in other_rows:

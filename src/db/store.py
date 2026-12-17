@@ -20,7 +20,7 @@ import tempfile
 import threading
 import uuid
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -98,6 +98,45 @@ def _new_id(prefix: str) -> str:
 
 def _new_uuid_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4()}"
+
+
+def _normalize_cn_financial_year(financial_year: str) -> tuple[str, str]:
+    """Normalize '2026-27' or '2627' -> (canonical '2026-27', 4-digit CN tag '2627')."""
+    raw = (financial_year or "").strip()
+    full_match = re.fullmatch(r"(\d{4})-(\d{2})", raw)
+    if full_match:
+        start_year = int(full_match.group(1))
+        end_short = int(full_match.group(2))
+    else:
+        short_match = re.fullmatch(r"(\d{2})(\d{2})", raw)
+        if not short_match:
+            raise ValueError(
+                f"Financial year '{financial_year}' must look like '2026-27' or '2627'."
+            )
+        start_short = int(short_match.group(1))
+        start_year = 2000 + start_short
+        end_short = int(short_match.group(2))
+    if end_short != (start_year + 1) % 100:
+        raise ValueError(f"Financial year '{financial_year}' is not a contiguous Indian FY.")
+    if start_year < 2017 or start_year > 2100:
+        raise ValueError(f"Financial year '{financial_year}' is outside supported GST years.")
+    return f"{start_year:04d}-{end_short:02d}", f"{start_year % 100:02d}{end_short:02d}"
+
+
+def _sanitize_cn_prefix(prefix: str, fy_tag: str) -> str:
+    """Sanitize CN prefix to ASCII uppercase alphanumerics clamped for the 16-char Rule 53(1A) cap."""
+    clean = re.sub(r"[^A-Z0-9]", "", (prefix or "").strip().upper()) or "CN"
+    max_prefix_len = max(1, 16 - len(fy_tag) - 2 - 4)
+    return clean[:max_prefix_len]
+
+
+def _format_cn_number(clean_prefix: str, fy_tag: str, seq: int) -> str:
+    seq_str = f"{seq:04d}"
+    max_prefix_len = 16 - len(fy_tag) - 2 - len(seq_str)
+    if max_prefix_len < 1:
+        raise ValueError("Credit note sequence exceeds the 16-character GSTN Rule 53(1A) limit.")
+    prefix = clean_prefix[:max_prefix_len]
+    return f"{prefix}-{fy_tag}-{seq_str}"
 
 
 def _row_to_sku_override(row: sqlite3.Row) -> SKUHsnOverrideRecord:
@@ -884,6 +923,118 @@ class WorkspaceStore:
                 (cid,),
             ).fetchall()
             return {str(row["sku_norm"]): _row_to_sku_override(row) for row in rows}
+
+    def _allocate_cn_rows(
+        self,
+        conn: sqlite3.Connection,
+        company_id: str,
+        financial_year: str,
+        count: int,
+        prefix: str,
+    ) -> list[str]:
+        canonical_fy, fy_tag = _normalize_cn_financial_year(financial_year)
+        clean_prefix = _sanitize_cn_prefix(prefix, fy_tag)
+        row = conn.execute(
+            """
+            SELECT last_seq FROM credit_note_sequences
+            WHERE company_id = ? AND financial_year = ? AND prefix = ?
+            """,
+            (company_id, canonical_fy, clean_prefix),
+        ).fetchone()
+        last_seq = int(row["last_seq"]) if row is not None else 0
+        numbers = [
+            _format_cn_number(clean_prefix, fy_tag, last_seq + offset)
+            for offset in range(1, count + 1)
+        ]
+        new_last = last_seq + count
+        now = _now_iso()
+        if row is None:
+            conn.execute(
+                """
+                INSERT INTO credit_note_sequences (
+                    company_id, financial_year, prefix, last_seq, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (company_id, canonical_fy, clean_prefix, new_last, now),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE credit_note_sequences
+                SET last_seq = ?, updated_at = ?
+                WHERE company_id = ? AND financial_year = ? AND prefix = ?
+                """,
+                (new_last, now, company_id, canonical_fy, clean_prefix),
+            )
+        return numbers
+
+    def allocate_credit_note_numbers(
+        self,
+        *,
+        financial_year: str,
+        count: int = 1,
+        prefix: str = "CN",
+        company_id: str | None = None,
+    ) -> list[str]:
+        """Atomically allocate a contiguous batch of per-company FY credit note numbers."""
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            raise ValueError("Credit note allocation count must be an integer >= 1.")
+        with self._write_tx() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            return self._allocate_cn_rows(conn, cid, financial_year, count, prefix)
+
+    def next_credit_note_number(
+        self,
+        *,
+        cn_date: date,
+        prefix: str = "CN",
+        company_id: str | None = None,
+    ) -> str:
+        """Compute Indian FY for cn_date and atomically allocate the next credit note number."""
+        if not isinstance(cn_date, date):
+            raise ValueError("cn_date must be a calendar date.")
+        with self._write_tx() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            fy_start = self._read_company_fy_start(conn, cid)
+            financial_year = date_to_indian_fy(cn_date, fy_start_month=fy_start)
+            return self._allocate_cn_rows(conn, cid, financial_year, 1, prefix)[0]
+
+    def get_credit_note_sequence(
+        self,
+        *,
+        financial_year: str,
+        prefix: str = "CN",
+        company_id: str | None = None,
+    ) -> int:
+        """Return the current last_seq counter for a company/FY/prefix (0 if none)."""
+        canonical_fy, fy_tag = _normalize_cn_financial_year(financial_year)
+        clean_prefix = _sanitize_cn_prefix(prefix, fy_tag)
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                """
+                SELECT last_seq FROM credit_note_sequences
+                WHERE company_id = ? AND financial_year = ? AND prefix = ?
+                """,
+                (cid, canonical_fy, clean_prefix),
+            ).fetchone()
+            return int(row["last_seq"]) if row is not None else 0
+
+    def make_credit_note_allocator(
+        self,
+        *,
+        company_id: str | None = None,
+    ) -> Callable[[date, str], str]:
+        """Return a callback (cn_date, prefix) -> next persistent credit note number."""
+
+        def _allocate(cn_date: date, prefix: str = "CN") -> str:
+            return self.next_credit_note_number(
+                cn_date=cn_date,
+                prefix=prefix,
+                company_id=company_id,
+            )
+
+        return _allocate
 
     def delete_sku_hsn_override(
         self,
@@ -1827,6 +1978,7 @@ class WorkspaceStore:
             conn.execute("DELETE FROM bill_documents WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM browser_sessions WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM sku_hsn_overrides WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM credit_note_sequences WHERE company_id = ?", (cid,))
 
             if cid == DEFAULT_COMPANY_ID:
                 conn.execute(
@@ -1903,6 +2055,7 @@ class WorkspaceStore:
             conn.execute("DELETE FROM bill_documents WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM browser_sessions WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM sku_hsn_overrides WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM credit_note_sequences WHERE company_id = ?", (cid,))
 
             norm_gstin = brand_profile.brand_gstin.strip().upper()
             norm_state = normalize_state_code(brand_profile.brand_state)
@@ -2789,6 +2942,7 @@ class WorkspaceStore:
             "bill_documents",
             "audit_events",
             "sku_hsn_overrides",
+            "credit_note_sequences",
         ):
             row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
             counts[table] = int(row[0]) if row is not None else 0

@@ -44,6 +44,7 @@ from src.ai.gateway import AIGateway
 from src.ai.gmail_connector import ComposioGmailClient
 from src.ai.gsp_client import GSPClient
 from src.ai.shopify_graphql import ShopifyGraphQLClient
+from src.db.migrations import normalize_return_period
 from src.db.store import DEFAULT_BOOKING_DATE, WorkspaceStore, resolve_default_db_path
 from src.engine.bank_recon import reconcile_bank_statement
 from src.engine.browser_playbooks import (
@@ -2090,26 +2091,46 @@ def refresh_bill_fx_endpoint(bill_id: str) -> JSONResponse:
 @app.post("/api/v1/workspace/sales/save")
 def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
     """Reconcile D2C sales CSVs and persist summary in SQLite."""
-    orders = parse_shopify_orders(payload.shopify_csv, default_date=payload.recon_date)
-    shipments = parse_shiprocket_csv(payload.shiprocket_csv, default_date=payload.recon_date)
-    settlements = parse_razorpay_settlement_csv(
-        payload.razorpay_csv,
-        default_date=payload.recon_date,
-    )
+    store = get_workspace_store()
+    effective_recon_date = payload.recon_date or date.today()
+    try:
+        normalize_return_period(payload.return_period)
+        sku_overrides = store.get_sku_hsn_override_map(company_id=payload.company_id)
+        orders = parse_shopify_orders(payload.shopify_csv, default_date=payload.recon_date)
+        shipments = parse_shiprocket_csv(payload.shiprocket_csv, default_date=payload.recon_date)
+        settlements = parse_razorpay_settlement_csv(
+            payload.razorpay_csv,
+            default_date=payload.recon_date,
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": "hard_integrity_block",
+                "error": str(exc),
+            },
+        )
     summary = reconcile_d2c_sales(
         orders=orders,
         shipments=shipments,
         settlements=settlements,
         seller_state=payload.seller_state,
-        recon_date=payload.recon_date,
+        recon_date=effective_recon_date,
+        cn_number_allocator=store.make_credit_note_allocator(company_id=payload.company_id),
+        sku_overrides=sku_overrides,
     )
-    store = get_workspace_store()
     store.save_sales_recon(
         summary,
         seller_state=payload.seller_state,
-        recon_date=payload.recon_date,
+        recon_date=effective_recon_date,
+        return_period=payload.return_period,
+        company_id=payload.company_id,
     )
-    ws = store.get_workspace_state()
+    ws = store.get_workspace_state(
+        company_id=payload.company_id,
+        return_period=payload.return_period,
+    )
     if summary.safe_end_state == SafeEndState.AUTO_VERIFIED:
         return JSONResponse(
             status_code=200,

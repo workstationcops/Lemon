@@ -19,7 +19,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 DEFAULT_COMPANY_ID = "default"
-LATEST_SCHEMA_VERSION = 3
+LATEST_SCHEMA_VERSION = 4
 
 _MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
 
@@ -579,6 +579,29 @@ def _migrate_v3_sku_hsn_overrides(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v4_credit_note_sequences(conn: sqlite3.Connection) -> None:
+    """Add persistent per-company FY credit note sequence counter table."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS credit_note_sequences (
+            company_id TEXT NOT NULL DEFAULT 'default',
+            financial_year TEXT NOT NULL,
+            prefix TEXT NOT NULL DEFAULT 'CN',
+            last_seq INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, financial_year, prefix),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_credit_note_sequences_company_fy
+        ON credit_note_sequences (company_id, financial_year)
+        """
+    )
+
+
 @dataclass(frozen=True)
 class MigrationSpec:
     version: int
@@ -601,6 +624,11 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version=3,
         name="sku_hsn_overrides_table",
         apply=_migrate_v3_sku_hsn_overrides,
+    ),
+    MigrationSpec(
+        version=4,
+        name="credit_note_sequences_table",
+        apply=_migrate_v4_credit_note_sequences,
     ),
 )
 

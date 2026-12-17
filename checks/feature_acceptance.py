@@ -103,7 +103,10 @@ from src.export.ca_pack import export_tally_prime_xml, export_zoho_books_bills_c
 from src.ingest.bank_csv import load_sample_bank_bundle
 from src.ingest.gstr2b_json import load_sample_gstr2b_json, parse_gstr2b_json
 from src.ingest.purchase_bills import load_sample_purchase_bill_texts
-from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
+from src.ingest.razorpay_csv import (
+    parse_razorpay_recon_api_payload,
+    parse_razorpay_settlement_csv,
+)
 from src.ingest.shiprocket_csv import parse_shiprocket_csv
 from src.ingest.shopify_csv import parse_shopify_orders
 from src.schema import (
@@ -309,7 +312,7 @@ def _scenario_f02_sample_month_audit() -> ScenarioOutcome:
         and summary.weight_discrepancy_total == Decimal("118.00")
         and summary.rounding_drift_total == Decimal("0.02")
         and cn is not None
-        and cn.credit_note_no == "CN-2627-0001"
+        and cn.credit_note_no == "CN-2627-12-0001"
         and len(cn.credit_note_no) <= 16
         and cn.supply_type == TaxSupplyType.INTER_STATE
         and cn.taxable_value == Decimal("1713.33")
@@ -348,7 +351,7 @@ def _scenario_f02_sample_month_audit() -> ScenarioOutcome:
             "trial_balance_cr": str(total_cr),
         },
         alerts=tuple(ex.narration for ex in summary.exceptions),
-        detail="Verified exact CGST==SGST (83.29), IGST (268.90), RTO CN-2627-0001, B2B GSTIN, pending COD, and weight dispute."
+        detail="Verified exact CGST==SGST (83.29), IGST (268.90), RTO CN-2627-12-0001, B2B GSTIN, pending COD, and weight dispute."
         if checks_ok
         else f"Sample month audit mismatch: codes={sorted(codes)}, state={summary.safe_end_state.value}",
     )
@@ -567,6 +570,271 @@ def _scenario_f02_adversarial_edge_cases() -> ScenarioOutcome:
         if checks_ok
         else f"Adversarial guardrail check failed: cn_orders={cn_orders}, codes={sorted(codes)}",
     )
+
+
+def _scenario_f02_a3b_ist_cn_suspense_tax_audit_partial_return() -> ScenarioOutcome:
+    """Sprint A3b: IST boundaries, v4 persisted CN sequence, suspense quarantine, HSN tax audit & partial Sec 34 CN."""
+    alerts: list[str] = []
+    try:
+        # 1. IST FY boundary + strict malformed-date rejection across sources.
+        tz_shop = (
+            "Name,Created at,Financial Status,Fulfillment Status,Shipping Province,"
+            "Subtotal,Shipping,Discount Amount,Taxes,Total,Payment Method,Currency\n"
+            "#TZ1,2026-03-31T19:30:00Z,paid,fulfilled,MH,1000.00,0.00,0.00,47.62,1000.00,Razorpay,INR\n"
+            "#TZ2,2026-03-31T18:29:59Z,paid,fulfilled,MH,1000.00,0.00,0.00,47.62,1000.00,Razorpay,INR\n"
+            "#TZBAD,12/31/2026,paid,fulfilled,MH,1000.00,0.00,0.00,47.62,1000.00,Razorpay,INR\n"
+        )
+        tz_orders = parse_shopify_orders(tz_shop, default_date=date(2026, 4, 5))
+        ist_ok = (
+            tz_orders[0].order_date == date(2026, 4, 1)
+            and tz_orders[1].order_date == date(2026, 3, 31)
+            and not tz_orders[2].order_date_valid
+            and tz_orders[2].order_date == date(1900, 1, 1)
+        )
+        tz_sr = parse_shiprocket_csv(
+            "Order ID,AWB,Status,Payment Mode,Order Total,Remittance Date,RTO Delivered Date\n"
+            "#TZ1,AWB_TZ1,Delivered,COD,1000.00,2026-03-31T18:30:00Z,2026-03-31T18:29:59Z\n"
+        )
+        tz_api = parse_razorpay_recon_api_payload(
+            {
+                "items": [
+                    {
+                        "entity_id": "pay_tz_api",
+                        "order_receipt": "#TZ1",
+                        "type": "payment",
+                        "amount": 100000,
+                        "fee": 2000,
+                        "tax": 360,
+                        "credit": 97640,
+                        "settled_at": 1774981800,  # 2026-03-31 18:30:00 UTC == IST 2026-04-01
+                    }
+                ]
+            }
+        )
+        ist_ok = (
+            ist_ok
+            and tz_sr[0].remittance_date == date(2026, 4, 1)
+            and tz_sr[0].rto_delivered_date == date(2026, 3, 31)
+            and tz_api[0].settlement_date == date(2026, 4, 1)
+        )
+        alerts.append("IST UTC 2026-03-31T19:30Z -> IST 2026-04-01 (FY 2026-27)")
+
+        # 2. SQLite migration v4 persisted CN sequence + FastAPI workspace sales/save round-trip.
+        shop_nov = (
+            "Name,Created at,Financial Status,Fulfillment Status,Shipping Province,"
+            "Subtotal,Shipping,Discount Amount,Taxes,Total,Payment Method,Currency\n"
+            "#A3BNOV,2026-11-10 12:00:00 +0530,pending,fulfilled,KA,"
+            "1799.00,0.00,0.00,85.67,1799.00,COD,INR\n"
+        )
+        sr_nov = (
+            "Channel Order ID,AWB Code,Courier Company,Status,Payment Method,Order Total,"
+            "COD Payable Amount,Remitted Amount,UTR,Remittance Date,Freight Charges,"
+            "RTO Charges,Weight Discrepancy,Shipped Date,RTO Delivered Date\n"
+            "#A3BNOV,AWB_A3BNOV,Delhivery,RTO Delivered,COD,1799.00,1799.00,0.00,,,"
+            "50.00,50.00,0.00,2026-11-11,2026-11-20\n"
+        )
+        shop_dec = shop_nov.replace("#A3BNOV", "#A3BDEC").replace(
+            "2026-11-10", "2026-12-10"
+        )
+        sr_dec = (
+            sr_nov.replace("#A3BNOV", "#A3BDEC")
+            .replace("AWB_A3BNOV", "AWB_A3BDEC")
+            .replace("2026-11-11", "2026-12-11")
+            .replace("2026-11-20", "2026-12-20")
+        )
+        cn_ok = False
+        schema_v4_ok = False
+        with tempfile.TemporaryDirectory() as tmp:
+            store = WorkspaceStore(Path(tmp) / "a3b_api.db")
+            set_workspace_store(store)
+            try:
+                schema_v4_ok = store.schema_version == 4
+                client = TestClient(app)
+                r_nov = client.post(
+                    "/api/v1/workspace/sales/save",
+                    json={
+                        "seller_state": "MH",
+                        "shopify_csv": shop_nov,
+                        "shiprocket_csv": sr_nov,
+                        "razorpay_csv": "",
+                        "recon_date": "2026-11-30",
+                        "return_period": "112026",
+                    },
+                )
+                r_dec = client.post(
+                    "/api/v1/workspace/sales/save",
+                    json={
+                        "seller_state": "MH",
+                        "shopify_csv": shop_dec,
+                        "shiprocket_csv": sr_dec,
+                        "razorpay_csv": "",
+                        "recon_date": "2026-12-31",
+                        "return_period": "122026",
+                    },
+                )
+                cn_ok = (
+                    r_nov.status_code == 200
+                    and r_dec.status_code == 200
+                    and r_nov.json()["summary"]["credit_notes"][0]["credit_note_no"]
+                    == "CN-2627-0001"
+                    and r_dec.json()["summary"]["credit_notes"][0]["credit_note_no"]
+                    == "CN-2627-0002"
+                    and store.get_credit_note_sequence(financial_year="2026-27") == 2
+                )
+            finally:
+                set_workspace_store(None)
+        alerts.append("Persistent SQLite v4 CN sequence CN-2627-0001 -> CN-2627-0002")
+
+        # 3. Blank buyer-state quarantine into Sales_Tax_Suspense (no Output GST).
+        suspense_shop = (
+            "Name,Created at,Financial Status,Fulfillment Status,Payment Method,"
+            "Shipping Province,Subtotal,Shipping,Discount Amount,Taxes,Total,Currency\n"
+            "#A3BNOSTATE,2026-12-05 12:00:00 +0530,paid,fulfilled,Razorpay,,"
+            "1000.00,0.00,0.00,50.00,1050.00,INR\n"
+        )
+        suspense_sr = (
+            "Channel Order ID,AWB Code,Status,Payment Mode,Order Total,Forward Freight\n"
+            "#A3BNOSTATE,AWB_A3BNS,Delivered,Prepaid,1050.00,0.00\n"
+        )
+        suspense_rzp = (
+            "entity_id,order_receipt,type,amount,fee,tax,credit,debit,settlement_utr,settled_at\n"
+            "pay_a3bns,#A3BNOSTATE,payment,1050.00,21.00,3.78,1025.22,0.00,UTR_A3BNS,2026-12-06\n"
+        )
+        suspense_summary = reconcile_d2c_sales(
+            parse_shopify_orders(suspense_shop),
+            parse_shiprocket_csv(suspense_sr),
+            parse_razorpay_settlement_csv(suspense_rzp),
+            "MH",
+            recon_date=date(2026, 12, 15),
+        )
+        suspense_tb = _tb_map(suspense_summary.trial_balance)
+        suspense_ok = (
+            suspense_tb.get("Sales_Tax_Suspense") == (ZERO, Decimal("50.00"))
+            and suspense_tb.get("Output_CGST", (ZERO, ZERO)) == (ZERO, ZERO)
+            and suspense_tb.get("Output_SGST", (ZERO, ZERO)) == (ZERO, ZERO)
+            and suspense_tb.get("Output_IGST", (ZERO, ZERO)) == (ZERO, ZERO)
+            and "MISSING_BUYER_STATE"
+            in {ex.code for ex in suspense_summary.exceptions}
+            and suspense_summary.safe_end_state == SafeEndState.NEEDS_REVIEW
+        )
+        alerts.append("Blank buyer state quarantined to Sales_Tax_Suspense Rs 50.00")
+
+        # 4. Shopify tax vs HSN slab audit: zero tax on taxable tee & coupon-cliff over-tax.
+        tax_csv = (
+            "Name,Created at,Financial Status,Fulfillment Status,Shipping Province,"
+            "Subtotal,Shipping,Discount Amount,Taxes,Total,Payment Method,Currency,"
+            "Lineitem name,Lineitem quantity,Lineitem price,Lineitem discount,HSN\n"
+            "#A3BZERO,2026-12-05 12:00:00 +0530,paid,fulfilled,KA,"
+            "2000.00,0.00,0.00,0.00,2000.00,Razorpay,INR,Cotton Tee,1,2000.00,0.00,610910\n"
+            "#A3BCLIFF,2026-12-05 12:00:00 +0530,paid,fulfilled,MH,"
+            "2549.15,0.00,0.00,388.85,2549.15,Razorpay,INR,Cotton Tee,1,2999.00,449.85,610910\n"
+        )
+        tax_summary = reconcile_d2c_sales(
+            parse_shopify_orders(tax_csv),
+            [],
+            [],
+            "MH",
+            recon_date=date(2026, 12, 15),
+        )
+        tax_codes = {ex.code for ex in tax_summary.exceptions}
+        tax_audit_ok = (
+            "ZERO_TAX_ON_TAXABLE_GOODS" in tax_codes
+            and "TAX_RATE_MISMATCH" in tax_codes
+            and tax_summary.safe_end_state != SafeEndState.AUTO_VERIFIED
+        )
+        alerts.append("HSN tax audit caught Rs 0 tax on 610910 and coupon-cliff 18% vs 5%")
+
+        # 5. Partial refund (G5): Rs 3,000 order -> Rs 1,000 refund, exact Sec 34 CN.
+        partial_shop = (
+            "Name,Created at,Financial Status,Fulfillment Status,Shipping Province,"
+            "Subtotal,Shipping,Discount Amount,Taxes,Total,Payment Method,Currency,"
+            "Lineitem name,Lineitem quantity,Lineitem price\n"
+            "#A3BPART,2026-12-05 12:00:00 +0530,partially_refunded,fulfilled,MH,"
+            "3000.00,0.00,0.00,142.86,3000.00,Razorpay,INR,Shirt A,3,1000.00\n"
+        )
+        partial_sr = (
+            "Channel Order ID,AWB Code,Courier Company,Status,Payment Method,Order Total,"
+            "COD Payable Amount,Remitted Amount,UTR,Remittance Date,Freight Charges,"
+            "RTO Charges,Weight Discrepancy,Shipped Date,RTO Delivered Date\n"
+            "#A3BPART,AWB_A3BPART,Delhivery,Delivered,Prepaid,3000.00,0.00,0.00,,,"
+            "60.00,0.00,0.00,2026-12-06,\n"
+        )
+        partial_rzp = (
+            "entity_id,order_receipt,type,amount,fee,tax,credit,debit,settlement_utr,settled_at\n"
+            "pay_a3bpart,#A3BPART,payment,3000.00,60.00,10.80,2929.20,0.00,UTR_A3BP,2026-12-07\n"
+            "rfnd_a3bpart,#A3BPART,refund,1000.00,0.00,0.00,0.00,1000.00,UTR_A3BR,2026-12-12\n"
+        )
+        partial_summary = reconcile_d2c_sales(
+            parse_shopify_orders(partial_shop),
+            parse_shiprocket_csv(partial_sr),
+            parse_razorpay_settlement_csv(partial_rzp),
+            "MH",
+            recon_date=date(2026, 12, 15),
+        )
+        partial_cn = partial_summary.credit_notes[0] if partial_summary.credit_notes else None
+        partial_tb = _tb_map(partial_summary.trial_balance)
+        partial_ok = (
+            partial_cn is not None
+            and partial_cn.total_value == Decimal("1000.00")
+            and partial_cn.taxable_value == Decimal("952.38")
+            and partial_cn.cgst == Decimal("23.81")
+            and partial_cn.sgst == Decimal("23.81")
+            and partial_cn.cgst == partial_cn.sgst
+            and partial_summary.net_gst_sales_total == Decimal("2000.00")
+            and partial_summary.safe_end_state == SafeEndState.AUTO_VERIFIED
+            and sum((p.dr for p in partial_summary.trial_balance), ZERO)
+            == sum((p.cr for p in partial_summary.trial_balance), ZERO)
+            and partial_tb.get("Customer_Refund_Payable", (ZERO, ZERO)) == (ZERO, ZERO)
+        )
+        alerts.append("Partial refund generated exact Sec 34 CN Rs 1,000 (CGST==SGST 23.81)")
+
+        checks_ok = (
+            ist_ok
+            and schema_v4_ok
+            and cn_ok
+            and suspense_ok
+            and tax_audit_ok
+            and partial_ok
+        )
+        return ScenarioOutcome(
+            feature_id="F02",
+            scenario_id="F02-A3b",
+            title="Sprint A3b: IST FY Boundary, v4 CN Sequence, Suspense, HSN Tax Audit & Partial Sec 34 CN",
+            passed=checks_ok,
+            safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+            books_balanced=partial_ok and suspense_ok,
+            metrics={
+                "ist_ok": ist_ok,
+                "schema_v4": schema_v4_ok,
+                "persisted_cn_ok": cn_ok,
+                "suspense_tax_cr": str(suspense_tb.get("Sales_Tax_Suspense", (ZERO, ZERO))[1]),
+                "tax_audit_codes": sorted(tax_codes),
+                "partial_cn_no": partial_cn.credit_note_no if partial_cn else "",
+            },
+            alerts=tuple(alerts),
+            detail=(
+                "Verified IST FY boundary, SQLite v4 persisted CN sequence via FastAPI, "
+                "Sales_Tax_Suspense quarantine, HSN tax audit, and partial Section 34 CN."
+            )
+            if checks_ok
+            else (
+                f"A3b scenario mismatch: ist_ok={ist_ok}, schema_v4={schema_v4_ok}, "
+                f"cn_ok={cn_ok}, suspense_ok={suspense_ok}, tax_audit_ok={tax_audit_ok}, "
+                f"partial_ok={partial_ok}"
+            ),
+        )
+    except Exception as exc:  # pragma: no cover - defensive harness boundary
+        return ScenarioOutcome(
+            feature_id="F02",
+            scenario_id="F02-A3b",
+            title="Sprint A3b: IST FY Boundary, v4 CN Sequence, Suspense, HSN Tax Audit & Partial Sec 34 CN",
+            passed=False,
+            safe_end_state="hard_integrity_block",
+            books_balanced=False,
+            metrics={},
+            alerts=tuple(alerts),
+            detail=f"A3b scenario crashed: {type(exc).__name__}: {exc}",
+        )
 
 
 def _scenario_f03_hsn_combo_and_table12() -> ScenarioOutcome:
@@ -1141,7 +1409,7 @@ def _scenario_f03_a3a_cgst_invariant_effective_dates_and_overrides() -> Scenario
         and shampoo_post is not None
         and shampoo_post.flat_rate == Decimal("0.05")
         and all(lookup_hsn(code) is None for code in ("340130", "330590", "220299", "481940"))
-        and store.schema_version == 3
+        and store.schema_version >= 3
         and catalog_override_pre.items[0].hsn_code == "330510"
         and catalog_override_pre.items[0].gst_rate == Decimal("0.18")
         and catalog_override_pre.safe_end_state == SafeEndState.AUTO_VERIFIED
@@ -3699,6 +3967,7 @@ def run_feature_acceptance(
         ("F02", _scenario_f02_resolution_flips_auto_verified),
         ("F02", _scenario_f02_api_round_trip),
         ("F02", _scenario_f02_adversarial_edge_cases),
+        ("F02", _scenario_f02_a3b_ist_cn_suspense_tax_audit_partial_return),
         ("F02", _scenario_ui_cockpit_live),
         ("F03", _scenario_f03_hsn_combo_and_table12),
         ("F03", _scenario_f03_tds_and_inverted_duty),

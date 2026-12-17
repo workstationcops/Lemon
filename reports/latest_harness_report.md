@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.3627`
-- **Summary:** All 48 scenarios across features F01 through F13 successfully passed. The accounting books remain perfectly balanced with Debits equaling Credits across all workspaces and features, safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and founder alert messages provide crystal clear, actionable guidance in plain English.
+- **Judge Cost:** `Rs 0.3875`
+- **Summary:** All 49 scenarios across features F01 through F13 successfully passed acceptance criteria. Books remain perfectly balanced with Dr == Cr for all trial balances and vouchers. Safe end-states are strictly respected across auto_verified, needs_review, and hard_integrity_block states. Founder alert messages are clear, actionable, and written in plain English with exact financial and statutory figures.
 
 ## Scenarios Checked
 
@@ -17,8 +17,8 @@
 
 ### [PASS] F02-S1 — Sample D2C Month: Exact GST Split (CGST==SGST), RTO CN, B2B GSTIN & Alerts
 - **Feature:** `F02` | **Status:** `needs_review` | **Books Balanced:** `True`
-- **Detail:** Verified exact CGST==SGST (83.29), IGST (268.90), RTO CN-2627-0001, B2B GSTIN, pending COD, and weight dispute.
-- **Numbers Verified:** `orders=5, b2b_gstin=24ABCDE1234F1Z5, output_cgst_cr=83.29, output_sgst_cr=83.29, output_igst_cr=268.90, rto_cn_no=CN-2627-0001, bank_account_dr=7524.41, cod_pending=1499.00, weight_disputes=118.00, trial_balance_dr=11431.23, trial_balance_cr=11431.23`
+- **Detail:** Verified exact CGST==SGST (83.29), IGST (268.90), RTO CN-2627-12-0001, B2B GSTIN, pending COD, and weight dispute.
+- **Numbers Verified:** `orders=5, b2b_gstin=24ABCDE1234F1Z5, output_cgst_cr=83.29, output_sgst_cr=83.29, output_igst_cr=268.90, rto_cn_no=CN-2627-12-0001, bank_account_dr=7524.41, cod_pending=1499.00, weight_disputes=118.00, trial_balance_dr=11431.23, trial_balance_cr=11431.23`
 - **Alerts Verified:**
   - Order #1005 (AWB AWB90005) has a Rs 118.00 Shiprocket weight discrepancy deduction. Raise a weight dispute in Shiprocket before month close.
   - Order #1005 (AWB AWB90005) was delivered, but Rs 1499.00 COD cash has not been paid out by Shiprocket yet.
@@ -42,6 +42,17 @@
   - Cancelled order #903 received Rs 1050.00 on Razorpay but only Rs 0.00 was refunded (Rs 1050.00 open). Refund customer or verify re-ship.
   - Partial-COD order #904 has Shiprocket COD amount Rs 2000.00 exceeding order total Rs 1050.00. Fix the corrupted courier/order amount.
   - Order #905 is billed in USD (not INR). Foreign-currency export orders need LUT/IGST export handling outside domestic GST tables.
+
+### [PASS] F02-A3b — Sprint A3b: IST FY Boundary, v4 CN Sequence, Suspense, HSN Tax Audit & Partial Sec 34 CN
+- **Feature:** `F02` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified IST FY boundary, SQLite v4 persisted CN sequence via FastAPI, Sales_Tax_Suspense quarantine, HSN tax audit, and partial Section 34 CN.
+- **Numbers Verified:** `ist_ok=True, schema_v4=True, persisted_cn_ok=True, suspense_tax_cr=50.00, tax_audit_codes=['ORDER_MISSING_SHIPMENT', 'PREPAID_UNSETTLED', 'TAX_RATE_MISMATCH', 'ZERO_TAX_ON_TAXABLE_GOODS'], partial_cn_no=CN-2627-12-0001`
+- **Alerts Verified:**
+  - IST UTC 2026-03-31T19:30Z -> IST 2026-04-01 (FY 2026-27)
+  - Persistent SQLite v4 CN sequence CN-2627-0001 -> CN-2627-0002
+  - Blank buyer state quarantined to Sales_Tax_Suspense Rs 50.00
+  - HSN tax audit caught Rs 0 tax on 610910 and coupon-cliff 18% vs 5%
+  - Partial refund generated exact Sec 34 CN Rs 1,000 (CGST==SGST 23.81)
 
 ### [PASS] F02-UI — Founder OS Web Interface (Astryx Bundle, Status, Sample Month & RCM UI APIs)
 - **Feature:** `F02` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -151,7 +162,7 @@
 ### [PASS] F06-A1 — Sprint A1 Period Partitioning, Vendor Uniqueness, 24-Thread Concurrency & ZIP Backup/Restore
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified PRAGMA user_version>=2, Nov/Dec GSTR-2B period isolation, 2-vendor INV-001 uniqueness, 24-thread BEGIN IMMEDIATE concurrency, and SHA-256 ZIP backup/restore.
-- **Numbers Verified:** `schema_version=3, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
+- **Numbers Verified:** `schema_version=4, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
 
 ### [PASS] FOUNDER-UX — Calm Founder OS Inbox, Welcome Trigger & Plain-English Intent Routing
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -307,7 +318,7 @@
 
 ## Judge Findings
 
-- Every listed feature (F01-F13) and scenario passed successfully.
-- Trial balances across tests maintain strict mathematical equilibrium (Dr == Cr).
-- Safe end-states are properly enforced in response to workflow flags, verification failures, and overrides.
-- Founder alerts and notifications are contextual, precise, and actionable.
+- All 49 scenarios verified with zero failures or uncaught exceptions.
+- Double-entry bookkeeping integrity upheld across all SQLite database transactions and generated trial balances (Dr == Cr).
+- Safe end-states (auto_verified, needs_review, hard_integrity_block) correctly applied and enforced by all REST APIs and backend routers.
+- Founder alerts and actionable warnings are precise, citing exact monetary risks (e.g., Sec 76 Coupon Cliff leaks, Rule 89(5) trapped ITC, Sec 403 uncapped ROC fees) and clear remediation steps.

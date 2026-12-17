@@ -87,7 +87,7 @@ class TestD2CSalesReconciliation(unittest.TestCase):
         self.assertEqual(summary.freight_and_rto_charges_total, Decimal("275.00"))
         self.assertEqual(len(summary.credit_notes), 1)
         cn = summary.credit_notes[0]
-        self.assertEqual(cn.credit_note_no, "CN-2627-0001")
+        self.assertEqual(cn.credit_note_no, "CN-2627-12-0001")
         self.assertLessEqual(len(cn.credit_note_no), 16)
         self.assertEqual(cn.supply_type, TaxSupplyType.INTER_STATE)
         self.assertEqual(cn.igst, Decimal("85.67"))

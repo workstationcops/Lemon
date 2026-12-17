@@ -512,7 +512,7 @@ class TestA3aSQLiteMigrationAndSKUOverrides(unittest.TestCase):
 
             upgraded = WorkspaceStore(db_path)
             self.assertEqual(upgraded.schema_version, LATEST_SCHEMA_VERSION)
-            self.assertEqual(get_schema_version(db_path), 3)
+            self.assertEqual(get_schema_version(db_path), LATEST_SCHEMA_VERSION)
             self.assertIsNotNone(upgraded.last_migration_snapshot)
             assert upgraded.last_migration_snapshot is not None
             self.assertTrue(upgraded.last_migration_snapshot.exists())
