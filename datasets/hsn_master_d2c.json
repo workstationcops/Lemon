@@ -1,7 +1,7 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
   "effective_date": "2025-09-22",
-  "notification": "Notification No. 09/2025-Central Tax (Rate) (GST 2.0)",
+  "notification": "Notification No. 09/2025-Central Tax (Rate) (GST 2.0) with historical pre-2025-09-22 CBIC rate schedules",
   "entries": [
     {
       "code": "610910",
@@ -14,7 +14,32 @@
       "high_rate": "0.18",
       "threshold_pretax": "2500.00",
       "uqc": "PCS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "611020",
@@ -27,7 +52,32 @@
       "high_rate": "0.18",
       "threshold_pretax": "2500.00",
       "uqc": "PCS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "620342",
@@ -40,7 +90,32 @@
       "high_rate": "0.18",
       "threshold_pretax": "2500.00",
       "uqc": "PCS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "620442",
@@ -53,7 +128,32 @@
       "high_rate": "0.18",
       "threshold_pretax": "2500.00",
       "uqc": "PCS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "620520",
@@ -66,20 +166,848 @@
       "high_rate": "0.18",
       "threshold_pretax": "2500.00",
       "uqc": "PCS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
-      "code": "650500",
-      "chapter": "65",
-      "category": "accessories",
-      "description": "Caps, hats and headgear (knitted or woven)",
+      "code": "610990",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Polyester, blended and synthetic knitted T-shirts and tops",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "611030",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Synthetic fibre hoodies, sweatshirts and pullovers (knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "610510",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Men's or boys' cotton shirts (knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "610610",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Women's or girls' blouses, shirts and tops (knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "610462",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Women's or girls' cotton trousers, leggings and shorts (knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "610342",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Men's or boys' cotton trousers, cargos and shorts (knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "610711",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Men's or boys' cotton underbriefs and boxers (knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "610821",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Women's or girls' cotton briefs and panties (knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "611120",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Babies' cotton garments and infant clothing (knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "611595",
+      "chapter": "61",
+      "category": "apparel",
+      "description": "Cotton socks, hosiery and stockings (knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PRS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "620462",
+      "chapter": "62",
+      "category": "apparel",
+      "description": "Women's or girls' cotton trousers, jeans and shorts (woven)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "620630",
+      "chapter": "62",
+      "category": "apparel",
+      "description": "Women's or girls' cotton blouses, shirts and tops (woven)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "620192",
+      "chapter": "62",
+      "category": "apparel",
+      "description": "Men's or boys' cotton jackets and blazers (woven)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "620292",
+      "chapter": "62",
+      "category": "apparel",
+      "description": "Women's or girls' cotton jackets and coats (woven)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "621142",
+      "chapter": "62",
+      "category": "apparel",
+      "description": "Women's or girls' cotton kurtas, kurta sets and ethnic wear (woven)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "621210",
+      "chapter": "62",
+      "category": "apparel",
+      "description": "Brassieres, bras and intimate wear (woven or knitted)",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "621410",
+      "chapter": "62",
+      "category": "apparel",
+      "description": "Silk and blended shawls, dupattas and scarves",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "520811",
+      "chapter": "52",
+      "category": "fabrics_home",
+      "description": "Cotton woven fabrics (unbleached or plain weave)",
       "rate_rule": "flat",
       "flat_rate": "0.05",
       "low_rate": "0.05",
       "high_rate": "0.05",
       "threshold_pretax": "0.00",
+      "uqc": "MTR",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "540710",
+      "chapter": "54",
+      "category": "fabrics_home",
+      "description": "Synthetic filament woven fabrics",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "MTR",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "630221",
+      "chapter": "63",
+      "category": "fabrics_home",
+      "description": "Cotton bedsheets, bed linen and pillow covers",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
       "uqc": "PCS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "630260",
+      "chapter": "63",
+      "category": "fabrics_home",
+      "description": "Cotton bath towels, hand towels and terry linen",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "630419",
+      "chapter": "63",
+      "category": "fabrics_home",
+      "description": "Bedspreads, cushion covers and woven throws",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.12",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "640299",
@@ -92,7 +1020,42 @@
       "high_rate": "0.18",
       "threshold_pretax": "2500.00",
       "uqc": "PRS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2021-12-31",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R) & 18/2018-CT(R)"
+        },
+        {
+          "effective_from": "2022-01-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 14/2021-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "640399",
@@ -105,7 +1068,42 @@
       "high_rate": "0.18",
       "threshold_pretax": "2500.00",
       "uqc": "PRS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2021-12-31",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R) & 18/2018-CT(R)"
+        },
+        {
+          "effective_from": "2022-01-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 14/2021-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "640411",
@@ -118,7 +1116,456 @@
       "high_rate": "0.18",
       "threshold_pretax": "2500.00",
       "uqc": "PRS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2021-12-31",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R) & 18/2018-CT(R)"
+        },
+        {
+          "effective_from": "2022-01-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 14/2021-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "640419",
+      "chapter": "64",
+      "category": "footwear",
+      "description": "Textile-upper casual shoes and sneakers",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PRS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2021-12-31",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R) & 18/2018-CT(R)"
+        },
+        {
+          "effective_from": "2022-01-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 14/2021-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "640590",
+      "chapter": "64",
+      "category": "footwear",
+      "description": "Other waterproof or rubber footwear and sandals",
+      "rate_rule": "value_threshold_2500",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.18",
+      "threshold_pretax": "2500.00",
+      "uqc": "PRS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2021-12-31",
+          "rate_rule": "value_threshold_1000",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
+          "notification_ref": "Notification No. 01/2017-CT(R) & 18/2018-CT(R)"
+        },
+        {
+          "effective_from": "2022-01-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 14/2021-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "value_threshold_2500",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.18",
+          "threshold_pretax": "2500.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "650500",
+      "chapter": "65",
+      "category": "accessories",
+      "description": "Caps, hats and headgear (knitted or woven)",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "420221",
+      "chapter": "42",
+      "category": "bags",
+      "description": "Leather handbags and ladies' bags",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "420222",
+      "chapter": "42",
+      "category": "bags",
+      "description": "Synthetic/plastic handbags, totes and shoulder bags",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "420231",
+      "chapter": "42",
+      "category": "bags",
+      "description": "Leather wallets, purses and cardholders",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "420330",
+      "chapter": "42",
+      "category": "accessories",
+      "description": "Leather belts and waist belts",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "900410",
+      "chapter": "90",
+      "category": "eyewear",
+      "description": "Sunglasses, goggles and protective eyewear",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "900311",
+      "chapter": "90",
+      "category": "eyewear",
+      "description": "Spectacle frames and sunglasses frames",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "910211",
+      "chapter": "91",
+      "category": "watches",
+      "description": "Wristwatches with mechanical/electro-mechanical display",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "711719",
+      "chapter": "71",
+      "category": "jewellery",
+      "description": "Imitation jewellery and fashion accessories",
+      "rate_rule": "flat",
+      "flat_rate": "0.03",
+      "low_rate": "0.03",
+      "high_rate": "0.03",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.03",
+          "low_rate": "0.03",
+          "high_rate": "0.03",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "711311",
+      "chapter": "71",
+      "category": "jewellery",
+      "description": "Silver jewellery and articles",
+      "rate_rule": "flat",
+      "flat_rate": "0.03",
+      "low_rate": "0.03",
+      "high_rate": "0.03",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.03",
+          "low_rate": "0.03",
+          "high_rate": "0.03",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "711319",
+      "chapter": "71",
+      "category": "jewellery",
+      "description": "Gold, precious metal and gem-set jewellery",
+      "rate_rule": "flat",
+      "flat_rate": "0.03",
+      "low_rate": "0.03",
+      "high_rate": "0.03",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.03",
+          "low_rate": "0.03",
+          "high_rate": "0.03",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "330499",
@@ -131,7 +1578,22 @@
       "high_rate": "0.18",
       "threshold_pretax": "0.00",
       "uqc": "NOS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "330300",
@@ -144,7 +1606,22 @@
       "high_rate": "0.18",
       "threshold_pretax": "0.00",
       "uqc": "NOS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "330510",
@@ -157,7 +1634,32 @@
       "high_rate": "0.05",
       "threshold_pretax": "0.00",
       "uqc": "NOS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "340111",
@@ -170,7 +1672,296 @@
       "high_rate": "0.05",
       "threshold_pretax": "0.00",
       "uqc": "NOS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "330410",
+      "chapter": "33",
+      "category": "personal_care",
+      "description": "Lipsticks, lip glosses and lip makeup",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "330420",
+      "chapter": "33",
+      "category": "personal_care",
+      "description": "Eye makeup, kajal, mascara and eyeshadow",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "330430",
+      "chapter": "33",
+      "category": "personal_care",
+      "description": "Nail polish and nail care preparations",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "330610",
+      "chapter": "33",
+      "category": "personal_care_essentials",
+      "description": "Toothpaste, tooth powders and oral care",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "330710",
+      "chapter": "33",
+      "category": "personal_care_essentials",
+      "description": "Shaving cream, after-shave and pre-shave preparations",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "330720",
+      "chapter": "33",
+      "category": "personal_care",
+      "description": "Deodorants, antiperspirants and body sprays",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "960321",
+      "chapter": "96",
+      "category": "personal_care_essentials",
+      "description": "Toothbrushes and manual oral care brushes",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "961900",
+      "chapter": "96",
+      "category": "personal_care_essentials",
+      "description": "Sanitary napkins, tampons and menstrual hygiene pads",
+      "rate_rule": "flat",
+      "flat_rate": "0.00",
+      "low_rate": "0.00",
+      "high_rate": "0.00",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2018-07-27",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2018-07-26",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2018-07-27",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.00",
+          "low_rate": "0.00",
+          "high_rate": "0.00",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "190531",
@@ -183,7 +1974,32 @@
       "high_rate": "0.05",
       "threshold_pretax": "0.00",
       "uqc": "PAC",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "210690",
@@ -196,7 +2012,32 @@
       "high_rate": "0.05",
       "threshold_pretax": "0.00",
       "uqc": "PAC",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "220210",
@@ -209,7 +2050,1276 @@
       "high_rate": "0.40",
       "threshold_pretax": "0.00",
       "uqc": "NOS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.28",
+          "low_rate": "0.28",
+          "high_rate": "0.28",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.40",
+          "low_rate": "0.40",
+          "high_rate": "0.40",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "040590",
+      "chapter": "04",
+      "category": "packaged_fb",
+      "description": "Ghee, butter oil and clarified butter",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "040900",
+      "chapter": "04",
+      "category": "packaged_fb",
+      "description": "Natural packaged honey",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "080212",
+      "chapter": "08",
+      "category": "packaged_fb",
+      "description": "Shelled almonds, cashews and dry fruits",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "090121",
+      "chapter": "09",
+      "category": "packaged_fb",
+      "description": "Roasted coffee beans and ground coffee",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "090230",
+      "chapter": "09",
+      "category": "packaged_fb",
+      "description": "Packaged tea blends and tea bags",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "091099",
+      "chapter": "09",
+      "category": "packaged_fb",
+      "description": "Packaged spices, masalas and seasonings",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "151319",
+      "chapter": "15",
+      "category": "packaged_fb",
+      "description": "Cold-pressed coconut oil and edible vegetable oils",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "170490",
+      "chapter": "17",
+      "category": "packaged_fb",
+      "description": "Sugar confectionery, candies and gummies",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "180690",
+      "chapter": "18",
+      "category": "packaged_fb",
+      "description": "Chocolates, cocoa bars and chocolate confectionery",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "190219",
+      "chapter": "19",
+      "category": "packaged_fb",
+      "description": "Pasta, noodles and vermicelli (uncooked)",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "190410",
+      "chapter": "19",
+      "category": "packaged_fb",
+      "description": "Granola, muesli and breakfast cereals",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "200799",
+      "chapter": "20",
+      "category": "packaged_fb",
+      "description": "Peanut butter, jams, fruit spreads and nut butters",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "210111",
+      "chapter": "21",
+      "category": "packaged_fb",
+      "description": "Instant coffee extracts and coffee preparations",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "210390",
+      "chapter": "21",
+      "category": "packaged_fb",
+      "description": "Sauces, dips, chutneys and condiments",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "300490",
+      "chapter": "30",
+      "category": "wellness",
+      "description": "Ayurvedic, OTC and packaged wellness formulations",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "340600",
+      "chapter": "34",
+      "category": "home_decor",
+      "description": "Scented candles and decorative wax candles",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "392410",
+      "chapter": "39",
+      "category": "home_kitchen",
+      "description": "Plastic tableware, containers and kitchen storage",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "441990",
+      "chapter": "44",
+      "category": "home_kitchen",
+      "description": "Wooden kitchenware, chopping boards and tableware",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "691110",
+      "chapter": "69",
+      "category": "home_kitchen",
+      "description": "Ceramic tableware, mugs and dinner sets",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "701349",
+      "chapter": "70",
+      "category": "home_kitchen",
+      "description": "Glassware, tumblers and glass containers",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "732393",
+      "chapter": "73",
+      "category": "home_kitchen",
+      "description": "Stainless steel flasks, bottles and cookware",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "940360",
+      "chapter": "94",
+      "category": "home_furniture",
+      "description": "Wooden home furniture and decor units",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "940429",
+      "chapter": "94",
+      "category": "home_furniture",
+      "description": "Memory foam mattresses, pillows and cushions",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "940540",
+      "chapter": "94",
+      "category": "home_decor",
+      "description": "Decorative home lamps and lighting fixtures",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "851830",
+      "chapter": "85",
+      "category": "electronics",
+      "description": "TWS earbuds, headphones and audio headsets",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "851822",
+      "chapter": "85",
+      "category": "electronics",
+      "description": "Bluetooth and wireless speakers",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "850440",
+      "chapter": "85",
+      "category": "electronics",
+      "description": "Power banks, GaN chargers and power adapters",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "851762",
+      "chapter": "85",
+      "category": "electronics",
+      "description": "Smartwatches, fitness trackers and wearable devices",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "854442",
+      "chapter": "85",
+      "category": "electronics",
+      "description": "USB-C cables, connectors and charging cords",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "851679",
+      "chapter": "85",
+      "category": "electronics",
+      "description": "Electric kettles, air fryers and kitchen appliances",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "850940",
+      "chapter": "85",
+      "category": "electronics",
+      "description": "Blenders, mixers and food processors",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "851631",
+      "chapter": "85",
+      "category": "electronics",
+      "description": "Hair dryers and electric grooming tools",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "841510",
+      "chapter": "84",
+      "category": "electronics",
+      "description": "Air conditioners and split AC units",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.28",
+          "low_rate": "0.28",
+          "high_rate": "0.28",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "230910",
+      "chapter": "23",
+      "category": "pet_care",
+      "description": "Packaged pet food and animal feed",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PAC",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "482010",
+      "chapter": "48",
+      "category": "stationery",
+      "description": "Notebooks, planners, journals and diaries",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "490110",
+      "chapter": "49",
+      "category": "books",
+      "description": "Printed books, booklets and educational texts",
+      "rate_rule": "flat",
+      "flat_rate": "0.00",
+      "low_rate": "0.00",
+      "high_rate": "0.00",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.00",
+          "low_rate": "0.00",
+          "high_rate": "0.00",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "950300",
+      "chapter": "95",
+      "category": "toys",
+      "description": "Toys, board games and children's play sets",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "950691",
+      "chapter": "95",
+      "category": "sports",
+      "description": "Yoga mats, home fitness gear and exercise equipment",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "481910",
@@ -222,7 +3332,108 @@
       "high_rate": "0.05",
       "threshold_pretax": "0.00",
       "uqc": "NOS",
-      "is_service": false
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2021-09-30",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2021-10-01",
+          "effective_to": "2024-07-14",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2024-07-15",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "392321",
+      "chapter": "39",
+      "category": "packaging",
+      "description": "Poly mailers, courier bags and plastic packaging pouches",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "391910",
+      "chapter": "39",
+      "category": "packaging",
+      "description": "Packing tape, adhesive labels and shipping tape",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "996812",
@@ -235,7 +3446,22 @@
       "high_rate": "0.18",
       "threshold_pretax": "0.00",
       "uqc": "NA",
-      "is_service": true
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "998365",
@@ -248,7 +3474,22 @@
       "high_rate": "0.18",
       "threshold_pretax": "0.00",
       "uqc": "NA",
-      "is_service": true
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "997159",
@@ -261,7 +3502,22 @@
       "high_rate": "0.18",
       "threshold_pretax": "0.00",
       "uqc": "NA",
-      "is_service": true
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     },
     {
       "code": "998314",
@@ -274,7 +3530,218 @@
       "high_rate": "0.18",
       "threshold_pretax": "0.00",
       "uqc": "NA",
-      "is_service": true
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "996729",
+      "chapter": "99",
+      "category": "services_fulfillment",
+      "description": "Warehousing, 3PL fulfillment and storage services",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NA",
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "998361",
+      "chapter": "99",
+      "category": "services_creative",
+      "description": "Advertising agency, influencer marketing and creative production",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NA",
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "998313",
+      "chapter": "99",
+      "category": "services_it",
+      "description": "IT consulting, Shopify development and software support",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NA",
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "998221",
+      "chapter": "99",
+      "category": "services_accounting",
+      "description": "Accounting, bookkeeping, audit and CA services",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NA",
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "997212",
+      "chapter": "99",
+      "category": "services_rent",
+      "description": "Commercial warehouse, office and retail premises rent",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NA",
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "998599",
+      "chapter": "99",
+      "category": "services_platform",
+      "description": "Marketplace commission and e-commerce platform fees",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NA",
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
+    },
+    {
+      "code": "998821",
+      "chapter": "99",
+      "category": "services_jobwork",
+      "description": "Apparel and textile contract job-work for registered principal",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "NA",
+      "is_service": true,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ]
     }
   ]
 }

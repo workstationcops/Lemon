@@ -241,6 +241,7 @@ def main() -> int:
 
     message = args.prompt.strip() or build_executor_prompt(plan_path, is_fix_round=args.fix)
 
+    session_title = f"Lemon ({'Fix' if args.fix else 'Sprint'}): {plan_path.stem}"
     cmd = [
         str(cli_path),
         "run",
@@ -250,7 +251,8 @@ def main() -> int:
         "--agent",
         "build",
         "--auto",
-        "--archived",
+        "--title",
+        session_title,
         "--format",
         "json",
     ]

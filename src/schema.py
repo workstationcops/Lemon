@@ -76,6 +76,7 @@ class GSTCheckRequest(BaseModel):
     seller_state: str
     buyer_state: str
     category: str = "apparel"
+    supply_date: date | None = Field(default=None, ge=date(1900, 1, 1), le=date(2100, 12, 31))
 
 
 class GSTCheckResult(BaseModel):
@@ -230,6 +231,19 @@ class RCMCheckRequest(BaseModel):
 # --- F03 Schemas: Multi-Slab GST 2.0, Table 12A/12B, Inverted Duty, TDS 194C, Rule 46 Invoices ---
 
 
+class HSNRateSchedule(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    effective_from: date
+    effective_to: date | None = None
+    rate_rule: str = "flat"  # "flat", "value_threshold_2500", "value_threshold_1000", "value_threshold"
+    flat_rate: Decimal = Field(default=Decimal("0.18"))
+    low_rate: Decimal = Field(default=Decimal("0.05"))
+    high_rate: Decimal = Field(default=Decimal("0.18"))
+    threshold_pretax: Decimal = Field(default=Decimal("0.00"))
+    notification_ref: str = ""
+
+
 class HSNEntry(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -237,13 +251,17 @@ class HSNEntry(BaseModel):
     chapter: str
     category: str
     description: str
-    rate_rule: str  # "flat" or "value_threshold_2500"
+    rate_rule: str  # "flat" or "value_threshold_2500"/"value_threshold_1000"/"value_threshold"
     flat_rate: Decimal = Field(default=Decimal("0.18"))
     low_rate: Decimal = Field(default=Decimal("0.05"))
     high_rate: Decimal = Field(default=Decimal("0.18"))
     threshold_pretax: Decimal = Field(default=Decimal("0.00"))
     uqc: str = "PCS"
     is_service: bool = False
+    effective_from: date = Field(default=date(2025, 9, 22))
+    effective_to: date | None = None
+    notification_ref: str = "Notification No. 09/2025-CT(R)"
+    rate_schedules: tuple[HSNRateSchedule, ...] = ()
 
 
 class GSTINValidationResult(BaseModel):
@@ -321,6 +339,7 @@ class MultiSlabCheckRequest(BaseModel):
     is_combo_pack: bool = False
     combo_price_inclusive: Decimal | None = Field(default=None, le=MAX_SAFE_MONEY)
     items: list[MultiSlabItemInput]
+    supply_date: date | None = Field(default=None, ge=date(1900, 1, 1), le=date(2100, 12, 31))
 
 
 class MultiSlabCheckResult(BaseModel):
@@ -344,6 +363,39 @@ class MultiSlabCheckResult(BaseModel):
     table_12b_b2c: tuple[Table12HSNRow, ...] = ()
     warnings: tuple[str, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
+    supply_date: date | None = None
+
+
+class SKUHsnOverrideRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    override_id: str
+    company_id: str = "default"
+    sku: str
+    hsn_code: str
+    description: str = ""
+    uqc: str = ""
+    custom_gst_rate: Decimal | None = None
+    effective_from: date | None = None
+    effective_to: date | None = None
+    notes: str = ""
+    updated_by: str = "founder"
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class SKUHsnOverrideUpsertRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    sku: str
+    hsn_code: str
+    description: str = ""
+    uqc: str = ""
+    custom_gst_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("1.00"))
+    effective_from: date | None = Field(default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31))
+    effective_to: date | None = Field(default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31))
+    notes: str = ""
+    company_id: str | None = None
 
 
 class InvertedDutyCheckRequest(BaseModel):

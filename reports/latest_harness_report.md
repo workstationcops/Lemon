@@ -2,18 +2,18 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.3885`
-- **Summary:** All 47 feature acceptance test scenarios successfully passed across features F01 through F13. Double-entry accounting invariants (Dr == Cr) are strictly maintained in all scenarios and trial balances. Safe end-states (auto_verified, needs_review, hard_integrity_block) are correctly enforced, and founder alerts are clear, actionable, and formatted in plain English.
+- **Judge Cost:** `Rs 0.3627`
+- **Summary:** All 48 scenarios across features F01 through F13 successfully passed. The accounting books remain perfectly balanced with Debits equaling Credits across all workspaces and features, safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and founder alert messages provide crystal clear, actionable guidance in plain English.
 
 ## Scenarios Checked
 
 ### [PASS] F01-S1 — GST 2.0 Apparel Slabs, Coupon Cliff, Dead Zone & Shopify USD RCM
 - **Feature:** `F01` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** All GST 2.0 & RCM checks matched exact expected values.
-- **Numbers Verified:** `normal_5pct_tax=95.19, coupon_cliff_over_tax_risk=267.46, shopify_usd_rcm_igst=596.70`
+- **Numbers Verified:** `normal_5pct_tax=95.20, coupon_cliff_over_tax_risk=267.46, shopify_usd_rcm_igst=596.70`
 - **Alerts Verified:**
   - Coupon Cliff Alert: Discount drops pre-tax value to Rs 2427.76 (5% slab), but static 18% Shopify collection yields Rs 388.85 tax vs Rs 121.39 legal tax (Rs 267.46 over-collection risk under CGST Sec 76).
-  - MRP Dead Zone (Rs 2,625.01 - Rs 2,950.00): inclusive price cannot cleanly satisfy both 5% (<= Rs 2,500 pre-tax) and 18% (> Rs 2,500 pre-tax) thresholds. Recommend repricing to Rs 2,625.00 or >= Rs 2,950.01.
+  - MRP Dead Zone (Rs 2625.01 - Rs 2950.00): inclusive price cannot cleanly satisfy both 5% (<= Rs 2500.00 pre-tax) and 18% (> Rs 2500.00 pre-tax) thresholds. Recommend repricing to Rs 2625.00 or >= Rs 2950.01.
 
 ### [PASS] F02-S1 — Sample D2C Month: Exact GST Split (CGST==SGST), RTO CN, B2B GSTIN & Alerts
 - **Feature:** `F02` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -70,6 +70,11 @@
 - **Feature:** `F03` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified Rule 46 B2B/B2C invoices, XSS escaping, exact F03 API JSON payloads & zero-500 overflow guards.
 - **Numbers Verified:** `b2b_igst=500.00, b2c_cgst_sgst=47.60==47.60, tds_api_amount=3000.00, overflow_http=422`
+
+### [PASS] F03-A3a — Exact CGST==SGST Apparel Invariant, Effective-Date HSN Engine & Per-Company SKU Overrides
+- **Feature:** `F03` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified exact CGST==SGST odd-paise invariant, pre-Sept-22-2025 vs GST 2.0 rates, 110-entry catalog with unlisted split-rate guards, v3 SKU overrides, and REST endpoints.
+- **Numbers Verified:** `catalog_entries=110, odd_paise_cgst_sgst=0.03==0.03, pre_gst2_rate=0.12, gst2_rate=0.05, shampoo_2025_08_15=0.18, custom_340130_rate=0.18`
 
 ### [PASS] F04-S1 — 6 Scattered Purchase Bills, Goods vs Services ITC, Sec 17(5) & Approval Flow
 - **Feature:** `F04` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -146,7 +151,7 @@
 ### [PASS] F06-A1 — Sprint A1 Period Partitioning, Vendor Uniqueness, 24-Thread Concurrency & ZIP Backup/Restore
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified PRAGMA user_version>=2, Nov/Dec GSTR-2B period isolation, 2-vendor INV-001 uniqueness, 24-thread BEGIN IMMEDIATE concurrency, and SHA-256 ZIP backup/restore.
-- **Numbers Verified:** `schema_version=2, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
+- **Numbers Verified:** `schema_version=3, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
 
 ### [PASS] FOUNDER-UX — Calm Founder OS Inbox, Welcome Trigger & Plain-English Intent Routing
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -302,7 +307,7 @@
 
 ## Judge Findings
 
-- {'check': 'All scenarios passed', 'status': 'PASSED', 'details': "All 47 scenarios across features F01 to F13 report 'passed': true."}
-- {'check': 'Books stay balanced (Dr == Cr)', 'status': 'PASSED', 'details': 'All trial balances, Tally XML vouchers, and accounting journals maintain exact debit equals credit equilibrium.'}
-- {'check': 'Safe end-states strictly respected', 'status': 'PASSED', 'details': 'End-states such as auto_verified, needs_review, and hard_integrity_block are accurately mapped and enforced by API responses and guardrails.'}
-- {'check': 'Founder alert messages crystal clear and actionable', 'status': 'PASSED', 'details': 'All alerts provide precise context, exact monetary amounts, and direct remediation steps in plain English.'}
+- Every listed feature (F01-F13) and scenario passed successfully.
+- Trial balances across tests maintain strict mathematical equilibrium (Dr == Cr).
+- Safe end-states are properly enforced in response to workflow flags, verification failures, and overrides.
+- Founder alerts and notifications are contextual, precise, and actionable.

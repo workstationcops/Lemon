@@ -19,7 +19,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 DEFAULT_COMPANY_ID = "default"
-LATEST_SCHEMA_VERSION = 2
+LATEST_SCHEMA_VERSION = 3
 
 _MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
 
@@ -547,6 +547,38 @@ def _migrate_v2_multi_company_period_and_uniqueness(conn: sqlite3.Connection) ->
     )
 
 
+def _migrate_v3_sku_hsn_overrides(conn: sqlite3.Connection) -> None:
+    """Add per-company user-editable SKU-to-HSN override table and lookup index."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sku_hsn_overrides (
+            override_id TEXT PRIMARY KEY,
+            company_id TEXT NOT NULL DEFAULT 'default',
+            sku TEXT NOT NULL,
+            sku_norm TEXT NOT NULL,
+            hsn_code TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            uqc TEXT NOT NULL DEFAULT '',
+            custom_gst_rate TEXT NOT NULL DEFAULT '',
+            effective_from TEXT NOT NULL DEFAULT '',
+            effective_to TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            updated_by TEXT NOT NULL DEFAULT 'founder',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(company_id, sku_norm),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_sku_hsn_overrides_company_sku
+        ON sku_hsn_overrides (company_id, sku_norm)
+        """
+    )
+
+
 @dataclass(frozen=True)
 class MigrationSpec:
     version: int
@@ -564,6 +596,11 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version=2,
         name="multi_company_period_partitioning_and_bill_uniqueness",
         apply=_migrate_v2_multi_company_period_and_uniqueness,
+    ),
+    MigrationSpec(
+        version=3,
+        name="sku_hsn_overrides_table",
+        apply=_migrate_v3_sku_hsn_overrides,
     ),
 )
 

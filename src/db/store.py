@@ -23,7 +23,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -62,6 +62,8 @@ from src.schema import (
     PurchaseBillResult,
     SafeEndState,
     SalesReconSummary,
+    SKUHsnOverrideRecord,
+    SKUHsnOverrideUpsertRequest,
     StoredPurchaseBill,
     WorkspaceBillApproveRequest,
     WorkspaceGSTR2BSnapshot,
@@ -70,6 +72,7 @@ from src.schema import (
 )
 
 ZERO = Decimal("0.00")
+RATE_PRECISION = Decimal("0.0001")
 DEFAULT_BOOKING_DATE = date(2026, 12, 14)
 MAX_BACKUP_ZIP_BYTES = 200 * 1024 * 1024
 
@@ -95,6 +98,27 @@ def _new_id(prefix: str) -> str:
 
 def _new_uuid_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4()}"
+
+
+def _row_to_sku_override(row: sqlite3.Row) -> SKUHsnOverrideRecord:
+    raw_rate = str(row["custom_gst_rate"] or "").strip()
+    raw_from = str(row["effective_from"] or "").strip()
+    raw_to = str(row["effective_to"] or "").strip()
+    return SKUHsnOverrideRecord(
+        override_id=str(row["override_id"]),
+        company_id=str(row["company_id"]),
+        sku=str(row["sku"]),
+        hsn_code=str(row["hsn_code"]),
+        description=str(row["description"] or ""),
+        uqc=str(row["uqc"] or ""),
+        custom_gst_rate=Decimal(raw_rate) if raw_rate else None,
+        effective_from=date.fromisoformat(raw_from) if raw_from else None,
+        effective_to=date.fromisoformat(raw_to) if raw_to else None,
+        notes=str(row["notes"] or ""),
+        updated_by=str(row["updated_by"] or "founder"),
+        created_at=str(row["created_at"] or ""),
+        updated_at=str(row["updated_at"] or ""),
+    )
 
 
 class WorkspaceStore:
@@ -676,6 +700,230 @@ class WorkspaceStore:
                 actor=actor,
                 detail=detail,
             )
+
+    def upsert_sku_hsn_override(
+        self,
+        req: SKUHsnOverrideUpsertRequest,
+        *,
+        actor: str = "founder",
+    ) -> SKUHsnOverrideRecord:
+        """Create or update a per-company SKU-to-HSN override with audit trail."""
+        sku_clean = req.sku.strip()
+        if not sku_clean:
+            raise ValueError("SKU cannot be blank.")
+        hsn_clean = req.hsn_code.strip()
+        if not (hsn_clean.isascii() and hsn_clean.isdigit() and len(hsn_clean) in {4, 6, 8}):
+            raise ValueError("HSN code must be 4, 6, or 8 ASCII digits.")
+        if (
+            req.effective_from is not None
+            and req.effective_to is not None
+            and req.effective_from > req.effective_to
+        ):
+            raise ValueError("effective_from cannot be later than effective_to.")
+
+        rate_str = ""
+        if req.custom_gst_rate is not None:
+            rate = req.custom_gst_rate
+            if not rate.is_finite() or rate < Decimal("0.00") or rate > Decimal("1.00"):
+                raise ValueError("Custom GST rate must be finite and between 0.00 and 1.00.")
+            rate_q4 = rate.quantize(RATE_PRECISION, rounding=ROUND_HALF_UP)
+            if rate_q4 == _q(rate_q4):
+                rate_str = str(_q(rate_q4))
+            else:
+                rate_str = format(rate_q4.normalize(), "f")
+
+        sku_norm = sku_clean.upper()
+        eff_from_str = req.effective_from.isoformat() if req.effective_from else ""
+        eff_to_str = req.effective_to.isoformat() if req.effective_to else ""
+        description = req.description.strip()
+        uqc = req.uqc.strip()
+        notes = req.notes.strip()
+        now = _now_iso()
+
+        with self._write_tx() as conn:
+            cid = self._resolve_company_id(conn, req.company_id)
+            existing = conn.execute(
+                """
+                SELECT override_id, created_at FROM sku_hsn_overrides
+                WHERE company_id = ? AND sku_norm = ?
+                """,
+                (cid, sku_norm),
+            ).fetchone()
+            if existing is not None:
+                override_id = str(existing["override_id"])
+                created_at = str(existing["created_at"]) or now
+                conn.execute(
+                    """
+                    UPDATE sku_hsn_overrides
+                    SET sku = ?, hsn_code = ?, description = ?, uqc = ?,
+                        custom_gst_rate = ?, effective_from = ?, effective_to = ?,
+                        notes = ?, updated_by = ?, updated_at = ?
+                    WHERE override_id = ?
+                    """,
+                    (
+                        sku_clean,
+                        hsn_clean,
+                        description,
+                        uqc,
+                        rate_str,
+                        eff_from_str,
+                        eff_to_str,
+                        notes,
+                        actor,
+                        now,
+                        override_id,
+                    ),
+                )
+            else:
+                override_id = _new_id("skuovr")
+                created_at = now
+                conn.execute(
+                    """
+                    INSERT INTO sku_hsn_overrides (
+                        override_id, company_id, sku, sku_norm, hsn_code,
+                        description, uqc, custom_gst_rate, effective_from,
+                        effective_to, notes, updated_by, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        override_id,
+                        cid,
+                        sku_clean,
+                        sku_norm,
+                        hsn_clean,
+                        description,
+                        uqc,
+                        rate_str,
+                        eff_from_str,
+                        eff_to_str,
+                        notes,
+                        actor,
+                        created_at,
+                        now,
+                    ),
+                )
+            self._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="sku_hsn_override",
+                entity_id=override_id,
+                action="sku_hsn_override_saved",
+                actor=actor,
+                detail=f"Saved SKU-HSN override for '{sku_clean}' -> {hsn_clean}.",
+                created_at=now,
+            )
+            row = conn.execute(
+                "SELECT * FROM sku_hsn_overrides WHERE override_id = ?",
+                (override_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("Failed to read saved SKU-HSN override.")
+            return _row_to_sku_override(row)
+
+    def list_sku_hsn_overrides(
+        self,
+        *,
+        company_id: str | None = None,
+        query: str = "",
+    ) -> list[SKUHsnOverrideRecord]:
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            rows = conn.execute(
+                """
+                SELECT * FROM sku_hsn_overrides
+                WHERE company_id = ?
+                ORDER BY sku_norm ASC
+                """,
+                (cid,),
+            ).fetchall()
+        records = [_row_to_sku_override(row) for row in rows]
+        q = query.strip().lower()
+        if not q:
+            return records
+        return [
+            rec
+            for rec in records
+            if q in rec.sku.lower()
+            or q in rec.hsn_code.lower()
+            or q in rec.description.lower()
+        ]
+
+    def get_sku_hsn_override(
+        self,
+        sku: str,
+        *,
+        company_id: str | None = None,
+    ) -> SKUHsnOverrideRecord | None:
+        sku_norm = sku.strip().upper()
+        if not sku_norm:
+            return None
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                """
+                SELECT * FROM sku_hsn_overrides
+                WHERE company_id = ? AND sku_norm = ?
+                """,
+                (cid, sku_norm),
+            ).fetchone()
+            return _row_to_sku_override(row) if row is not None else None
+
+    def get_sku_hsn_override_map(
+        self,
+        *,
+        company_id: str | None = None,
+    ) -> dict[str, SKUHsnOverrideRecord]:
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            rows = conn.execute(
+                """
+                SELECT * FROM sku_hsn_overrides
+                WHERE company_id = ?
+                ORDER BY sku_norm ASC
+                """,
+                (cid,),
+            ).fetchall()
+            return {str(row["sku_norm"]): _row_to_sku_override(row) for row in rows}
+
+    def delete_sku_hsn_override(
+        self,
+        sku: str,
+        *,
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> bool:
+        sku_clean = sku.strip()
+        sku_norm = sku_clean.upper()
+        if not sku_norm:
+            return False
+        now = _now_iso()
+        with self._write_tx() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            existing = conn.execute(
+                """
+                SELECT override_id FROM sku_hsn_overrides
+                WHERE company_id = ? AND sku_norm = ?
+                """,
+                (cid, sku_norm),
+            ).fetchone()
+            if existing is None:
+                return False
+            override_id = str(existing["override_id"])
+            conn.execute(
+                "DELETE FROM sku_hsn_overrides WHERE override_id = ?",
+                (override_id,),
+            )
+            self._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="sku_hsn_override",
+                entity_id=override_id,
+                action="sku_hsn_override_deleted",
+                actor=actor,
+                detail=f"Deleted SKU-HSN override for '{sku_clean}'.",
+                created_at=now,
+            )
+            return True
 
     def _load_drafts_with_meta(
         self,
@@ -1578,6 +1826,7 @@ class WorkspaceStore:
             conn.execute("DELETE FROM gmail_synced_attachments WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM bill_documents WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM browser_sessions WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM sku_hsn_overrides WHERE company_id = ?", (cid,))
 
             if cid == DEFAULT_COMPANY_ID:
                 conn.execute(
@@ -1653,6 +1902,7 @@ class WorkspaceStore:
             conn.execute("DELETE FROM gmail_synced_attachments WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM bill_documents WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM browser_sessions WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM sku_hsn_overrides WHERE company_id = ?", (cid,))
 
             norm_gstin = brand_profile.brand_gstin.strip().upper()
             norm_state = normalize_state_code(brand_profile.brand_state)
@@ -2538,6 +2788,7 @@ class WorkspaceStore:
             "gstr2b_recon_runs",
             "bill_documents",
             "audit_events",
+            "sku_hsn_overrides",
         ):
             row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
             counts[table] = int(row[0]) if row is not None else 0

@@ -58,6 +58,8 @@ from src.engine.gst import (
     compute_apparel_gst,
     compute_d2c_gst,
     compute_rcm_igst,
+    load_hsn_catalog,
+    lookup_hsn,
     validate_gstin,
 )
 from src.engine.gsp_bridge import (
@@ -142,6 +144,7 @@ from src.schema import (
     PurchaseBillSource,
     Reg01PreFlightRequest,
     Rule46InvoiceRequest,
+    SKUHsnOverrideUpsertRequest,
     SafeEndState,
     ShopifyAuditRequest,
     ShopifySyncActionType,
@@ -932,6 +935,263 @@ def _scenario_f03_rule46_invoice_and_ui() -> ScenarioOutcome:
         detail="Verified Rule 46 B2B/B2C invoices, XSS escaping, exact F03 API JSON payloads & zero-500 overflow guards."
         if checks_ok
         else "F03 Rule 46 invoice or API payload assertion failed.",
+    )
+
+
+def _scenario_f03_a3a_cgst_invariant_effective_dates_and_overrides() -> ScenarioOutcome:
+    odd = compute_apparel_gst(Decimal("1.00"), ZERO, "Maharashtra", "27")
+    pre_rate = compute_apparel_gst(
+        Decimal("1500.00"), ZERO, "MH", "MH", supply_date=date(2025, 8, 15)
+    )
+    post_rate = compute_apparel_gst(
+        Decimal("1500.00"), ZERO, "MH", "MH", supply_date=date(2025, 9, 22)
+    )
+    post_dead = compute_apparel_gst(
+        Decimal("2799.00"), ZERO, "MH", "MH", supply_date=date(2025, 9, 22)
+    )
+    pre_inception = compute_apparel_gst(
+        Decimal("1500.00"), ZERO, "MH", "MH", supply_date=date(2017, 6, 30)
+    )
+    shampoo_pre = lookup_hsn("330510", supply_date=date(2025, 8, 15))
+    shampoo_post = lookup_hsn("330510", supply_date=date(2025, 9, 22))
+    pre_inception_d2c = compute_d2c_gst(
+        MultiSlabCheckRequest(
+            seller_state="MH",
+            buyer_state="MH",
+            supply_date=date(2017, 6, 30),
+            items=[
+                MultiSlabItemInput(
+                    description="Tee",
+                    hsn_code="610910",
+                    quantity=Decimal("1"),
+                    mrp_inclusive=Decimal("1500.00"),
+                )
+            ],
+        )
+    )
+    catalog = load_hsn_catalog()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "accept_a3a.db")
+        store.upsert_sku_hsn_override(
+            SKUHsnOverrideUpsertRequest(
+                sku="BODY-WASH",
+                hsn_code="330510",
+                description="Everyday Shampoo",
+                uqc="PCS",
+            )
+        )
+        store.upsert_sku_hsn_override(
+            SKUHsnOverrideUpsertRequest(
+                sku="BODY-WASH-2",
+                hsn_code="340130",
+                description="Liquid Body Wash",
+                uqc="PCS",
+                custom_gst_rate=Decimal("0.18"),
+            )
+        )
+        store.upsert_sku_hsn_override(
+            SKUHsnOverrideUpsertRequest(
+                sku="PROMO-TEE",
+                hsn_code="610910",
+                description="Promo Tee",
+                effective_from=date(2025, 1, 1),
+                effective_to=date(2025, 12, 31),
+            )
+        )
+        override_map = store.get_sku_hsn_override_map()
+        catalog_override_pre = compute_d2c_gst(
+            MultiSlabCheckRequest(
+                seller_state="MH",
+                buyer_state="MH",
+                supply_date=date(2025, 8, 15),
+                items=[
+                    MultiSlabItemInput(
+                        sku="body-wash",
+                        description="Shampoo",
+                        quantity=Decimal("1"),
+                        mrp_inclusive=Decimal("500.00"),
+                    )
+                ],
+            ),
+            sku_hsn_overrides=override_map,
+        )
+        catalog_override_post = compute_d2c_gst(
+            MultiSlabCheckRequest(
+                seller_state="MH",
+                buyer_state="MH",
+                supply_date=date(2025, 10, 1),
+                items=[
+                    MultiSlabItemInput(
+                        sku="BODY-WASH",
+                        description="Shampoo",
+                        quantity=Decimal("1"),
+                        mrp_inclusive=Decimal("500.00"),
+                    )
+                ],
+            ),
+            sku_hsn_overrides=override_map,
+        )
+        custom_override = compute_d2c_gst(
+            MultiSlabCheckRequest(
+                seller_state="MH",
+                buyer_state="MH",
+                supply_date=date(2026, 1, 15),
+                items=[
+                    MultiSlabItemInput(
+                        sku="BODY-WASH-2",
+                        description="Liquid Body Wash",
+                        quantity=Decimal("1"),
+                        mrp_inclusive=Decimal("590.00"),
+                    )
+                ],
+            ),
+            sku_hsn_overrides=override_map,
+        )
+        dated_override_in = compute_d2c_gst(
+            MultiSlabCheckRequest(
+                seller_state="MH",
+                buyer_state="MH",
+                supply_date=date(2025, 8, 15),
+                items=[
+                    MultiSlabItemInput(
+                        sku="PROMO-TEE",
+                        description="Promo",
+                        hsn_code="330300",
+                        quantity=Decimal("1"),
+                        mrp_inclusive=Decimal("1500.00"),
+                    )
+                ],
+            ),
+            sku_hsn_overrides=override_map,
+        )
+        dated_override_out = compute_d2c_gst(
+            MultiSlabCheckRequest(
+                seller_state="MH",
+                buyer_state="MH",
+                supply_date=date(2026, 1, 15),
+                items=[
+                    MultiSlabItemInput(
+                        sku="PROMO-TEE",
+                        description="Promo",
+                        hsn_code="330300",
+                        quantity=Decimal("1"),
+                        mrp_inclusive=Decimal("1500.00"),
+                    )
+                ],
+            ),
+            sku_hsn_overrides=override_map,
+        )
+
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            r_list = client.get("/api/v1/hsn/overrides")
+            r_multi = client.post(
+                "/api/v1/gst/check-multi",
+                json={
+                    "seller_state": "MH",
+                    "buyer_state": "MH",
+                    "supply_date": "2026-01-15",
+                    "items": [
+                        {
+                            "sku": "BODY-WASH-2",
+                            "description": "Liquid Body Wash",
+                            "quantity": "1",
+                            "mrp_inclusive": "590.00",
+                        }
+                    ],
+                },
+            )
+            r_cat = client.get(
+                "/api/v1/hsn/catalog",
+                params={"q": "shampoo", "supply_date": "2025-08-15"},
+            )
+            r_audit = client.post(
+                "/api/v1/audit/gst2-check",
+                json={
+                    "mrp": "1500.00",
+                    "discount": "0.00",
+                    "seller_state": "Maharashtra",
+                    "buyer_state": "MH",
+                    "supply_date": "2025-08-15",
+                },
+            )
+            r_del = client.delete("/api/v1/hsn/overrides/BODY-WASH-2")
+            r_del_again = client.delete("/api/v1/hsn/overrides/BODY-WASH-2")
+        finally:
+            set_workspace_store(None)
+
+    cat_entries = r_cat.json().get("entries", [])
+    cat_shampoo = [e for e in cat_entries if e.get("code") == "330510"]
+    checks_ok = (
+        len(catalog) >= 85
+        and odd.cgst == odd.sgst
+        and odd.taxable_value + odd.cgst + odd.sgst == odd.paid_amount
+        and odd.supply_type == TaxSupplyType.INTRA_STATE
+        and pre_rate.gst_rate == Decimal("0.12")
+        and post_rate.gst_rate == Decimal("0.05")
+        and post_dead.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and bool(post_dead.metadata.get("dead_zone"))
+        and pre_inception.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and pre_inception_d2c.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and "PRE_GST_SUPPLY_DATE" in {e.code for e in pre_inception_d2c.exceptions}
+        and shampoo_pre is not None
+        and shampoo_pre.flat_rate == Decimal("0.18")
+        and shampoo_post is not None
+        and shampoo_post.flat_rate == Decimal("0.05")
+        and all(lookup_hsn(code) is None for code in ("340130", "330590", "220299", "481940"))
+        and store.schema_version == 3
+        and catalog_override_pre.items[0].hsn_code == "330510"
+        and catalog_override_pre.items[0].gst_rate == Decimal("0.18")
+        and catalog_override_pre.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and catalog_override_post.items[0].gst_rate == Decimal("0.05")
+        and custom_override.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and custom_override.items[0].hsn_code == "340130"
+        and custom_override.items[0].category == "custom_override"
+        and custom_override.items[0].gst_rate == Decimal("0.18")
+        and dated_override_in.items[0].hsn_code == "610910"
+        and dated_override_in.items[0].gst_rate == Decimal("0.12")
+        and dated_override_out.items[0].hsn_code == "330300"
+        and dated_override_out.items[0].gst_rate == Decimal("0.18")
+        and r_list.status_code == 200
+        and r_list.json().get("count") == 3
+        and r_multi.status_code == 200
+        and r_multi.json().get("items", [{}])[0].get("hsn_code") == "340130"
+        and r_multi.json().get("items", [{}])[0].get("gst_rate") == "0.18"
+        and r_cat.status_code == 200
+        and r_cat.json().get("supply_date") == "2025-08-15"
+        and len(cat_shampoo) == 1
+        and cat_shampoo[0].get("flat_rate") == "0.18"
+        and r_audit.status_code == 200
+        and r_audit.json().get("gst_rate") == "0.12"
+        and r_audit.json().get("cgst") == r_audit.json().get("sgst")
+        and r_audit.json().get("supply_type") == "intra_state"
+        and r_del.status_code == 200
+        and r_del_again.status_code == 404
+    )
+    return ScenarioOutcome(
+        feature_id="F03",
+        scenario_id="F03-A3a",
+        title="Exact CGST==SGST Apparel Invariant, Effective-Date HSN Engine & Per-Company SKU Overrides",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "catalog_entries": len(catalog),
+            "odd_paise_cgst_sgst": f"{odd.cgst}=={odd.sgst}",
+            "pre_gst2_rate": str(pre_rate.gst_rate),
+            "gst2_rate": str(post_rate.gst_rate),
+            "shampoo_2025_08_15": str(shampoo_pre.flat_rate if shampoo_pre else ""),
+            "custom_340130_rate": str(custom_override.items[0].gst_rate),
+        },
+        alerts=(),
+        detail=(
+            "Verified exact CGST==SGST odd-paise invariant, pre-Sept-22-2025 vs GST 2.0 rates, "
+            f"{len(catalog)}-entry catalog with unlisted split-rate guards, v3 SKU overrides, and REST endpoints."
+        )
+        if checks_ok
+        else "F03-A3a exact CGST invariant, effective-date catalog, or SKU override assertion failed.",
     )
 
 
@@ -3443,6 +3703,7 @@ def run_feature_acceptance(
         ("F03", _scenario_f03_hsn_combo_and_table12),
         ("F03", _scenario_f03_tds_and_inverted_duty),
         ("F03", _scenario_f03_rule46_invoice_and_ui),
+        ("F03", _scenario_f03_a3a_cgst_invariant_effective_dates_and_overrides),
         ("F04", _scenario_f04_scattered_bills_and_approval),
         ("F04", _scenario_f04_adversarial_blocks),
         ("F04", _scenario_f04_api_and_ui_roundtrip),

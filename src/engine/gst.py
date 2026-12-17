@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
@@ -30,6 +31,7 @@ from src.schema import (
     MultiSlabCheckResult,
     MultiSlabItemResult,
     ReconciliationException,
+    SKUHsnOverrideRecord,
     SafeEndState,
     Table12HSNRow,
     TaxSupplyType,
@@ -43,10 +45,19 @@ TWO = Decimal("2")
 HUNDRED = Decimal("100")
 
 RATE_5 = Decimal("0.05")
+RATE_12 = Decimal("0.12")
 RATE_18 = Decimal("0.18")
 APPAREL_PRETAX_THRESHOLD = Decimal("2500.00")
 MRP_DEAD_ZONE_LOW = Decimal("2625.01")
 MRP_DEAD_ZONE_HIGH = Decimal("2950.00")
+PRE_GST2_APPAREL_PRETAX_THRESHOLD = Decimal("1000.00")
+PRE_GST2_DEAD_ZONE_LOW = Decimal("1050.01")
+PRE_GST2_DEAD_ZONE_HIGH = Decimal("1120.00")
+GST_INCEPTION_DATE = date(2017, 7, 1)
+GST_2_0_EFFECTIVE_DATE = date(2025, 9, 22)
+THRESHOLD_RATE_RULES = frozenset(
+    {"value_threshold_2500", "value_threshold_1000", "value_threshold"}
+)
 FIVE_CRORE_INR = Decimal("50000000")
 
 VALID_STATE_CODES = set(INDIAN_STATE_CODES.values())
@@ -140,22 +151,18 @@ def _q(amount: Decimal) -> Decimal:
         raise ValueError(f"Monetary value out of supported precision range: {amount}") from exc
 
 
+def _normalize_gst_state(raw_state: str) -> str:
+    """Normalize state name, 2-letter code, or 2-digit GST state prefix into canonical code."""
+    cleaned = raw_state.strip().upper()
+    if cleaned in GST_STATE_PREFIX_MAP:
+        return GST_STATE_PREFIX_MAP[cleaned][0]
+    return normalize_state_code(raw_state)
+
+
 def get_gst_state_display(raw_state: str) -> str:
     """Return Rule 46 compliant 'State Name (2-digit GST Code)' label (e.g. 'Maharashtra (27)')."""
-    code = normalize_state_code(raw_state)
+    code = _normalize_gst_state(raw_state)
     return STATE_CODE_TO_DISPLAY.get(code, code)
-
-
-def _split_tax(
-    total_tax: Decimal,
-    seller_state: str,
-    buyer_state: str,
-) -> tuple[TaxSupplyType, Decimal, Decimal, Decimal]:
-    if seller_state.strip().upper() == buyer_state.strip().upper():
-        cgst = _q(total_tax / TWO)
-        sgst = total_tax - cgst
-        return TaxSupplyType.INTRA_STATE, cgst, sgst, ZERO
-    return TaxSupplyType.INTER_STATE, ZERO, ZERO, total_tax
 
 
 def _split_equal_tax_and_taxable(
@@ -207,42 +214,94 @@ def load_hsn_catalog() -> tuple[HSNEntry, ...]:
     return tuple(HSNEntry.model_validate(item) for item in raw.get("entries", []))
 
 
-def lookup_hsn(query: str) -> HSNEntry | None:
+def resolve_hsn_for_date(entry: HSNEntry, supply_date: date | None = None) -> HSNEntry | None:
+    """Resolve an HSN entry's effective-date schedule for a supply date (None = current GST 2.0)."""
+    if supply_date is not None and supply_date < GST_INCEPTION_DATE:
+        return None
+
+    if entry.rate_schedules:
+        chosen = None
+        if supply_date is None:
+            for schedule in entry.rate_schedules:
+                if schedule.effective_to is None:
+                    chosen = schedule
+                    break
+            if chosen is None:
+                chosen = max(entry.rate_schedules, key=lambda s: s.effective_from)
+        else:
+            for schedule in entry.rate_schedules:
+                if schedule.effective_from <= supply_date and (
+                    schedule.effective_to is None or supply_date <= schedule.effective_to
+                ):
+                    chosen = schedule
+                    break
+        if chosen is None:
+            return None
+        return entry.model_copy(
+            update={
+                "rate_rule": chosen.rate_rule,
+                "flat_rate": chosen.flat_rate,
+                "low_rate": chosen.low_rate,
+                "high_rate": chosen.high_rate,
+                "threshold_pretax": chosen.threshold_pretax,
+                "effective_from": chosen.effective_from,
+                "effective_to": chosen.effective_to,
+                "notification_ref": chosen.notification_ref,
+            }
+        )
+
+    if supply_date is not None:
+        if supply_date < entry.effective_from:
+            return None
+        if entry.effective_to is not None and supply_date > entry.effective_to:
+            return None
+    return entry
+
+
+def lookup_hsn(query: str, supply_date: date | None = None) -> HSNEntry | None:
     """Resolve an HSN/SAC entry strictly without dangerous 6-digit sibling collisions.
 
     - Exact 6-digit code match -> returns entry
     - 8-digit child of an exact 6-digit catalog entry -> returns entry
-    - Exact 4-digit heading ONLY when the heading has a uniform GST 2.0 rate across subheadings
+    - Exact 4-digit heading ONLY when the heading has a uniform GST rate across subheadings
     - Unlisted 6-digit codes (e.g. 340130 body wash vs 340111 soap bar) return None so they
       NEVER silently inherit a sibling's 5% or 40% GST rate!
+    - Civil dates before GST inception (2017-07-01) are rejected; None defaults to the
+      currently active GST 2.0 schedule.
     """
     cleaned = query.strip()
     if not cleaned or not (cleaned.isascii() and cleaned.isdigit()):
         return None
+    if supply_date is not None and supply_date < GST_INCEPTION_DATE:
+        return None
     entries = load_hsn_catalog()
     for entry in entries:
         if entry.code == cleaned:
-            return entry
+            return resolve_hsn_for_date(entry, supply_date=supply_date)
     if len(cleaned) == 8:
         for entry in entries:
             if cleaned.startswith(entry.code):
-                return entry
+                return resolve_hsn_for_date(entry, supply_date=supply_date)
     if len(cleaned) == 4 and cleaned in UNIFORM_4DIGIT_HEADINGS:
         for entry in entries:
             if entry.code.startswith(cleaned):
-                return entry
+                return resolve_hsn_for_date(entry, supply_date=supply_date)
     return None
 
 
-def search_hsn_catalog(query: str = "") -> list[HSNEntry]:
-    """Search D2C HSN/SAC master entries by code, category, or keyword."""
-    entries = list(load_hsn_catalog())
+def search_hsn_catalog(query: str = "", supply_date: date | None = None) -> list[HSNEntry]:
+    """Search D2C HSN/SAC master entries by code, category, or keyword for an effective date."""
+    resolved: list[HSNEntry] = []
+    for entry in load_hsn_catalog():
+        eff = resolve_hsn_for_date(entry, supply_date=supply_date)
+        if eff is not None:
+            resolved.append(eff)
     q = query.strip().lower()
     if not q:
-        return entries
+        return resolved
     return [
         e
-        for e in entries
+        for e in resolved
         if q in e.code.lower() or q in e.category.lower() or q in e.description.lower()
     ]
 
@@ -306,13 +365,39 @@ def compute_apparel_gst(
     discount: Decimal,
     seller_state: str,
     buyer_state: str,
+    supply_date: date | None = None,
 ) -> GSTCheckResult:
-    """Compute GST 2.0 liability on apparel/footwear and flag cliff or dead-zone hazards."""
+    """Compute GST liability on apparel/footwear with effective-date rates and exact CGST == SGST."""
+    seller_code = _normalize_gst_state(seller_state)
+    buyer_code = _normalize_gst_state(buyer_state)
     supply_type = (
-        TaxSupplyType.INTRA_STATE
-        if seller_state.strip().upper() == buyer_state.strip().upper()
-        else TaxSupplyType.INTER_STATE
+        TaxSupplyType.INTRA_STATE if seller_code == buyer_code else TaxSupplyType.INTER_STATE
     )
+
+    if seller_code not in VALID_STATE_CODES or buyer_code not in VALID_STATE_CODES:
+        return GSTCheckResult(
+            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+            supply_type=supply_type,
+            paid_amount=ZERO,
+            taxable_value=ZERO,
+            gst_rate=ZERO,
+            triage_bucket=TriageBucket.A,
+            warnings=(
+                f"Invalid Indian GST state: seller '{seller_state}', buyer '{buyer_state}'. "
+                "Use a valid state name, 2-letter code, or 2-digit GST state prefix.",
+            ),
+        )
+
+    if supply_date is not None and supply_date < GST_INCEPTION_DATE:
+        return GSTCheckResult(
+            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+            supply_type=supply_type,
+            paid_amount=ZERO,
+            taxable_value=ZERO,
+            gst_rate=ZERO,
+            triage_bucket=TriageBucket.A,
+            warnings=("Supply date precedes India GST inception (2017-07-01).",),
+        )
 
     if (
         not _is_safe_decimal(mrp)
@@ -331,43 +416,65 @@ def compute_apparel_gst(
             warnings=("Invalid MRP or discount amount: must satisfy 0 <= discount < mrp.",),
         )
 
-    paid_amount = _q(mrp - discount)
+    if supply_date is not None and supply_date < GST_2_0_EFFECTIVE_DATE:
+        regime = "pre_gst_2_0"
+        low_rate = RATE_5
+        high_rate = RATE_12
+        threshold_pretax = PRE_GST2_APPAREL_PRETAX_THRESHOLD
+        max_low_inclusive = Decimal("1050.00")
+        dead_zone_low = PRE_GST2_DEAD_ZONE_LOW
+        dead_zone_high = PRE_GST2_DEAD_ZONE_HIGH
+    else:
+        regime = "gst_2_0"
+        low_rate = RATE_5
+        high_rate = RATE_18
+        threshold_pretax = APPAREL_PRETAX_THRESHOLD
+        max_low_inclusive = Decimal("2625.00")
+        dead_zone_low = MRP_DEAD_ZONE_LOW
+        dead_zone_high = MRP_DEAD_ZONE_HIGH
 
-    if MRP_DEAD_ZONE_LOW <= paid_amount <= MRP_DEAD_ZONE_HIGH:
-        taxable_18 = _q(paid_amount / (ONE + RATE_18))
-        tax_18 = paid_amount - taxable_18
-        _, cgst, sgst, igst = _split_tax(tax_18, seller_state, buyer_state)
+    paid_amount = _q(mrp - discount)
+    meta_base: dict[str, object] = {"regime": regime}
+    if supply_date is not None:
+        meta_base["supply_date"] = supply_date.isoformat()
+
+    if dead_zone_low <= paid_amount <= dead_zone_high:
+        supply_type, taxable_high, cgst, sgst, igst, total_tax = _split_equal_tax_and_taxable(
+            paid_amount, high_rate, seller_code, buyer_code
+        )
         return GSTCheckResult(
             safe_end_state=SafeEndState.NEEDS_REVIEW,
             supply_type=supply_type,
             paid_amount=paid_amount,
-            taxable_value=taxable_18,
-            gst_rate=RATE_18,
+            taxable_value=taxable_high,
+            gst_rate=high_rate,
             cgst=cgst,
             sgst=sgst,
             igst=igst,
-            total_tax=tax_18,
+            total_tax=total_tax,
             triage_bucket=TriageBucket.C,
             warnings=(
-                "MRP Dead Zone (Rs 2,625.01 - Rs 2,950.00): inclusive price cannot cleanly "
-                "satisfy both 5% (<= Rs 2,500 pre-tax) and 18% (> Rs 2,500 pre-tax) thresholds. "
-                "Recommend repricing to Rs 2,625.00 or >= Rs 2,950.01.",
+                f"MRP Dead Zone (Rs {dead_zone_low} - Rs {dead_zone_high}): inclusive price cannot cleanly "
+                f"satisfy both 5% (<= Rs {threshold_pretax} pre-tax) and "
+                f"{int(high_rate * HUNDRED)}% (> Rs {threshold_pretax} pre-tax) thresholds. "
+                f"Recommend repricing to Rs {max_low_inclusive} or >= Rs {dead_zone_high + PAISE}.",
             ),
-            metadata={"dead_zone": True},
+            metadata={**meta_base, "dead_zone": True},
         )
 
-    mrp_pre_tax_18 = _q(mrp / (ONE + RATE_18))
-    static_mrp_is_18 = mrp_pre_tax_18 > APPAREL_PRETAX_THRESHOLD
+    mrp_pre_tax_high = _q(mrp / (ONE + high_rate))
+    static_mrp_is_high = mrp_pre_tax_high > threshold_pretax
 
-    statutory_rate = RATE_5 if paid_amount <= Decimal("2625.00") else RATE_18
-    taxable_value = _q(paid_amount / (ONE + statutory_rate))
-    total_tax = paid_amount - taxable_value
-    supply_type, cgst, sgst, igst = _split_tax(total_tax, seller_state, buyer_state)
+    statutory_rate = low_rate if paid_amount <= max_low_inclusive else high_rate
+    supply_type, taxable_value, cgst, sgst, igst, total_tax = _split_equal_tax_and_taxable(
+        paid_amount, statutory_rate, seller_code, buyer_code
+    )
 
-    if static_mrp_is_18 and statutory_rate == RATE_5 and discount > ZERO:
-        shopify_taxable = _q(paid_amount / (ONE + RATE_18))
-        shopify_tax = paid_amount - shopify_taxable
-        over_tax_risk = _q(shopify_tax - total_tax)
+    if static_mrp_is_high and statutory_rate == low_rate and discount > ZERO:
+        _, _, _, _, _, shopify_tax = _split_equal_tax_and_taxable(
+            paid_amount, high_rate, seller_code, buyer_code
+        )
+        over_tax_risk = max(ZERO, _q(shopify_tax - total_tax))
         return GSTCheckResult(
             safe_end_state=SafeEndState.NEEDS_REVIEW,
             supply_type=supply_type,
@@ -382,10 +489,11 @@ def compute_apparel_gst(
             triage_bucket=TriageBucket.C,
             warnings=(
                 f"Coupon Cliff Alert: Discount drops pre-tax value to Rs {taxable_value} (5% slab), "
-                f"but static 18% Shopify collection yields Rs {shopify_tax} tax vs Rs {total_tax} legal tax "
-                f"(Rs {over_tax_risk} over-collection risk under CGST Sec 76).",
+                f"but static {int(high_rate * HUNDRED)}% Shopify collection yields Rs {shopify_tax} tax "
+                f"vs Rs {total_tax} legal tax (Rs {over_tax_risk} over-collection risk under CGST Sec 76).",
             ),
             metadata={
+                **meta_base,
                 "coupon_cliff": True,
                 "shopify_static_tax": str(shopify_tax),
             },
@@ -401,6 +509,7 @@ def compute_apparel_gst(
         sgst=sgst,
         igst=igst,
         total_tax=total_tax,
+        metadata=meta_base,
     )
 
 
@@ -464,13 +573,19 @@ def _resolve_item_rate(
         )
         return RATE_18, ZERO, warnings, exceptions
 
-    if entry.rate_rule != "value_threshold_2500":
+    if entry.rate_rule not in THRESHOLD_RATE_RULES:
         return entry.flat_rate, ZERO, warnings, exceptions
 
-    if MRP_DEAD_ZONE_LOW <= unit_paid <= MRP_DEAD_ZONE_HIGH:
+    max_low_inclusive = _q(entry.threshold_pretax * (ONE + entry.low_rate))
+    dead_zone_low = _q(max_low_inclusive + PAISE)
+    dead_zone_high = _q(entry.threshold_pretax * (ONE + entry.high_rate))
+
+    if dead_zone_low <= unit_paid <= dead_zone_high:
         msg = (
-            f"Per-unit price Rs {unit_paid} sits in the GST 2.0 MRP Dead Zone "
-            "(Rs 2,625.01 to Rs 2,950.00). Reprice to Rs 2,625.00 (5% slab) or >= Rs 2,950.01 (18% slab)."
+            f"Per-unit price Rs {unit_paid} sits in the GST MRP Dead Zone "
+            f"(Rs {dead_zone_low} to Rs {dead_zone_high}). Reprice to Rs {max_low_inclusive} "
+            f"({int(entry.low_rate * HUNDRED)}% slab) or >= Rs {dead_zone_high + PAISE} "
+            f"({int(entry.high_rate * HUNDRED)}% slab)."
         )
         warnings.append(msg)
         exceptions.append(
@@ -486,22 +601,24 @@ def _resolve_item_rate(
         )
         return entry.high_rate, ZERO, warnings, exceptions
 
-    statutory_rate = entry.low_rate if unit_paid <= Decimal("2625.00") else entry.high_rate
-    mrp_pre_tax_18 = _q(unit_mrp / (ONE + entry.high_rate))
+    statutory_rate = entry.low_rate if unit_paid <= max_low_inclusive else entry.high_rate
+    mrp_pre_tax_high = _q(unit_mrp / (ONE + entry.high_rate))
     over_tax_risk = ZERO
     if (
         not suppress_cliff
-        and mrp_pre_tax_18 > entry.threshold_pretax
+        and mrp_pre_tax_high > entry.threshold_pretax
         and statutory_rate == entry.low_rate
         and unit_discount > ZERO
+        and entry.high_rate > entry.low_rate
     ):
         unit_legal_tax = _q(unit_paid - _q(unit_paid / (ONE + statutory_rate)))
-        unit_static_18_tax = _q(unit_paid - _q(unit_paid / (ONE + entry.high_rate)))
-        over_tax_risk = _q((unit_static_18_tax - unit_legal_tax) * quantity)
+        unit_static_high_tax = _q(unit_paid - _q(unit_paid / (ONE + entry.high_rate)))
+        over_tax_risk = max(ZERO, _q((unit_static_high_tax - unit_legal_tax) * quantity))
         msg = (
             f"Coupon Cliff Alert on HSN {entry.code}: Discount dropped per-unit price to "
-            f"Rs {unit_paid} (5% GST), creating Rs {over_tax_risk} over-collection risk under "
-            "CGST Sec 76 if Shopify collects static 18%."
+            f"Rs {unit_paid} ({int(statutory_rate * HUNDRED)}% GST), creating Rs {over_tax_risk} "
+            f"over-collection risk under CGST Sec 76 if Shopify collects static "
+            f"{int(entry.high_rate * HUNDRED)}%."
         )
         warnings.append(msg)
         exceptions.append(
@@ -518,10 +635,22 @@ def _resolve_item_rate(
     return statutory_rate, over_tax_risk, warnings, exceptions
 
 
-def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
-    """Compute multi-slab GST 2.0, Mixed Supply combo packs (Sec 8(b)), and Table 12A/12B HSN rows."""
-    seller_code = normalize_state_code(request.seller_state)
-    buyer_code = normalize_state_code(request.buyer_state)
+def _is_override_active(override: SKUHsnOverrideRecord, supply_date: date | None) -> bool:
+    """Return True when a SKU-to-HSN override applies for the given supply date."""
+    if supply_date is None:
+        return override.effective_to is None
+    return (override.effective_from is None or override.effective_from <= supply_date) and (
+        override.effective_to is None or supply_date <= override.effective_to
+    )
+
+
+def compute_d2c_gst(
+    request: MultiSlabCheckRequest,
+    sku_hsn_overrides: dict[str, SKUHsnOverrideRecord] | None = None,
+) -> MultiSlabCheckResult:
+    """Compute multi-slab GST, Mixed Supply combos (Sec 8(b)), and Table 12A/12B HSN rows."""
+    seller_code = _normalize_gst_state(request.seller_state)
+    buyer_code = _normalize_gst_state(request.buyer_state)
     supply_type = (
         TaxSupplyType.INTRA_STATE if seller_code == buyer_code else TaxSupplyType.INTER_STATE
     )
@@ -597,6 +726,27 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
                 )
             )
 
+    if request.supply_date is not None and request.supply_date < GST_INCEPTION_DATE:
+        exceptions.append(
+            ReconciliationException(
+                source="gst2_engine",
+                code="PRE_GST_SUPPLY_DATE",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration="Supply date precedes India GST inception (2017-07-01).",
+            )
+        )
+        return MultiSlabCheckResult(
+            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+            supply_type=supply_type,
+            is_b2b=is_b2b,
+            buyer_gstin_valid=buyer_gstin_valid,
+            supply_date=request.supply_date,
+            exceptions=tuple(exceptions),
+            warnings=tuple(top_warnings),
+        )
+
     if not request.items:
         exceptions.append(
             ReconciliationException(
@@ -613,6 +763,7 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
             supply_type=supply_type,
             is_b2b=is_b2b,
             buyer_gstin_valid=buyer_gstin_valid,
+            supply_date=request.supply_date,
             exceptions=tuple(exceptions),
             warnings=tuple(top_warnings),
         )
@@ -633,9 +784,23 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
                 )
             )
 
+    override_map: dict[str, SKUHsnOverrideRecord] = {
+        k.strip().upper(): v for k, v in (sku_hsn_overrides or {}).items()
+    }
+
     # First pass: validate line items, HSN digits, catalog entries, and standalone rates.
     prepared: list[
-        tuple[int, HSNEntry | None, Decimal, Decimal, Decimal, list[str], list[ReconciliationException]]
+        tuple[
+            int,
+            HSNEntry | None,
+            Decimal,
+            Decimal,
+            Decimal,
+            list[str],
+            list[ReconciliationException],
+            str,
+            str,
+        ]
     ] = []
     for idx, item in enumerate(request.items):
         if (
@@ -676,7 +841,40 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
             )
             continue
 
-        hsn_clean = item.hsn_code.strip()
+        sku_key = item.sku.strip().upper()
+        override = override_map.get(sku_key) if sku_key else None
+        if override is not None and not _is_override_active(override, request.supply_date):
+            override = None
+
+        if override is not None:
+            hsn_clean = override.hsn_code.strip()
+            override_uqc = override.uqc.strip().upper()
+            if override.custom_gst_rate is not None:
+                entry: HSNEntry | None = HSNEntry(
+                    code=hsn_clean,
+                    chapter=hsn_clean[:2],
+                    category="custom_override",
+                    description=override.description or item.description,
+                    rate_rule="flat",
+                    flat_rate=override.custom_gst_rate,
+                    low_rate=override.custom_gst_rate,
+                    high_rate=override.custom_gst_rate,
+                    threshold_pretax=ZERO,
+                    uqc=override.uqc.strip().upper()
+                    or item.uqc.strip().upper()
+                    or ("NA" if hsn_clean.startswith("99") else "PCS"),
+                    is_service=hsn_clean.startswith("99"),
+                    effective_from=override.effective_from or GST_INCEPTION_DATE,
+                    effective_to=override.effective_to,
+                    notification_ref="User SKU-HSN Override",
+                )
+            else:
+                entry = lookup_hsn(hsn_clean, supply_date=request.supply_date)
+        else:
+            hsn_clean = item.hsn_code.strip()
+            override_uqc = ""
+            entry = lookup_hsn(hsn_clean, supply_date=request.supply_date)
+
         if not validate_hsn_digits(hsn_clean, request.aato_inr, is_b2b=is_b2b):
             min_req = 6 if request.aato_inr > FIVE_CRORE_INR else 4
             msg = (
@@ -697,7 +895,6 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
                 )
             )
 
-        entry = lookup_hsn(hsn_clean)
         if hsn_clean and entry is None:
             msg = (
                 f"HSN '{hsn_clean}' for '{item.description}' is not in Lemon's verified "
@@ -722,7 +919,9 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
             unit_discount=item.discount_amount,
             quantity=item.quantity,
         )
-        prepared.append((idx, entry, rate, over_tax, line_paid, item_warns, item_excs))
+        prepared.append(
+            (idx, entry, rate, over_tax, line_paid, item_warns, item_excs, hsn_clean, override_uqc)
+        )
 
     # Determine Mixed Supply (Sec 8(b)) and single-price apparel/footwear threshold combo rules.
     distinct_rates = {row[2] for row in prepared}
@@ -740,6 +939,16 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
         else None
     )
     total_combo_price = combo_override if combo_override is not None else sum((r[4] for r in prepared), ZERO)
+
+    threshold_combo_entries: list[HSNEntry] = []
+    if (
+        request.is_combo_pack
+        and len(prepared) >= 2
+        and all(
+            row[1] is not None and row[1].rate_rule in THRESHOLD_RATE_RULES for row in prepared
+        )
+    ):
+        threshold_combo_entries = [row[1] for row in prepared if row[1] is not None]
 
     if is_mixed_combo:
         applied_combo_rate = max(distinct_rates)
@@ -762,19 +971,19 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
                 metadata={"applied_rate": str(applied_combo_rate)},
             )
         )
-    elif (
-        request.is_combo_pack
-        and len(prepared) >= 2
-        and all(row[1] is not None and row[1].rate_rule == "value_threshold_2500" for row in prepared)
-        and total_combo_price > Decimal("2625.00")
+    elif threshold_combo_entries and total_combo_price > min(
+        _q(e.threshold_pretax * (ONE + e.low_rate)) for e in threshold_combo_entries
     ):
-        # Single-SKU indivisible apparel/footwear combo crossing the Rs 2,500 threshold (e.g. Kurta + Trouser = Rs 2,998)
-        applied_combo_rate = RATE_18
+        # Single-SKU indivisible threshold combo crossing the strictest low-rate ceiling.
+        combo_high_rate = max(e.high_rate for e in threshold_combo_entries)
+        combo_threshold = min(e.threshold_pretax for e in threshold_combo_entries)
+        applied_combo_rate = combo_high_rate
         is_mixed_combo = True
         combo_thresh_msg = (
             f"Apparel/Footwear Combo Threshold Alert: Selling these garments as a single indivisible "
-            f"combo SKU at Rs {total_combo_price} pushes the single-SKU value above Rs 2,500 pre-tax "
-            "(18% GST). Bill each garment as a separate priced line item to retain the 5% GST slab!"
+            f"combo SKU at Rs {total_combo_price} pushes the single-SKU value above Rs {combo_threshold} "
+            f"pre-tax ({int(combo_high_rate * HUNDRED)}% GST). Bill each garment as a separate priced "
+            "line item to retain the 5% GST slab!"
         )
         top_warnings.append(combo_thresh_msg)
         exceptions.append(
@@ -785,14 +994,20 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
                 bucket=TriageBucket.C,
                 amount_diff=total_combo_price,
                 narration=combo_thresh_msg,
-                metadata={"applied_rate": str(RATE_18)},
+                metadata={"applied_rate": str(combo_high_rate)},
             )
         )
 
-    # Suppress moot standalone coupon-cliff risk when combo override already forces 18%.
+    # Suppress moot standalone coupon-cliff risk when combo override already forces the high slab.
     for row in prepared:
+        row_entry = row[1]
+        cliff_moot = (
+            applied_combo_rate is not None
+            and row_entry is not None
+            and applied_combo_rate >= row_entry.high_rate
+        )
         for ex in row[6]:
-            if applied_combo_rate == RATE_18 and ex.code == "COUPON_CLIFF_OVER_TAX":
+            if cliff_moot and ex.code == "COUPON_CLIFF_OVER_TAX":
                 continue
             exceptions.append(ex)
 
@@ -803,25 +1018,44 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
         allocated_paid = [row[4] for row in prepared]
 
     item_results: list[MultiSlabItemResult] = []
+    resolved_group_desc: dict[tuple[str, str, Decimal], str] = {}
     eff_seller = seller_code if seller_code in VALID_STATE_CODES else "MH"
     eff_buyer = buyer_code if buyer_code in VALID_STATE_CODES else eff_seller
 
-    for pos, (orig_idx, entry, standalone_rate, over_tax, _line_paid, item_warns, _item_excs) in enumerate(prepared):
+    for pos, (
+        orig_idx,
+        entry,
+        standalone_rate,
+        over_tax,
+        _line_paid,
+        item_warns,
+        _item_excs,
+        hsn_clean,
+        override_uqc,
+    ) in enumerate(prepared):
         item = request.items[orig_idx]
         alloc_paid = allocated_paid[pos]
         effective_rate = applied_combo_rate if applied_combo_rate is not None else standalone_rate
-        effective_over_tax = ZERO if applied_combo_rate == RATE_18 else over_tax
+        if (
+            applied_combo_rate is not None
+            and entry is not None
+            and applied_combo_rate >= entry.high_rate
+        ):
+            effective_over_tax = ZERO
+        else:
+            effective_over_tax = over_tax
 
         unit_alloc = _q(alloc_paid / item.quantity)
-        # If non-mixed combo allocation pushes an apparel unit above Rs 2,625.00, re-evaluate to 18%.
+        # Re-evaluate threshold entries if combo allocation pushes a unit above the low-rate ceiling.
         if (
             applied_combo_rate is None
             and entry is not None
-            and entry.rate_rule == "value_threshold_2500"
-            and unit_alloc > Decimal("2625.00")
-            and effective_rate == RATE_5
+            and entry.rate_rule in THRESHOLD_RATE_RULES
+            and effective_rate == entry.low_rate
         ):
-            effective_rate = RATE_18
+            max_low_inc = _q(entry.threshold_pretax * (ONE + entry.low_rate))
+            if unit_alloc > max_low_inc:
+                effective_rate = entry.high_rate
 
         _, taxable, cgst, sgst, igst, total_tax = _split_equal_tax_and_taxable(
             paid_amount=alloc_paid,
@@ -829,9 +1063,17 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
             seller_code=eff_seller,
             buyer_code=eff_buyer,
         )
-        uqc = item.uqc.strip().upper() or (entry.uqc if entry else "PCS")
-        hsn_display = item.hsn_code.strip() or (entry.code if entry else "")
+        uqc = (
+            item.uqc.strip().upper()
+            or override_uqc
+            or (entry.uqc if entry else "PCS")
+        )
+        hsn_display = hsn_clean or (entry.code if entry else "")
         category = entry.category if entry else "unlisted"
+        resolved_group_desc.setdefault(
+            (hsn_display or "UNSPECIFIED", uqc, effective_rate),
+            entry.description if entry else item.description,
+        )
 
         item_results.append(
             MultiSlabItemResult(
@@ -892,9 +1134,8 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
         for res in item_results:
             gkey = (res.hsn_code or "UNSPECIFIED", res.uqc, res.gst_rate)
             if gkey not in grouped:
-                entry_ref = lookup_hsn(res.hsn_code)
                 grouped[gkey] = {
-                    "description": entry_ref.description if entry_ref else res.description,
+                    "description": resolved_group_desc.get(gkey, res.description),
                     "qty": ZERO,
                     "total": ZERO,
                     "taxable": ZERO,
@@ -961,6 +1202,7 @@ def compute_d2c_gst(request: MultiSlabCheckRequest) -> MultiSlabCheckResult:
         table_12b_b2c=table_rows if not is_b2b else (),
         warnings=tuple(top_warnings),
         exceptions=tuple(exceptions),
+        supply_date=request.supply_date,
     )
 
 

@@ -277,6 +277,7 @@ def generate_rule46_invoice(request: Rule46InvoiceRequest) -> Rule46InvoiceResul
             aato_inr=request.aato_inr,
             is_combo_pack=False,
             items=request.items,
+            supply_date=request.invoice_date,
         )
     )
 

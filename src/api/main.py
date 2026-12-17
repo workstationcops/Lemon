@@ -195,6 +195,7 @@ from src.schema import (
     Rule46InvoiceRequest,
     SafeEndState,
     SalesReconRequest,
+    SKUHsnOverrideUpsertRequest,
     ShopifyApplyDiffsRequest,
     ShopifyApplyDiffsResult,
     ShopifyAuditRequest,
@@ -400,6 +401,7 @@ def audit_gst2_check(payload: GSTCheckRequest) -> JSONResponse:
         discount=payload.discount,
         seller_state=payload.seller_state,
         buyer_state=payload.buyer_state,
+        supply_date=payload.supply_date,
     )
     return _safe_response(result)
 
@@ -462,13 +464,86 @@ def reconcile_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
 
 
 @app.get("/api/v1/hsn/catalog")
-def hsn_catalog_endpoint(q: str = "") -> dict[str, Any]:
-    entries = search_hsn_catalog(q)
+def hsn_catalog_endpoint(q: str = "", supply_date: date | None = None) -> dict[str, Any]:
+    entries = search_hsn_catalog(q, supply_date=supply_date)
     return {
         "count": len(entries),
         "notification": "Notification No. 09/2025-CT(R) (GST 2.0 effective Sept 22, 2025)",
+        "supply_date": supply_date.isoformat() if supply_date else None,
         "entries": [e.model_dump(mode="json") for e in entries],
     }
+
+
+@app.get("/api/v1/hsn/overrides")
+def list_hsn_overrides_endpoint(
+    company_id: str | None = None,
+    q: str = "",
+) -> JSONResponse:
+    try:
+        items = get_workspace_store().list_sku_hsn_overrides(company_id=company_id, query=q)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "count": len(items),
+            "overrides": [item.model_dump(mode="json") for item in items],
+        },
+    )
+
+
+@app.post("/api/v1/hsn/overrides")
+def upsert_hsn_override_endpoint(payload: SKUHsnOverrideUpsertRequest) -> JSONResponse:
+    try:
+        rec = get_workspace_store().upsert_sku_hsn_override(payload)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={"status": "saved", "override": rec.model_dump(mode="json")},
+    )
+
+
+@app.delete("/api/v1/hsn/overrides/{sku}")
+def delete_hsn_override_endpoint(
+    sku: str,
+    company_id: str | None = None,
+) -> JSONResponse:
+    try:
+        deleted = get_workspace_store().delete_sku_hsn_override(sku, company_id=company_id)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    if not deleted:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "not_found",
+                "sku": sku,
+                "error": f"SKU override '{sku}' was not found.",
+            },
+        )
+    return JSONResponse(status_code=200, content={"status": "deleted", "sku": sku})
 
 
 @app.get("/api/v1/gst/validate-gstin/{gstin}")
@@ -479,7 +554,10 @@ def validate_gstin_endpoint(gstin: str) -> JSONResponse:
 
 @app.post("/api/v1/gst/check-multi")
 def check_multi_slab_endpoint(payload: MultiSlabCheckRequest) -> JSONResponse:
-    return _safe_response(compute_d2c_gst(payload))
+    sku_overrides = None
+    if any(item.sku.strip() for item in payload.items):
+        sku_overrides = get_workspace_store().get_sku_hsn_override_map()
+    return _safe_response(compute_d2c_gst(payload, sku_hsn_overrides=sku_overrides))
 
 
 @app.post("/api/v1/gst/inverted-duty")
