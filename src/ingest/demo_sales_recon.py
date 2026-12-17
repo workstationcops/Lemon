@@ -8,14 +8,14 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from pathlib import Path
+from src.paths import get_resource_root
 
 from src.engine.reconcile_sales import reconcile_d2c_sales
 from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
 from src.ingest.shiprocket_csv import parse_shiprocket_csv
 from src.ingest.shopify_csv import parse_shopify_orders
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 SAMPLE_DIR = ROOT / "datasets" / "sample_d2c_month"
 
 

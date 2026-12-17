@@ -8,12 +8,12 @@ import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from io import StringIO
-from pathlib import Path
+from src.paths import get_resource_root
 from typing import Any
 
 from src.schema import BankStatementRow, MAX_SAFE_MONEY
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 SAMPLE_HDFC_CSV_PATH = ROOT / "datasets" / "sample_banking" / "hdfc_dec_2026_statement.csv"
 SAMPLE_POD_JSON_PATH = ROOT / "datasets" / "sample_banking" / "gstp_pod_sample.json"
 

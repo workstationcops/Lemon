@@ -6,6 +6,8 @@ import importlib
 import io
 from pathlib import Path
 
+from src.paths import get_resource_root
+
 import pdfplumber
 
 _PDF_PASSWORD_INCORRECT: type[Exception]
@@ -20,7 +22,7 @@ except (ImportError, AttributeError):  # pragma: no cover - fallback if pdfminer
 
 from src.schema import PurchaseBillSource
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 SAMPLE_BILLS_DIR = ROOT / "datasets" / "sample_purchase_bills"
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024

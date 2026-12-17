@@ -17,7 +17,8 @@ import re
 from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from numbers import Real
-from pathlib import Path
+
+from src.paths import get_resource_root
 from typing import Any
 
 from src.engine.gst import FIVE_CRORE_INR, VALID_STATE_CODES, validate_gstin, validate_hsn_digits
@@ -101,7 +102,7 @@ STATE_DEFAULT_ADDRESS_MAP: dict[str, tuple[str, str, int]] = {
     "CI": ("Foreign Trade Centre", "Other Country", 999999),
 }
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 SAMPLE_MULTICHANNEL_PATH = (
     ROOT / "datasets" / "sample_multichannel" / "dec_2026_channels_bundle.json"
 )

@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {Suspense, lazy, useEffect, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -18,8 +18,8 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
 import {ChevronRightIcon} from '@heroicons/react/24/outline';
-import {BrowserCopilotPanel} from '../components/BrowserCopilotPanel';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
+import {RouteLoader} from '../components/RouteLoader';
 import {apiGet, apiPost, downloadCompleteCAAuditPack} from '../lib/api';
 import {
   INDIAN_STATES,
@@ -30,6 +30,12 @@ import {
   isCorporateEntity,
 } from '../lib/constants';
 import type {BrandProfile, HelperId} from '../lib/types';
+
+const BrowserCopilotPanel = lazy(() =>
+  import('../components/BrowserCopilotPanel').then((m) => ({
+    default: m.BrowserCopilotPanel,
+  })),
+);
 
 interface HelpersTabProps {
   profile: BrandProfile;
@@ -892,7 +898,9 @@ export function HelpersTab({
             title="Government Website Guide"
             onOpenChange={(open) => !open && onSelectHelper(null)}
           />
-          <BrowserCopilotPanel profile={profile} />
+          <Suspense fallback={<RouteLoader label="Loading Browser Co-Pilot…" />}>
+            <BrowserCopilotPanel profile={profile} />
+          </Suspense>
         </VStack>
       </Dialog>
 

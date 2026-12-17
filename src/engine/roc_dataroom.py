@@ -20,7 +20,7 @@ import json
 import re
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
+from src.paths import get_resource_root
 from typing import Any
 
 from src.schema import (
@@ -60,7 +60,7 @@ DIN_RE = re.compile(r"^[0-9]{8}$")
 ICAI_MEM_RE = re.compile(r"^[0-9]{6}$")
 ICSI_MEM_RE = re.compile(r"^(ACS|FCS)[0-9]{4,6}$")
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 SAMPLE_ROC_PATH = ROOT / "datasets" / "sample_roc" / "fy2025_26_roc_bundle.json"
 
 

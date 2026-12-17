@@ -60,24 +60,34 @@ class GSPClient:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         dotenv = _load_dotenv_values(env_path)
+        explicit_env = env_path is not None
         self.api_key = (
             api_key
             if api_key is not None
-            else _get_setting("GSP_API_KEY", "", dotenv)
+            else _get_setting("GSP_API_KEY", "", dotenv, explicit_env_path=explicit_env)
         ).strip()
         self.api_secret = (
             api_secret
             if api_secret is not None
-            else _get_setting("GSP_API_SECRET", "", dotenv)
+            else _get_setting(
+                "GSP_API_SECRET", "", dotenv, explicit_env_path=explicit_env
+            )
         ).strip()
         self.base_url = (
             base_url
             if base_url is not None
-            else _get_setting("GSP_BASE_URL", "https://test-api.sandbox.co.in", dotenv)
+            else _get_setting(
+                "GSP_BASE_URL",
+                "https://test-api.sandbox.co.in",
+                dotenv,
+                explicit_env_path=explicit_env,
+            )
         ).strip().rstrip("/")
 
         if offline_mode is None:
-            env_offline = _get_setting("LEMON_OFFLINE_MODE", "1", dotenv)
+            env_offline = _get_setting(
+                "LEMON_OFFLINE_MODE", "1", dotenv, explicit_env_path=explicit_env
+            )
             self.offline_mode = env_offline == "1" or not bool(self.api_key)
         else:
             self.offline_mode = offline_mode

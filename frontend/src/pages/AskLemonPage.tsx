@@ -1,4 +1,4 @@
-import {useRef, useState} from 'react';
+import {Suspense, lazy, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {
@@ -26,8 +26,8 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {Toolbar} from '@astryxdesign/core/Toolbar';
 import {useToast} from '@astryxdesign/core/Toast';
 import {AgentProcessTrace} from '../components/AgentProcessTrace';
-import {BrowserCopilotPanel} from '../components/BrowserCopilotPanel';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
+import {RouteLoader} from '../components/RouteLoader';
 import {apiPost, triggerTextDownload} from '../lib/api';
 import {formatInr, formatPctFromRate, getCurrentReturnPeriod} from '../lib/constants';
 import type {
@@ -36,6 +36,12 @@ import type {
   HelperId,
   NavDestination,
 } from '../lib/types';
+
+const BrowserCopilotPanel = lazy(() =>
+  import('../components/BrowserCopilotPanel').then((m) => ({
+    default: m.BrowserCopilotPanel,
+  })),
+);
 
 export interface AskTurn {
   id: string;
@@ -660,7 +666,9 @@ export function AskLemonPage({
                         onClick={() => setArtifactOpen(null)}
                       />
                     </HStack>
-                    <BrowserCopilotPanel profile={profile} />
+                    <Suspense fallback={<RouteLoader label="Loading Browser Co-Pilot…" />}>
+                      <BrowserCopilotPanel profile={profile} />
+                    </Suspense>
                   </VStack>
                 </LayoutPanel>
               </>

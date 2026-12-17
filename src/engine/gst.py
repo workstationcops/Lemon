@@ -15,7 +15,7 @@ import re
 from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from functools import lru_cache
-from pathlib import Path
+from src.paths import get_resource_root
 
 from src.ingest.shopify_csv import INDIAN_STATE_CODES, normalize_state_code
 from src.schema import (
@@ -134,7 +134,7 @@ STATE_CODE_TO_DISPLAY: dict[str, str] = {
     if prefix != "28"
 }
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 HSN_CATALOG_PATH = ROOT / "datasets" / "hsn_master_d2c.json"
 
 

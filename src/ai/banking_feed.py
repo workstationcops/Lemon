@@ -15,13 +15,14 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from src.ai.gateway import _get_setting, _load_dotenv_values
+from src.paths import get_resource_root
 from src.schema import (
     ReconciliationException,
     SafeEndState,
     TriageBucket,
 )
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 
 LIVE_BANKING_FEED_ENABLED: bool = False
 
@@ -36,8 +37,16 @@ ALLOWED_BANKING_HOSTS = frozenset(
 FORBIDDEN_AA_FRAGMENTS = ("rbi", "sahamati", "rebit", "aa.")
 
 
-def _env_truthy(name: str, dotenv: dict[str, str], default: bool = False) -> bool:
-    raw = _get_setting(name, "", dotenv).strip().lower()
+def _env_truthy(
+    name: str,
+    dotenv: dict[str, str],
+    default: bool = False,
+    *,
+    explicit_env_path: bool = False,
+) -> bool:
+    raw = _get_setting(
+        name, "", dotenv, explicit_env_path=explicit_env_path
+    ).strip().lower()
     if not raw:
         return default
     return raw in {"1", "true", "yes", "on"}
@@ -51,13 +60,29 @@ class BankingFeedClient:
         *,
         base_url: str | None = None,
         offline_mode: bool | None = None,
+        env_path: Path | None = None,
     ) -> None:
-        dotenv = _load_dotenv_values()
-        env_offline = _env_truthy("LEMON_OFFLINE_MODE", dotenv, default=True)
+        dotenv = _load_dotenv_values(env_path)
+        explicit_env = env_path is not None
+        env_offline = _env_truthy(
+            "LEMON_OFFLINE_MODE",
+            dotenv,
+            default=True,
+            explicit_env_path=explicit_env,
+        )
         self.offline_mode = env_offline if offline_mode is None else offline_mode
-        self.api_key = _get_setting("LEMON_BANKING_API_KEY", "", dotenv).strip()
-        self.api_secret = _get_setting("LEMON_BANKING_API_SECRET", "", dotenv).strip()
-        raw_url = (base_url or _get_setting("LEMON_BANKING_BASE_URL", "", dotenv)).strip()
+        self.api_key = _get_setting(
+            "LEMON_BANKING_API_KEY", "", dotenv, explicit_env_path=explicit_env
+        ).strip()
+        self.api_secret = _get_setting(
+            "LEMON_BANKING_API_SECRET", "", dotenv, explicit_env_path=explicit_env
+        ).strip()
+        raw_url = (
+            base_url
+            or _get_setting(
+                "LEMON_BANKING_BASE_URL", "", dotenv, explicit_env_path=explicit_env
+            )
+        ).strip()
         self.base_url = raw_url or "https://api.decentro.tech"
 
     @property

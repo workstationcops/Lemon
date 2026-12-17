@@ -17,7 +17,7 @@ import json
 import re
 from datetime import date
 from decimal import Decimal
-from pathlib import Path
+from src.paths import get_resource_root
 from typing import Any
 
 from src.engine.gst import (
@@ -75,7 +75,7 @@ DSC_MANDATORY_ENTITIES = frozenset(
     {EntityType.PRIVATE_LIMITED, EntityType.OPC, EntityType.LLP}
 )
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 SAMPLE_GSP_BUNDLE_PATH = ROOT / "datasets" / "sample_gsp_filing" / "gsp_dec_2026_bundle.json"
 
 GSP_COMPLIANCE_NOTE = (

@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from pathlib import Path
+
+from src.paths import get_resource_root
 from typing import Any
 
 from src.schema import (
@@ -32,7 +33,7 @@ ISD_CREDIT_NOTE_TYPES = frozenset(
     {"ISDC", "ISDCN", "ISDCA", "CN", "C", "CR", "CREDIT"}
 )
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 SAMPLE_GSTR2B_PATH = ROOT / "datasets" / "sample_gstr2b" / "gstr2b_dec_2026.json"
 
 

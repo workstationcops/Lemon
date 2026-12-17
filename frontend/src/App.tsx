@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {Suspense, lazy, useCallback, useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Center} from '@astryxdesign/core/Center';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
@@ -8,10 +8,8 @@ import {VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
 import {ExclamationTriangleIcon} from '@heroicons/react/24/outline';
-import {CompanySwitcherDialog} from './components/CompanySwitcherDialog';
-import {SalesPairDialog, type SalesPairSeed} from './components/SalesPairDialog';
+import {RouteLoader} from './components/RouteLoader';
 import {SampleModeBanner} from './components/SampleModeBanner';
-import {WelcomeWizard} from './components/WelcomeWizard';
 import {LemonShell} from './layout/LemonShell';
 import {apiGet, apiPost, apiPostStream, listWorkspaceCompanies} from './lib/api';
 import {
@@ -31,11 +29,35 @@ import type {
   WorkspaceCompaniesResponse,
   WorkspaceStateResponse,
 } from './lib/types';
-import {AskLemonLanding} from './pages/AskLemonLanding';
-import {AskLemonPage, type AskTurn} from './pages/AskLemonPage';
-import {MoneyAndTaxPage} from './pages/MoneyAndTaxPage';
-import {SetupPage} from './pages/SetupPage';
-import {TodoInboxPage} from './pages/TodoInboxPage';
+import type {SalesPairSeed} from './components/SalesPairDialog';
+import type {AskTurn} from './pages/AskLemonPage';
+
+const WelcomeWizard = lazy(() =>
+  import('./components/WelcomeWizard').then((m) => ({default: m.WelcomeWizard})),
+);
+const AskLemonLanding = lazy(() =>
+  import('./pages/AskLemonLanding').then((m) => ({default: m.AskLemonLanding})),
+);
+const AskLemonPage = lazy(() =>
+  import('./pages/AskLemonPage').then((m) => ({default: m.AskLemonPage})),
+);
+const TodoInboxPage = lazy(() =>
+  import('./pages/TodoInboxPage').then((m) => ({default: m.TodoInboxPage})),
+);
+const MoneyAndTaxPage = lazy(() =>
+  import('./pages/MoneyAndTaxPage').then((m) => ({default: m.MoneyAndTaxPage})),
+);
+const SetupPage = lazy(() =>
+  import('./pages/SetupPage').then((m) => ({default: m.SetupPage})),
+);
+const CompanySwitcherDialog = lazy(() =>
+  import('./components/CompanySwitcherDialog').then((m) => ({
+    default: m.CompanySwitcherDialog,
+  })),
+);
+const SalesPairDialog = lazy(() =>
+  import('./components/SalesPairDialog').then((m) => ({default: m.SalesPairDialog})),
+);
 
 interface AppProps {
   colorMode: 'light' | 'dark';
@@ -370,23 +392,25 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
 
   if (inbox.needs_onboarding) {
     return (
-      <WelcomeWizard
-        initialProfile={inbox.brand_profile}
-        onFinished={() => {
-          setTurns([]);
-          chatHydratedRef.current = false;
-          periodTouchedRef.current = false;
-          setActiveNav('ask');
-          void refreshState();
-        }}
-        onSeededSample={() => {
-          setTurns([]);
-          chatHydratedRef.current = false;
-          periodTouchedRef.current = false;
-          setActiveNav('ask');
-          void refreshState();
-        }}
-      />
+      <Suspense fallback={<RouteLoader fullScreen label="Opening setup…" />}>
+        <WelcomeWizard
+          initialProfile={inbox.brand_profile}
+          onFinished={() => {
+            setTurns([]);
+            chatHydratedRef.current = false;
+            periodTouchedRef.current = false;
+            setActiveNav('ask');
+            void refreshState();
+          }}
+          onSeededSample={() => {
+            setTurns([]);
+            chatHydratedRef.current = false;
+            periodTouchedRef.current = false;
+            setActiveNav('ask');
+            void refreshState();
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -422,7 +446,8 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
           />
         }
         onSelectNav={(dest) => setActiveNav(dest)}>
-        {activeNav === 'ask' &&
+        <Suspense fallback={<RouteLoader label="Opening view…" />}>
+          {activeNav === 'ask' &&
           (turns.length === 0 ? (
             <AskLemonLanding
               brandName={inbox.brand_profile.brand_name}
@@ -504,39 +529,48 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             onMutated={refreshState}
             onWorkspaceReplaced={handleWorkspaceReplaced}
           />
-        )}
+          )}
+        </Suspense>
       </LemonShell>
 
-      <CompanySwitcherDialog
-        isOpen={companySwitcherOpen}
-        companiesData={companiesData}
-        activeProfile={inbox.brand_profile}
-        onClose={() => setCompanySwitcherOpen(false)}
-        onCompanyOrGstinChanged={handleCompanyOrGstinChanged}
-        onOpenBusinessSetup={() => {
-          setCompanySwitcherOpen(false);
-          setSetupSection('business');
-          setActiveNav('setup');
-        }}
-      />
+      {companySwitcherOpen && (
+        <Suspense fallback={null}>
+          <CompanySwitcherDialog
+            isOpen={companySwitcherOpen}
+            companiesData={companiesData}
+            activeProfile={inbox.brand_profile}
+            onClose={() => setCompanySwitcherOpen(false)}
+            onCompanyOrGstinChanged={handleCompanyOrGstinChanged}
+            onOpenBusinessSetup={() => {
+              setCompanySwitcherOpen(false);
+              setSetupSection('business');
+              setActiveNav('setup');
+            }}
+          />
+        </Suspense>
+      )}
 
-      <SalesPairDialog
-        isOpen={salesSeed !== null}
-        initialSeed={salesSeed}
-        profile={inbox.brand_profile}
-        onClose={() => setSalesSeed(null)}
-        onCompleted={(summaryText) => {
-          setTurns((prev) => [
-            ...prev,
-            {
-              id: `a-sales-${Date.now()}`,
-              role: 'assistant',
-              content: summaryText,
-            },
-          ]);
-          void refreshState();
-        }}
-      />
+      {salesSeed !== null && (
+        <Suspense fallback={null}>
+          <SalesPairDialog
+            isOpen={salesSeed !== null}
+            initialSeed={salesSeed}
+            profile={inbox.brand_profile}
+            onClose={() => setSalesSeed(null)}
+            onCompleted={(summaryText) => {
+              setTurns((prev) => [
+                ...prev,
+                {
+                  id: `a-sales-${Date.now()}`,
+                  role: 'assistant',
+                  content: summaryText,
+                },
+              ]);
+              void refreshState();
+            }}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

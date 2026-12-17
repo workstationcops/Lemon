@@ -18,6 +18,7 @@ from pathlib import Path
 
 from src.db.migrations import DEFAULT_COMPANY_ID, run_migrations
 from src.engine.gst import _q
+from src.paths import get_user_data_dir
 from src.schemas import BrandProfile, CompanyRecord, EntityType, PurchaseBillDraft
 
 
@@ -35,10 +36,7 @@ def resolve_default_db_path() -> Path:
     env_db = os.getenv("LEMON_DB_PATH", "").strip()
     if env_db:
         return Path(env_db).expanduser()
-    local_app_data = os.getenv("LOCALAPPDATA", "").strip()
-    if local_app_data:
-        return Path(local_app_data) / "Lemon" / "lemon.db"
-    return Path.home() / ".local" / "share" / "Lemon" / "lemon.db"
+    return get_user_data_dir() / "lemon.db"
 
 
 def _now_iso() -> str:

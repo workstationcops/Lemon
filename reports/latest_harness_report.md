@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4796`
-- **Summary:** All 59 feature acceptance scenarios across features F01 through F13 passed successfully. The accounting books remain strictly balanced (Dr == Cr) across all test runs, safe end-states (auto_verified, needs_review, hard_integrity_block) are properly adhered to, and all founder alert messages are crystal clear, actionable, and written in plain English.
+- **Judge Cost:** `Rs 0.4698`
+- **Summary:** All 60 test scenarios across 13 core features passed successfully. The double-entry bookkeeping books remain strictly balanced (Dr == Cr) across all operations, safe end-states (auto_verified, needs_review, hard_integrity_block) are properly adhered to, and all founder alerts are crystal clear, actionable, and formatted in plain English.
 
 ## Scenarios Checked
 
@@ -57,7 +57,7 @@
 ### [PASS] F02-UI — Founder OS Web Interface (Astryx Bundle, Status, Sample Month & RCM UI APIs)
 - **Feature:** `F02` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Calm Astryx Lemon OS bundle and all interactive backend endpoints responded 200 OK.
-- **Numbers Verified:** `home_http=200, assets_ok=2, status_http=200, rcm_igst_18=596.70`
+- **Numbers Verified:** `home_http=200, assets_ok=7, status_http=200, rcm_igst_18=596.70`
 
 ### [PASS] F03-S1 — GST 2.0 Mixed Supply Combo Sec 8(b), Strict 6-Digit HSN, Table 12A/12B & Mod-36 GSTIN
 - **Feature:** `F03` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -370,7 +370,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=db302c4ae216c1db`
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=4073a7e0e8d44d70`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -382,9 +382,14 @@
 - **Detail:** Verified expanded decimal/AI-boundary AST sensors (src/ingest, src/api, urllib.request, playwright allowed only in src/ai), plus official GSTN/NIC Draft 2020-12 schema positives and negative mutations.
 - **Numbers Verified:** `repo_ai_clean=True, repo_money_clean=True, ingest_float_caught=True, api_float_caught=True, urllib_caught=True, playwright_caught=True, urllib_parse_allowed=True, ai_playwright_allowed=True, schema_gate_ok=True`
 
+### [PASS] C3-PACKAGING-SECURITY — Lazy Frontend Bundle (<400 KB), Keyring Secrets, and Windows Desktop Packaging
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified lazy-split entry JS 30 KB (< 400 KB, 29 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
+- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=30441, lazy_js_chunks=29, secrets_ok=True, env_example_ok=True, packaging_ok=True`
+
 ## Judge Findings
 
-- Every scenario in the test dossier is marked with 'passed': true.
-- Trial balances across all simulated months and adversarial edge cases maintain absolute debit and credit equality (Dr == Cr).
-- Safe end-states are correctly assigned based on operational status (e.g., hard blocks on invalid states/broken math, needs_review on pending items or high-risk warnings, and auto_verified upon clean resolution).
-- Founder alerts provide explicit, actionable guidance (e.g., Section 76 over-collection risks, Udyam NIC selection warnings, MSME-1 and Rule 446B fee structures) without technical jargon or hallucinated data.
+- Every single scenario in the dossier is marked as passed: true.
+- Trial balances and accounting entries consistently satisfy the Dr == Cr invariant across all features.
+- Safe end-states are correctly assigned based on the presence of blocking exceptions or warnings.
+- All founder alert messages provide concrete, actionable context in plain English without technical jargon.

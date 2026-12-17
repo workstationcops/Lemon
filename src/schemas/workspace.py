@@ -31,6 +31,7 @@ __all__ = [
     "WorkspaceBillApproveRequest",
     "ChatAskRequest",
     "ChatAskResponse",
+    "SecretUpdateRequest",
 ]
 
 
@@ -273,3 +274,10 @@ class ChatAskResponse(BaseModel):
     assistant_message: ChatMessageRecord
     pending_approval_count: int = 0
     suggested_questions: tuple[str, ...] = ()
+
+
+class SecretUpdateRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    key: str = Field(..., min_length=1, max_length=80)
+    value: str = Field(..., min_length=1, max_length=4096)

@@ -1,4 +1,4 @@
-import {useRef, useState} from 'react';
+import {Suspense, lazy, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Drawer} from '@astryxdesign/core/Drawer';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
@@ -20,10 +20,8 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
 import {DocumentTextIcon} from '@heroicons/react/24/outline';
-import {BillDocumentViewer} from '../components/BillDocumentViewer';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
-import {HelpersTab} from './HelpersTab';
-import {MonthlyFilingTab} from './MonthlyFilingTab';
+import {RouteLoader} from '../components/RouteLoader';
 import {apiDelete, apiPost} from '../lib/api';
 import {addMoneyStrings, formatInr} from '../lib/constants';
 import type {
@@ -34,6 +32,16 @@ import type {
   StoredPurchaseBill,
   WorkspaceStateResponse,
 } from '../lib/types';
+
+const MonthlyFilingTab = lazy(() =>
+  import('./MonthlyFilingTab').then((m) => ({default: m.MonthlyFilingTab})),
+);
+const HelpersTab = lazy(() =>
+  import('./HelpersTab').then((m) => ({default: m.HelpersTab})),
+);
+const BillDocumentViewer = lazy(() =>
+  import('../components/BillDocumentViewer').then((m) => ({default: m.BillDocumentViewer})),
+);
 
 interface MoneyAndTaxPageProps {
   activeTab: MoneyTab;
@@ -339,25 +347,29 @@ export function MoneyAndTaxPage({
           )}
 
           {activeTab === 'filing' && (
-            <MonthlyFilingTab
-              profile={inbox.brand_profile}
-              workspace={workspace}
-              inbox={inbox}
-              activeReturnPeriod={activeReturnPeriod}
-              onChangeReturnPeriod={onChangeReturnPeriod}
-              onJumpToNav={onJumpToNav}
-              onDropFiles={onDropFiles}
-            />
+            <Suspense fallback={<RouteLoader label="Opening section…" />}>
+              <MonthlyFilingTab
+                profile={inbox.brand_profile}
+                workspace={workspace}
+                inbox={inbox}
+                activeReturnPeriod={activeReturnPeriod}
+                onChangeReturnPeriod={onChangeReturnPeriod}
+                onJumpToNav={onJumpToNav}
+                onDropFiles={onDropFiles}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'helpers' && (
-            <HelpersTab
-              profile={inbox.brand_profile}
-              isSampleMode={workspace.seeded}
-              defaultAuditPeriod={activeReturnPeriod}
-              openHelper={activeHelper}
-              onSelectHelper={onSelectHelper}
-            />
+            <Suspense fallback={<RouteLoader label="Opening section…" />}>
+              <HelpersTab
+                profile={inbox.brand_profile}
+                isSampleMode={workspace.seeded}
+                defaultAuditPeriod={activeReturnPeriod}
+                openHelper={activeHelper}
+                onSelectHelper={onSelectHelper}
+              />
+            </Suspense>
           )}
 
           <Drawer
@@ -373,16 +385,18 @@ export function MoneyAndTaxPage({
                 </Heading>
                 <Text>{selectedBill.result.plain_english_summary}</Text>
 
-                <BillDocumentViewer
-                  billId={selectedBill.bill_id}
-                  filename={selectedBill.draft.filename}
-                  hasDocument={selectedBill.has_document}
-                  rawExcerpt={
-                    selectedBill.draft.raw_excerpt.includes('generativelanguage.googleapis.com')
-                      ? 'Automatic reading paused safely — remove this import or enter details manually.'
-                      : selectedBill.draft.raw_excerpt
-                  }
-                />
+                <Suspense fallback={<RouteLoader label="Loading bill preview…" />}>
+                  <BillDocumentViewer
+                    billId={selectedBill.bill_id}
+                    filename={selectedBill.draft.filename}
+                    hasDocument={selectedBill.has_document}
+                    rawExcerpt={
+                      selectedBill.draft.raw_excerpt.includes('generativelanguage.googleapis.com')
+                        ? 'Automatic reading paused safely — remove this import or enter details manually.'
+                        : selectedBill.draft.raw_excerpt
+                    }
+                  />
+                </Suspense>
 
                 <MetadataList orientation="vertical">
                   <MetadataListItem label="Total">

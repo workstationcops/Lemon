@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -27,10 +27,7 @@ import {
   SwatchIcon,
 } from '@heroicons/react/24/outline';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
-import {BankingConnectSection} from '../features/setup/BankingConnectSection';
-import {GmailConnectSection} from '../features/setup/GmailConnectSection';
-import {MarketplacesConnectSection} from '../features/setup/MarketplacesConnectSection';
-import {ShopifyConnectSection} from '../features/setup/ShopifyConnectSection';
+import {RouteLoader} from '../components/RouteLoader';
 import {
   apiGet,
   apiPost,
@@ -56,6 +53,27 @@ import type {
   WorkspaceRestoreResponse,
   WorkspaceStateResponse,
 } from '../lib/types';
+
+const GmailConnectSection = lazy(() =>
+  import('../features/setup/GmailConnectSection').then((m) => ({
+    default: m.GmailConnectSection,
+  })),
+);
+const ShopifyConnectSection = lazy(() =>
+  import('../features/setup/ShopifyConnectSection').then((m) => ({
+    default: m.ShopifyConnectSection,
+  })),
+);
+const BankingConnectSection = lazy(() =>
+  import('../features/setup/BankingConnectSection').then((m) => ({
+    default: m.BankingConnectSection,
+  })),
+);
+const MarketplacesConnectSection = lazy(() =>
+  import('../features/setup/MarketplacesConnectSection').then((m) => ({
+    default: m.MarketplacesConnectSection,
+  })),
+);
 
 interface SetupPageProps {
   activeSection: SetupSection;
@@ -446,19 +464,21 @@ export function SetupPage({
 
     if (activeSection === 'connections') {
       return (
-        <VStack gap={4} maxWidth={720}>
-          <VStack gap={1}>
-            <Heading level={2}>Connected Accounts</Heading>
-            <Text color="secondary">
-              Pull bills from Gmail, check Shopify tax categories, or upload bank statements.
-            </Text>
-          </VStack>
+        <Suspense fallback={<RouteLoader label="Loading connections…" />}>
+          <VStack gap={4} maxWidth={720}>
+            <VStack gap={1}>
+              <Heading level={2}>Connected Accounts</Heading>
+              <Text color="secondary">
+                Pull bills from Gmail, check Shopify tax categories, or upload bank statements.
+              </Text>
+            </VStack>
 
-          <GmailConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
-          <ShopifyConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
-          <BankingConnectSection profile={profile} isSampleMode={workspace.seeded} onUpdated={onMutated} />
-          <MarketplacesConnectSection profile={profile} />
-        </VStack>
+            <GmailConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
+            <ShopifyConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
+            <BankingConnectSection profile={profile} isSampleMode={workspace.seeded} onUpdated={onMutated} />
+            <MarketplacesConnectSection profile={profile} />
+          </VStack>
+        </Suspense>
       );
     }
 

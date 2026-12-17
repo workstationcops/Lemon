@@ -15,3 +15,5 @@ reports/ai_cost_ledger.jsonl
 reports/mypy-cache/
 reports/ruff-cache/
 .lemon_loop/
+build/
+dist/

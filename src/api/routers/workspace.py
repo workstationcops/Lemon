@@ -18,6 +18,7 @@ from src.api.security import (
     inject_csrf_meta,
 )
 
+from src import secrets as secret_store
 from src.ai.fx_rates import lookup_usd_inr_rate
 from src.db.migrations import normalize_return_period
 from src.engine.gstr2b import reconcile_gstr2b
@@ -42,6 +43,7 @@ from src.schema import (
     GSTR2BReconRequest,
     SafeEndState,
     SalesReconRequest,
+    SecretUpdateRequest,
     WorkspaceBillApproveRequest,
     WorkspaceBillSaveRequest,
 )
@@ -105,6 +107,72 @@ def security_csrf_token() -> JSONResponse:
 @router.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "lemon-d2c-os"}
+
+
+@router.get("/api/v1/workspace/secrets/status")
+def workspace_secrets_status_endpoint() -> JSONResponse:
+    """Return masked secret-status metadata; never returns raw secret values."""
+    entries = secret_store.list_secret_statuses()
+    return JSONResponse(
+        status_code=200,
+        content={
+            "keyring_available": secret_store.is_keyring_available(),
+            "keyring_backend": secret_store.get_keyring_backend_name(),
+            "config_path": str(secret_store.resolve_user_config_path()),
+            "secrets": [
+                {
+                    "key": entry.key,
+                    "configured": entry.configured,
+                    "source": entry.source,
+                    "masked_preview": entry.masked_preview,
+                }
+                for entry in entries
+            ],
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/api/v1/workspace/secrets")
+def workspace_secrets_save_endpoint(payload: SecretUpdateRequest) -> JSONResponse:
+    """Store one allowlisted secret locally via keyring or out-of-repo config fallback."""
+    clean_key = payload.key.strip()
+    if clean_key not in secret_store.MANAGED_SECRET_KEYS:
+        return _bill_upload_error(f"Unsupported secret key '{clean_key}'.")
+    try:
+        result = secret_store.set_secret(clean_key, payload.value)
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "saved",
+            "key": result.key,
+            "backend": result.backend,
+            "stored_in_keyring": result.stored_in_keyring,
+            "configured": True,
+            "masked_preview": result.masked_preview,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.delete("/api/v1/workspace/secrets/{key}")
+def workspace_secrets_delete_endpoint(key: str) -> JSONResponse:
+    """Delete one allowlisted secret from local keyring/config storage."""
+    clean_key = key.strip()
+    if clean_key not in secret_store.MANAGED_SECRET_KEYS:
+        return _bill_upload_error(f"Unsupported secret key '{clean_key}'.")
+    removed = secret_store.delete_secret(clean_key)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "deleted",
+            "key": clean_key,
+            "removed": removed,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/api/v1/status")

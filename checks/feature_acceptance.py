@@ -6191,6 +6191,128 @@ def _scenario_c2_strict_gate() -> ScenarioOutcome:
     )
 
 
+def _scenario_c3_packaging_security() -> ScenarioOutcome:
+    """Verify lazy frontend bundle budget, keyring/config secrets, and Windows packaging."""
+    from checks.check_frontend_build import validate_built_static_assets
+    from src import secrets as secret_store
+
+    bundle_ok = False
+    entry_bytes = 0
+    lazy_chunks = 0
+    try:
+        bundle_ok, _errors, metrics = validate_built_static_assets(
+            ROOT / "src" / "api" / "static"
+        )
+        entry_bytes = metrics.get("entry_js_bytes", 0)
+        lazy_chunks = metrics.get("lazy_js_chunks", 0)
+    except Exception:
+        bundle_ok = False
+
+    secrets_ok = False
+    sample_value = "test-c3-gemini-token-4242"
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = Path(tmp) / "config.json"
+        env_patch = patch.dict(
+            os.environ,
+            {
+                "GEMINI_API_KEY": "",
+                "LEMON_CONFIG_PATH": str(config_path),
+            },
+        )
+        with env_patch, patch("src.secrets.is_keyring_available", return_value=False):
+            result = secret_store.set_secret(
+                "GEMINI_API_KEY",
+                sample_value,
+                config_path=config_path,
+                prefer_keyring=False,
+            )
+            value, source = secret_store.get_secret(
+                "GEMINI_API_KEY", config_path=config_path, allow_keyring=False
+            )
+            statuses = secret_store.list_secret_statuses(
+                config_path=config_path, allow_keyring=False
+            )
+            removed = secret_store.delete_secret(
+                "GEMINI_API_KEY", config_path=config_path, allow_keyring=False
+            )
+            serialized = " ".join(str(entry) for entry in statuses)
+            secrets_ok = (
+                value == sample_value
+                and source == "local_config_json"
+                and not result.stored_in_keyring
+                and sample_value not in result.masked_preview
+                and sample_value not in serialized
+                and removed
+            )
+
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    active_keys = (
+        "GEMINI_API_KEY",
+        "LEMON_IMAP_EMAIL",
+        "LEMON_IMAP_APP_PASSWORD",
+        "COMPOSIO_API_KEY",
+        "GSP_API_KEY",
+        "GSP_API_SECRET",
+        "SHOPIFY_ADMIN_TOKEN",
+        "LEMON_BANKING_API_KEY",
+        "LEMON_BANKING_API_SECRET",
+        "LEMON_OFFLINE_MODE",
+        "LEMON_DB_PATH",
+    )
+    env_example_ok = "LLAMA_CLOUD_API_KEY" not in env_example and all(
+        f"{key}=" in env_example for key in active_keys
+    )
+
+    packaging_paths = (
+        ROOT / "packaging" / "lemon.spec",
+        ROOT / "packaging" / "lemon_launcher.py",
+        ROOT / "packaging" / "build_windows.ps1",
+        ROOT / "packaging" / "lemon_installer.iss",
+        ROOT / "README.md",
+    )
+    packaging_ok = all(path.exists() for path in packaging_paths)
+    if packaging_ok:
+        spec_text = (ROOT / "packaging" / "lemon.spec").read_text(encoding="utf-8")
+        ps1_text = (ROOT / "packaging" / "build_windows.ps1").read_text(
+            encoding="utf-8"
+        )
+        readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
+        packaging_ok = (
+            "src.api.main" in spec_text
+            and "keyring.backends.Windows" in spec_text
+            and "&&" not in ps1_text
+            and "||" not in ps1_text
+            and "Monthly Close Checklist" in readme_text
+            and "Backup & Restore" in readme_text
+        )
+
+    checks_ok = bundle_ok and secrets_ok and env_example_ok and packaging_ok
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="C3-PACKAGING-SECURITY",
+        title="Lazy Frontend Bundle (<400 KB), Keyring Secrets, and Windows Desktop Packaging",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "bundle_ok": str(bundle_ok),
+            "entry_js_bytes": entry_bytes,
+            "lazy_js_chunks": lazy_chunks,
+            "secrets_ok": str(secrets_ok),
+            "env_example_ok": str(env_example_ok),
+            "packaging_ok": str(packaging_ok),
+        },
+        alerts=(),
+        detail=(
+            f"Verified lazy-split entry JS {((entry_bytes + 1023) // 1024)} KB "
+            f"(< 400 KB, {lazy_chunks} lazy chunks), keyring/config secret roundtrip "
+            "with masked status, clean .env.example, and Windows packaging artifacts."
+            if checks_ok
+            else "Sprint C3 packaging/security acceptance check failed."
+        ),
+    )
+
+
 def run_feature_acceptance(
     gateway: AIGateway | None = None,
     write_report: bool = True,
@@ -6261,6 +6383,7 @@ def run_feature_acceptance(
         ("F13", _scenario_f13_b2_complete_ca_audit_pack_zip),
         ("F13", _scenario_f13_b3_frontend_reliability_switcher_backup),
         ("F13", _scenario_c2_strict_gate),
+        ("F13", _scenario_c3_packaging_security),
     ]
 
     outcomes: list[ScenarioOutcome] = []

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import re
 import time
 from dataclasses import dataclass
@@ -16,6 +15,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+from src import secrets as secret_store
+from src.paths import get_user_data_dir, is_frozen
 
 GEMINI_ENDPOINT_TEMPLATE = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -54,11 +56,19 @@ def _load_dotenv_values(env_path: Path | None = None) -> dict[str, str]:
     return values
 
 
-def _get_setting(key: str, default: str, dotenv: dict[str, str]) -> str:
-    env_val = os.getenv(key)
-    if env_val is not None and env_val != "":
-        return env_val
-    return dotenv.get(key, default)
+def _get_setting(
+    key: str,
+    default: str,
+    dotenv: dict[str, str],
+    *,
+    explicit_env_path: bool = False,
+) -> str:
+    return secret_store.get_setting(
+        key,
+        default,
+        dotenv,
+        explicit_env_path=explicit_env_path,
+    )
 
 
 @dataclass(frozen=True)
@@ -92,16 +102,36 @@ class AIGateway:
         env_path: Path | None = None,
     ) -> None:
         dotenv = _load_dotenv_values(env_path)
-        self.ledger_path = ledger_path or Path("reports/ai_cost_ledger.jsonl")
-        self.api_key = _get_setting("GEMINI_API_KEY", "", dotenv)
-        self.model = _get_setting("AI_MODEL_CHAT", "gemini-3.5-flash-lite", dotenv)
-        self.fallback_base_url = _get_setting("AI_FALLBACK_BASE_URL", "", dotenv)
-        self.fallback_api_key = _get_setting("AI_FALLBACK_API_KEY", "", dotenv)
-        self.fallback_model = _get_setting("AI_FALLBACK_MODEL", "", dotenv)
-        self.usd_to_inr = float(_get_setting("USD_TO_INR_RATE", "85.00", dotenv))
+        explicit_env = env_path is not None
+        if ledger_path is None and is_frozen():
+            self.ledger_path = get_user_data_dir() / "reports" / "ai_cost_ledger.jsonl"
+        else:
+            self.ledger_path = ledger_path or Path("reports/ai_cost_ledger.jsonl")
+        self.api_key = _get_setting(
+            "GEMINI_API_KEY", "", dotenv, explicit_env_path=explicit_env
+        )
+        self.model = _get_setting(
+            "AI_MODEL_CHAT", "gemini-3.5-flash-lite", dotenv, explicit_env_path=explicit_env
+        )
+        self.fallback_base_url = _get_setting(
+            "AI_FALLBACK_BASE_URL", "", dotenv, explicit_env_path=explicit_env
+        )
+        self.fallback_api_key = _get_setting(
+            "AI_FALLBACK_API_KEY", "", dotenv, explicit_env_path=explicit_env
+        )
+        self.fallback_model = _get_setting(
+            "AI_FALLBACK_MODEL", "", dotenv, explicit_env_path=explicit_env
+        )
+        self.usd_to_inr = float(
+            _get_setting(
+                "USD_TO_INR_RATE", "85.00", dotenv, explicit_env_path=explicit_env
+            )
+        )
 
         if offline_mode is None:
-            env_offline = _get_setting("LEMON_OFFLINE_MODE", "1", dotenv)
+            env_offline = _get_setting(
+                "LEMON_OFFLINE_MODE", "1", dotenv, explicit_env_path=explicit_env
+            )
             self.offline_mode = env_offline == "1" or not bool(self.api_key)
         else:
             self.offline_mode = offline_mode

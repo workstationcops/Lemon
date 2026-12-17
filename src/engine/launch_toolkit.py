@@ -13,7 +13,7 @@ import json
 import re
 from decimal import Decimal
 from functools import lru_cache
-from pathlib import Path
+from src.paths import get_resource_root
 from typing import Any
 
 from src.engine.gst import (
@@ -48,7 +48,7 @@ from src.schema import (
     UdyamNICOption,
 )
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 UDYAM_DATASET_PATH = ROOT / "datasets" / "udyam_nic_d2c.json"
 TM_DATASET_PATH = ROOT / "datasets" / "trademark_classes_d2c.json"
 

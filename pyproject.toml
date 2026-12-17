@@ -11,11 +11,15 @@ dependencies = [
     "pdfplumber>=0.11.4",
     "httpx>=0.28.0",
     "defusedxml>=0.7.1",
+    "keyring>=25.6.0",
 ]
 
 [project.optional-dependencies]
 browser = [
     "playwright>=1.66.0",
+]
+packaging = [
+    "pyinstaller>=6.11.0",
 ]
 
 [project.scripts]
@@ -60,5 +64,6 @@ module = [
     "defusedxml.*",
     "jsonschema.*",
     "hypothesis.*",
+    "keyring.*",
 ]
 ignore_missing_imports = true

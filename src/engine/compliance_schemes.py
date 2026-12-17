@@ -19,7 +19,7 @@ import json
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
-from pathlib import Path
+from src.paths import get_resource_root
 from typing import Any
 
 from src.engine.gst import (
@@ -62,7 +62,7 @@ from src.schema import (
     WorkspaceStateResponse,
 )
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 RULES_DATASET_PATH = ROOT / "datasets" / "compliance_rules_2026.json"
 SCHEMES_DATASET_PATH = ROOT / "datasets" / "govt_schemes_d2c.json"
 

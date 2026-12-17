@@ -20,14 +20,15 @@ from src.ai.gmail_connector import ComposioGmailClient
 from src.ai.imap_connector import LocalIMAPClient
 from src.db.store import WorkspaceStore, resolve_default_db_path
 from src.ingest.purchase_bills import load_sample_purchase_bill_texts
+from src.paths import get_resource_root
 from src.schema import (
     PurchaseBillDraft,
     PurchaseBillSource,
     SafeEndState,
 )
 
-ROOT = Path(__file__).resolve().parents[2]
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+ROOT = get_resource_root()
+STATIC_DIR = ROOT / "src" / "api" / "static"
 SAMPLE_DIR = ROOT / "datasets" / "sample_d2c_month"
 FEATURE_LIST_PATH = ROOT / "feature_list.json"
 HARNESS_REPORT_PATH = ROOT / "reports" / "latest_harness_report.md"

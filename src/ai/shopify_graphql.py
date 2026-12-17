@@ -52,13 +52,18 @@ class ShopifyGraphQLClient:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         dotenv = _load_dotenv_values(env_path)
+        explicit_env = env_path is not None
         self.access_token = (
             access_token
             if access_token is not None
-            else _get_setting("SHOPIFY_ADMIN_TOKEN", "", dotenv)
+            else _get_setting(
+                "SHOPIFY_ADMIN_TOKEN", "", dotenv, explicit_env_path=explicit_env
+            )
         ).strip()
         if offline_mode is None:
-            env_offline = _get_setting("LEMON_OFFLINE_MODE", "1", dotenv)
+            env_offline = _get_setting(
+                "LEMON_OFFLINE_MODE", "1", dotenv, explicit_env_path=explicit_env
+            )
             self.offline_mode = env_offline == "1" or not bool(self.access_token)
         else:
             self.offline_mode = offline_mode

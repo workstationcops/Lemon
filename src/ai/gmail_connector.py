@@ -221,25 +221,40 @@ class ComposioGmailClient:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         dotenv = _load_dotenv_values(env_path)
+        explicit_env = env_path is not None
         self.api_key = (
             api_key
             if api_key is not None
-            else _get_setting("COMPOSIO_API_KEY", "", dotenv)
+            else _get_setting(
+                "COMPOSIO_API_KEY", "", dotenv, explicit_env_path=explicit_env
+            )
         ).strip()
         self.auth_config_id = (
             auth_config_id
             if auth_config_id is not None
-            else _get_setting("COMPOSIO_AUTH_CONFIG_ID", "", dotenv)
+            else _get_setting(
+                "COMPOSIO_AUTH_CONFIG_ID", "", dotenv, explicit_env_path=explicit_env
+            )
         ).strip()
         self.user_id = (
             user_id
             if user_id is not None
-            else _get_setting("COMPOSIO_USER_ID", "lemon-founder-default", dotenv)
+            else _get_setting(
+                "COMPOSIO_USER_ID",
+                "lemon-founder-default",
+                dotenv,
+                explicit_env_path=explicit_env,
+            )
         ).strip() or "lemon-founder-default"
         raw_base = (
             base_url
             if base_url is not None
-            else _get_setting("COMPOSIO_BASE_URL", DEFAULT_COMPOSIO_BASE_URL, dotenv)
+            else _get_setting(
+                "COMPOSIO_BASE_URL",
+                DEFAULT_COMPOSIO_BASE_URL,
+                dotenv,
+                explicit_env_path=explicit_env,
+            )
         )
         self.base_url = _validate_composio_base_url(raw_base or DEFAULT_COMPOSIO_BASE_URL)
         self._transport = transport

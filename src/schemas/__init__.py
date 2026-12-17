@@ -105,6 +105,7 @@ from src.schemas.workspace import (
     WorkspaceBillApproveRequest,
     ChatAskRequest,
     ChatAskResponse,
+    SecretUpdateRequest,
 )
 
 from src.schemas.launch import (
@@ -537,4 +538,5 @@ __all__ = [
     "FounderInboxResponse",
     "FounderAssistRequest",
     "FounderAssistResponse",
+    "SecretUpdateRequest",
 ]

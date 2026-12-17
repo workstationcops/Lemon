@@ -94,6 +94,7 @@ from src.schemas import (
     WorkspaceBillApproveRequest,
     ChatAskRequest,
     ChatAskResponse,
+    SecretUpdateRequest,
     BusinessActivityModel,
     MSMETier,
     UdyamNICOption,
@@ -496,4 +497,5 @@ __all__ = [
     "FounderInboxResponse",
     "FounderAssistRequest",
     "FounderAssistResponse",
+    "SecretUpdateRequest",
 ]

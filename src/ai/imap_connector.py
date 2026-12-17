@@ -256,10 +256,13 @@ class LocalIMAPClient:
         imap_factory: Callable[[str, int, ssl.SSLContext, float], Any] | None = None,
     ) -> None:
         dotenv = _load_dotenv_values(env_path)
+        explicit_env = env_path is not None
         raw_email = (
             email_address
             if email_address is not None
-            else _get_setting("LEMON_IMAP_EMAIL", "", dotenv)
+            else _get_setting(
+                "LEMON_IMAP_EMAIL", "", dotenv, explicit_env_path=explicit_env
+            )
         )
         self.email_address = (
             _validate_email_address(raw_email) if (raw_email or "").strip() else ""
@@ -267,7 +270,9 @@ class LocalIMAPClient:
         raw_password = (
             app_password
             if app_password is not None
-            else _get_setting("LEMON_IMAP_APP_PASSWORD", "", dotenv)
+            else _get_setting(
+                "LEMON_IMAP_APP_PASSWORD", "", dotenv, explicit_env_path=explicit_env
+            )
         )
         self.app_password = (
             _normalize_app_password(raw_password) if (raw_password or "").strip() else ""
@@ -276,21 +281,27 @@ class LocalIMAPClient:
         if host is not None:
             raw_host = host
         else:
-            env_host = _get_setting("LEMON_IMAP_HOST", "", dotenv).strip()
+            env_host = _get_setting(
+                "LEMON_IMAP_HOST", "", dotenv, explicit_env_path=explicit_env
+            ).strip()
             raw_host = env_host or DEFAULT_IMAP_HOST
         self.host = _validate_imap_host(raw_host)
 
         if port is not None:
             raw_port: Any = port
         else:
-            env_port = _get_setting("LEMON_IMAP_PORT", "", dotenv).strip()
+            env_port = _get_setting(
+                "LEMON_IMAP_PORT", "", dotenv, explicit_env_path=explicit_env
+            ).strip()
             raw_port = env_port or DEFAULT_IMAP_PORT
         self.port = _validate_imap_port(raw_port)
 
         if folder is not None:
             raw_folder = folder
         else:
-            env_folder = _get_setting("LEMON_IMAP_FOLDER", "", dotenv).strip()
+            env_folder = _get_setting(
+                "LEMON_IMAP_FOLDER", "", dotenv, explicit_env_path=explicit_env
+            ).strip()
             raw_folder = env_folder or DEFAULT_IMAP_FOLDER
         self.folder = _validate_imap_folder(raw_folder)
 

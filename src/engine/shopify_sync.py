@@ -16,7 +16,7 @@ import json
 import re
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
+from src.paths import get_resource_root
 from typing import Any
 
 from src.engine.gst import (
@@ -61,7 +61,7 @@ INVENTORY_GID_PREFIX = "gid://shopify/InventoryItem/"
 COLLECTION_GID_PREFIX = "gid://shopify/Collection/"
 ANY_SHOPIFY_GID_PREFIX = "gid://shopify/"
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = get_resource_root()
 SAMPLE_CATALOG_PATH = ROOT / "datasets" / "sample_shopify_catalog" / "products_2026_07.json"
 
 MANAGED_MODE_GUIDE_STEPS: tuple[str, ...] = (
