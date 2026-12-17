@@ -315,6 +315,71 @@ export interface CAAuditPackDownloadResult {
   error?: string;
 }
 
+export interface CompanyRecord {
+  company_id: string;
+  brand_name: string;
+  gstin: string;
+  state_code: string;
+  entity_type: EntityType;
+  prior_fy_turnover_inr: string;
+  fy_start_month: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CompanyGSTINRecord {
+  gstin_id: string;
+  company_id: string;
+  gstin: string;
+  state_code: string;
+  label: string;
+  is_primary: boolean;
+  created_at: string;
+}
+
+export interface WorkspaceCompaniesResponse {
+  active_company_id: string;
+  companies: CompanyRecord[];
+  gstins_by_company: Record<string, CompanyGSTINRecord[]>;
+}
+
+export interface CompanyCreatePayload {
+  brand_name: string;
+  state_code: string;
+  gstin?: string;
+  entity_type: EntityType;
+  prior_fy_turnover_inr?: string;
+}
+
+export interface CompanyGSTINCreatePayload {
+  gstin: string;
+  state_code?: string;
+  label: string;
+  is_primary?: boolean;
+}
+
+export interface WorkspaceBackupDownloadResult {
+  ok: boolean;
+  status: number;
+  filename: string;
+  zipSha256: string;
+  dbSha256: string;
+  schemaVersion: string;
+  error?: string;
+}
+
+export interface WorkspaceRestoreResponse {
+  status?: string;
+  restored_db_sha256?: string;
+  db_sha256?: string;
+  zip_sha256?: string;
+  schema_version?: number;
+  integrity_check?: string;
+  counts?: Record<string, number>;
+  error?: string;
+}
+
 export interface VendorWhatsAppNudge {
   vendor_name: string;
   vendor_gstin: string;

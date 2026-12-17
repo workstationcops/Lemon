@@ -127,12 +127,73 @@ export function formatPctFromRate(rateStr: string | null | undefined): string {
   return `${paise.toString()}%`;
 }
 
-export function getDefaultRealReturnPeriod(): string {
-  const now = new Date();
-  const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const mm = String(prevMonthDate.getMonth() + 1).padStart(2, '0');
-  const yyyy = String(prevMonthDate.getFullYear());
+const MONTH_SHORT_LABELS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+export function getCurrentReturnPeriod(now = new Date()): string {
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(now.getFullYear());
   return `${mm}${yyyy}`;
+}
+
+export function getDefaultRealReturnPeriod(): string {
+  return getCurrentReturnPeriod();
+}
+
+export function isValidReturnPeriod(value: string): boolean {
+  return /^(0[1-9]|1[0-2])\d{4}$/.test(value.trim());
+}
+
+export function formatReturnPeriodLabel(period: string): string {
+  if (!isValidReturnPeriod(period)) {
+    return '';
+  }
+  const monthIdx = Number.parseInt(period.slice(0, 2), 10) - 1;
+  const year = period.slice(2);
+  return `${MONTH_SHORT_LABELS[monthIdx] ?? ''} ${year}`;
+}
+
+export function buildFilingPeriodOptions(
+  availablePeriods: string[] = [],
+  activePeriod?: string,
+): Array<{value: string; label: string; description: string}> {
+  const now = new Date();
+  const periods = new Set<string>();
+  for (let offset = 0; offset < 12; offset += 1) {
+    const candidate = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+    periods.add(getCurrentReturnPeriod(candidate));
+  }
+  const validAvailable = availablePeriods.filter((period) => isValidReturnPeriod(period));
+  const availableSet = new Set(validAvailable.map((period) => period.trim()));
+  for (const period of validAvailable) {
+    periods.add(period.trim());
+  }
+  if (activePeriod && isValidReturnPeriod(activePeriod)) {
+    periods.add(activePeriod.trim());
+  }
+  return [...periods]
+    .sort((a, b) => {
+      const keyA = Number(`${a.slice(2)}${a.slice(0, 2)}`);
+      const keyB = Number(`${b.slice(2)}${b.slice(0, 2)}`);
+      return keyB - keyA;
+    })
+    .map((period) => ({
+      value: period,
+      label: formatReturnPeriodLabel(period),
+      description: availableSet.has(period) ? `${period} · Saved data` : period,
+    }));
 }
 
 export function getTodayIsoDate(): string {

@@ -89,11 +89,12 @@ from src.schema import (
     WorkspaceGSTR2BSnapshot,
     WorkspaceSalesSnapshot,
     WorkspaceStateResponse,
+    default_return_period,
+    default_today_ist,
 )
 
 ZERO = Decimal("0.00")
 RATE_PRECISION = Decimal("0.0001")
-DEFAULT_BOOKING_DATE = date(2026, 12, 14)
 MAX_BACKUP_ZIP_BYTES = 200 * 1024 * 1024
 
 
@@ -668,6 +669,42 @@ class WorkspaceStore:
                 raise ValueError(
                     f"GSTIN '{norm_gstin}' is already registered under company '{cid}'."
                 )
+            comp_row = conn.execute(
+                "SELECT gstin, state_code FROM companies WHERE company_id = ?",
+                (cid,),
+            ).fetchone()
+            original_gstin = (
+                str(comp_row["gstin"]).strip().upper()
+                if comp_row is not None and comp_row["gstin"]
+                else ""
+            )
+            if original_gstin and original_gstin != norm_gstin:
+                original_valid = validate_gstin(original_gstin).valid
+                original_row = conn.execute(
+                    "SELECT gstin_id FROM company_gstins WHERE company_id = ? AND gstin = ?",
+                    (cid, original_gstin),
+                ).fetchone()
+                if original_valid and original_row is None:
+                    original_state = (
+                        str(comp_row["state_code"]).strip()
+                        if comp_row is not None and comp_row["state_code"]
+                        else ""
+                    ) or (validate_gstin(original_gstin).state_code or norm_state)
+                    conn.execute(
+                        """
+                        INSERT INTO company_gstins (
+                            gstin_id, company_id, gstin, state_code, label, is_primary, created_at
+                        ) VALUES (?, ?, ?, ?, 'Primary', ?, ?)
+                        """,
+                        (
+                            _new_uuid_id("gstin"),
+                            cid,
+                            original_gstin,
+                            original_state,
+                            0 if req.is_primary else 1,
+                            now,
+                        ),
+                    )
             if req.is_primary:
                 conn.execute(
                     "UPDATE company_gstins SET is_primary = 0 WHERE company_id = ?",
@@ -689,6 +726,14 @@ class WorkspaceStore:
                 """,
                 (gid, cid, norm_gstin, norm_state, label, 1 if req.is_primary else 0, now),
             )
+            if req.is_primary:
+                profile = self._read_brand_profile(conn, company_id=cid)
+                drafts = self._reconcile_and_sync_bills(
+                    conn, company_id=cid, profile=profile, now=now
+                )
+                self._refresh_latest_gstr2b_if_present(
+                    conn, company_id=cid, profile=profile, drafts=drafts
+                )
             self._insert_audit(
                 conn,
                 company_id=cid,
@@ -707,6 +752,69 @@ class WorkspaceStore:
                 label=label,
                 is_primary=req.is_primary,
                 created_at=now,
+            )
+
+    def set_primary_company_gstin(
+        self,
+        company_id: str,
+        gstin_id: str,
+        *,
+        actor: str = "founder",
+    ) -> CompanyGSTINRecord:
+        """Set an existing state GSTIN as primary and sync company/brand profile state."""
+        now = _now_iso()
+        with self._write_tx() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                "SELECT * FROM company_gstins WHERE company_id = ? AND gstin_id = ?",
+                (cid, gstin_id),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"GSTIN '{gstin_id}' was not found for company '{cid}'.")
+            conn.execute(
+                "UPDATE company_gstins SET is_primary = 0 WHERE company_id = ?",
+                (cid,),
+            )
+            conn.execute(
+                "UPDATE company_gstins SET is_primary = 1 WHERE company_id = ? AND gstin_id = ?",
+                (cid, gstin_id),
+            )
+            conn.execute(
+                "UPDATE companies SET gstin = ?, state_code = ?, updated_at = ? WHERE company_id = ?",
+                (str(row["gstin"]), str(row["state_code"]), now, cid),
+            )
+            conn.execute(
+                "UPDATE brand_profile SET brand_gstin = ?, brand_state = ?, updated_at = ? WHERE brand_id = ?",
+                (str(row["gstin"]), str(row["state_code"]), now, cid),
+            )
+            profile = self._read_brand_profile(conn, company_id=cid)
+            drafts = self._reconcile_and_sync_bills(
+                conn, company_id=cid, profile=profile, now=now
+            )
+            self._refresh_latest_gstr2b_if_present(
+                conn, company_id=cid, profile=profile, drafts=drafts
+            )
+            self._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="company_gstin",
+                entity_id=gstin_id,
+                action="gstin_activated",
+                actor=actor,
+                detail=(
+                    f"Set GSTIN {row['gstin']} ({row['state_code']}, {row['label']}) "
+                    f"as primary for company {cid}."
+                ),
+                created_at=now,
+            )
+            return CompanyGSTINRecord(
+                gstin_id=str(row["gstin_id"]),
+                company_id=str(row["company_id"]),
+                gstin=str(row["gstin"]),
+                state_code=str(row["state_code"]),
+                label=str(row["label"]),
+                is_primary=True,
+                created_at=str(row["created_at"]),
             )
 
     def list_company_gstins(self, company_id: str | None = None) -> list[CompanyGSTINRecord]:
@@ -2006,7 +2114,7 @@ class WorkspaceStore:
             drafts,
             brand_state=profile.brand_state,
             brand_gstin=profile.brand_gstin,
-            booking_date=booking_date or DEFAULT_BOOKING_DATE,
+            booking_date=booking_date or default_today_ist(),
         )
         ts = now or _now_iso()
         for (_, draft, existing_ts, _, _, _), res in zip(items, batch.bills, strict=True):
@@ -2081,7 +2189,7 @@ class WorkspaceStore:
             drafts,
             brand_state=profile.brand_state,
             brand_gstin=profile.brand_gstin,
-            booking_date=booking_date or DEFAULT_BOOKING_DATE,
+            booking_date=booking_date or default_today_ist(),
             scope_to_return_period=True,
         )
         conn.execute(
@@ -2096,7 +2204,7 @@ class WorkspaceStore:
             WHERE run_id = ? AND company_id = ?
             """,
             (
-                recon.return_period or str(row["return_period"]) or "122026",
+                recon.return_period or str(row["return_period"]) or default_return_period(),
                 recon.recipient_gstin or profile.brand_gstin,
                 recon.safe_end_state.value,
                 str(_q(recon.safe_claimable_itc_table_4a5)),
@@ -2274,7 +2382,7 @@ class WorkspaceStore:
             bill_period = (
                 explicit_period
                 or date_to_return_period(ref_date)
-                or date_to_return_period(DEFAULT_BOOKING_DATE)
+                or date_to_return_period(default_today_ist())
             )
             invoice_fy = (
                 date_to_indian_fy(ref_date, fy_start_month=fy_start)
@@ -2711,7 +2819,7 @@ class WorkspaceStore:
         period = (
             normalize_return_period(return_period)
             or normalize_return_period(recon.return_period)
-            or date_to_return_period(DEFAULT_BOOKING_DATE)
+            or date_to_return_period(default_today_ist())
         )
         with self._write_tx() as conn:
             cid = self._resolve_company_id(conn, company_id)
@@ -2910,11 +3018,12 @@ class WorkspaceStore:
         sales_summary: SalesReconSummary,
         sales_recon_date: date,
         gstr2b_json: str,
-        booking_date: date = DEFAULT_BOOKING_DATE,
+        booking_date: date | None = None,
         company_id: str | None = None,
         actor: str = "founder",
     ) -> WorkspaceStateResponse:
         now = _now_iso()
+        effective_booking_date = booking_date or default_today_ist()
         resolved_cid = DEFAULT_COMPANY_ID
         with self._write_tx() as conn:
             cid = self._resolve_company_id(conn, company_id)
@@ -2985,11 +3094,11 @@ class WorkspaceStore:
                 bills,
                 brand_state=profile.brand_state,
                 brand_gstin=profile.brand_gstin,
-                booking_date=booking_date,
+                booking_date=effective_booking_date,
             )
             base_sort = self._next_seq(conn, "purchase_bills", "sort_order") - 1
             for idx, (draft, res) in enumerate(zip(bills, batch.bills, strict=True), start=1):
-                ref_dt = draft.invoice_date or booking_date
+                ref_dt = draft.invoice_date or effective_booking_date
                 b_period = date_to_return_period(ref_dt)
                 b_fy = date_to_indian_fy(ref_dt, fy_start_month=fy_start)
                 conn.execute(
@@ -3059,7 +3168,7 @@ class WorkspaceStore:
                 bills,
                 brand_state=profile.brand_state,
                 brand_gstin=profile.brand_gstin,
-                booking_date=booking_date,
+                booking_date=effective_booking_date,
                 scope_to_return_period=True,
             )
             g2b_run_id = _new_id("G2B")
@@ -3073,7 +3182,7 @@ class WorkspaceStore:
                 (
                     g2b_run_id,
                     cid,
-                    recon.return_period or "122026",
+                    recon.return_period or default_return_period(),
                     recon.recipient_gstin or profile.brand_gstin,
                     recon.safe_end_state.value,
                     str(_q(recon.safe_claimable_itc_table_4a5)),
@@ -3624,7 +3733,7 @@ class WorkspaceStore:
             drafts,
             brand_state=profile.brand_state,
             brand_gstin=profile.brand_gstin,
-            booking_date=DEFAULT_BOOKING_DATE,
+            booking_date=default_today_ist(),
         )
         pending_bills: list[StoredPurchaseBill] = []
         verified_bills: list[StoredPurchaseBill] = []

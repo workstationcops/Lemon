@@ -4,12 +4,25 @@ All monetary values, tax rates, and quantities use exact Decimal precision.
 Floats are strictly forbidden in this module.
 """
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+IST_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
+
+
+def default_today_ist() -> date:
+    """Return today's calendar date in India Standard Time (UTC+05:30)."""
+    return datetime.now(IST_TIMEZONE).date()
+
+
+def default_return_period(ref_date: date | None = None) -> str:
+    """Return active MMYYYY GST return period for today (IST) or ref_date."""
+    target = ref_date or default_today_ist()
+    return f"{target.month:02d}{target.year:04d}"
 
 
 class SafeEndState(str, Enum):
@@ -472,7 +485,7 @@ class TDSCheckRequest(BaseModel):
     invoice_taxable_inr: Decimal = Field(default=Decimal("0.00"), le=MAX_SAFE_MONEY)
     fy_cumulative_spend_inr: Decimal = Field(default=Decimal("0.00"), le=MAX_SAFE_MONEY)
     prior_tds_deducted_inr: Decimal = Field(default=Decimal("0.00"), le=MAX_SAFE_MONEY)
-    invoice_date: date = Field(default_factory=lambda: date(2026, 12, 14), ge=date(2017, 7, 1), le=date(2100, 12, 31))
+    invoice_date: date = Field(default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31))
     usd_amount: Decimal = Field(default=Decimal("0.00"), le=MAX_SAFE_MONEY)
     fx_rate: Decimal = Field(default=Decimal("85.00"), le=Decimal("100000.00"))
     payee_is_individual: bool = False
@@ -1119,7 +1132,7 @@ class CAPackExportRequest(BaseModel):
     company_name: str = "Lemon Apparel Studio Pvt. Ltd."
     brand_state: str = "MH"
     brand_gstin: str = "27AABCL1234C1Z4"
-    return_period: str = "122026"
+    return_period: str = Field(default_factory=default_return_period)
     bills: list[PurchaseBillDraft] | None = None
     gstr2b_json: str = ""
     use_workspace_books: bool = False
@@ -1833,7 +1846,7 @@ class IMSRecomputeRequest(BaseModel):
 
     recipient_gstin: str
     return_period: str
-    as_of_date: date = date(2026, 12, 15)
+    as_of_date: date = Field(default_factory=default_today_ist)
     records: list[IMSInvoiceRecord] = Field(default_factory=list, max_length=500)
 
 
@@ -1930,8 +1943,8 @@ class GSPFilingPrepareRequest(BaseModel):
     taxpayer_gstin: str = "27AABCL1234C1Z4"
     brand_name: str = "Lemon Apparel Studio Pvt. Ltd."
     entity_type: EntityType = EntityType.PRIVATE_LIMITED
-    return_period: str = "122026"
-    as_of_date: date = date(2026, 12, 15)
+    return_period: str = Field(default_factory=default_return_period)
+    as_of_date: date = Field(default_factory=default_today_ist)
     aato_inr: Decimal = Field(
         default=Decimal("15000000.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
     )
@@ -2151,7 +2164,7 @@ class ComplianceProfileRequest(BaseModel):
     plans_trademark_filing: bool = True
     planned_tm_classes: int = Field(default=2, ge=1, le=45)
     as_of_date: date = Field(
-        default=date(2026, 12, 15), ge=date(2017, 7, 1), le=date(2100, 12, 31)
+        default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
     horizon_days: int = Field(default=120, ge=1, le=365)
     use_workspace_books: bool = False
@@ -2646,9 +2659,9 @@ class MultiChannelReconRequest(BaseModel):
     brand_name: str = Field(
         default="Lemon Apparel Studio Pvt. Ltd.", min_length=1, max_length=200
     )
-    return_period: str = Field(default="122026", min_length=6, max_length=6)
+    return_period: str = Field(default_factory=default_return_period, min_length=6, max_length=6)
     recon_date: date = Field(
-        default=date(2026, 12, 15), ge=date(2017, 7, 1), le=date(2100, 12, 31)
+        default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
     aato_inr: Decimal = Field(
         default=Decimal("65000000.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
@@ -2746,9 +2759,9 @@ class ISDGstr6Request(BaseModel):
         default="Lemon Apparel Studio Pvt. Ltd.", min_length=1, max_length=200
     )
     isd_gstin: str = Field(default="27AABCL1234C2Z3", min_length=15, max_length=15)
-    return_period: str = Field(default="122026", min_length=6, max_length=6)
+    return_period: str = Field(default_factory=default_return_period, min_length=6, max_length=6)
     as_of_date: date = Field(
-        default=date(2026, 12, 15), ge=date(2017, 7, 1), le=date(2100, 12, 31)
+        default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
     attempted_method: ISDDistributionMethod = ISDDistributionMethod.ISD_GSTR6
     recipient_branches: list[ISDRecipientBranch] = Field(
@@ -2832,10 +2845,10 @@ class EInvoicePreFlightRequest(BaseModel):
     doc_type: EInvoiceDocType = EInvoiceDocType.INV
     doc_no: str = Field(..., min_length=1, max_length=32)
     doc_date: date = Field(
-        default=date(2026, 12, 10), ge=date(2017, 7, 1), le=date(2100, 12, 31)
+        default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
     as_of_date: date = Field(
-        default=date(2026, 12, 15), ge=date(2017, 7, 1), le=date(2100, 12, 31)
+        default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
     current_fy_aato_inr: Decimal = Field(
         default=Decimal("65000000.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
@@ -3088,9 +3101,9 @@ class MarketplaceCSVImportRequest(BaseModel):
     brand_name: str = Field(
         default="Lemon Apparel Studio Pvt. Ltd.", min_length=1, max_length=200
     )
-    return_period: str = Field(default="122026", min_length=6, max_length=6)
+    return_period: str = Field(default_factory=default_return_period, min_length=6, max_length=6)
     recon_date: date = Field(
-        default=date(2026, 12, 15), ge=date(2017, 7, 1), le=date(2100, 12, 31)
+        default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
     aato_inr: Decimal = Field(
         default=Decimal("65000000.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
@@ -3154,7 +3167,7 @@ class ROCComplianceRequest(BaseModel):
         default=date(2026, 3, 31), ge=date(2015, 3, 31), le=date(2100, 12, 31)
     )
     as_of_date: date = Field(
-        default=date(2026, 12, 15), ge=date(2017, 7, 1), le=date(2100, 12, 31)
+        default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
     agm_date: date | None = Field(
         default=None, ge=date(2015, 1, 1), le=date(2100, 12, 31)
@@ -3260,7 +3273,7 @@ class Dir3KycRequest(BaseModel):
         default="Lemon Apparel Studio Pvt. Ltd.", min_length=1, max_length=200
     )
     as_of_date: date = Field(
-        default=date(2026, 12, 15), ge=date(2017, 7, 1), le=date(2100, 12, 31)
+        default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
     directors: list[DirectorKYCRecord] = Field(default_factory=list, max_length=50)
     persist_audit: bool = True
@@ -3641,7 +3654,7 @@ class BrowserSessionStartRequest(BaseModel):
     has_noc_from_owner: bool = True
     email: str = Field(default="founder@lemonapparel.in", max_length=120)
     mobile: str = Field(default="9820012345", max_length=20)
-    return_period: str = Field(default="122026", max_length=12)
+    return_period: str = Field(default_factory=default_return_period, max_length=12)
     udyam_registered: bool = True
     custom_url: str = Field(default="", max_length=500)
     custom_goal: str = Field(default="", max_length=400)

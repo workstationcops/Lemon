@@ -30,7 +30,7 @@ import {
 import {
   addMoneyStrings,
   formatInr,
-  getDefaultRealReturnPeriod,
+  getCurrentReturnPeriod,
   getTodayIsoDate,
   isCorporateEntity,
 } from '../lib/constants';
@@ -47,6 +47,8 @@ interface MonthlyFilingTabProps {
   profile: BrandProfile;
   workspace: WorkspaceStateResponse;
   inbox: FounderInboxResponse;
+  activeReturnPeriod: string;
+  onChangeReturnPeriod: (period: string) => void;
   onJumpToNav: (dest: NavDestination) => void;
   onDropFiles: (files: File[]) => void;
 }
@@ -156,7 +158,9 @@ function deriveDefaultReturnPeriod(
 ): string {
   if (isSampleMode) {
     const samplePeriod = bundle?.return_period;
-    return samplePeriod && isValidReturnPeriod(samplePeriod) ? samplePeriod : '122026';
+    return samplePeriod && isValidReturnPeriod(samplePeriod)
+      ? samplePeriod
+      : getCurrentReturnPeriod();
   }
   const candidates: Array<string | null | undefined> = [
     workspace.latest_sales_recon?.return_period,
@@ -178,7 +182,7 @@ function deriveDefaultReturnPeriod(
       return derived;
     }
   }
-  return getDefaultRealReturnPeriod();
+  return getCurrentReturnPeriod();
 }
 
 function buildWorkspaceImsRecords(workspace: WorkspaceStateResponse): ImsRecord[] {
@@ -261,6 +265,8 @@ export function MonthlyFilingTab({
   profile,
   workspace,
   inbox,
+  activeReturnPeriod: globalReturnPeriod,
+  onChangeReturnPeriod,
   onJumpToNav,
   onDropFiles,
 }: MonthlyFilingTabProps) {
@@ -291,7 +297,9 @@ export function MonthlyFilingTab({
   const [openingSgst, setOpeningSgst] = useState('0.00');
   const [openingLedgerDirty, setOpeningLedgerDirty] = useState(false);
   const [selectedPeriod, setSelectedPeriod] = useState(() =>
-    deriveDefaultReturnPeriod(workspace.seeded, null, workspace),
+    isValidReturnPeriod(globalReturnPeriod)
+      ? globalReturnPeriod
+      : deriveDefaultReturnPeriod(workspace.seeded, null, workspace),
   );
 
   const isSampleMode = workspace.seeded;
@@ -303,7 +311,7 @@ export function MonthlyFilingTab({
   const activeReturnPeriod = selectedPeriod.trim();
   const periodIsValid = isValidReturnPeriod(activeReturnPeriod);
   const periodLabel = formatReturnPeriodLabel(activeReturnPeriod);
-  const activeAsOfDate = isSampleMode ? bundle?.as_of_date || '2026-12-15' : getTodayIsoDate();
+  const activeAsOfDate = bundle?.as_of_date || getTodayIsoDate();
   const hasActivity =
     workspace.total_bills > 0 ||
     workspace.latest_sales_recon !== null ||
@@ -311,10 +319,14 @@ export function MonthlyFilingTab({
 
   const derivedDefaultPeriod = deriveDefaultReturnPeriod(isSampleMode, bundle, workspace);
   useEffect(() => {
+    if (isValidReturnPeriod(globalReturnPeriod)) {
+      setSelectedPeriod(globalReturnPeriod);
+      return;
+    }
     if (!periodTouchedRef.current) {
       setSelectedPeriod(derivedDefaultPeriod);
     }
-  }, [derivedDefaultPeriod]);
+  }, [globalReturnPeriod, derivedDefaultPeriod]);
 
   useEffect(() => {
     setCompiledFiling(null);
@@ -323,7 +335,11 @@ export function MonthlyFilingTab({
 
   useEffect(() => {
     periodTouchedRef.current = false;
-    setSelectedPeriod(deriveDefaultReturnPeriod(workspace.seeded, null, workspace));
+    setSelectedPeriod(
+      isValidReturnPeriod(globalReturnPeriod)
+        ? globalReturnPeriod
+        : deriveDefaultReturnPeriod(workspace.seeded, null, workspace),
+    );
     setImsSummary(null);
     setCompiledFiling(null);
     setStagedBanner(null);
@@ -378,7 +394,10 @@ export function MonthlyFilingTab({
 
   const periodStatus = periodIsValid
     ? undefined
-    : {type: 'error' as const, message: 'Use MMYYYY, for example 122026'};
+    : {
+        type: 'error' as const,
+        message: `Use MMYYYY, for example ${getCurrentReturnPeriod()}`,
+      };
 
   const schemaGstr1Valid =
     compiledFiling?.schema_validation?.gstr1_valid ?? compiledFiling?.gstr1_valid ?? false;
@@ -439,7 +458,7 @@ export function MonthlyFilingTab({
   }): Promise<UnifiedFilingPrepareResponse | null> {
     if (!isValidReturnPeriod(activeReturnPeriod)) {
       showToast({
-        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        body: `Enter a valid return period in MMYYYY format (for example ${getCurrentReturnPeriod()}).`,
         type: 'error',
         uniqueID: 'filing-period-invalid',
       });
@@ -512,7 +531,7 @@ export function MonthlyFilingTab({
   async function goToStep3() {
     if (!periodIsValid) {
       showToast({
-        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        body: `Enter a valid return period in MMYYYY format (for example ${getCurrentReturnPeriod()}).`,
         type: 'error',
         uniqueID: 'filing-period-invalid',
       });
@@ -580,7 +599,7 @@ export function MonthlyFilingTab({
   async function saveAndRecalculateOpeningLedger() {
     if (!periodIsValid) {
       showToast({
-        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        body: `Enter a valid return period in MMYYYY format (for example ${getCurrentReturnPeriod()}).`,
         type: 'error',
         uniqueID: 'filing-period-invalid',
       });
@@ -646,7 +665,7 @@ export function MonthlyFilingTab({
   async function confirmAndPrepareFiling() {
     if (!periodIsValid) {
       showToast({
-        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        body: `Enter a valid return period in MMYYYY format (for example ${getCurrentReturnPeriod()}).`,
         type: 'error',
         uniqueID: 'filing-period-invalid',
       });
@@ -814,7 +833,7 @@ export function MonthlyFilingTab({
   async function downloadCompleteAuditPack() {
     if (!periodIsValid) {
       showToast({
-        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        body: `Enter a valid return period in MMYYYY format (for example ${getCurrentReturnPeriod()}).`,
         type: 'error',
         uniqueID: 'filing-audit-period-invalid',
       });
@@ -860,7 +879,7 @@ export function MonthlyFilingTab({
     }
     if (!periodIsValid) {
       showToast({
-        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        body: `Enter a valid return period in MMYYYY format (for example ${getCurrentReturnPeriod()}).`,
         type: 'error',
         uniqueID: 'filing-period-invalid',
       });
@@ -995,7 +1014,11 @@ export function MonthlyFilingTab({
                       status={periodStatus}
                       onChange={(value) => {
                         periodTouchedRef.current = true;
-                        setSelectedPeriod(value.trim());
+                        const cleaned = value.trim();
+                        setSelectedPeriod(cleaned);
+                        if (isValidReturnPeriod(cleaned)) {
+                          onChangeReturnPeriod(cleaned);
+                        }
                       }}
                     />
                     {periodLabel && (

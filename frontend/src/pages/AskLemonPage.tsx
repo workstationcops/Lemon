@@ -29,7 +29,7 @@ import {AgentProcessTrace} from '../components/AgentProcessTrace';
 import {BrowserCopilotPanel} from '../components/BrowserCopilotPanel';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {apiPost, triggerTextDownload} from '../lib/api';
-import {formatInr, formatPctFromRate, getDefaultRealReturnPeriod} from '../lib/constants';
+import {formatInr, formatPctFromRate, getCurrentReturnPeriod} from '../lib/constants';
 import type {
   AgentTraceStep,
   BrandProfile,
@@ -52,7 +52,8 @@ export interface AskTurn {
 interface AskLemonPageProps {
   profile: BrandProfile;
   isSampleMode: boolean;
-  latestReturnPeriod?: string;
+  activeReturnPeriod: string;
+  onChangeReturnPeriod: (period: string) => void;
   turns: AskTurn[];
   isBusy: boolean;
   onAsk: (question: string) => void;
@@ -66,7 +67,7 @@ interface AskLemonPageProps {
 export function AskLemonPage({
   profile,
   isSampleMode,
-  latestReturnPeriod,
+  activeReturnPeriod,
   turns,
   isBusy,
   onAsk,
@@ -102,7 +103,7 @@ export function AskLemonPage({
         company_name: profile.brand_name,
         brand_state: profile.brand_state,
         brand_gstin: activeGstin,
-        return_period: isSampleMode ? '122026' : latestReturnPeriod || getDefaultRealReturnPeriod(),
+        return_period: activeReturnPeriod || getCurrentReturnPeriod(),
       },
     );
     if (!res.ok || !res.data.content) {

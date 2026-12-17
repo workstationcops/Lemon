@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4477`
-- **Summary:** All 56 feature acceptance scenarios across features F01 through F13 successfully passed. The accounting books strictly remain in balance (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are properly respected, and all founder alerts and plain-English messaging are actionable and precise.
+- **Judge Cost:** `Rs 0.4527`
+- **Summary:** All 57 test scenarios across features F01 through F13 successfully passed acceptance criteria. The books maintained absolute accounting balance (Dr == Cr) across all operations, safe end-states (auto_verified, needs_review, hard_integrity_block) were correctly enforced, and founder alerts provided actionable, plain-English guidance.
 
 ## Scenarios Checked
 
@@ -365,11 +365,16 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=14f0317cf26c9917`
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=dd51665defeb7307`
+
+### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified dynamic IST/MMYYYY defaults, zero hardcoded dates in frontend source, no SSE fallback re-POST, multi-company/GSTIN switching with needs_onboarding=False, SHA-256 verified backup/restore, and rebuilt static bundle serving.
+- **Numbers Verified:** `active_period=122026, dynamic_defaults_ok=True, hardcoded_dates_ok=True, sse_no_retry_ok=True, bundle_wiring_ok=True, switcher_ok=True, restore_ok=True, assets_ok=True`
 
 ## Judge Findings
 
-- Every scenario across F01 to F13 passed without errors or exceptions.
-- Double-entry bookkeeping is intact with debits equaling credits across all simulated scenarios and trial balances.
-- Safe end-state governance rules (auto_verified, needs_review, hard_integrity_block) were correctly triggered and adhered to.
-- Founder alerts and plain-English error/warning messages are accurate, highly descriptive, and actionable.
+- Every reviewed scenario successfully passed its functional acceptance checks.
+- Trial balance Debits equal Credits across all simulated periods and test cases.
+- Safe end-states and guardrails (such as hard_integrity_block and needs_review) appropriately quarantined exceptions without system crashes.
+- All founder alert messages are crystal clear, providing exact rupee amounts and actionable legal/tax next steps in plain English.

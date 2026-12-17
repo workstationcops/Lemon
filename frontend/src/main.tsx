@@ -4,6 +4,7 @@ import {LayerProvider} from '@astryxdesign/core/Layer';
 import {Theme} from '@astryxdesign/core/theme';
 import {defaultThemeSlug, themes} from '../astryx-themes';
 import {App} from './App';
+import {AppErrorBoundary} from './components/AppErrorBoundary';
 import './styles/globals.css';
 
 function Root() {
@@ -27,7 +28,9 @@ function Root() {
   return (
     <Theme theme={themes[defaultThemeSlug]} mode={colorMode}>
       <LayerProvider>
-        <App colorMode={colorMode} onChangeColorMode={handleChangeColorMode} />
+        <AppErrorBoundary>
+          <App colorMode={colorMode} onChangeColorMode={handleChangeColorMode} />
+        </AppErrorBoundary>
       </LayerProvider>
     </Theme>
   );

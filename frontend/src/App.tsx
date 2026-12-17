@@ -1,14 +1,24 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {Button} from '@astryxdesign/core/Button';
 import {Center} from '@astryxdesign/core/Center';
+import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {Icon} from '@astryxdesign/core/Icon';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
+import {ExclamationTriangleIcon} from '@heroicons/react/24/outline';
+import {CompanySwitcherDialog} from './components/CompanySwitcherDialog';
 import {SalesPairDialog, type SalesPairSeed} from './components/SalesPairDialog';
 import {SampleModeBanner} from './components/SampleModeBanner';
 import {WelcomeWizard} from './components/WelcomeWizard';
 import {LemonShell} from './layout/LemonShell';
-import {apiGet, apiPost, apiPostStream} from './lib/api';
+import {apiGet, apiPost, apiPostStream, listWorkspaceCompanies} from './lib/api';
+import {
+  buildFilingPeriodOptions,
+  getCurrentReturnPeriod,
+  isValidReturnPeriod,
+} from './lib/constants';
 import {routeUploadedFile} from './lib/fileRouter';
 import type {
   AgentTraceStep,
@@ -18,6 +28,7 @@ import type {
   MoneyTab,
   NavDestination,
   SetupSection,
+  WorkspaceCompaniesResponse,
   WorkspaceStateResponse,
 } from './lib/types';
 import {AskLemonLanding} from './pages/AskLemonLanding';
@@ -35,47 +46,89 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   const showToast = useToast();
   const [inbox, setInbox] = useState<FounderInboxResponse | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceStateResponse | null>(null);
+  const [companiesData, setCompaniesData] = useState<WorkspaceCompaniesResponse | null>(null);
+  const [companySwitcherOpen, setCompanySwitcherOpen] = useState(false);
   const [activeNav, setActiveNav] = useState<NavDestination>('ask');
   const [moneyTab, setMoneyTab] = useState<MoneyTab>('this_month');
   const [activeHelper, setActiveHelper] = useState<HelperId | null>(null);
   const [setupSection, setSetupSection] = useState<SetupSection>('business');
+  const [activeReturnPeriod, setActiveReturnPeriod] = useState<string>(() =>
+    getCurrentReturnPeriod(),
+  );
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [isBootLoading, setIsBootLoading] = useState(true);
 
   const [turns, setTurns] = useState<AskTurn[]>([]);
-  const [chatHydrated, setChatHydrated] = useState(false);
+  const chatHydratedRef = useRef(false);
+  const periodTouchedRef = useRef(false);
+  const hasLoadedRef = useRef(false);
+  const initialLoadStartedRef = useRef(false);
   const [isBusy, setIsBusy] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [salesSeed, setSalesSeed] = useState<SalesPairSeed | null>(null);
 
   const refreshState = useCallback(async () => {
-    const [inboxRes, wsRes] = await Promise.all([
+    if (!hasLoadedRef.current) {
+      setIsBootLoading(true);
+      setBootError(null);
+    }
+    const [inboxRes, wsRes, compRes] = await Promise.all([
       apiGet<FounderInboxResponse>('/api/v1/founder/inbox'),
       apiGet<WorkspaceStateResponse>('/api/v1/workspace/state'),
+      listWorkspaceCompanies(),
     ]);
-    if (inboxRes.ok) {
-      setInbox(inboxRes.data);
+    if (!inboxRes.ok || !wsRes.ok) {
+      const errMsg =
+        inboxRes.error ||
+        wsRes.error ||
+        'Could not reach Lemon right now. Check that the local Lemon server is running and try again.';
+      if (!hasLoadedRef.current) {
+        setBootError(errMsg);
+        setIsBootLoading(false);
+        return;
+      }
+      showToast({body: errMsg, type: 'error', uniqueID: 'refresh-err'});
+      return;
     }
-    if (wsRes.ok) {
-      setWorkspace(wsRes.data);
-      if (!chatHydrated && wsRes.data.chat_messages.length > 0) {
-        setTurns(
-          wsRes.data.chat_messages.map((m) => ({
-            id: m.msg_id,
-            role: m.role,
-            content: m.content,
-            caDetails:
-              m.citations && m.citations.length > 0
-                ? m.citations.map((c) => `${c.label}: ${c.value} (${c.source})`).join(' | ')
-                : undefined,
-          })),
+    setInbox(inboxRes.data);
+    setWorkspace(wsRes.data);
+    if (compRes.ok) {
+      setCompaniesData(compRes.data);
+    }
+    hasLoadedRef.current = true;
+    setBootError(null);
+    setIsBootLoading(false);
+    if (!chatHydratedRef.current) {
+      setTurns(
+        wsRes.data.chat_messages.map((m) => ({
+          id: m.msg_id,
+          role: m.role,
+          content: m.content,
+          caDetails:
+            m.citations && m.citations.length > 0
+              ? m.citations.map((c) => `${c.label}: ${c.value} (${c.source})`).join(' | ')
+              : undefined,
+        })),
+      );
+      chatHydratedRef.current = true;
+    }
+    if (!periodTouchedRef.current) {
+      const savedPeriod = wsRes.data.available_return_periods?.[0];
+      if (wsRes.data.seeded && savedPeriod && isValidReturnPeriod(savedPeriod)) {
+        setActiveReturnPeriod(savedPeriod);
+      } else {
+        setActiveReturnPeriod((prev) =>
+          isValidReturnPeriod(prev) ? prev : getCurrentReturnPeriod(),
         );
-        setChatHydrated(true);
-      } else if (!chatHydrated) {
-        setChatHydrated(true);
       }
     }
-  }, [chatHydrated]);
+  }, [showToast]);
 
   useEffect(() => {
+    if (initialLoadStartedRef.current) {
+      return;
+    }
+    initialLoadStartedRef.current = true;
     void refreshState();
   }, [refreshState]);
 
@@ -118,7 +171,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     setActiveNav('ask');
     setIsBusy(true);
 
-    const mergeStep = (prevSteps: AgentTraceStep[] = [], incoming: AgentTraceStep): AgentTraceStep[] => {
+    const mergeStep = (
+      prevSteps: AgentTraceStep[] = [],
+      incoming: AgentTraceStep,
+    ): AgentTraceStep[] => {
       const base = prevSteps.filter((s) => s.id !== 'init');
       const idx = base.findIndex((s) => s.id === incoming.id);
       if (idx >= 0) {
@@ -136,9 +192,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         onStep: (step) => {
           setTurns((prev) =>
             prev.map((t) =>
-              t.id === asstId
-                ? {...t, traceSteps: mergeStep(t.traceSteps, step)}
-                : t,
+              t.id === asstId ? {...t, traceSteps: mergeStep(t.traceSteps, step)} : t,
             ),
           );
         },
@@ -240,11 +294,38 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     await refreshState();
   }
 
+  function handleChangeReturnPeriod(period: string) {
+    if (!period) {
+      return;
+    }
+    periodTouchedRef.current = true;
+    setActiveReturnPeriod(period);
+  }
+
+  async function handleCompanyOrGstinChanged(message: string) {
+    chatHydratedRef.current = false;
+    periodTouchedRef.current = false;
+    setTurns([]);
+    setActiveReturnPeriod(getCurrentReturnPeriod());
+    await refreshState();
+    showToast({body: message, type: 'info', uniqueID: 'company-switch-ok'});
+  }
+
+  async function handleWorkspaceReplaced() {
+    chatHydratedRef.current = false;
+    periodTouchedRef.current = false;
+    setTurns([]);
+    setActiveReturnPeriod(getCurrentReturnPeriod());
+    await refreshState();
+  }
+
   async function handleResetToRealBusiness() {
     setIsResetting(true);
     await apiPost('/api/v1/workspace/reset', {});
+    chatHydratedRef.current = false;
+    periodTouchedRef.current = false;
     setTurns([]);
-    setChatHydrated(false);
+    setActiveReturnPeriod(getCurrentReturnPeriod());
     setIsResetting(false);
     showToast({
       body: 'Cleared sample data. Let us set up your real business.',
@@ -255,12 +336,34 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   }
 
   if (!inbox || !workspace) {
+    if (!bootError && isBootLoading) {
+      return (
+        <Center height="100dvh">
+          <VStack gap={3} hAlign="center">
+            <Spinner size="md" />
+            <Text color="secondary">Opening Lemon…</Text>
+          </VStack>
+        </Center>
+      );
+    }
+    const displayBootError =
+      bootError ||
+      'Could not reach Lemon right now. Check that the local Lemon server is running and try again.';
     return (
       <Center height="100dvh">
-        <VStack gap={3} hAlign="center">
-          <Spinner size="md" />
-          <Text color="secondary">Opening Lemon…</Text>
-        </VStack>
+        <EmptyState
+          icon={<Icon icon={ExclamationTriangleIcon} size="lg" />}
+          title="Couldn't open Lemon"
+          description={displayBootError}
+          actions={
+            <Button
+              label="Try again"
+              variant="primary"
+              isLoading={isBootLoading}
+              onClick={() => void refreshState()}
+            />
+          }
+        />
       </Center>
     );
   }
@@ -271,11 +374,15 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         initialProfile={inbox.brand_profile}
         onFinished={() => {
           setTurns([]);
+          chatHydratedRef.current = false;
+          periodTouchedRef.current = false;
           setActiveNav('ask');
           void refreshState();
         }}
         onSeededSample={() => {
           setTurns([]);
+          chatHydratedRef.current = false;
+          periodTouchedRef.current = false;
           setActiveNav('ask');
           void refreshState();
         }}
@@ -286,6 +393,14 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   const isSampleMode =
     workspace.seeded &&
     workspace.brand_profile.brand_name === 'Lemon Apparel Studio Pvt. Ltd.';
+  const companiesCount = companiesData?.companies.length ?? 1;
+  const currentCompanyId =
+    companiesData?.active_company_id || inbox.brand_profile.brand_id || 'default';
+  const activeGstinsCount = companiesData?.gstins_by_company?.[currentCompanyId]?.length ?? 0;
+  const periodOptions = buildFilingPeriodOptions(
+    workspace.available_return_periods ?? [],
+    activeReturnPeriod,
+  );
 
   return (
     <>
@@ -293,6 +408,12 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         activeNav={activeNav}
         pendingCount={inbox.snapshot.pending_count}
         profile={inbox.brand_profile}
+        activeReturnPeriod={activeReturnPeriod}
+        periodOptions={periodOptions}
+        companiesCount={companiesCount}
+        activeGstinsCount={activeGstinsCount}
+        onChangeReturnPeriod={handleChangeReturnPeriod}
+        onOpenCompanySwitcher={() => setCompanySwitcherOpen(true)}
         banner={
           <SampleModeBanner
             isVisible={isSampleMode}
@@ -300,11 +421,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             onResetToRealBusiness={() => void handleResetToRealBusiness()}
           />
         }
-        onSelectNav={(dest) => setActiveNav(dest)}
-        onOpenBrandSetup={() => {
-          setSetupSection('business');
-          setActiveNav('setup');
-        }}>
+        onSelectNav={(dest) => setActiveNav(dest)}>
         {activeNav === 'ask' &&
           (turns.length === 0 ? (
             <AskLemonLanding
@@ -323,7 +440,8 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             <AskLemonPage
               profile={inbox.brand_profile}
               isSampleMode={workspace.seeded}
-              latestReturnPeriod={workspace.latest_gstr2b_recon?.return_period}
+              activeReturnPeriod={activeReturnPeriod}
+              onChangeReturnPeriod={handleChangeReturnPeriod}
               turns={turns}
               isBusy={isBusy}
               onAsk={(q) => void handleAsk(q)}
@@ -361,6 +479,8 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             activeHelper={activeHelper}
             inbox={inbox}
             workspace={workspace}
+            activeReturnPeriod={activeReturnPeriod}
+            onChangeReturnPeriod={handleChangeReturnPeriod}
             onChangeTab={(tab) => setMoneyTab(tab)}
             onSelectHelper={(h) => setActiveHelper(h)}
             onDropFiles={(files) => void handleDropFiles(files)}
@@ -375,12 +495,30 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             profile={inbox.brand_profile}
             workspace={workspace}
             colorMode={colorMode}
+            activeReturnPeriod={activeReturnPeriod}
+            companiesData={companiesData}
             onChangeSection={setSetupSection}
             onChangeColorMode={onChangeColorMode}
+            onChangeReturnPeriod={handleChangeReturnPeriod}
+            onOpenCompanySwitcher={() => setCompanySwitcherOpen(true)}
             onMutated={refreshState}
+            onWorkspaceReplaced={handleWorkspaceReplaced}
           />
         )}
       </LemonShell>
+
+      <CompanySwitcherDialog
+        isOpen={companySwitcherOpen}
+        companiesData={companiesData}
+        activeProfile={inbox.brand_profile}
+        onClose={() => setCompanySwitcherOpen(false)}
+        onCompanyOrGstinChanged={handleCompanyOrGstinChanged}
+        onOpenBusinessSetup={() => {
+          setCompanySwitcherOpen(false);
+          setSetupSection('business');
+          setActiveNav('setup');
+        }}
+      />
 
       <SalesPairDialog
         isOpen={salesSeed !== null}

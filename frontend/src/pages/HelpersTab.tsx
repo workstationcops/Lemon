@@ -25,7 +25,7 @@ import {
   INDIAN_STATES,
   formatInr,
   formatPctFromRate,
-  getDefaultRealReturnPeriod,
+  getCurrentReturnPeriod,
   getTodayIsoDate,
   isCorporateEntity,
 } from '../lib/constants';
@@ -175,9 +175,7 @@ export function HelpersTab({
   }, [openHelper, priceTab, overviewRes]);
 
   async function downloadAuditPackFromHelper() {
-    const period = isSampleMode
-      ? '122026'
-      : defaultAuditPeriod || getDefaultRealReturnPeriod();
+    const period = defaultAuditPeriod || getCurrentReturnPeriod();
     setIsAuditDownloading(true);
     const res = await downloadCompleteCAAuditPack(period, profile.brand_id || undefined);
     setIsAuditDownloading(false);
@@ -263,7 +261,7 @@ export function HelpersTab({
     setIsBusy(true);
     const res = await apiPost<Record<string, unknown>>('/api/v1/invoices/generate', {
       invoice_no: invNo.trim() || (isSampleMode ? 'LMN/2627/041' : 'INV/001'),
-      invoice_date: isSampleMode ? '2026-12-15' : getTodayIsoDate(),
+      invoice_date: getTodayIsoDate(),
       supplier_name: profile.brand_name,
       supplier_gstin: sellerGstin,
       supplier_address: `${profile.brand_state}, India`,

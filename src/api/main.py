@@ -45,7 +45,7 @@ from src.ai.gmail_connector import ComposioGmailClient
 from src.ai.gsp_client import GSPClient
 from src.ai.shopify_graphql import ShopifyGraphQLClient
 from src.db.migrations import normalize_return_period
-from src.db.store import DEFAULT_BOOKING_DATE, WorkspaceStore, resolve_default_db_path
+from src.db.store import WorkspaceStore, resolve_default_db_path
 from src.engine.bank_recon import reconcile_bank_statement
 from src.engine.browser_playbooks import (
     advance_portal_session,
@@ -193,6 +193,8 @@ from src.schema import (
     Dir3KycRequest,
     EInvoicePreFlightRequest,
     EntityType,
+    default_return_period,
+    default_today_ist,
     FounderAssistRequest,
     FounderAssistResponse,
     GSTCheckRequest,
@@ -1134,7 +1136,7 @@ def _run_gmail_sync(
     profile = store.get_brand_profile()
     brand_state = payload.brand_state.strip() or profile.brand_state
     brand_gstin = payload.brand_gstin.strip() or profile.brand_gstin
-    booking_dt = DEFAULT_BOOKING_DATE if payload.demo_mode else date.today()
+    booking_dt = date(2026, 12, 14) if payload.demo_mode else default_today_ist()
     client = get_gmail_client()
 
     try:
@@ -1681,7 +1683,7 @@ def gstr2b_sample_endpoint() -> dict[str, Any]:
     return {
         "brand_state": brand_state,
         "brand_gstin": brand_gstin,
-        "return_period": doc.return_period or "122026",
+        "return_period": doc.return_period or default_return_period(),
         "gstr2b_json": gstr2b_json,
         "drafts": [d.model_dump(mode="json") for d in drafts],
         "recon": recon.model_dump(mode="json"),
@@ -1748,7 +1750,7 @@ async def upload_gstr2b_endpoint(
         drafts,
         brand_state=brand_state,
         brand_gstin=brand_gstin,
-        booking_date=date(2026, 12, 14),
+        booking_date=default_today_ist(),
     )
     return _safe_response(recon)
 
@@ -1774,7 +1776,7 @@ def _generate_ca_pack_artifact(
         active_bills,
         brand_state=brand_state,
         brand_gstin=brand_gstin,
-        booking_date=booking_date or date(2026, 12, 14),
+        booking_date=booking_date or default_today_ist(),
     )
     if batch.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
         reason = (
@@ -1784,7 +1786,11 @@ def _generate_ca_pack_artifact(
         )
         return None, f"Cannot export CA pack while hard-blocked bills exist: {reason}"
 
-    safe_period = "".join(ch for ch in (return_period or "122026") if ch.isalnum()) or "122026"
+    fallback_period = default_return_period()
+    safe_period = (
+        "".join(ch for ch in (return_period or fallback_period) if ch.isalnum())
+        or fallback_period
+    )
     if export_format == CAPackFormat.TALLY_XML:
         xml_text = export_tally_prime_xml(
             list(batch.vouchers),
@@ -1822,7 +1828,7 @@ def _generate_ca_pack_artifact(
         list(batch.bills),
         brand_state=brand_state,
         brand_gstin=brand_gstin,
-        booking_date=booking_date or date(2026, 12, 14),
+        booking_date=booking_date or default_today_ist(),
     )
     if recon.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
         reason = (
@@ -2054,6 +2060,28 @@ def add_company_gstin_endpoint(
         content={
             "status": "added",
             "gstin": rec.model_dump(mode="json"),
+        },
+    )
+
+
+@app.post("/api/v1/workspace/companies/{company_id}/gstins/{gstin_id}/activate")
+def activate_company_gstin_endpoint(company_id: str, gstin_id: str) -> JSONResponse:
+    """Set an existing state GSTIN as primary for the company and refresh workspace state."""
+    store = get_workspace_store()
+    try:
+        rec = store.set_primary_company_gstin(company_id, gstin_id)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": str(exc)},
+        )
+    ws = store.get_workspace_state(company_id=rec.company_id)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "activated",
+            "gstin": rec.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
         },
     )
 
@@ -2454,7 +2482,7 @@ def save_workspace_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
         active_bills,
         brand_state=active_state,
         brand_gstin=active_gstin,
-        booking_date=payload.booking_date or date(2026, 12, 14),
+        booking_date=payload.booking_date or default_today_ist(),
         scope_to_return_period=True,
     )
     store.save_gstr2b_recon(
@@ -2515,9 +2543,18 @@ def ask_founder_chat_endpoint(payload: ChatAskRequest) -> JSONResponse:
 
 
 @app.get("/api/v1/founder/inbox")
-def get_founder_inbox_endpoint() -> JSONResponse:
+def get_founder_inbox_endpoint(
+    company_id: str | None = None,
+    return_period: str | None = None,
+) -> JSONResponse:
     """Return prioritized, jargon-free To-Do items & monthly snapshot from SQLite workspace."""
-    ws = get_workspace_store().get_workspace_state()
+    try:
+        ws = get_workspace_store().get_workspace_state(
+            company_id=company_id,
+            return_period=return_period,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
     inbox = build_founder_inbox(ws)
     return JSONResponse(status_code=200, content=inbox.model_dump(mode="json"))
 

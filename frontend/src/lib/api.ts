@@ -1,11 +1,18 @@
 import type {
   AgentTraceStep,
   CAAuditPackDownloadResult,
+  CompanyCreatePayload,
+  CompanyGSTINCreatePayload,
+  CompanyGSTINRecord,
+  CompanyRecord,
   OpeningCreditLedgerRecord,
   OpeningCreditLedgerUpdatePayload,
   SafeEndState,
   UnifiedFilingPreparePayload,
   UnifiedFilingPrepareResponse,
+  WorkspaceBackupDownloadResult,
+  WorkspaceCompaniesResponse,
+  WorkspaceRestoreResponse,
 } from './types';
 
 export interface ApiResult<T = Record<string, unknown>> {
@@ -14,6 +21,22 @@ export interface ApiResult<T = Record<string, unknown>> {
   safeEndState: SafeEndState;
   data: T;
   error?: string;
+}
+
+function networkErrorResult<T>(message?: string): ApiResult<T> {
+  return {
+    ok: false,
+    status: 0,
+    safeEndState: 'hard_integrity_block',
+    data: {} as T,
+    error:
+      message ||
+      'Could not reach Lemon right now. Check that the local Lemon server is running and try again.',
+  };
+}
+
+function httpErrorDetail(status: number): string {
+  return `Lemon returned an unexpected error (HTTP ${status}).`;
 }
 
 function unwrapPayload<T>(raw: unknown): {safeEndState: SafeEndState; data: T; error?: string} {
@@ -89,178 +112,223 @@ function isCsrfInvalidResponse(res: Response, raw: unknown): boolean {
 }
 
 export async function apiGet<T = Record<string, unknown>>(path: string): Promise<ApiResult<T>> {
-  const res = await fetch(path, {headers: {Accept: 'application/json'}});
-  const raw = await res.json().catch(() => ({}));
-  const unwrapped = unwrapPayload<T>(raw);
-  return {
-    ok: res.ok,
-    status: res.status,
-    ...unwrapped,
-  };
+  try {
+    const res = await fetch(path, {headers: {Accept: 'application/json'}});
+    const raw = await res.json().catch(() => ({}));
+    const unwrapped = unwrapPayload<T>(raw);
+    const error = !res.ok && !unwrapped.error ? httpErrorDetail(res.status) : unwrapped.error;
+    return {
+      ok: res.ok,
+      status: res.status,
+      safeEndState: unwrapped.safeEndState,
+      data: unwrapped.data,
+      ...(error ? {error} : {}),
+    };
+  } catch {
+    return networkErrorResult<T>();
+  }
 }
 
 export async function apiPost<T = Record<string, unknown>>(
   path: string,
   body: unknown = {},
 ): Promise<ApiResult<T>> {
-  const send = async (token: string) =>
-    fetch(path, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...(token ? {[CSRF_HEADER]: token} : {}),
-      },
-      body: JSON.stringify(body),
-    });
+  try {
+    const send = async (token: string) =>
+      fetch(path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(token ? {[CSRF_HEADER]: token} : {}),
+        },
+        body: JSON.stringify(body),
+      });
 
-  let res = await send(await ensureCsrfToken());
-  let raw = await res.json().catch(() => ({}));
-  if (isCsrfInvalidResponse(res, raw)) {
-    const refreshed = await ensureCsrfToken(true);
-    if (refreshed) {
-      res = await send(refreshed);
-      raw = await res.json().catch(() => ({}));
+    let res = await send(await ensureCsrfToken());
+    let raw = await res.json().catch(() => ({}));
+    if (isCsrfInvalidResponse(res, raw)) {
+      const refreshed = await ensureCsrfToken(true);
+      if (refreshed) {
+        res = await send(refreshed);
+        raw = await res.json().catch(() => ({}));
+      }
     }
+    const unwrapped = unwrapPayload<T>(raw);
+    const error = !res.ok && !unwrapped.error ? httpErrorDetail(res.status) : unwrapped.error;
+    return {
+      ok: res.ok,
+      status: res.status,
+      safeEndState: unwrapped.safeEndState,
+      data: unwrapped.data,
+      ...(error ? {error} : {}),
+    };
+  } catch {
+    return networkErrorResult<T>();
   }
-  const unwrapped = unwrapPayload<T>(raw);
-  return {
-    ok: res.ok,
-    status: res.status,
-    ...unwrapped,
-  };
 }
 
 export async function apiPut<T = Record<string, unknown>>(
   path: string,
   body: unknown = {},
 ): Promise<ApiResult<T>> {
-  const send = async (token: string) =>
-    fetch(path, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...(token ? {[CSRF_HEADER]: token} : {}),
-      },
-      body: JSON.stringify(body),
-    });
+  try {
+    const send = async (token: string) =>
+      fetch(path, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(token ? {[CSRF_HEADER]: token} : {}),
+        },
+        body: JSON.stringify(body),
+      });
 
-  let res = await send(await ensureCsrfToken());
-  let raw = await res.json().catch(() => ({}));
-  if (isCsrfInvalidResponse(res, raw)) {
-    const refreshed = await ensureCsrfToken(true);
-    if (refreshed) {
-      res = await send(refreshed);
-      raw = await res.json().catch(() => ({}));
+    let res = await send(await ensureCsrfToken());
+    let raw = await res.json().catch(() => ({}));
+    if (isCsrfInvalidResponse(res, raw)) {
+      const refreshed = await ensureCsrfToken(true);
+      if (refreshed) {
+        res = await send(refreshed);
+        raw = await res.json().catch(() => ({}));
+      }
     }
+    const unwrapped = unwrapPayload<T>(raw);
+    const error = !res.ok && !unwrapped.error ? httpErrorDetail(res.status) : unwrapped.error;
+    return {
+      ok: res.ok,
+      status: res.status,
+      safeEndState: unwrapped.safeEndState,
+      data: unwrapped.data,
+      ...(error ? {error} : {}),
+    };
+  } catch {
+    return networkErrorResult<T>();
   }
-  const unwrapped = unwrapPayload<T>(raw);
-  return {
-    ok: res.ok,
-    status: res.status,
-    ...unwrapped,
-  };
 }
 
 export async function apiPostRaw<T = Record<string, unknown>>(
   path: string,
   body: unknown = {},
 ): Promise<ApiResult<T>> {
-  const send = async (token: string) =>
-    fetch(path, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...(token ? {[CSRF_HEADER]: token} : {}),
-      },
-      body: JSON.stringify(body),
-    });
+  try {
+    const send = async (token: string) =>
+      fetch(path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(token ? {[CSRF_HEADER]: token} : {}),
+        },
+        body: JSON.stringify(body),
+      });
 
-  let res = await send(await ensureCsrfToken());
-  let raw: unknown = await res.json().catch(() => ({}));
-  if (isCsrfInvalidResponse(res, raw)) {
-    const refreshed = await ensureCsrfToken(true);
-    if (refreshed) {
-      res = await send(refreshed);
-      raw = await res.json().catch(() => ({}));
+    let res = await send(await ensureCsrfToken());
+    let raw: unknown = await res.json().catch(() => ({}));
+    if (isCsrfInvalidResponse(res, raw)) {
+      const refreshed = await ensureCsrfToken(true);
+      if (refreshed) {
+        res = await send(refreshed);
+        raw = await res.json().catch(() => ({}));
+      }
     }
-  }
-  if (raw && typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
-    const state =
-      (obj.safe_end_state as SafeEndState) || (res.ok ? 'auto_verified' : 'needs_review');
+    if (raw && typeof raw === 'object') {
+      const obj = raw as Record<string, unknown>;
+      const state =
+        (obj.safe_end_state as SafeEndState) || (res.ok ? 'auto_verified' : 'needs_review');
+      const error =
+        typeof obj.error === 'string'
+          ? obj.error
+          : !res.ok
+            ? httpErrorDetail(res.status)
+            : undefined;
+      return {
+        ok: res.ok,
+        status: res.status,
+        safeEndState: state,
+        data: obj as T,
+        ...(error ? {error} : {}),
+      };
+    }
     return {
       ok: res.ok,
       status: res.status,
-      safeEndState: state,
-      data: obj as T,
-      error: typeof obj.error === 'string' ? obj.error : undefined,
+      safeEndState: res.ok ? 'auto_verified' : 'needs_review',
+      data: {} as T,
+      error: res.ok ? 'Unexpected response from Lemon.' : httpErrorDetail(res.status),
     };
+  } catch {
+    return networkErrorResult<T>();
   }
-  return {
-    ok: res.ok,
-    status: res.status,
-    safeEndState: res.ok ? 'auto_verified' : 'needs_review',
-    data: {} as T,
-    error: 'Unexpected response from Lemon.',
-  };
 }
 
 export async function apiDelete<T = Record<string, unknown>>(path: string): Promise<ApiResult<T>> {
-  const send = async (token: string) =>
-    fetch(path, {
-      method: 'DELETE',
-      headers: {
-        Accept: 'application/json',
-        ...(token ? {[CSRF_HEADER]: token} : {}),
-      },
-    });
+  try {
+    const send = async (token: string) =>
+      fetch(path, {
+        method: 'DELETE',
+        headers: {
+          Accept: 'application/json',
+          ...(token ? {[CSRF_HEADER]: token} : {}),
+        },
+      });
 
-  let res = await send(await ensureCsrfToken());
-  let raw = await res.json().catch(() => ({}));
-  if (isCsrfInvalidResponse(res, raw)) {
-    const refreshed = await ensureCsrfToken(true);
-    if (refreshed) {
-      res = await send(refreshed);
-      raw = await res.json().catch(() => ({}));
+    let res = await send(await ensureCsrfToken());
+    let raw = await res.json().catch(() => ({}));
+    if (isCsrfInvalidResponse(res, raw)) {
+      const refreshed = await ensureCsrfToken(true);
+      if (refreshed) {
+        res = await send(refreshed);
+        raw = await res.json().catch(() => ({}));
+      }
     }
+    const unwrapped = unwrapPayload<T>(raw);
+    const error = !res.ok && !unwrapped.error ? httpErrorDetail(res.status) : unwrapped.error;
+    return {
+      ok: res.ok,
+      status: res.status,
+      safeEndState: unwrapped.safeEndState,
+      data: unwrapped.data,
+      ...(error ? {error} : {}),
+    };
+  } catch {
+    return networkErrorResult<T>();
   }
-  const unwrapped = unwrapPayload<T>(raw);
-  return {
-    ok: res.ok,
-    status: res.status,
-    ...unwrapped,
-  };
 }
 
 export async function apiUpload<T = Record<string, unknown>>(
   path: string,
   formData: FormData,
 ): Promise<ApiResult<T>> {
-  const send = async (token: string) =>
-    fetch(path, {
-      method: 'POST',
-      headers: token ? {[CSRF_HEADER]: token} : {},
-      body: formData,
-    });
+  try {
+    const send = async (token: string) =>
+      fetch(path, {
+        method: 'POST',
+        headers: token ? {[CSRF_HEADER]: token} : {},
+        body: formData,
+      });
 
-  let res = await send(await ensureCsrfToken());
-  let raw = await res.json().catch(() => ({}));
-  if (isCsrfInvalidResponse(res, raw)) {
-    const refreshed = await ensureCsrfToken(true);
-    if (refreshed) {
-      res = await send(refreshed);
-      raw = await res.json().catch(() => ({}));
+    let res = await send(await ensureCsrfToken());
+    let raw = await res.json().catch(() => ({}));
+    if (isCsrfInvalidResponse(res, raw)) {
+      const refreshed = await ensureCsrfToken(true);
+      if (refreshed) {
+        res = await send(refreshed);
+        raw = await res.json().catch(() => ({}));
+      }
     }
+    const unwrapped = unwrapPayload<T>(raw);
+    const error = !res.ok && !unwrapped.error ? httpErrorDetail(res.status) : unwrapped.error;
+    return {
+      ok: res.ok,
+      status: res.status,
+      safeEndState: unwrapped.safeEndState,
+      data: unwrapped.data,
+      ...(error ? {error} : {}),
+    };
+  } catch {
+    return networkErrorResult<T>();
   }
-  const unwrapped = unwrapPayload<T>(raw);
-  return {
-    ok: res.ok,
-    status: res.status,
-    ...unwrapped,
-  };
 }
 
 export async function apiPostStream<T = Record<string, unknown>>(
@@ -296,75 +364,92 @@ export async function apiPostStream<T = Record<string, unknown>>(
     }
 
     const ct = res.headers.get('content-type') || '';
-    if (!res.ok || !res.body || !ct.includes('text/event-stream')) {
+    if (!res.ok) {
       const raw = await res.json().catch(() => ({}));
       const unwrapped = unwrapPayload<T>(raw);
-      if (res.ok && unwrapped.data && typeof unwrapped.data === 'object') {
-        handlers.onResult({ok: res.ok, status: res.status, ...unwrapped});
-        return;
-      }
-      const fallback = await apiPost<T>('/api/v1/founder/assist', body);
-      handlers.onResult(fallback);
+      handlers.onError(
+        unwrapped.error || 'Lemon could not complete that request. Please try again.',
+      );
+      return;
+    }
+    if (!ct.includes('text/event-stream')) {
+      const raw = await res.json().catch(() => ({}));
+      const unwrapped = unwrapPayload<T>(raw);
+      handlers.onResult({ok: true, status: res.status, ...unwrapped});
+      return;
+    }
+    if (!res.body) {
+      handlers.onError('Live stream closed unexpectedly. Check your workspace before resending.');
       return;
     }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
     let gotResult = false;
+    try {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
 
-    while (true) {
-      const {value, done} = await reader.read();
-      if (done) {
-        break;
-      }
-      buffer += decoder.decode(value, {stream: true});
-      const events = buffer.split('\n\n');
-      buffer = events.pop() ?? '';
+      while (true) {
+        const {value, done} = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, {stream: true});
+        const events = buffer.split('\n\n');
+        buffer = events.pop() ?? '';
 
-      for (const evtBlock of events) {
-        const lines = evtBlock.split('\n');
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) {
-            continue;
-          }
-          const jsonStr = line.slice(5).trim();
-          if (!jsonStr) {
-            continue;
-          }
-          try {
-            const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
-            if (parsed.type === 'step') {
-              handlers.onStep({
-                id: String(parsed.id ?? `step-${Date.now()}`),
-                status:
-                  (parsed.status as AgentTraceStep['status']) || 'running',
-                title: String(parsed.title ?? ''),
-                detail: parsed.detail ? String(parsed.detail) : undefined,
-              });
-            } else if (parsed.type === 'result' && parsed.data) {
-              gotResult = true;
-              const unwrapped = unwrapPayload<T>(parsed.data);
-              handlers.onResult({ok: true, status: 200, ...unwrapped});
-            } else if (parsed.type === 'error') {
-              gotResult = true;
-              handlers.onError(String(parsed.error ?? 'Something went wrong.'));
+        for (const evtBlock of events) {
+          const lines = evtBlock.split('\n');
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) {
+              continue;
             }
-          } catch {
-            // Ignore malformed SSE event chunk safely
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) {
+              continue;
+            }
+            try {
+              const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+              if (parsed.type === 'step') {
+                handlers.onStep({
+                  id: String(parsed.id ?? `step-${Date.now()}`),
+                  status: (parsed.status as AgentTraceStep['status']) || 'running',
+                  title: String(parsed.title ?? ''),
+                  detail: parsed.detail ? String(parsed.detail) : undefined,
+                });
+              } else if (parsed.type === 'result' && parsed.data) {
+                gotResult = true;
+                const unwrapped = unwrapPayload<T>(parsed.data);
+                handlers.onResult({ok: true, status: 200, ...unwrapped});
+              } else if (parsed.type === 'error') {
+                gotResult = true;
+                handlers.onError(String(parsed.error ?? 'Something went wrong.'));
+              }
+            } catch {
+              // Ignore malformed SSE event chunk safely
+            }
           }
         }
       }
+    } catch {
+      if (!gotResult) {
+        handlers.onError(
+          'The live connection dropped before the reply finished. Check your workspace before resending.',
+        );
+      }
+      return;
     }
 
     if (!gotResult) {
-      const fallback = await apiPost<T>('/api/v1/founder/assist', body);
-      handlers.onResult(fallback);
+      handlers.onError(
+        'The live connection dropped before the reply finished. Check your workspace before resending.',
+      );
     }
   } catch {
-    const fallback = await apiPost<T>('/api/v1/founder/assist', body);
-    handlers.onResult(fallback);
+    handlers.onError(
+      'Could not connect to Lemon while streaming your reply. Check your workspace before trying again.',
+    );
   }
 }
 
@@ -408,6 +493,144 @@ export async function prepareMonthlyFiling(
     `/api/v1/filing/prepare/${encodeURIComponent(returnPeriod)}`,
     payload,
   );
+}
+
+export async function listWorkspaceCompanies(): Promise<ApiResult<WorkspaceCompaniesResponse>> {
+  return apiGet<WorkspaceCompaniesResponse>('/api/v1/workspace/companies');
+}
+
+export async function createWorkspaceCompany(
+  payload: CompanyCreatePayload,
+): Promise<ApiResult<{status?: string; company?: CompanyRecord; error?: string}>> {
+  return apiPost<{status?: string; company?: CompanyRecord; error?: string}>(
+    '/api/v1/workspace/companies',
+    payload,
+  );
+}
+
+export async function activateWorkspaceCompany(
+  companyId: string,
+): Promise<
+  ApiResult<{
+    status?: string;
+    active_company_id?: string;
+    company?: CompanyRecord;
+    error?: string;
+  }>
+> {
+  return apiPost<{
+    status?: string;
+    active_company_id?: string;
+    company?: CompanyRecord;
+    error?: string;
+  }>(
+    `/api/v1/workspace/companies/${encodeURIComponent(companyId)}/activate`,
+    {},
+  );
+}
+
+export async function addCompanyGstin(
+  companyId: string,
+  payload: CompanyGSTINCreatePayload,
+): Promise<ApiResult<{status?: string; gstin?: CompanyGSTINRecord; error?: string}>> {
+  return apiPost<{status?: string; gstin?: CompanyGSTINRecord; error?: string}>(
+    `/api/v1/workspace/companies/${encodeURIComponent(companyId)}/gstins`,
+    payload,
+  );
+}
+
+export async function activateCompanyGstin(
+  companyId: string,
+  gstinId: string,
+): Promise<ApiResult<{status?: string; gstin?: CompanyGSTINRecord; error?: string}>> {
+  return apiPost<{status?: string; gstin?: CompanyGSTINRecord; error?: string}>(
+    `/api/v1/workspace/companies/${encodeURIComponent(companyId)}/gstins/${encodeURIComponent(gstinId)}/activate`,
+    {},
+  );
+}
+
+export async function downloadWorkspaceBackup(): Promise<WorkspaceBackupDownloadResult> {
+  const send = async (token: string) =>
+    fetch('/api/v1/workspace/backup', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/zip, application/json',
+        ...(token ? {[CSRF_HEADER]: token} : {}),
+      },
+    });
+
+  try {
+    let res = await send(await ensureCsrfToken());
+    if (res.status === 403) {
+      const raw = await res.clone().json().catch(() => ({}));
+      if (isCsrfInvalidResponse(res, raw)) {
+        const refreshed = await ensureCsrfToken(true);
+        if (refreshed) {
+          res = await send(refreshed);
+        }
+      }
+    }
+    if (!res.ok) {
+      const raw = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      return {
+        ok: false,
+        status: res.status,
+        filename: '',
+        zipSha256: '',
+        dbSha256: '',
+        schemaVersion: '',
+        error:
+          typeof raw.error === 'string' ? raw.error : httpErrorDetail(res.status),
+      };
+    }
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const filenameMatch = /filename="?([^";]+)"?/i.exec(disposition);
+    const filename = filenameMatch?.[1]?.trim() || 'lemon_backup.zip';
+    const zipSha256 = (res.headers.get('X-Lemon-Backup-SHA256') || '').trim();
+    const dbSha256 = (res.headers.get('X-Lemon-DB-SHA256') || '').trim();
+    const schemaVersion = (res.headers.get('X-Lemon-Schema-Version') || '').trim();
+
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(objectUrl);
+
+    return {
+      ok: true,
+      status: res.status,
+      filename,
+      zipSha256,
+      dbSha256,
+      schemaVersion,
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      filename: '',
+      zipSha256: '',
+      dbSha256: '',
+      schemaVersion: '',
+      error: 'Could not reach Lemon to create a workspace backup.',
+    };
+  }
+}
+
+export async function restoreWorkspaceBackup(
+  file: File,
+  expectedSha256 = '',
+): Promise<ApiResult<WorkspaceRestoreResponse>> {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (expectedSha256.trim()) {
+    formData.append('expected_sha256', expectedSha256.trim());
+  }
+  return apiUpload<WorkspaceRestoreResponse>('/api/v1/workspace/restore', formData);
 }
 
 export async function downloadCompleteCAAuditPack(

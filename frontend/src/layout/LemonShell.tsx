@@ -10,6 +10,8 @@ import {
   SideNavItem,
   SideNavSection,
 } from '@astryxdesign/core/SideNav';
+import {Selector} from '@astryxdesign/core/Selector';
+import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {
   BanknotesIcon,
@@ -31,9 +33,14 @@ interface LemonShellProps {
   activeNav: NavDestination;
   pendingCount: number;
   profile: BrandProfile;
+  activeReturnPeriod: string;
+  periodOptions: Array<{value: string; label: string; description: string}>;
+  companiesCount: number;
+  activeGstinsCount: number;
   banner?: ReactNode;
   onSelectNav: (dest: NavDestination) => void;
-  onOpenBrandSetup: () => void;
+  onChangeReturnPeriod: (period: string) => void;
+  onOpenCompanySwitcher: () => void;
   children: ReactNode;
 }
 
@@ -41,9 +48,14 @@ export function LemonShell({
   activeNav,
   pendingCount,
   profile,
+  activeReturnPeriod,
+  periodOptions,
+  companiesCount,
+  activeGstinsCount,
   banner,
   onSelectNav,
-  onOpenBrandSetup,
+  onChangeReturnPeriod,
+  onOpenCompanySwitcher,
   children,
 }: LemonShellProps) {
   return (
@@ -70,14 +82,26 @@ export function LemonShell({
                 label={profile.brand_name || 'Set up brand'}
                 icon={BuildingStorefrontIcon}
                 endContent={
-                  <StatusDot
-                    variant={profile.brand_gstin ? 'success' : 'neutral'}
-                    label={profile.brand_state}
-                  />
+                  <HStack gap={1.5} vAlign="center">
+                    {(companiesCount > 1 || activeGstinsCount > 1) && (
+                      <Badge
+                        label={
+                          companiesCount > 1
+                            ? `${companiesCount} companies`
+                            : `${activeGstinsCount} GSTINs`
+                        }
+                        variant="neutral"
+                      />
+                    )}
+                    <StatusDot
+                      variant={profile.brand_gstin ? 'success' : 'neutral'}
+                      label={profile.brand_state}
+                    />
+                  </HStack>
                 }
                 onClick={(e) => {
                   e.preventDefault();
-                  onOpenBrandSetup();
+                  onOpenCompanySwitcher();
                 }}
               />
             </SideNavSection>
@@ -121,6 +145,18 @@ export function LemonShell({
                 onSelectNav('money');
               }}
             />
+          </SideNavSection>
+          <SideNavSection title="Filing Month" isHeaderHidden>
+            <VStack paddingInline={2} paddingBlock={1}>
+              <Selector
+                label="Active filing period"
+                size="sm"
+                variant="ghost"
+                options={periodOptions}
+                value={activeReturnPeriod}
+                onChange={(value) => value && onChangeReturnPeriod(value)}
+              />
+            </VStack>
           </SideNavSection>
           <Divider />
           <SideNavSection title="Settings" isHeaderHidden>

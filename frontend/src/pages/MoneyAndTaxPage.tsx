@@ -25,7 +25,7 @@ import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {HelpersTab} from './HelpersTab';
 import {MonthlyFilingTab} from './MonthlyFilingTab';
 import {apiDelete, apiPost} from '../lib/api';
-import {addMoneyStrings, formatInr, getDefaultRealReturnPeriod} from '../lib/constants';
+import {addMoneyStrings, formatInr} from '../lib/constants';
 import type {
   FounderInboxResponse,
   HelperId,
@@ -40,6 +40,8 @@ interface MoneyAndTaxPageProps {
   activeHelper: HelperId | null;
   inbox: FounderInboxResponse;
   workspace: WorkspaceStateResponse;
+  activeReturnPeriod: string;
+  onChangeReturnPeriod: (period: string) => void;
   onChangeTab: (tab: MoneyTab) => void;
   onSelectHelper: (helper: HelperId | null) => void;
   onDropFiles: (files: File[]) => void;
@@ -52,6 +54,8 @@ export function MoneyAndTaxPage({
   activeHelper,
   inbox,
   workspace,
+  activeReturnPeriod,
+  onChangeReturnPeriod,
   onChangeTab,
   onSelectHelper,
   onDropFiles,
@@ -339,6 +343,8 @@ export function MoneyAndTaxPage({
               profile={inbox.brand_profile}
               workspace={workspace}
               inbox={inbox}
+              activeReturnPeriod={activeReturnPeriod}
+              onChangeReturnPeriod={onChangeReturnPeriod}
               onJumpToNav={onJumpToNav}
               onDropFiles={onDropFiles}
             />
@@ -348,14 +354,7 @@ export function MoneyAndTaxPage({
             <HelpersTab
               profile={inbox.brand_profile}
               isSampleMode={workspace.seeded}
-              defaultAuditPeriod={
-                workspace.seeded
-                  ? '122026'
-                  : workspace.latest_sales_recon?.return_period ||
-                    workspace.latest_gstr2b_recon?.return_period ||
-                    workspace.available_return_periods?.[0] ||
-                    getDefaultRealReturnPeriod()
-              }
+              defaultAuditPeriod={activeReturnPeriod}
               openHelper={activeHelper}
               onSelectHelper={onSelectHelper}
             />

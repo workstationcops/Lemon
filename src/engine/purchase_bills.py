@@ -36,6 +36,7 @@ from src.schema import (
     ReconciliationException,
     SafeEndState,
     TriageBucket,
+    default_today_ist,
 )
 
 ZERO = Decimal("0.00")
@@ -796,7 +797,7 @@ def verify_and_book_purchase_bill(
 
     posted_to_ledger = False
     if safe_end_state == SafeEndState.AUTO_VERIFIED and not _skip_ledger_post:
-        post_dt = booking_date or draft.invoice_date or date(2026, 12, 14)
+        post_dt = booking_date or draft.invoice_date or default_today_ist()
         exp_acct = EXPENSE_ACCOUNT_MAP[category]
         if is_rcm:
             if taxable_value > ZERO:

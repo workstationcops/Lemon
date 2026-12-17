@@ -30,6 +30,7 @@ from src.schema import (
     PurchaseBillSource,
     SafeEndState,
     WorkspaceStateResponse,
+    default_today_ist,
 )
 
 ZERO = Decimal("0.00")
@@ -61,13 +62,20 @@ def build_founder_inbox(
     ws: WorkspaceStateResponse, *, as_of: date | None = None
 ) -> FounderInboxResponse:
     """Build a calm, plain-English action inbox & monthly snapshot from SQLite state."""
-    has_profile_update = any(ev.action == "profile_updated" for ev in ws.audit_events)
+    has_company_setup = (
+        any(
+            ev.action in {"profile_updated", "company_created"}
+            for ev in ws.audit_events
+        )
+        or ws.active_company_id not in {"", "default"}
+        or len(ws.available_return_periods) > 0
+    )
     needs_onboarding = (
         not ws.seeded
         and ws.total_bills == 0
         and ws.latest_sales_recon is None
         and ws.latest_gstr2b_recon is None
-        and not has_profile_update
+        and not has_company_setup
     )
 
     items: list[FounderInboxItem] = []
@@ -347,7 +355,7 @@ def build_founder_inbox(
         active_date = as_of or (
             ws.latest_sales_recon.recon_date
             if ws.latest_sales_recon is not None
-            else date.today()
+            else default_today_ist()
         )
         has_rcm = ws.verified_rcm_igst_payable > ZERO or any(
             b.result.is_rcm for b in ws.pending_bills

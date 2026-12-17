@@ -182,6 +182,8 @@ from src.schema import (
     UdyamAdvisorRequest,
     Voucher,
     WorkspaceBillApproveRequest,
+    default_return_period,
+    default_today_ist,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -5509,6 +5511,223 @@ def _scenario_f13_b2_complete_ca_audit_pack_zip() -> ScenarioOutcome:
     )
 
 
+def _scenario_f13_b3_frontend_reliability_switcher_backup() -> ScenarioOutcome:
+    today = default_today_ist()
+    active_period = default_return_period()
+    dynamic_defaults_ok = (
+        active_period == f"{today.month:02d}{today.year:04d}"
+        and default_return_period(date(2027, 1, 15)) == "012027"
+        and TDSCheckRequest(entity_type=EntityType.PRIVATE_LIMITED).invoice_date == today
+        and GSPFilingPrepareRequest().return_period == active_period
+        and MultiChannelReconRequest().recon_date == today
+        and Dir3KycRequest().as_of_date == today
+    )
+
+    frontend_src = ROOT / "frontend" / "src"
+    hardcoded_dates_ok = True
+    for path in [*frontend_src.rglob("*.ts"), *frontend_src.rglob("*.tsx")]:
+        text = path.read_text(encoding="utf-8")
+        if "122026" in text or "2026-12-14" in text or "2026-12-15" in text:
+            hardcoded_dates_ok = False
+            break
+    api_source = (frontend_src / "lib" / "api.ts").read_text(encoding="utf-8")
+    app_source = (frontend_src / "App.tsx").read_text(encoding="utf-8")
+    sse_no_retry_ok = (
+        "/api/v1/founder/assist" not in api_source
+        and "networkErrorResult" in api_source
+        and "chatHydratedRef" in app_source
+        and "bootError" in app_source
+    )
+    static_dir = ROOT / "src" / "api" / "static"
+    js_files = list((static_dir / "assets").glob("*.js"))
+    bundle_text = "\n".join(
+        p.read_text(encoding="utf-8", errors="replace") for p in js_files
+    )
+    bundle_wiring_ok = bool(js_files) and all(
+        marker in bundle_text
+        for marker in (
+            "/api/v1/workspace/companies",
+            "/api/v1/workspace/backup",
+            "/api/v1/workspace/restore",
+        )
+    )
+
+    r_create = r_activate = r_inbox = r_add = r_switch = r_state = None
+    r_companies = r_backup = r_restore = r_bad_sha = r_home = None
+    restore_counts_match = False
+    backup_integrity_ok = False
+    asset_statuses: list[int] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f13_b3_acc.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            token_resp = client.get("/api/v1/security/csrf")
+            headers = {"X-Lemon-CSRF": token_resp.json()["csrf_token"]}
+            r_create = client.post(
+                "/api/v1/workspace/companies",
+                headers=headers,
+                json={
+                    "company_id": "co-hr",
+                    "brand_name": "Haryana Threads LLP",
+                    "state_code": "MH",
+                    "gstin": "27AABCL1234C1Z4",
+                    "entity_type": "llp",
+                    "prior_fy_turnover_inr": "5000000.00",
+                },
+            )
+            r_activate = client.post(
+                "/api/v1/workspace/companies/co-hr/activate",
+                headers=headers,
+            )
+            r_inbox = client.get("/api/v1/founder/inbox")
+            r_add = client.post(
+                "/api/v1/workspace/companies/co-hr/gstins",
+                headers=headers,
+                json={
+                    "gstin": "06AABCG1234R1ZI",
+                    "state_code": "HR",
+                    "label": "Gurgaon Warehouse",
+                    "is_primary": False,
+                },
+            )
+            gstin_id = (
+                r_add.json().get("gstin", {}).get("gstin_id", "")
+                if r_add is not None and r_add.status_code == 200
+                else ""
+            )
+            r_switch = client.post(
+                f"/api/v1/workspace/companies/co-hr/gstins/{gstin_id}/activate",
+                headers=headers,
+            )
+            r_state = client.get("/api/v1/workspace/state")
+            r_companies = client.get("/api/v1/workspace/companies")
+            r_backup = client.post("/api/v1/workspace/backup", headers=headers)
+            if r_backup is not None and r_backup.status_code == 200:
+                zip_bytes = r_backup.content
+                zip_sha = r_backup.headers.get("x-lemon-backup-sha256", "")
+                body_sha = hashlib.sha256(zip_bytes).hexdigest()
+                with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                    manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                backup_integrity_ok = (
+                    zip_sha == body_sha
+                    and r_backup.headers.get("content-type", "").startswith("application/zip")
+                    and manifest.get("db_sha256") == r_backup.headers.get("x-lemon-db-sha256")
+                    and manifest.get("format") == "lemon_workspace_backup_v1"
+                )
+                manifest_counts = manifest.get("counts", {})
+                client.post(
+                    "/api/v1/workspace/companies",
+                    headers=headers,
+                    json={
+                        "company_id": "co-temp",
+                        "brand_name": "Temporary Alter Co",
+                        "state_code": "MH",
+                        "entity_type": "proprietorship",
+                    },
+                )
+                r_bad_sha = client.post(
+                    "/api/v1/workspace/restore",
+                    headers=headers,
+                    files={"file": ("backup.zip", zip_bytes, "application/zip")},
+                    data={"expected_sha256": "0" * 64},
+                )
+                r_restore = client.post(
+                    "/api/v1/workspace/restore",
+                    headers=headers,
+                    files={"file": ("backup.zip", zip_bytes, "application/zip")},
+                    data={"expected_sha256": zip_sha},
+                )
+                if r_restore is not None and r_restore.status_code == 200:
+                    restored = r_restore.json()
+                    restore_counts_match = (
+                        restored.get("integrity_check") == "ok"
+                        and restored.get("counts", {}) == manifest_counts
+                    )
+            r_home = client.get("/")
+            if r_home is not None and r_home.status_code == 200:
+                assets = re.findall(r'(?:src|href)="(/static/assets/[^"]+)"', r_home.text)
+                asset_statuses = [client.get(asset).status_code for asset in assets]
+        finally:
+            set_workspace_store(None)
+
+    inbox_body = r_inbox.json() if r_inbox is not None and r_inbox.status_code == 200 else {}
+    switch_body = r_switch.json() if r_switch is not None and r_switch.status_code == 200 else {}
+    state_profile = r_state.json().get("brand_profile", {}) if r_state is not None and r_state.status_code == 200 else {}
+    companies_body = r_companies.json() if r_companies is not None and r_companies.status_code == 200 else {}
+    hr_gstins = companies_body.get("gstins_by_company", {}).get("co-hr", [])
+    primary_gstins = [g for g in hr_gstins if g.get("is_primary")]
+    switcher_ok = (
+        r_create is not None
+        and r_create.status_code == 200
+        and r_activate is not None
+        and r_activate.status_code == 200
+        and r_inbox is not None
+        and r_inbox.status_code == 200
+        and inbox_body.get("needs_onboarding") is False
+        and inbox_body.get("brand_profile", {}).get("brand_name") == "Haryana Threads LLP"
+        and r_add is not None
+        and r_add.status_code == 200
+        and r_switch is not None
+        and r_switch.status_code == 200
+        and switch_body.get("gstin", {}).get("is_primary") is True
+        and switch_body.get("gstin", {}).get("gstin") == "06AABCG1234R1ZI"
+        and state_profile.get("brand_gstin") == "06AABCG1234R1ZI"
+        and state_profile.get("brand_state") == "HR"
+        and len(primary_gstins) == 1
+        and primary_gstins[0].get("gstin") == "06AABCG1234R1ZI"
+    )
+    restore_ok = (
+        backup_integrity_ok
+        and restore_counts_match
+        and r_restore is not None
+        and r_restore.status_code == 200
+        and r_bad_sha is not None
+        and r_bad_sha.status_code == 422
+    )
+    assets_ok = (
+        r_home is not None
+        and r_home.status_code == 200
+        and len(asset_statuses) >= 2
+        and all(code == 200 for code in asset_statuses)
+    )
+    checks_ok = (
+        dynamic_defaults_ok
+        and hardcoded_dates_ok
+        and sse_no_retry_ok
+        and bundle_wiring_ok
+        and switcher_ok
+        and restore_ok
+        and assets_ok
+    )
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="F13-B3",
+        title="Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=checks_ok,
+        metrics={
+            "active_period": active_period,
+            "dynamic_defaults_ok": str(dynamic_defaults_ok),
+            "hardcoded_dates_ok": str(hardcoded_dates_ok),
+            "sse_no_retry_ok": str(sse_no_retry_ok),
+            "bundle_wiring_ok": str(bundle_wiring_ok),
+            "switcher_ok": str(switcher_ok),
+            "restore_ok": str(restore_ok),
+            "assets_ok": str(assets_ok),
+        },
+        alerts=(),
+        detail=(
+            "Verified dynamic IST/MMYYYY defaults, zero hardcoded dates in frontend source, "
+            "no SSE fallback re-POST, multi-company/GSTIN switching with needs_onboarding=False, "
+            "SHA-256 verified backup/restore, and rebuilt static bundle serving."
+            if checks_ok
+            else "Sprint B3 frontend reliability/switcher/backup acceptance check failed."
+        ),
+    )
+
+
 def _scenario_founder_os_ux() -> ScenarioOutcome:
     """Verify calm Founder OS inbox & intent-routing assistant endpoints."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -5630,6 +5849,7 @@ def run_feature_acceptance(
         ("F13", _scenario_f13_dir3_kyc_and_zero_comm_handoff),
         ("F13", _scenario_f13_api_audit_and_ui),
         ("F13", _scenario_f13_b2_complete_ca_audit_pack_zip),
+        ("F13", _scenario_f13_b3_frontend_reliability_switcher_backup),
     ]
 
     outcomes: list[ScenarioOutcome] = []

@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
+import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Divider} from '@astryxdesign/core/Divider';
@@ -34,13 +35,15 @@ import {
   apiGet,
   apiPost,
   downloadCompleteCAAuditPack,
+  downloadWorkspaceBackup,
+  restoreWorkspaceBackup,
   triggerTextDownload,
 } from '../lib/api';
 import {
   ENTITY_TYPE_OPTIONS,
   INDIAN_STATES,
   TURNOVER_PRESETS,
-  getDefaultRealReturnPeriod,
+  getCurrentReturnPeriod,
   isCorporateEntity,
 } from '../lib/constants';
 import type {
@@ -48,6 +51,9 @@ import type {
   CAAuditPackDownloadResult,
   EntityType,
   SetupSection,
+  WorkspaceBackupDownloadResult,
+  WorkspaceCompaniesResponse,
+  WorkspaceRestoreResponse,
   WorkspaceStateResponse,
 } from '../lib/types';
 
@@ -56,9 +62,14 @@ interface SetupPageProps {
   profile: BrandProfile;
   workspace: WorkspaceStateResponse;
   colorMode: 'light' | 'dark';
+  activeReturnPeriod: string;
+  companiesData: WorkspaceCompaniesResponse | null;
   onChangeSection: (section: SetupSection) => void;
   onChangeColorMode: (mode: 'light' | 'dark') => void;
+  onChangeReturnPeriod: (period: string) => void;
+  onOpenCompanySwitcher: () => void;
   onMutated: () => Promise<void>;
+  onWorkspaceReplaced: () => Promise<void>;
 }
 
 const NAV_SECTIONS: Array<{
@@ -69,7 +80,7 @@ const NAV_SECTIONS: Array<{
   {id: 'business', label: 'Your Business', icon: BuildingOffice2Icon},
   {id: 'connections', label: 'Connected Accounts', icon: LinkIcon},
   {id: 'ca', label: 'My CA / CS', icon: BriefcaseIcon},
-  {id: 'preferences', label: 'Appearance & Sample Mode', icon: SwatchIcon},
+  {id: 'preferences', label: 'Backup, Appearance & Sample', icon: SwatchIcon},
 ];
 
 export function SetupPage({
@@ -77,20 +88,24 @@ export function SetupPage({
   profile,
   workspace,
   colorMode,
+  activeReturnPeriod,
+  companiesData,
   onChangeSection,
   onChangeColorMode,
+  onChangeReturnPeriod,
+  onOpenCompanySwitcher,
   onMutated,
+  onWorkspaceReplaced,
 }: SetupPageProps) {
   const showToast = useToast();
   const isNarrow = useMediaQuery('(max-width: 767px)');
   const [mobileShowContent, setMobileShowContent] = useState(false);
-  const derivedAuditPeriod = workspace.seeded
-    ? '122026'
-    : workspace.latest_sales_recon?.return_period ||
-      workspace.latest_gstr2b_recon?.return_period ||
-      workspace.available_return_periods?.[0] ||
-      getDefaultRealReturnPeriod();
+  const derivedAuditPeriod = activeReturnPeriod || getCurrentReturnPeriod();
   const auditPeriodTouchedRef = useRef(false);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const companyCount = companiesData?.companies.length ?? 1;
+  const activeCompanyId = companiesData?.active_company_id || profile.brand_id || 'default';
+  const activeCompanyGstins = companiesData?.gstins_by_company?.[activeCompanyId] ?? [];
 
   // Business form state
   const [brandName, setBrandName] = useState(profile.brand_name);
@@ -116,6 +131,13 @@ export function SetupPage({
   );
 
   const [isBusy, setIsBusy] = useState(false);
+  const [isBackupBusy, setIsBackupBusy] = useState(false);
+  const [backupResult, setBackupResult] = useState<WorkspaceBackupDownloadResult | null>(null);
+  const [restoreChecksum, setRestoreChecksum] = useState('');
+  const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
+  const [isRestoreBusy, setIsRestoreBusy] = useState(false);
+  const [restoreResult, setRestoreResult] = useState<WorkspaceRestoreResponse | null>(null);
+  const [restoreError, setRestoreError] = useState('');
 
   useEffect(() => {
     setBrandName(profile.brand_name);
@@ -136,10 +158,9 @@ export function SetupPage({
   }, [workspace.seeded, workspace.active_company_id]);
 
   useEffect(() => {
-    if (!auditPeriodTouchedRef.current) {
-      setAuditPeriod(derivedAuditPeriod);
-    }
-  }, [derivedAuditPeriod]);
+    auditPeriodTouchedRef.current = false;
+    setAuditPeriod(activeReturnPeriod || getCurrentReturnPeriod());
+  }, [activeReturnPeriod]);
 
   async function validateGstinInline(raw: string) {
     const clean = raw.trim().toUpperCase();
@@ -206,9 +227,7 @@ export function SetupPage({
         company_name: profile.brand_name,
         brand_state: profile.brand_state,
         brand_gstin: activeGstin,
-        return_period: isSample
-          ? '122026'
-          : workspace.latest_gstr2b_recon?.return_period || getDefaultRealReturnPeriod(),
+        return_period: activeReturnPeriod || getCurrentReturnPeriod(),
       },
     );
     setIsBusy(false);
@@ -232,7 +251,7 @@ export function SetupPage({
     const cleanPeriod = auditPeriod.trim();
     if (!/^(0[1-9]|1[0-2])\d{4}$/.test(cleanPeriod)) {
       showToast({
-        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        body: `Enter a valid return period in MMYYYY format (for example ${getCurrentReturnPeriod()}).`,
         type: 'error',
         uniqueID: 'setup-audit-period-err',
       });
@@ -287,7 +306,7 @@ export function SetupPage({
     await apiPost('/api/v1/workspace/seed-sample', {});
     setIsBusy(false);
     showToast({body: 'Sample clothing brand loaded.', type: 'info', uniqueID: 'setup-seed'});
-    await onMutated();
+    await onWorkspaceReplaced();
   }
 
   async function resetWorkspace() {
@@ -295,7 +314,58 @@ export function SetupPage({
     await apiPost('/api/v1/workspace/reset', {});
     setIsBusy(false);
     showToast({body: 'Workspace cleared cleanly.', type: 'info', uniqueID: 'setup-reset'});
-    await onMutated();
+    await onWorkspaceReplaced();
+  }
+
+  async function handleDownloadBackup() {
+    setIsBackupBusy(true);
+    setBackupResult(null);
+    const res = await downloadWorkspaceBackup();
+    setIsBackupBusy(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not download a workspace backup right now.',
+        type: 'error',
+        uniqueID: 'backup-dl-err',
+      });
+      return;
+    }
+    setBackupResult(res);
+    showToast({
+      body: `Downloaded ${res.filename}.`,
+      type: 'info',
+      uniqueID: 'backup-dl-ok',
+    });
+  }
+
+  async function confirmRestoreBackup() {
+    if (!pendingRestoreFile) {
+      return;
+    }
+    setIsRestoreBusy(true);
+    setRestoreError('');
+    setRestoreResult(null);
+    const res = await restoreWorkspaceBackup(pendingRestoreFile, restoreChecksum);
+    setIsRestoreBusy(false);
+    if (!res.ok || res.data.status !== 'restored') {
+      const message =
+        res.error ||
+        res.data.error ||
+        'Could not restore that backup. Check the ZIP file and try again.';
+      setRestoreError(message);
+      setPendingRestoreFile(null);
+      showToast({body: message, type: 'error', uniqueID: 'restore-err'});
+      return;
+    }
+    setRestoreResult(res.data);
+    setPendingRestoreFile(null);
+    setRestoreChecksum('');
+    showToast({
+      body: 'Workspace restored cleanly from backup.',
+      type: 'info',
+      uniqueID: 'restore-ok',
+    });
+    await onWorkspaceReplaced();
   }
 
   function renderPanelContent() {
@@ -352,6 +422,24 @@ export function SetupPage({
               onClick={() => void saveBusinessProfile()}
             />
           </HStack>
+
+          <Divider />
+
+          <VStack gap={2}>
+            <Heading level={4}>Companies & State GSTINs</Heading>
+            <Text color="secondary">
+              {companyCount} registered {companyCount === 1 ? 'company' : 'companies'} ·{' '}
+              {activeCompanyGstins.length} state GSTIN
+              {activeCompanyGstins.length === 1 ? '' : 's'} for {profile.brand_name}.
+            </Text>
+            <HStack>
+              <Button
+                label="Switch or manage companies & GSTINs"
+                variant="secondary"
+                onClick={onOpenCompanySwitcher}
+              />
+            </HStack>
+          </VStack>
         </VStack>
       );
     }
@@ -396,11 +484,15 @@ export function SetupPage({
             <HStack gap={2} wrap="wrap" vAlign="end">
               <TextInput
                 label="Return period (MMYYYY)"
-                placeholder="e.g. 122026"
+                placeholder={'e.g. ' + getCurrentReturnPeriod()}
                 value={auditPeriod}
                 onChange={(val) => {
                   auditPeriodTouchedRef.current = true;
                   setAuditPeriod(val);
+                  const cleaned = val.trim();
+                  if (/^(0[1-9]|1[0-2])\d{4}$/.test(cleaned)) {
+                    onChangeReturnPeriod(cleaned);
+                  }
                 }}
               />
               <Button
@@ -525,7 +617,7 @@ export function SetupPage({
     return (
       <VStack gap={5} maxWidth={640}>
         <VStack gap={1}>
-          <Heading level={2}>Appearance &amp; Sample Mode</Heading>
+          <Heading level={2}>Backup, Appearance & Sample</Heading>
           <Text color="secondary">
             Adjust how Lemon looks or load a sample clothing brand to test workflows safely.
           </Text>
@@ -537,6 +629,93 @@ export function SetupPage({
           value={colorMode === 'dark'}
           onChange={(checked) => onChangeColorMode(checked ? 'dark' : 'light')}
         />
+
+        <Divider />
+
+        <VStack gap={3}>
+          <Heading level={4}>Backup & Restore Workspace</Heading>
+          <Text color="secondary">
+            {'Save a verified offline ZIP copy of all companies, bills, sales, and audit history — or restore from an earlier backup.'}
+          </Text>
+          <TextInput
+            label="Expected SHA-256 checksum (optional)"
+            isOptional
+            placeholder="Paste SHA-256 to verify before restoring"
+            value={restoreChecksum}
+            onChange={setRestoreChecksum}
+          />
+          <HStack gap={2} wrap="wrap">
+            <Button
+              label="Download Backup (.zip)"
+              variant="primary"
+              isLoading={isBackupBusy}
+              onClick={() => void handleDownloadBackup()}
+            />
+            <Button
+              label="Restore from Backup (.zip)"
+              variant="secondary"
+              isLoading={isRestoreBusy}
+              onClick={() => restoreInputRef.current?.click()}
+            />
+          </HStack>
+          <input
+            ref={restoreInputRef}
+            type="file"
+            accept=".zip"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                setRestoreError('');
+                setRestoreResult(null);
+                setPendingRestoreFile(file);
+              }
+              e.target.value = '';
+            }}
+          />
+          {backupResult && (
+            <VStack gap={2}>
+              <Banner
+                status="success"
+                collapsible={false}
+                title={`Downloaded ${backupResult.filename}`}
+                description="Verified offline ZIP copy saved to your computer."
+              />
+              <CADetailsDisclosure
+                details={`Filename: ${backupResult.filename} | ZIP SHA-256: ${backupResult.zipSha256} | DB SHA-256: ${backupResult.dbSha256} | Schema version: ${backupResult.schemaVersion}`}
+              />
+            </VStack>
+          )}
+          {restoreError && (
+            <Banner
+              status="error"
+              collapsible={false}
+              title="Could not restore backup"
+              description={restoreError}
+            />
+          )}
+          {restoreResult && (
+            <VStack gap={2}>
+              <Banner
+                status="success"
+                collapsible={false}
+                title="Workspace restored from backup"
+                description={`Restored ${restoreResult.counts?.companies ?? 0} compan${
+                  (restoreResult.counts?.companies ?? 0) === 1 ? 'y' : 'ies'
+                }, ${restoreResult.counts?.purchase_bills ?? 0} saved bill(s), integrity check ${
+                  restoreResult.integrity_check || 'ok'
+                }.`}
+              />
+              <CADetailsDisclosure
+                details={`ZIP SHA-256: ${restoreResult.zip_sha256 || ''} | Restored DB SHA-256: ${
+                  restoreResult.restored_db_sha256 || restoreResult.db_sha256 || ''
+                } | Schema version: ${restoreResult.schema_version ?? ''} | Integrity: ${
+                  restoreResult.integrity_check || ''
+                }`}
+              />
+            </VStack>
+          )}
+        </VStack>
 
         <Divider />
 
@@ -561,6 +740,22 @@ export function SetupPage({
             />
           </HStack>
         </VStack>
+
+        <AlertDialog
+          isOpen={pendingRestoreFile !== null}
+          onOpenChange={(open) => {
+            if (!open && !isRestoreBusy) {
+              setPendingRestoreFile(null);
+            }
+          }}
+          title="Restore this workspace backup?"
+          description="This replaces your current local books with the backup file. All companies, bills, and history in the backup will be restored."
+          actionLabel="Restore workspace"
+          cancelLabel="Keep current books"
+          actionVariant="destructive"
+          isActionLoading={isRestoreBusy}
+          onAction={() => void confirmRestoreBackup()}
+        />
       </VStack>
     );
   }

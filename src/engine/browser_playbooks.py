@@ -35,6 +35,7 @@ from src.schema import (
     TrademarkPreCheckRequest,
     TriageBucket,
     UdyamAdvisorRequest,
+    default_return_period,
 )
 
 ZERO = Decimal("0.00")
@@ -928,7 +929,7 @@ def build_portal_session_plan(
             now_iso=now_iso,
         )
 
-    period_clean = req.return_period.strip() or "122026"
+    period_clean = req.return_period.strip() or default_return_period()
     steps = [
         BrowserPlaybookStep(
             step_index=0,
