@@ -10,13 +10,22 @@ import base64
 import json
 import re
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from src import secrets as secret_store
+from src.ai.decisions import (
+    DEFAULT_DECISIONS_MODEL,
+    DecisionsClient,
+    DecisionsResult,
+    NoulDecision,
+    ScoreDecision,
+)
 from src.paths import get_user_data_dir, is_frozen
 
 GEMINI_ENDPOINT_TEMPLATE = (
@@ -100,6 +109,10 @@ class AIGateway:
         ledger_path: Path | None = None,
         offline_mode: bool | None = None,
         env_path: Path | None = None,
+        *,
+        decisions_cache_dir: Path | None = None,
+        decisions_ledger_path: Path | None = None,
+        decisions_transport: httpx.BaseTransport | None = None,
     ) -> None:
         dotenv = _load_dotenv_values(env_path)
         explicit_env = env_path is not None
@@ -122,11 +135,10 @@ class AIGateway:
         self.fallback_model = _get_setting(
             "AI_FALLBACK_MODEL", "", dotenv, explicit_env_path=explicit_env
         )
-        self.usd_to_inr = float(
-            _get_setting(
-                "USD_TO_INR_RATE", "85.00", dotenv, explicit_env_path=explicit_env
-            )
+        raw_usd_to_inr = _get_setting(
+            "USD_TO_INR_RATE", "85.00", dotenv, explicit_env_path=explicit_env
         )
+        self.usd_to_inr = float(raw_usd_to_inr)
 
         if offline_mode is None:
             env_offline = _get_setting(
@@ -135,6 +147,34 @@ class AIGateway:
             self.offline_mode = env_offline == "1" or not bool(self.api_key)
         else:
             self.offline_mode = offline_mode
+
+        self.decisions_model = _get_setting(
+            "AI_MODEL_DECISIONS",
+            DEFAULT_DECISIONS_MODEL,
+            dotenv,
+            explicit_env_path=explicit_env,
+        )
+        decisions_rate: Decimal | None
+        try:
+            parsed_rate = Decimal(raw_usd_to_inr.strip())
+        except InvalidOperation:
+            decisions_rate = None
+        else:
+            decisions_rate = (
+                parsed_rate
+                if parsed_rate.is_finite() and parsed_rate > Decimal("0")
+                else None
+            )
+        self._decisions = DecisionsClient(
+            api_key=self.api_key or None,
+            model_name=self.decisions_model,
+            offline_mode=self.offline_mode,
+            env_path=env_path,
+            cache_dir=decisions_cache_dir,
+            ledger_path=decisions_ledger_path,
+            usd_to_inr_rate=decisions_rate,
+            transport=decisions_transport,
+        )
 
     def complete(
         self,
@@ -421,6 +461,115 @@ class AIGateway:
             cost_inr=gw_resp.cost_inr,
             latency_s=gw_resp.latency_s,
         )
+
+    def decide(
+        self,
+        *,
+        input_blocks: list[dict[str, Any]],
+        questions: dict[str, Any],
+        feature: str,
+        source_doc_id: str = "",
+        schema_version: str = "v1",
+        estimated_input_tokens: int = 0,
+        model_name: str | None = None,
+        budget_inr: Decimal | None = None,
+        no_cache: bool = False,
+        timeout_s: float = 60.0,
+    ) -> DecisionsResult | None:
+        return self._decisions.call_decisions(
+            input_blocks=input_blocks,
+            questions=questions,
+            feature=feature,
+            source_doc_id=source_doc_id,
+            schema_version=schema_version,
+            estimated_input_tokens=estimated_input_tokens,
+            model_name=model_name,
+            budget_inr=budget_inr,
+            no_cache=no_cache,
+            timeout_s=timeout_s,
+        )
+
+    def decide_noul(
+        self,
+        input_blocks: list[dict[str, Any]],
+        *,
+        instructions: str,
+        feature: str,
+        source_doc_id: str = "",
+        schema_version: str = "v1",
+        budget_inr: Decimal | None = None,
+        no_cache: bool = False,
+        question_id: str = "decision",
+        timeout_s: float = 60.0,
+    ) -> NoulDecision | None:
+        return self._decisions.decide_noul(
+            input_blocks,
+            instructions=instructions,
+            feature=feature,
+            source_doc_id=source_doc_id,
+            schema_version=schema_version,
+            budget_inr=budget_inr,
+            no_cache=no_cache,
+            question_id=question_id,
+            timeout_s=timeout_s,
+        )
+
+    def decide_choice(
+        self,
+        input_blocks: list[dict[str, Any]],
+        *,
+        instructions: str,
+        criteria: Mapping[str, str],
+        feature: str,
+        source_doc_id: str = "",
+        schema_version: str = "v1",
+        budget_inr: Decimal | None = None,
+        no_cache: bool = False,
+        question_id: str = "decision",
+        timeout_s: float = 60.0,
+    ) -> list[tuple[str, Decimal]] | None:
+        return self._decisions.decide_choice(
+            input_blocks,
+            instructions=instructions,
+            criteria=criteria,
+            feature=feature,
+            source_doc_id=source_doc_id,
+            schema_version=schema_version,
+            budget_inr=budget_inr,
+            no_cache=no_cache,
+            question_id=question_id,
+            timeout_s=timeout_s,
+        )
+
+    def decide_score(
+        self,
+        input_blocks: list[dict[str, Any]],
+        *,
+        instructions: str,
+        criteria: Sequence[str],
+        feature: str,
+        source_doc_id: str = "",
+        schema_version: str = "v1",
+        budget_inr: Decimal | None = None,
+        no_cache: bool = False,
+        question_id: str = "decision",
+        timeout_s: float = 60.0,
+    ) -> ScoreDecision | None:
+        return self._decisions.decide_score(
+            input_blocks,
+            instructions=instructions,
+            criteria=criteria,
+            feature=feature,
+            source_doc_id=source_doc_id,
+            schema_version=schema_version,
+            budget_inr=budget_inr,
+            no_cache=no_cache,
+            question_id=question_id,
+            timeout_s=timeout_s,
+        )
+
+    def decisions_spent_inr(self, *, feature: str | None = None) -> Decimal:
+        return self._decisions.spent_inr(feature=feature)
 
     def _log_usage(self, resp: AIGatewayResponse) -> None:
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True)

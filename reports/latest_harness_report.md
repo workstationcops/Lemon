@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4698`
-- **Summary:** All 60 test scenarios across 13 core features passed successfully. The double-entry bookkeeping books remain strictly balanced (Dr == Cr) across all operations, safe end-states (auto_verified, needs_review, hard_integrity_block) are properly adhered to, and all founder alerts are crystal clear, actionable, and formatted in plain English.
+- **Judge Cost:** `Rs 0.4685`
+- **Summary:** All 61 feature acceptance scenarios successfully passed with books strictly balanced (Dr == Cr), safe end-states correctly respected, and founder alert messages crystal clear and actionable in plain English.
 
 ## Scenarios Checked
 
@@ -370,7 +370,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=4073a7e0e8d44d70`
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=eaba962b58ed187d`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -387,9 +387,14 @@
 - **Detail:** Verified lazy-split entry JS 30 KB (< 400 KB, 29 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
 - **Numbers Verified:** `bundle_ok=True, entry_js_bytes=30441, lazy_js_chunks=29, secrets_ok=True, env_example_ok=True, packaging_ok=True`
 
+### [PASS] D1-DECISIONS-GATEWAY — Calibrated Gemini Decisions Gateway: Validators, Untrusted Framing, Cache, Budget & Dual Gate
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified offline Decisions gateway with strict Decimal probabilities/costs, anti-injection evidence framing, SHA-256 cache, per-feature INR budget cap, dual acceptance gate, and documented .env.example/.gitignore settings.
+- **Numbers Verified:** `framing_ok=True, validator_ok=True, gate_ok=True, gateway_ok=True, env_ok=True, transport_calls=1, ledger_rows=1`
+
 ## Judge Findings
 
-- Every single scenario in the dossier is marked as passed: true.
-- Trial balances and accounting entries consistently satisfy the Dr == Cr invariant across all features.
-- Safe end-states are correctly assigned based on the presence of blocking exceptions or warnings.
-- All founder alert messages provide concrete, actionable context in plain English without technical jargon.
+- Every scenario across features F01 through F13 passed without errors.
+- Accounting books remain perfectly balanced with Debits matching Credits across all test runs.
+- Safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected.
+- All founder alerts provide precise, actionable guidance in plain English.

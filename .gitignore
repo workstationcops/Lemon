@@ -8,6 +8,8 @@ data/
 *.db
 *.db-journal
 reports/ai_cost_ledger.jsonl
+reports/decisions_cache/
+reports/decisions_ledger.jsonl
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
