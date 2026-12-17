@@ -10,3 +10,4 @@ data/
 reports/ai_cost_ledger.jsonl
 .pytest_cache/
 .ruff_cache/
+.lemon_loop/
