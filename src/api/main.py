@@ -199,6 +199,7 @@ from src.schema import (
     InvertedDutyCheckRequest,
     ISDGstr6Request,
     LaunchPricingSimRequest,
+    MAX_SAFE_MONEY,
     MultiChannelReconRequest,
     MultiSlabCheckRequest,
     OpeningCreditLedgerUpdateRequest,
@@ -4362,53 +4363,31 @@ def banking_sample_bundle_endpoint() -> dict[str, Any]:
 @app.post("/api/v1/banking/reconcile")
 def banking_reconcile_endpoint(payload: BankReconRequest) -> JSONResponse:
     """Reconcile bank statement CSV/rows against UTRs and post balanced Dr == Cr ledger."""
-    banking_mode: str | None = None
-    extra_warnings: list[str] = []
-    extra_exceptions: list[ReconciliationException] = []
     if payload.rail == BankRailType.CORPORATE_CONNECTED_BANKING_WEBHOOK:
         bf_client = BankingFeedClient(base_url=payload.provider_host)
         b_mode, b_host, bf_exs = bf_client.fetch_statement_or_simulate(
             account_masked=payload.account_masked,
             execute_live=payload.execute_live,
         )
-        if b_mode == "blocked":
-            return _safe_response(
-                BankReconResult(
-                    safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
-                    brand_name=payload.brand_name.strip(),
-                    bank_name=payload.bank_name.strip(),
-                    rail=payload.rail,
-                    banking_mode="blocked",
-                    provider_host=b_host,
-                    books_balanced=True,
-                    exceptions=tuple(bf_exs),
-                    plain_english_summary=bf_exs[0].narration if bf_exs else "Connected banking blocked.",
-                )
+        return _safe_response(
+            BankReconResult(
+                safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+                brand_name=payload.brand_name.strip(),
+                bank_name=payload.bank_name.strip(),
+                rail=payload.rail,
+                banking_mode=b_mode,
+                provider_host=b_host,
+                books_balanced=True,
+                exceptions=tuple(bf_exs),
+                plain_english_summary=(
+                    bf_exs[0].narration
+                    if bf_exs
+                    else "Live bank sync is disabled; upload a bank CSV statement."
+                ),
             )
-        banking_mode = b_mode
-        for ex in bf_exs:
-            if ex.severity == SafeEndState.NEEDS_REVIEW:
-                extra_exceptions.append(ex)
-                extra_warnings.append(ex.narration)
-
-    res = reconcile_bank_statement(payload, banking_mode=banking_mode)
-    if extra_warnings and res.safe_end_state != SafeEndState.HARD_INTEGRITY_BLOCK:
-        merged_warnings = (*res.warnings, *extra_warnings)
-        merged_exceptions = (*res.exceptions, *extra_exceptions)
-        updated_summary = (
-            extra_warnings[0]
-            if res.safe_end_state == SafeEndState.AUTO_VERIFIED
-            else f"{res.plain_english_summary} {extra_warnings[0]}"
-        )
-        res = res.model_copy(
-            update={
-                "safe_end_state": SafeEndState.NEEDS_REVIEW,
-                "warnings": merged_warnings,
-                "exceptions": merged_exceptions,
-                "plain_english_summary": updated_summary,
-            }
         )
 
+    res = reconcile_bank_statement(payload)
     if payload.persist_audit and res.safe_end_state == SafeEndState.AUTO_VERIFIED:
         get_workspace_store().record_audit_event(
             entity_type="bank_recon",
@@ -4430,7 +4409,7 @@ async def banking_upload_csv_endpoint(
     brand_name: Annotated[str, Form()] = "Lemon Apparel Studio Pvt. Ltd.",
     bank_name: Annotated[str, Form()] = "HDFC Bank",
 ) -> JSONResponse:
-    """Upload a Top-8 Indian bank statement .csv file and verify exact balances & UTRs."""
+    """Upload a Top-6 Indian bank statement .csv file and verify exact balances & UTRs."""
     filename = (file.filename or "statement.csv").strip()
     ext = Path(filename).suffix.lower()
     ct = (file.content_type or "").split(";", 1)[0].strip().lower()
@@ -4453,8 +4432,10 @@ async def banking_upload_csv_endpoint(
         open_dec = Decimal(opening_balance.strip() or "0.00")
     except Exception:
         return _bill_upload_error("Opening balance must be a valid Rupee number.")
+    if not open_dec.is_finite() or abs(open_dec) > MAX_SAFE_MONEY:
+        return _bill_upload_error("Opening balance must be a valid Rupee number.")
 
-    csv_text = raw_bytes.decode("utf-8", errors="replace")
+    csv_text = raw_bytes.decode("utf-8-sig", errors="replace")
     rows, errs = parse_bank_statement_csv(csv_text)
     if errs and not rows:
         return _bill_upload_error(errs[0])

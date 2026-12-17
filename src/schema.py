@@ -2292,6 +2292,7 @@ class BankMatchStatus(str, Enum):
     MATCHED_VENDOR_BILL = "matched_vendor_bill"
     MATCHED_TAX_CHALLAN = "matched_tax_challan"
     BANK_CHARGES_WITH_GST = "bank_charges_with_gst"
+    BANK_CHARGES_UNVERIFIED_ITC = "bank_charges_unverified_itc"
     CLASSIFIED_OWNER_DRAWINGS = "classified_owner_drawings"
     CLASSIFIED_VENDOR_PAYMENT = "classified_vendor_payment"
     UTR_AMOUNT_MISMATCH = "utr_amount_mismatch"
@@ -2361,6 +2362,19 @@ class BankSuspenseResolution(BaseModel):
     note: str = ""
 
 
+class BankGstr2bInvoice(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    invoice_no: str = Field(..., min_length=1, max_length=64)
+    bank_gstin: str = ""
+    invoice_date: date | None = None
+    taxable_value: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    gst_amount: Decimal = Field(..., ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    reference: str = ""
+
+
 class BankReconRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -2378,6 +2392,7 @@ class BankReconRequest(BaseModel):
     rows: list[BankStatementRow] = Field(default_factory=list, max_length=2000)
     expected_flows: list[ExpectedBankFlow] = Field(default_factory=list, max_length=2000)
     resolutions: list[BankSuspenseResolution] = Field(default_factory=list, max_length=500)
+    bank_gstr2b_invoices: list[BankGstr2bInvoice] = Field(default_factory=list, max_length=500)
     provider_host: str = "api.decentro.tech"
     execute_live: bool = False
     persist_audit: bool = True
@@ -2397,6 +2412,7 @@ class BankMatchLine(BaseModel):
     matched_flow_id: str = ""
     ledger_account: str = ""
     gst_itc_recovered: Decimal = Field(default=Decimal("0.00"))
+    unverified_gst_itc: Decimal = Field(default=Decimal("0.00"))
     plain_english_note: str = ""
 
 
@@ -2420,6 +2436,7 @@ class BankReconResult(BaseModel):
     unmatched_suspense_inr: Decimal = Field(default=Decimal("0.00"))
     missing_expected_credits_inr: Decimal = Field(default=Decimal("0.00"))
     bank_fee_gst_itc_inr: Decimal = Field(default=Decimal("0.00"))
+    bank_fee_unverified_gst_itc_inr: Decimal = Field(default=Decimal("0.00"))
     computed_closing_balance: Decimal = Field(default=Decimal("0.00"))
     vouchers_posted: int = 0
     books_balanced: bool = True

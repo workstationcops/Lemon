@@ -9,13 +9,14 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from src.ai.banking_feed import BankingFeedClient
+from src.ai.banking_feed import BankingFeedClient, LIVE_BANKING_FEED_ENABLED
 from src.api.main import app, set_workspace_store
 from src.db.store import WorkspaceStore
 from src.engine.bank_recon import reconcile_bank_statement
 from src.engine.gstp_pod import check_policy_1_2_1_isolation, evaluate_gstp_pod
 from src.ingest.bank_csv import load_sample_bank_bundle
 from src.schema import (
+    BankGstr2bInvoice,
     BankMatchStatus,
     BankRailType,
     BankReconRequest,
@@ -56,11 +57,19 @@ class TestF11BankingAndPod(unittest.TestCase):
         self.assertEqual(res.unmatched_suspense_inr, Decimal("4500.00"))
         self.assertEqual(res.missing_expected_credits_count, 1)
         self.assertEqual(res.missing_expected_credits_inr, Decimal("1499.00"))
-        self.assertEqual(res.bank_fee_gst_itc_inr, Decimal("18.00"))
+        self.assertEqual(res.bank_fee_gst_itc_inr, Decimal("0.00"))
+        self.assertEqual(res.bank_fee_unverified_gst_itc_inr, Decimal("18.00"))
         self.assertEqual(res.computed_closing_balance, Decimal("129021.41"))
         dr_tot = sum((p.dr for p in res.trial_balance), Decimal("0.00"))
         cr_tot = sum((p.cr for p in res.trial_balance), Decimal("0.00"))
         self.assertEqual(dr_tot, cr_tot)
+        raw_tb = {p.account: p for p in res.trial_balance}
+        self.assertEqual(raw_tb["Unverified_ITC_Pending_GSTR2B"].dr, Decimal("18.00"))
+        self.assertNotIn("Input_GST_ITC_Services", raw_tb)
+        self.assertIn("BANK_CHARGE_ITC_PENDING_GSTR2B", {e.code for e in res.exceptions})
+        bnk08_raw = [ln for ln in res.lines if ln.txn_id == "BNK-08"][0]
+        self.assertEqual(bnk08_raw.status, BankMatchStatus.BANK_CHARGES_UNVERIFIED_ITC)
+        self.assertEqual(bnk08_raw.unverified_gst_itc, Decimal("18.00"))
 
         # Resolve BNK-09 personal drawing + BNK-10 Order #1005 COD payout -> 100% AUTO_VERIFIED!
         resolved_csv = (
@@ -70,7 +79,7 @@ class TestF11BankingAndPod(unittest.TestCase):
         clean_res = reconcile_bank_statement(
             raw_req.model_copy(
                 update={
-                    "rail": BankRailType.CORPORATE_CONNECTED_BANKING_WEBHOOK,
+                    "rail": BankRailType.CSV_STATEMENT_UPLOAD,
                     "closing_balance": Decimal("130520.41"),
                     "statement_csv": resolved_csv,
                     "resolutions": [
@@ -80,6 +89,15 @@ class TestF11BankingAndPod(unittest.TestCase):
                             note="Personal UPI withdrawal",
                         )
                     ],
+                    "bank_gstr2b_invoices": [
+                        BankGstr2bInvoice(
+                            invoice_no="HDFC/MH/2627/120089",
+                            bank_gstin="27AAACH2702H1Z0",
+                            taxable_value=Decimal("100.00"),
+                            gst_amount=Decimal("18.00"),
+                            reference="CHG2026121305",
+                        )
+                    ],
                 }
             )
         )
@@ -87,6 +105,14 @@ class TestF11BankingAndPod(unittest.TestCase):
         self.assertTrue(clean_res.books_balanced)
         self.assertEqual(clean_res.matched_count, 10)
         self.assertEqual(clean_res.missing_expected_credits_count, 0)
+        self.assertEqual(clean_res.bank_fee_gst_itc_inr, Decimal("18.00"))
+        self.assertEqual(clean_res.bank_fee_unverified_gst_itc_inr, Decimal("0.00"))
+        clean_tb = {p.account: p for p in clean_res.trial_balance}
+        self.assertEqual(clean_tb["Input_GST_ITC_Services"].dr, Decimal("18.00"))
+        self.assertNotIn("Unverified_ITC_Pending_GSTR2B", clean_tb)
+        bnk08_clean = [ln for ln in clean_res.lines if ln.txn_id == "BNK-08"][0]
+        self.assertEqual(bnk08_clean.status, BankMatchStatus.BANK_CHARGES_WITH_GST)
+        self.assertIn("HDFC/MH/2627/120089", bnk08_clean.plain_english_note)
         self.assertEqual(
             [ln for ln in clean_res.lines if ln.txn_id == "BNK-09"][0].status,
             BankMatchStatus.CLASSIFIED_OWNER_DRAWINGS,
@@ -116,19 +142,45 @@ class TestF11BankingAndPod(unittest.TestCase):
         self.assertEqual(bal_blk.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
         self.assertIn("BANK_RUNNING_BALANCE_MISMATCH", {e.code for e in bal_blk.exceptions})
 
-        # 3. BankingFeedClient SSRF & RBI AA host blocking
+        # 3. BankingFeedClient SSRF & RBI AA host blocking; live sync disabled cleanly
+        self.assertIs(LIVE_BANKING_FEED_ENABLED, False)
         bad_client = BankingFeedClient(base_url="https://api.sahamati-aa.org.in")
         mode, _, exs = bad_client.fetch_statement_or_simulate(account_masked="XXXX4821")
         self.assertEqual(mode, "blocked")
         self.assertEqual(exs[0].code, "INVALID_BANKING_PROVIDER_HOST")
 
         ok_client = BankingFeedClient(base_url="https://api.decentro.tech", offline_mode=True)
+        self.assertIs(ok_client.is_live_configured, False)
         mode2, host2, exs2 = ok_client.fetch_statement_or_simulate(
             account_masked="XXXX4821", execute_live=True
         )
-        self.assertEqual(mode2, "offline_corporate_banking_sandbox")
+        self.assertEqual(mode2, "disabled")
         self.assertEqual(host2, "api.decentro.tech")
-        self.assertEqual(exs2[0].code, "LIVE_BANKING_CREDENTIALS_MISSING")
+        self.assertEqual(exs2[0].code, "LIVE_BANKING_SYNC_DISABLED")
+        self.assertEqual(exs2[0].severity, SafeEndState.HARD_INTEGRITY_BLOCK)
+
+        # 4. Live webhook rail and execute_live both hard-block
+        webhook_blk = reconcile_bank_statement(
+            BankReconRequest(
+                rail=BankRailType.CORPORATE_CONNECTED_BANKING_WEBHOOK,
+                opening_balance=Decimal("250000.00"),
+                statement_csv=b["statement_csv"],
+            )
+        )
+        self.assertEqual(webhook_blk.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
+        self.assertEqual(webhook_blk.banking_mode, "disabled")
+        self.assertIn("LIVE_BANKING_SYNC_DISABLED", {e.code for e in webhook_blk.exceptions})
+
+        exec_live_blk = reconcile_bank_statement(
+            BankReconRequest(
+                rail=BankRailType.CSV_STATEMENT_UPLOAD,
+                execute_live=True,
+                opening_balance=Decimal("250000.00"),
+                statement_csv=b["statement_csv"],
+            )
+        )
+        self.assertEqual(exec_live_blk.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
+        self.assertIn("LIVE_BANKING_SYNC_DISABLED", {e.code for e in exec_live_blk.exceptions})
 
     def test_2gstp_pod_ladder_bench_trap_and_legal_scope_firewall(self) -> None:
         b = load_sample_bank_bundle()
@@ -244,7 +296,7 @@ class TestF11BankingAndPod(unittest.TestCase):
                         "brand_name": b["brand_name"],
                         "bank_name": b["bank_meta"]["bank_name"],
                         "account_masked": b["bank_meta"]["account_masked"],
-                        "rail": "corporate_connected_banking_webhook",
+                        "rail": "csv_statement_upload",
                         "opening_balance": b["bank_meta"]["opening_balance"],
                         "closing_balance": "130520.41",
                         "statement_csv": resolved_csv,
@@ -252,11 +304,24 @@ class TestF11BankingAndPod(unittest.TestCase):
                         "resolutions": [
                             {"txn_id": "BNK-09", "classification": "owner_drawings", "note": "Drawings"}
                         ],
+                        "bank_gstr2b_invoices": [
+                            {
+                                "invoice_no": "HDFC/MH/2627/120089",
+                                "bank_gstin": "27AAACH2702H1Z0",
+                                "invoice_date": "2026-12-31",
+                                "taxable_value": "100.00",
+                                "gst_amount": "18.00",
+                                "reference": "CHG2026121305",
+                            }
+                        ],
                         "persist_audit": True,
                     },
                 )
                 self.assertEqual(r_rec.status_code, 200)
                 self.assertEqual(r_rec.json()["books_balanced"], True)
+                self.assertEqual(r_rec.json()["safe_end_state"], "auto_verified")
+                self.assertEqual(r_rec.json()["bank_fee_gst_itc_inr"], "18.00")
+                self.assertEqual(r_rec.json()["bank_fee_unverified_gst_itc_inr"], "0.00")
 
                 r_up = client.post(
                     "/api/v1/banking/upload-csv",
@@ -282,7 +347,7 @@ class TestF11BankingAndPod(unittest.TestCase):
                 ws = store.get_workspace_state()
                 self.assertTrue(any(ev.action == "bank_recon_verified" for ev in ws.audit_events))
 
-                # Live fallback without keys surfaces exception & NEEDS_REVIEW summary cleanly
+                # Live webhook rail and execute_live both hard-block cleanly (CSV-only recon)
                 r_live = client.post(
                     "/api/v1/banking/reconcile",
                     json={
@@ -303,11 +368,47 @@ class TestF11BankingAndPod(unittest.TestCase):
                 )
                 self.assertEqual(r_live.status_code, 422)
                 live_res = r_live.json()["result"]
+                self.assertEqual(live_res["safe_end_state"], "hard_integrity_block")
+                self.assertEqual(live_res["banking_mode"], "disabled")
                 self.assertIn(
-                    "LIVE_BANKING_CREDENTIALS_MISSING",
+                    "LIVE_BANKING_SYNC_DISABLED",
                     {e["code"] for e in live_res["exceptions"]},
                 )
-                self.assertIn("offline sandbox", live_res["plain_english_summary"].lower())
+
+                r_exec_live = client.post(
+                    "/api/v1/banking/reconcile",
+                    json={
+                        "brand_name": b["brand_name"],
+                        "bank_name": b["bank_meta"]["bank_name"],
+                        "account_masked": b["bank_meta"]["account_masked"],
+                        "rail": "csv_statement_upload",
+                        "opening_balance": b["bank_meta"]["opening_balance"],
+                        "closing_balance": "130520.41",
+                        "statement_csv": resolved_csv,
+                        "expected_flows": b["expected_flows"],
+                        "resolutions": [
+                            {"txn_id": "BNK-09", "classification": "owner_drawings"}
+                        ],
+                        "bank_gstr2b_invoices": [
+                            {
+                                "invoice_no": "HDFC/MH/2627/120089",
+                                "bank_gstin": "27AAACH2702H1Z0",
+                                "taxable_value": "100.00",
+                                "gst_amount": "18.00",
+                                "reference": "CHG2026121305",
+                            }
+                        ],
+                        "execute_live": True,
+                        "persist_audit": True,
+                    },
+                )
+                self.assertEqual(r_exec_live.status_code, 422)
+                exec_res = r_exec_live.json()["result"]
+                self.assertEqual(exec_res["safe_end_state"], "hard_integrity_block")
+                self.assertIn(
+                    "LIVE_BANKING_SYNC_DISABLED",
+                    {e["code"] for e in exec_res["exceptions"]},
+                )
             finally:
                 set_workspace_store(None)
 

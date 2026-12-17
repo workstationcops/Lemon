@@ -69,6 +69,7 @@ from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
 from src.ingest.shiprocket_csv import parse_shiprocket_csv
 from src.ingest.shopify_csv import parse_shopify_orders
 from src.schema import (
+    BankGstr2bInvoice,
     BankRailType,
     BankReconRequest,
     BankSuspenseResolution,
@@ -917,6 +918,10 @@ def grade_case(case: EvalCase, trial_idx: int) -> TrialResult:
                         BankSuspenseResolution.model_validate(r)
                         for r in case.payload.get("resolutions", [])
                     ],
+                    bank_gstr2b_invoices=[
+                        BankGstr2bInvoice.model_validate(inv)
+                        for inv in case.payload.get("bank_gstr2b_invoices", [])
+                    ],
                 )
                 b_res = reconcile_bank_statement(req_b)
                 state = b_res.safe_end_state.value
@@ -935,6 +940,14 @@ def grade_case(case: EvalCase, trial_idx: int) -> TrialResult:
                     str(case.assertions["bank_fee_gst_itc_inr"])
                 ):
                     mismatches.append(f"fee_itc={b_res.bank_fee_gst_itc_inr}")
+                if (
+                    "bank_fee_unverified_gst_itc_inr" in case.assertions
+                    and b_res.bank_fee_unverified_gst_itc_inr
+                    != Decimal(str(case.assertions["bank_fee_unverified_gst_itc_inr"]))
+                ):
+                    mismatches.append(
+                        f"unverified_fee_itc={b_res.bank_fee_unverified_gst_itc_inr}"
+                    )
             elif action == "pod_eval":
                 p_req = GSTPPodRequest.model_validate(case.payload["input"])
                 p_res = evaluate_gstp_pod(p_req)

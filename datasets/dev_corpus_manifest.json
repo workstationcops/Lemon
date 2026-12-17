@@ -882,7 +882,7 @@
       "expected_end_state": "auto_verified",
       "payload": {
         "action": "bank_recon",
-        "rail": "corporate_connected_banking_webhook",
+        "rail": "csv_statement_upload",
         "append_order_1005": true,
         "resolutions": [
           {
@@ -890,12 +890,23 @@
             "classification": "owner_drawings",
             "note": "Personal UPI transfer"
           }
+        ],
+        "bank_gstr2b_invoices": [
+          {
+            "invoice_no": "HDFC/MH/2627/120089",
+            "bank_gstin": "27AAACH2702H1Z0",
+            "invoice_date": "2026-12-31",
+            "taxable_value": "100.00",
+            "gst_amount": "18.00",
+            "reference": "CHG2026121305"
+          }
         ]
       },
       "assertions": {
         "matched_count": 10,
         "books_balanced": true,
-        "bank_fee_gst_itc_inr": "18.00"
+        "bank_fee_gst_itc_inr": "18.00",
+        "bank_fee_unverified_gst_itc_inr": "0.00"
       }
     },
     {

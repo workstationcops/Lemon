@@ -898,7 +898,7 @@ export function HelpersTab({
           )}
           <Divider />
           <Button
-            label="Manage marketplace & bank connections in Setup"
+            label="Manage marketplaces & bank CSVs in Setup"
             variant="secondary"
             onClick={() => {
               showToast({

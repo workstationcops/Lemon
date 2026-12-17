@@ -2,19 +2,17 @@
 
 Architecture rules:
 - Zero imports from src.engine or src.db (enforced by checks/lint_ai_boundary.py).
-- Only uses licensed corporate connected-banking middleware hosts (Decentro / RazorpayX / Perfios).
-- Strictly blocks RBI Account Aggregator (AA) / Sahamati FIU roles for pure SaaS.
-- Runs in Rs 0.00 offline simulation mode by default until live API keys are set in .env.
+- Live connected-banking sync is intentionally disabled: Lemon reconciles uploaded bank
+  statement CSV exports (HDFC, ICICI, SBI, Axis, Kotak, IDFC First) deterministically.
+- Strictly blocks RBI Account Aggregator (AA) / Sahamati FIU roles for pure SaaS and
+  enforces allowlisted HTTPS host validation for SSRF safety.
 """
 
 from __future__ import annotations
 
 import ipaddress
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlparse
-
-import httpx
 
 from src.ai.gateway import _get_setting, _load_dotenv_values
 from src.schema import (
@@ -24,6 +22,8 @@ from src.schema import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+
+LIVE_BANKING_FEED_ENABLED: bool = False
 
 ALLOWED_BANKING_HOSTS = frozenset(
     {
@@ -44,7 +44,7 @@ def _env_truthy(name: str, dotenv: dict[str, str], default: bool = False) -> boo
 
 
 class BankingFeedClient:
-    """Fail-closed HTTPS adapter for licensed Indian corporate connected banking feeds."""
+    """Fail-closed HTTPS adapter; live sync is disabled and CSV-only reconciliation is used."""
 
     def __init__(
         self,
@@ -62,12 +62,7 @@ class BankingFeedClient:
 
     @property
     def is_live_configured(self) -> bool:
-        return (
-            not self.offline_mode
-            and bool(self.api_key)
-            and bool(self.api_secret)
-            and self.validate_base_url()[1] is None
-        )
+        return False
 
     def validate_base_url(self) -> tuple[str, str | None]:
         """Enforce HTTPS, allowlisted connected-banking hosts, and block RBI AA / SSRF targets."""
@@ -115,7 +110,8 @@ class BankingFeedClient:
         account_masked: str,
         execute_live: bool = False,
     ) -> tuple[str, str, list[ReconciliationException]]:
-        """Validate provider host cleanly and return execution mode without leaking secrets."""
+        """Validate provider host cleanly and always hard-block disabled live banking sync."""
+        _ = execute_live
         host, err = self.validate_base_url()
         if err:
             return (
@@ -134,69 +130,21 @@ class BankingFeedClient:
                 ],
             )
 
-        if not execute_live or not self.is_live_configured:
-            warnings: list[ReconciliationException] = []
-            if execute_live and not self.is_live_configured:
-                warnings.append(
-                    ReconciliationException(
-                        source="banking_feed",
-                        code="LIVE_BANKING_CREDENTIALS_MISSING",
-                        severity=SafeEndState.NEEDS_REVIEW,
-                        bucket=TriageBucket.C,
-                        amount_diff="0.00",
-                        narration=(
-                            "Live connected-banking keys are not configured in .env; fell back safely to Rs 0.00 offline sandbox mode."
-                        ),
-                        metadata={"host": host, "account": account_masked},
-                    )
+        return (
+            "disabled",
+            host,
+            [
+                ReconciliationException(
+                    source="banking_feed",
+                    code="LIVE_BANKING_SYNC_DISABLED",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff="0.00",
+                    narration=(
+                        "Live connected-banking sync is disabled. Upload your bank statement CSV "
+                        "(HDFC, ICICI, SBI, Axis, Kotak, IDFC First) for exact reconciliation."
+                    ),
+                    metadata={"host": host, "account": account_masked},
                 )
-            return "offline_corporate_banking_sandbox", host, warnings
-
-        # Live HTTPS handshake (fail-closed on HTTP/JSON errors)
-        try:
-            with httpx.Client(timeout=15.0) as client:
-                resp = client.get(
-                    f"https://{host}/v2/banking/account/statement",
-                    headers={
-                        "client_id": self.api_key,
-                        "client_secret": self.api_secret,
-                    },
-                    params={"account_number": account_masked},
-                )
-            if resp.status_code >= 400:
-                return (
-                    "blocked",
-                    host,
-                    [
-                        ReconciliationException(
-                            source="banking_feed",
-                            code="BANKING_API_HTTP_ERROR",
-                            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                            bucket=TriageBucket.A,
-                            amount_diff="0.00",
-                            narration=f"Connected banking provider returned HTTP {resp.status_code}.",
-                            metadata={"host": host},
-                        )
-                    ],
-                )
-            data: Any = resp.json()
-            if not isinstance(data, dict):
-                raise ValueError("Invalid JSON object from connected banking endpoint")
-        except Exception as exc:
-            return (
-                "blocked",
-                host,
-                [
-                    ReconciliationException(
-                        source="banking_feed",
-                        code="BANKING_API_MALFORMED_RESPONSE",
-                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                        bucket=TriageBucket.A,
-                        amount_diff="0.00",
-                        narration=f"Connected banking fetch failed cleanly: {str(exc)[:180]}",
-                        metadata={"host": host},
-                    )
-                ],
-            )
-
-        return "live_corporate_banking", host, []
+            ],
+        )

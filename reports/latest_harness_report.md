@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4290`
-- **Summary:** All 53 scenarios across features F01 through F13 passed successfully. The trial balances consistently remain perfectly balanced (Dr == Cr), all safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and all founder alert messages are crystal clear, grounded, and actionable in plain English.
+- **Judge Cost:** `Rs 0.4294`
+- **Summary:** All 54 scenarios across features F01 through F13 passed successfully. The double-entry bookkeeping remains perfectly balanced (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and all founder alert messages are crystal clear, actionable, and formatted in plain English.
 
 ## Scenarios Checked
 
@@ -297,10 +297,10 @@
 - **Detail:** Verified SQLite workspace hydration (Rs 596.70 RCM & Sec 17(5) alert), F10 APIs & #view-f10 UI.
 - **Numbers Verified:** `sample_http=200, overview_http=422, schemes_http=200, alerts_triggered=11`
 
-### [PASS] F11-S1 — F11 HDFC Bank UTR Recon, Suspense Clearing, 18% Fee ITC & RBI AA Block
+### [PASS] F11-S1 — F11 HDFC Bank CSV Recon, GSTR-2B Verified Fee ITC, RBI AA & Live Sync Block
 - **Feature:** `F11` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified Dec 2026 HDFC recon, Rs 4,500 suspense + Order #1005 clearing to AUTO_VERIFIED & RBI AA block.
-- **Numbers Verified:** `initial_suspense=4500.00, missing_cod=1499.00, fee_gst_itc=18.00, clean_closing=130520.41`
+- **Detail:** Verified Dec 2026 HDFC CSV recon, unverified-to-GSTR-2B fee ITC, suspense clearing & RBI AA/live blocks.
+- **Numbers Verified:** `initial_suspense=4500.00, missing_cod=1499.00, unverified_fee_gst=18.00, verified_fee_gst=18.00, clean_closing=130520.41`
 
 ### [PASS] F11-S2 — F11 2-GSTP Pod Capacity (55 Brands @ Rs 5,999), Rule 83(8) Scope & Policy 1.2.1
 - **Feature:** `F11` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -309,8 +309,13 @@
 
 ### [PASS] F11-S3 — F11 Banking/Pod REST APIs, SQLite Audit Trail & Live Workbench View
 - **Feature:** `F11` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified F11 banking recon, pod evaluation, Policy 1.2.1 endpoints, SQLite audit log & #view-f11 UI.
-- **Numbers Verified:** `sample_http=200, recon_http=200, pod_http=422, policy_http=200`
+- **Detail:** Verified F11 CSV-only banking recon, disabled live sync block, pod evaluation, Policy 1.2.1 endpoints, SQLite audit log & #view-f11 UI.
+- **Numbers Verified:** `sample_http=200, recon_http=200, live_block_http=422, pod_http=422, policy_http=200`
+
+### [PASS] F11-B1a — F11-B1a Top-6 Bank CSV Parsers, CC/OD Negative Balances, Unverified Fee ITC & Disabled Live Sync
+- **Feature:** `F11` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified messy HDFC/ICICI/SBI/Axis/Kotak/IDFC CSV parsing, negative CC/OD recon, GSTR-2B bank-charge ITC split & disabled live bank sync.
+- **Numbers Verified:** `parsed_counts={"hdfc": 2, "icici": 2, "sbi": 2, "axis": 2, "kotak": 3, "idfc_first": 2}, od_closing=-40000.00, unverified_fee_gst=18.00, verified_fee_gst=18.00, live_mode=disabled`
 
 ### [PASS] F12-S1 — Amazon/Flipkart 0.5% Sec 52 TCS, Blinkit/Zepto B2B POs, Stock Transfers & APOB
 - **Feature:** `F12` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -352,7 +357,7 @@
 
 ## Judge Findings
 
-- Every evaluated feature dossier (F01 to F13) returned passing test marks with zero regression failures.
-- Accounting integrity is fully preserved across all scenarios, with total debits strictly equalling total credits in every trial balance snapshot.
-- State transitions and safety end-states (such as hard integrity blocks on invalid inputs and needs_review flags on tax discrepancies) operated exactly as specified.
-- Founder alerts provide precise rupee amounts, specific statutory references (such as CGST Sec 76, Sec 17(5), and ROC Sec 403), and actionable steps.
+- All 54 test scenarios verified with zero failures across the entire dossier.
+- Trial balance books remain perfectly balanced (Dr == Cr) in all evaluated scenarios and SQLite checkpoints.
+- Safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly enforced according to Lemon OS guidelines.
+- Founder alerts and plain-English recommendations are clear, actionable, and free of technical jargon.

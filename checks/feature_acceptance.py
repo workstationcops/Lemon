@@ -103,7 +103,11 @@ from src.engine.tds import check_meta_ads_and_tds
 from src.export.ca_pack import export_tally_prime_xml, export_zoho_books_bills_csv
 from src.export.gstn_gstr1 import validate_gstn_gstr1_payload
 from src.export.gstn_gstr3b import validate_gstn_gstr3b_payload
-from src.ingest.bank_csv import load_sample_bank_bundle
+from src.ingest.bank_csv import (
+    detect_bank_csv_format,
+    load_sample_bank_bundle,
+    parse_bank_statement_csv,
+)
 from src.ingest.gstr2b_json import load_sample_gstr2b_json, parse_gstr2b_json
 from src.ingest.purchase_bills import load_sample_purchase_bill_texts
 from src.ingest.razorpay_csv import (
@@ -113,6 +117,7 @@ from src.ingest.razorpay_csv import (
 from src.ingest.shiprocket_csv import parse_shiprocket_csv
 from src.ingest.shopify_csv import parse_shopify_orders
 from src.schema import (
+    BankGstr2bInvoice,
     BankRailType,
     BankReconRequest,
     BankSuspenseResolution,
@@ -4329,11 +4334,20 @@ def _scenario_f11_bank_utr_recon_and_rbi_aa_block() -> ScenarioOutcome:
     clean_res = reconcile_bank_statement(
         raw_req.model_copy(
             update={
-                "rail": BankRailType.CORPORATE_CONNECTED_BANKING_WEBHOOK,
+                "rail": BankRailType.CSV_STATEMENT_UPLOAD,
                 "closing_balance": Decimal("130520.41"),
                 "statement_csv": resolved_csv,
                 "resolutions": [
                     BankSuspenseResolution(txn_id="BNK-09", classification="owner_drawings")
+                ],
+                "bank_gstr2b_invoices": [
+                    BankGstr2bInvoice(
+                        invoice_no="HDFC/MH/2627/120089",
+                        bank_gstin="27AAACH2702H1Z0",
+                        taxable_value=Decimal("100.00"),
+                        gst_amount=Decimal("18.00"),
+                        reference="CHG2026121305",
+                    )
                 ],
             }
         )
@@ -4341,32 +4355,46 @@ def _scenario_f11_bank_utr_recon_and_rbi_aa_block() -> ScenarioOutcome:
     aa_blk = reconcile_bank_statement(
         raw_req.model_copy(update={"rail": BankRailType.RBI_ACCOUNT_AGGREGATOR_FIU})
     )
+    live_blk = reconcile_bank_statement(
+        raw_req.model_copy(update={"rail": BankRailType.CORPORATE_CONNECTED_BANKING_WEBHOOK})
+    )
     passed = (
         raw_res.safe_end_state == SafeEndState.NEEDS_REVIEW
         and raw_res.unmatched_suspense_inr == Decimal("4500.00")
         and raw_res.missing_expected_credits_inr == Decimal("1499.00")
-        and raw_res.bank_fee_gst_itc_inr == Decimal("18.00")
+        and raw_res.bank_fee_gst_itc_inr == Decimal("0.00")
+        and raw_res.bank_fee_unverified_gst_itc_inr == Decimal("18.00")
+        and any(e.code == "BANK_CHARGE_ITC_PENDING_GSTR2B" for e in raw_res.exceptions)
         and clean_res.safe_end_state == SafeEndState.AUTO_VERIFIED
         and clean_res.books_balanced
         and clean_res.matched_count == 10
+        and clean_res.bank_fee_gst_itc_inr == Decimal("18.00")
+        and clean_res.bank_fee_unverified_gst_itc_inr == Decimal("0.00")
+        and any(
+            p.account == "Input_GST_ITC_Services" and p.dr == Decimal("18.00")
+            for p in clean_res.trial_balance
+        )
         and aa_blk.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
         and any(e.code == "RBI_AA_FIU_FORBIDDEN_FOR_SAAS" for e in aa_blk.exceptions)
+        and live_blk.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(e.code == "LIVE_BANKING_SYNC_DISABLED" for e in live_blk.exceptions)
     )
     return ScenarioOutcome(
         feature_id="F11",
         scenario_id="F11-S1",
-        title="F11 HDFC Bank UTR Recon, Suspense Clearing, 18% Fee ITC & RBI AA Block",
+        title="F11 HDFC Bank CSV Recon, GSTR-2B Verified Fee ITC, RBI AA & Live Sync Block",
         passed=passed,
         safe_end_state=clean_res.safe_end_state.value,
         books_balanced=clean_res.books_balanced,
         metrics={
             "initial_suspense": str(raw_res.unmatched_suspense_inr),
             "missing_cod": str(raw_res.missing_expected_credits_inr),
-            "fee_gst_itc": str(raw_res.bank_fee_gst_itc_inr),
+            "unverified_fee_gst": str(raw_res.bank_fee_unverified_gst_itc_inr),
+            "verified_fee_gst": str(clean_res.bank_fee_gst_itc_inr),
             "clean_closing": str(clean_res.computed_closing_balance),
         },
         alerts=(),
-        detail="Verified Dec 2026 HDFC recon, Rs 4,500 suspense + Order #1005 clearing to AUTO_VERIFIED & RBI AA block.",
+        detail="Verified Dec 2026 HDFC CSV recon, unverified-to-GSTR-2B fee ITC, suspense clearing & RBI AA/live blocks.",
     )
 
 
@@ -4439,21 +4467,37 @@ def _scenario_f11_api_csv_upload_and_ui() -> ScenarioOutcome:
                 b["statement_csv"].strip()
                 + "\nBNK-10,2026-12-15,IMPS CR-SHIPROCKET COD REMITTANCE-ORDER #1005,SRUTR2026121501,0.00,1499.00,130520.41\n"
             )
-            r_rec = client.post(
+            recon_body = {
+                "brand_name": b["brand_name"],
+                "bank_name": b["bank_meta"]["bank_name"],
+                "account_masked": b["bank_meta"]["account_masked"],
+                "rail": "csv_statement_upload",
+                "opening_balance": b["bank_meta"]["opening_balance"],
+                "closing_balance": "130520.41",
+                "statement_csv": resolved_csv,
+                "expected_flows": b["expected_flows"],
+                "resolutions": [
+                    {"txn_id": "BNK-09", "classification": "owner_drawings"}
+                ],
+                "bank_gstr2b_invoices": [
+                    {
+                        "invoice_no": "HDFC/MH/2627/120089",
+                        "bank_gstin": "27AAACH2702H1Z0",
+                        "invoice_date": "2026-12-31",
+                        "taxable_value": "100.00",
+                        "gst_amount": "18.00",
+                        "reference": "CHG2026121305",
+                    }
+                ],
+                "persist_audit": True,
+            }
+            r_rec = client.post("/api/v1/banking/reconcile", json=recon_body)
+            r_live = client.post(
                 "/api/v1/banking/reconcile",
                 json={
-                    "brand_name": b["brand_name"],
-                    "bank_name": b["bank_meta"]["bank_name"],
-                    "account_masked": b["bank_meta"]["account_masked"],
+                    **recon_body,
                     "rail": "corporate_connected_banking_webhook",
-                    "opening_balance": b["bank_meta"]["opening_balance"],
-                    "closing_balance": "130520.41",
-                    "statement_csv": resolved_csv,
-                    "expected_flows": b["expected_flows"],
-                    "resolutions": [
-                        {"txn_id": "BNK-09", "classification": "owner_drawings"}
-                    ],
-                    "persist_audit": True,
+                    "execute_live": True,
                 },
             )
             r_pod = client.post("/api/v1/pod/evaluate", json=b["pod_default"])
@@ -4465,12 +4509,21 @@ def _scenario_f11_api_csv_upload_and_ui() -> ScenarioOutcome:
         finally:
             set_workspace_store(None)
 
-    host_ok = BankingFeedClient().validate_base_url()[1] is None
+    feed_client = BankingFeedClient()
+    host_ok = feed_client.validate_base_url()[1] is None
+    live_ok = feed_client.is_live_configured is False
     checks_ok = (
         host_ok
+        and live_ok
         and _astryx_shell_ok(client)
         and r_sample.status_code == 200
         and r_rec.status_code == 200
+        and r_rec.json()["safe_end_state"] == "auto_verified"
+        and r_live.status_code == 422
+        and any(
+            e["code"] == "LIVE_BANKING_SYNC_DISABLED"
+            for e in r_live.json()["result"]["exceptions"]
+        )
         and r_pod.status_code == 422
         and r_pol.status_code == 200
         and any(ev.action == "bank_recon_verified" for ev in ws.audit_events)
@@ -4485,13 +4538,202 @@ def _scenario_f11_api_csv_upload_and_ui() -> ScenarioOutcome:
         metrics={
             "sample_http": r_sample.status_code,
             "recon_http": r_rec.status_code,
+            "live_block_http": r_live.status_code,
             "pod_http": r_pod.status_code,
             "policy_http": r_pol.status_code,
         },
         alerts=(),
-        detail="Verified F11 banking recon, pod evaluation, Policy 1.2.1 endpoints, SQLite audit log & #view-f11 UI."
+        detail="Verified F11 CSV-only banking recon, disabled live sync block, pod evaluation, Policy 1.2.1 endpoints, SQLite audit log & #view-f11 UI."
         if checks_ok
         else "F11 API or UI roundtrip failed.",
+    )
+
+
+def _scenario_f11_b1a_top6_banks_cc_od_and_unverified_itc() -> ScenarioOutcome:
+    hdfc_csv = """HDFC BANK LTD
+Account No : 50200012345678
+Statement From : 01/12/2026 To 31/12/2026
+****************************************
+Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance
+05/12/26,NEFT CR-RAZORPAY,RZP001,05/12/26,,5000.00,105000.00
+06/12/26,HDFC BANK SMS CHARGES INCL GST,CHG001,06/12/26,118.00,,104882.00
+STATEMENT SUMMARY
+Total Withdrawal,118.00
+"""
+    icici_csv = """ICICI BANK LTD
+Account No : 000401234567
+Date,Narration,Reference,Transaction Amount(INR),Cr/Dr,Balance (INR)
+05/12/2026,NEFT CR-RAZORPAY,UTR001,"5,000.00",Cr,55000.00
+06/12/2026,ICICI BANK SMS CHARGES INCL GST,CHG002,"118.00",Dr,54882.00
+Generated on 31/12/2026
+"""
+    sbi_csv = (
+        "State Bank of India\nAccount No: 1234567890\nStatement of Account\n"
+        "Sl. No.\tTxn Date\tValue Date\tDescription\tRef No./Cheque No.\tDebit\tCredit\tBalance\n"
+        '1\t5 Dec 2026\t5 Dec 2026\tNEFT CR-RAZORPAY\tUTR001\t\t"1,05,000.00"\t"2,05,000.00"\n'
+        '2\t6 Dec 2026\t6 Dec 2026\tSBI BANK AMC CHARGES\tCHG001\t118.00\t\t"2,04,882.00"\n'
+        "Disclaimer: This is a computer generated statement.\n"
+    )
+    axis_csv = """Axis Bank Ltd
+Tran Date,CHQNO,PARTICULARS,DR,CR,BAL,SOL
+01-12-2026,,OPENING BALANCE,,,100000.00,
+05-12-2026 14:32:10,CHQ001,UPI TRANSFER TO VENDOR,5000.00,,95000.00,1234
+06-12-2026 09:15:00,,AXIS BANK SMS CHARGES,118.00,,94882.00,1234
+,,TRANSACTION TOTAL,5118.00,0.00,94882.00,
+"""
+    kotak_csv = """Kotak Mahindra Bank Ltd
+Date,Narration,Chq/Ref No,Amount,Dr / Cr,Balance,Dr / Cr
+05/12/2026,UPI DR-VENDOR,UTR001,5000.00,DR,15000.00,DR
+06/12/2026,NEFT CR-SETTLEMENT,UTR002,10000.00,CR,5000.00,DR
+07/12/2026,NEFT CR-SETTLEMENT,UTR003,10000.00,CR,5000.00,CR
+"""
+    idfc_csv = """IDFC FIRST Bank Ltd
+Account Statement
+Transaction Date,Value Date,Narration,Reference No,Debit,Credit,Balance
+05-Dec-2026,05-Dec-2026,NEFT CR-RAZORPAY,UTR001,,5000.00,55000.00
+06-Dec-2026,06-Dec-2026,IDFC FIRST BANK AMC CHARGES,CHG001,118.00,,54882.00
+Total Debit,118.00
+Closing Balance,54882.00
+End of Statement
+"""
+    bank_samples = [
+        ("hdfc", hdfc_csv, 2),
+        ("icici", icici_csv, 2),
+        ("sbi", sbi_csv, 2),
+        ("axis", axis_csv, 2),
+        ("kotak", kotak_csv, 3),
+        ("idfc_first", idfc_csv, 2),
+    ]
+    parsed_ok = True
+    parsed_counts: dict[str, int] = {}
+    for expected_fmt, csv_text, expected_rows in bank_samples:
+        p_rows, p_errs = parse_bank_statement_csv(csv_text)
+        parsed_counts[expected_fmt] = len(p_rows)
+        if (
+            p_errs
+            or len(p_rows) != expected_rows
+            or detect_bank_csv_format(csv_text) != expected_fmt
+        ):
+            parsed_ok = False
+
+    od_res = reconcile_bank_statement(
+        BankReconRequest(
+            brand_name="OD Brand",
+            bank_name="HDFC Bank",
+            rail=BankRailType.CSV_STATEMENT_UPLOAD,
+            opening_balance=Decimal("-50000.00"),
+            closing_balance=Decimal("-40000.00"),
+            statement_csv=(
+                "txn_id,txn_date,narration,utr,debit,credit,balance\n"
+                "T1,2026-12-05,RAZORPAY SETTLEMENT,UTR-OD-1,0.00,10000.00,-40000.00\n"
+            ),
+            expected_flows=[
+                ExpectedBankFlow(
+                    flow_id="OD-1",
+                    flow_kind="razorpay_payout",
+                    direction="credit",
+                    utr="UTR-OD-1",
+                    expected_amount=Decimal("10000.00"),
+                )
+            ],
+        )
+    )
+    od_ok = (
+        od_res.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and od_res.books_balanced
+        and od_res.computed_closing_balance == Decimal("-40000.00")
+        and od_res.vouchers_posted == 1
+    )
+
+    charge_csv = (
+        "Date,Narration,Ref No,Withdrawal Amt.,Deposit Amt.,Closing Balance\n"
+        "13/12/2026,HDFC BANK SMS CHARGES INCL GST,CHG2026121305,118.00,,9882.00\n"
+    )
+    charge_req = BankReconRequest(
+        brand_name="Charge Brand",
+        bank_name="HDFC Bank",
+        rail=BankRailType.CSV_STATEMENT_UPLOAD,
+        opening_balance=Decimal("10000.00"),
+        closing_balance=Decimal("9882.00"),
+        statement_csv=charge_csv,
+    )
+    unverified_res = reconcile_bank_statement(charge_req)
+    unverified_ok = (
+        unverified_res.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and unverified_res.books_balanced
+        and unverified_res.bank_fee_gst_itc_inr == Decimal("0.00")
+        and unverified_res.bank_fee_unverified_gst_itc_inr == Decimal("18.00")
+        and any(e.code == "BANK_CHARGE_ITC_PENDING_GSTR2B" for e in unverified_res.exceptions)
+        and any(
+            p.account == "Unverified_ITC_Pending_GSTR2B" and p.dr == Decimal("18.00")
+            for p in unverified_res.trial_balance
+        )
+    )
+    verified_res = reconcile_bank_statement(
+        charge_req.model_copy(
+            update={
+                "bank_gstr2b_invoices": [
+                    BankGstr2bInvoice(
+                        invoice_no="HDFC/MH/2627/120089",
+                        bank_gstin="27AAACH2702H1Z0",
+                        taxable_value=Decimal("100.00"),
+                        gst_amount=Decimal("18.00"),
+                        reference="CHG2026121305",
+                    )
+                ]
+            }
+        )
+    )
+    verified_ok = (
+        verified_res.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and verified_res.books_balanced
+        and verified_res.bank_fee_gst_itc_inr == Decimal("18.00")
+        and verified_res.bank_fee_unverified_gst_itc_inr == Decimal("0.00")
+        and any(
+            p.account == "Input_GST_ITC_Services" and p.dr == Decimal("18.00")
+            for p in verified_res.trial_balance
+        )
+    )
+
+    feed_client = BankingFeedClient(base_url="https://api.decentro.tech")
+    live_mode, _, live_exs = feed_client.fetch_statement_or_simulate(
+        account_masked="XXXX4821", execute_live=True
+    )
+    webhook_res = reconcile_bank_statement(
+        BankReconRequest(
+            rail=BankRailType.CORPORATE_CONNECTED_BANKING_WEBHOOK,
+            opening_balance=Decimal("0.00"),
+            statement_csv=charge_csv,
+        )
+    )
+    live_ok = (
+        feed_client.is_live_configured is False
+        and live_mode == "disabled"
+        and bool(live_exs)
+        and live_exs[0].code == "LIVE_BANKING_SYNC_DISABLED"
+        and webhook_res.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+        and any(e.code == "LIVE_BANKING_SYNC_DISABLED" for e in webhook_res.exceptions)
+    )
+
+    passed = parsed_ok and od_ok and unverified_ok and verified_ok and live_ok
+    return ScenarioOutcome(
+        feature_id="F11",
+        scenario_id="F11-B1a",
+        title="F11-B1a Top-6 Bank CSV Parsers, CC/OD Negative Balances, Unverified Fee ITC & Disabled Live Sync",
+        passed=passed,
+        safe_end_state="auto_verified" if passed else "hard_integrity_block",
+        books_balanced=od_res.books_balanced and verified_res.books_balanced,
+        metrics={
+            "parsed_counts": json.dumps(parsed_counts),
+            "od_closing": str(od_res.computed_closing_balance),
+            "unverified_fee_gst": str(unverified_res.bank_fee_unverified_gst_itc_inr),
+            "verified_fee_gst": str(verified_res.bank_fee_gst_itc_inr),
+            "live_mode": live_mode,
+        },
+        alerts=(),
+        detail="Verified messy HDFC/ICICI/SBI/Axis/Kotak/IDFC CSV parsing, negative CC/OD recon, GSTR-2B bank-charge ITC split & disabled live bank sync."
+        if passed
+        else "B1a Top-6 bank CSV, CC/OD, fee ITC or live-disable check failed.",
     )
 
 
@@ -4940,6 +5182,7 @@ def run_feature_acceptance(
         ("F11", _scenario_f11_bank_utr_recon_and_rbi_aa_block),
         ("F11", _scenario_f11_pod_economics_and_policy_121_firewall),
         ("F11", _scenario_f11_api_csv_upload_and_ui),
+        ("F11", _scenario_f11_b1a_top6_banks_cc_od_and_unverified_itc),
         ("F12", _scenario_f12_multichannel_tcs_and_apob),
         ("F12", _scenario_f12_isd_gstr6_and_einvoice_30day),
         ("F12", _scenario_f12_api_audit_and_ui),
