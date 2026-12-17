@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import tempfile
 import tomllib
@@ -153,7 +154,11 @@ class TestA2BillExtractorHardening(unittest.TestCase):
 
     def test_gemini_prompt_delimiters_high_value_and_sec17_5_anti_strip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            gw_live = AIGateway(ledger_path=Path(tmp) / "cost.jsonl", offline_mode=False)
+            gw_live = AIGateway(
+                ledger_path=Path(tmp) / "cost.jsonl",
+                offline_mode=False,
+                env_path=Path(tmp) / ".env.missing",
+            )
             gw_live.api_key = "dummy-test-key-only"
 
             captured_bodies: list[dict[str, object]] = []
@@ -250,6 +255,7 @@ class TestA2BillExtractorHardening(unittest.TestCase):
 
 
 class TestP104BillsUploadScreening(unittest.TestCase):
+    @patch.dict(os.environ, {"LEMON_OFFLINE_MODE": "1"})
     def test_upload_uses_workspace_brand_gstin_and_screens_irrelevant_docs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = WorkspaceStore(Path(tmp) / "p1_04_upload.db")

@@ -124,6 +124,7 @@ class GmailSyncedItem(BaseModel):
     invoice_no: str = ""
     total_amount: Decimal = Field(default=Decimal("0.00"))
     plain_english_note: str = ""
+    warnings: tuple[str, ...] = ()
 
 
 class GmailSyncResponse(BaseModel):
@@ -147,6 +148,7 @@ class GmailSyncResponse(BaseModel):
     drafts: tuple[PurchaseBillDraft, ...] = ()
     batch: PurchaseBillBatchResult | None = None
     plain_english_summary: str
+    warnings: tuple[str, ...] = ()
 
 
 class IMAPStatusResponse(BaseModel):

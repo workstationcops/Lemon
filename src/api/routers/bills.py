@@ -224,7 +224,10 @@ async def upload_purchase_bill_endpoint(
         brand_gstin=resolved_brand_gstin,
         is_encrypted=is_encrypted,
     )
-    if not decision.is_relevant_gst_invoice or draft.extractor_mode == "screened_out":
+    if not decision.is_relevant_gst_invoice or draft.extractor_mode in {
+        "screened_out",
+        "decisions_screened_out",
+    }:
         return _bill_upload_error(
             decision.skip_reason or "This document is not a valid GST purchase invoice for your company."
         )
@@ -242,6 +245,18 @@ async def upload_purchase_bill_endpoint(
             draft,
             brand_state=resolved_brand_state,
             brand_gstin=resolved_brand_gstin,
+        )
+    if decision.warnings and (
+        decision.used_decisions or "PROMPT_INJECTION_SUSPECTED" in decision.warnings
+    ):
+        merged_warnings = tuple(dict.fromkeys((*result.warnings, *decision.warnings)))
+        summary = result.plain_english_summary
+        if "PROMPT_INJECTION_SUSPECTED" in decision.warnings:
+            summary = (
+                f"{summary} Prompt-injection suspected — held safely for human review."
+            )
+        result = result.model_copy(
+            update={"warnings": merged_warnings, "plain_english_summary": summary}
         )
     return _safe_response(result)
 
@@ -716,7 +731,13 @@ def _run_gmail_sync(
     auto_verified_count = 0
     needs_review_count = 0
     hard_blocked_count = 0
+    sync_warnings: list[str] = []
     gw = AIGateway(offline_mode=True) if payload.demo_mode else AIGateway()
+
+    def _record_warnings(tokens: tuple[str, ...]) -> None:
+        for token in tokens:
+            if token and token not in sync_warnings:
+                sync_warnings.append(token)
 
     for msg_id, att_id, sender, subject, filename, acct_label in skipped_unsupported:
         items.append(
@@ -830,6 +851,7 @@ def _run_gmail_sync(
             ).hexdigest()[:8].upper()
         bill_id = f"GMAIL-{short_hash}"
 
+        decision_warnings: tuple[str, ...] = ()
         if not payload.demo_mode:
             _emit_step(
                 f"att_{bill_id}",
@@ -851,20 +873,44 @@ def _run_gmail_sync(
                 is_encrypted=is_encrypted,
                 gateway=gw,
             )
+            decision_warnings = (
+                decision.warnings
+                if (
+                    decision.used_decisions
+                    or "PROMPT_INJECTION_SUSPECTED" in decision.warnings
+                )
+                else ()
+            )
+            _record_warnings(decision_warnings)
             if (
                 not decision.is_relevant_gst_invoice
-                or draft.extractor_mode in {"screened_out", "gemini_error_fallback"}
+                or draft.extractor_mode
+                in {
+                    "screened_out",
+                    "decisions_screened_out",
+                    "gemini_error_fallback",
+                }
             ):
                 reason = (
                     decision.skip_reason
                     or "Skipped — not a readable GST purchase invoice for your company."
                 )
+                if "PROMPT_INJECTION_SUSPECTED" in decision_warnings:
+                    reason = f"{reason} [PROMPT_INJECTION_SUSPECTED]"
                 filtered_out_count += 1
                 _emit_step(
                     f"att_{bill_id}",
                     "skipped",
                     f"Filtered out {att.filename}",
                     reason,
+                )
+                filtered_state = (
+                    SafeEndState.NEEDS_REVIEW
+                    if (
+                        not decision.is_relevant_gst_invoice
+                        and "PROMPT_INJECTION_SUSPECTED" in decision_warnings
+                    )
+                    else SafeEndState.AUTO_VERIFIED
                 )
                 items.append(
                     GmailSyncedItem(
@@ -877,8 +923,9 @@ def _run_gmail_sync(
                         filename=att.filename,
                         bill_id="",
                         status="skipped_filtered",
-                        safe_end_state=SafeEndState.AUTO_VERIFIED,
+                        safe_end_state=filtered_state,
                         plain_english_note=reason,
+                        warnings=decision_warnings,
                     )
                 )
                 continue
@@ -1023,6 +1070,11 @@ def _run_gmail_sync(
             )
 
         imported_drafts.append(draft)
+        item_note = result.plain_english_summary
+        if "PROMPT_INJECTION_SUSPECTED" in decision_warnings:
+            item_note = (
+                f"{item_note} Prompt-injection suspected — held safely for human review."
+            )
         items.append(
             GmailSyncedItem(
                 gmail_message_id=att.gmail_message_id,
@@ -1038,7 +1090,8 @@ def _run_gmail_sync(
                 vendor_name=result.vendor_name,
                 invoice_no=result.invoice_no,
                 total_amount=result.total_amount,
-                plain_english_note=result.plain_english_summary,
+                plain_english_note=item_note,
+                warnings=decision_warnings,
             )
         )
 
@@ -1055,7 +1108,11 @@ def _run_gmail_sync(
 
     if hard_blocked_count > 0:
         overall_state = SafeEndState.HARD_INTEGRITY_BLOCK
-    elif needs_review_count > 0 or (len(imported_drafts) == 0 and unsupported_skipped > 0):
+    elif (
+        needs_review_count > 0
+        or "PROMPT_INJECTION_SUSPECTED" in sync_warnings
+        or (len(imported_drafts) == 0 and unsupported_skipped > 0)
+    ):
         overall_state = SafeEndState.NEEDS_REVIEW
     else:
         overall_state = SafeEndState.AUTO_VERIFIED
@@ -1121,6 +1178,7 @@ def _run_gmail_sync(
         drafts=tuple(imported_drafts),
         batch=batch,
         plain_english_summary=summary,
+        warnings=tuple(sync_warnings),
     )
 
 

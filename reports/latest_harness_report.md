@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4685`
-- **Summary:** All 61 feature acceptance scenarios successfully passed with books strictly balanced (Dr == Cr), safe end-states correctly respected, and founder alert messages crystal clear and actionable in plain English.
+- **Judge Cost:** `Rs 0.4810`
+- **Summary:** All 62 feature acceptance test scenarios successfully passed. The accounting books remain perfectly balanced (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and founder alert messages are crystal clear, actionable, and presented in plain English.
 
 ## Scenarios Checked
 
@@ -105,7 +105,7 @@
   - Foreign USD bill (Shopify International Limited): confirm FX rate Rs 85.00/USD so Lemon can pay Rs 596.70 18% Reverse Charge IGST in Table 3.1(d) and claim Rs 596.70 back in Table 4(A)(3).
   - Food/hospitality/personal expense (Spice Garden Restaurant & Cafe): Rs 210.00 GST is BLOCKED under Section 17(5). Lemon will book the expense cleanly without falsely claiming this GST credit — approve to confirm.
   - Invoice number 'SGP/2627/08?9' is smudged or missing. Fix the exact invoice number so GSTR-2B matching works cleanly.
-  - Scan confidence is 76.00% (below Lemon's 90% auto-book threshold). Verify the numbers against the original photo and click Approve.
+  - Scan confidence is 45.00% (below Lemon's 90% auto-book threshold). Verify the numbers against the original photo and click Approve.
 
 ### [PASS] F04-S2 — F04 Non-Bypassable Hard Blocks, Other-State CGST Block & Duplicate Prevention
 - **Feature:** `F04` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
@@ -132,7 +132,7 @@
 ### [PASS] F04-A2 — Sprint A2: Local CSRF Security, Bill AI Hardening, Upload Screening & Packaging
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified 403 cross-origin/missing-CSRF blocking, untrusted OCR confidence rejection, brand-GSTIN upload screening, httpx runtime dependency, loopback CLI & Start-Lemon.bat.
-- **Numbers Verified:** `evil_origin_http=403, missing_csrf_http=403, upload_screened_http=422, injected_bill_confidence=0.51, httpx_runtime=True`
+- **Numbers Verified:** `evil_origin_http=403, missing_csrf_http=403, upload_screened_http=422, injected_bill_confidence=0.50, httpx_runtime=True`
 
 ### [PASS] F04-C1B — Modular FastAPI Routers, Safe 500 Handler, UI Cleanup & Direct Local IMAP Sync
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -370,7 +370,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=eaba962b58ed187d`
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=069fb821a1f8eca7`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -392,9 +392,14 @@
 - **Detail:** Verified offline Decisions gateway with strict Decimal probabilities/costs, anti-injection evidence framing, SHA-256 cache, per-feature INR budget cap, dual acceptance gate, and documented .env.example/.gitignore settings.
 - **Numbers Verified:** `framing_ok=True, validator_ok=True, gate_ok=True, gateway_ok=True, env_ok=True, transport_calls=1, ledger_rows=1`
 
+### [PASS] D2-BILL-GATEKEEPER — Multimodal Bill & Gmail Document Gatekeeper: Rs 0 Fast-Path, Safety Gates & Golden Evals
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified Rs 0 deterministic wrong-GSTIN/unsupported-binary rejection, mocked Decisions multimodal PDF acceptance, proforma skip, blurry scan quarantine, prompt-injection quarantine, and 20-case golden offline eval at Rs 0 (k=3).
+- **Numbers Verified:** `fast_path_ok=True, decisions_ok=True, golden_ok=True, golden_cases=20, golden_calls=57, golden_inr=0, mocked_http_calls=4`
+
 ## Judge Findings
 
-- Every scenario across features F01 through F13 passed without errors.
-- Accounting books remain perfectly balanced with Debits matching Credits across all test runs.
-- Safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected.
-- All founder alerts provide precise, actionable guidance in plain English.
+- All 62 scenarios across features F01 through F13 and supplementary gates passed successfully.
+- Trial balances and ledgers maintain exact equality between total debits and credits across all tests.
+- Safe end-states are correctly assigned and enforced according to data quality and compliance requirements.
+- Founder alerts provide precise, actionable guidance in plain English without ambiguous technical jargon.

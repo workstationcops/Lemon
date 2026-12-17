@@ -401,10 +401,23 @@ def parse_score_decision(
         sorted(probabilities.items(), key=lambda item: (-item[1], item[0]))
     )
     winning_level, winning_prob = ranked[0]
+    mad = sum(
+        (
+            abs(Decimal(level) - expected_score) * prob
+            for level, prob in probabilities.items()
+        ),
+        ZERO,
+    )
+    ordinal_confidence = ONE - (Decimal("2") * mad / max_level)
 
     if "confidence" in answer:
         claimed = _parse_unit_decimal(answer.get("confidence"))
-        if claimed is None or abs(claimed - winning_prob) > PROBABILITY_TOLERANCE:
+        if claimed is None:
+            return None
+        if (
+            abs(claimed - winning_prob) > PROBABILITY_TOLERANCE
+            and abs(claimed - ordinal_confidence) > PROBABILITY_TOLERANCE
+        ):
             return None
         confidence = claimed
     else:

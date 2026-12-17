@@ -19,6 +19,10 @@ from urllib.parse import urlparse
 
 import httpx
 
+from src.ai.bill_decisions import (
+    BillGatekeeperDecision,
+    screen_bill_document_with_decisions,
+)
 from src.ai.gateway import _get_setting, _load_dotenv_values
 from src.ingest.purchase_bills import (
     ALLOWED_UPLOAD_EXTS,
@@ -72,6 +76,32 @@ class FetchedGmailAttachment:
     file_bytes: bytes
     account_id: str = ""
     account_label: str = ""
+
+
+def screen_attachment_for_bill_gatekeeper(
+    attachment: FetchedGmailAttachment,
+    *,
+    brand_name: str = "",
+    brand_gstin: str = "",
+    gateway: Any | None = None,
+) -> BillGatekeeperDecision:
+    """Run the calibrated bill gatekeeper on one fetched Gmail/IMAP attachment."""
+    raw_text = ""
+    norm_mime = (attachment.mime_type or "").split(";", 1)[0].strip().lower()
+    if norm_mime in {"text/plain", "text"} and attachment.file_bytes:
+        raw_text = attachment.file_bytes.decode("utf-8", errors="replace")
+    return screen_bill_document_with_decisions(
+        raw_text=raw_text,
+        file_bytes=attachment.file_bytes,
+        mime_type=attachment.mime_type,
+        filename=attachment.filename,
+        subject=attachment.subject,
+        sender=attachment.sender,
+        brand_name=brand_name,
+        brand_gstin=brand_gstin,
+        source_doc_id=attachment.gmail_attachment_id or attachment.filename,
+        gateway=gateway,
+    )
 
 
 def _validate_account_id(account_id: str) -> str:
@@ -262,6 +292,22 @@ class ComposioGmailClient:
     @property
     def is_configured(self) -> bool:
         return bool(self.api_key)
+
+    def screen_attachment_for_bill_gatekeeper(
+        self,
+        attachment: FetchedGmailAttachment,
+        *,
+        brand_name: str = "",
+        brand_gstin: str = "",
+        gateway: Any | None = None,
+    ) -> BillGatekeeperDecision:
+        """Run the calibrated bill gatekeeper on one fetched Gmail/IMAP attachment."""
+        return screen_attachment_for_bill_gatekeeper(
+            attachment,
+            brand_name=brand_name,
+            brand_gstin=brand_gstin,
+            gateway=gateway,
+        )
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -786,11 +832,13 @@ class ComposioGmailClient:
         )
         if res.get("successful") is False:
             return b""
-        data = res.get("data") if isinstance(res.get("data"), dict) else res
-        if not isinstance(data, dict):
+        raw_data_obj = res.get("data")
+        data_obj: Any = raw_data_obj if isinstance(raw_data_obj, dict) else res
+        if not isinstance(data_obj, dict):
             return b""
-
-        file_obj = data.get("file") if isinstance(data.get("file"), dict) else {}
+        data: dict[str, Any] = data_obj
+        raw_file_obj = data.get("file")
+        file_obj: dict[str, Any] = raw_file_obj if isinstance(raw_file_obj, dict) else {}
         s3url = str(
             file_obj.get("s3url")
             or file_obj.get("file_url")

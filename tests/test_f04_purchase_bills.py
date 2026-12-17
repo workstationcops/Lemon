@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import tempfile
 import unittest
 from datetime import date
@@ -75,6 +76,11 @@ def _build_minimal_pdf(lines: list[str]) -> bytes:
 
 
 class TestF04PurchaseBills(unittest.TestCase):
+    def setUp(self) -> None:
+        self._env_patch = patch.dict(os.environ, {"LEMON_OFFLINE_MODE": "1"})
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+
     def test_sample_pack_six_bills_exact_itc_and_balanced_books(self) -> None:
         items = load_sample_purchase_bill_texts()
         self.assertEqual(len(items), 6)
@@ -313,7 +319,11 @@ class TestF04PurchaseBills(unittest.TestCase):
             self.assertEqual(img_draft.ai_cost_inr, ZERO)
 
             # Live mocked Gemini 2.5 Flash multimodal call + INR cost ledger write
-            gw_live = AIGateway(ledger_path=ledger_file, offline_mode=False)
+            gw_live = AIGateway(
+                ledger_path=ledger_file,
+                offline_mode=False,
+                env_path=Path(tmp) / ".env.missing",
+            )
             gw_live.api_key = "dummy-test-key-only"
             fake_payload = {
                 "candidates": [

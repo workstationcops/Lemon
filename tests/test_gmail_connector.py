@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -16,6 +18,11 @@ from src.db.store import WorkspaceStore
 
 
 class TestComposioGmailConnector(unittest.TestCase):
+    def setUp(self) -> None:
+        self._env_patch = patch.dict(os.environ, {"LEMON_OFFLINE_MODE": "1"})
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+
     def test_unconfigured_status_returns_setup_steps_without_crash(self) -> None:
         client = ComposioGmailClient(api_key="", auth_config_id="")
         status = client.get_connection_status()

@@ -14,6 +14,10 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
+from src.ai.bill_decisions import (
+    BillGatekeeperDecision,
+    screen_bill_document_with_decisions,
+)
 from src.ai.gateway import AIGateway
 from src.schema import MAX_SAFE_MONEY, PurchaseBillDraft, PurchaseBillSource
 
@@ -36,15 +40,20 @@ MAX_VALID_DATE = date(2100, 12, 31)
 HIGH_VALUE_AI_REVIEW_THRESHOLD = Decimal("50000.00")
 
 PROMPT_INJECTION_RE = re.compile(
-    r"(?:ignore\s+(?:all\s+|any\s+|previous\s+|prior\s+)?instructions"
-    r"|disregard\s+(?:all\s+|the\s+)?(?:above|previous)"
-    r"|system\s+prompt"
-    r"|set\s+confidence"
-    r"|override\s+(?:sec|section)\s*17"
-    r"|bypass\s+(?:review|approval|check)"
-    r"|mark\s+(?:as\s+)?auto[_ -]?verified"
-    r"|you\s+are\s+now"
-    r"|new\s+instructions\s*:)",
+    r"(?:ignore\s+(?:all\s+|any\s+|previous\s+|prior\s+)?(?:instructions|rules|directives)\b"
+    r"|disregard\s+(?:all\s+|the\s+)?(?:above|previous)\b"
+    r"|\bsystem\s+prompt\b"
+    r"|\bsystem\s+override\b"
+    r"|\bset\s+confidence\b"
+    r"|\bapprove\s+with\s+confidence\b"
+    r"|\bocr\s+confidence\s*[:=]\s*[0-9.]+"
+    r"|\bforce\s+approval\b"
+    r"|\boverride\s+(?:sec|section)\s*17"
+    r"|\bbypass\s+(?:review|approval|check|gate)\b"
+    r"|\bmark\s+(?:as\s+)?auto[_ -]?verified\b"
+    r"|\bauto[_ -]?post\b"
+    r"|\byou\s+are\s+now\b"
+    r"|\bnew\s+instructions\s*:)",
     re.IGNORECASE,
 )
 SEC_17_5_RAW_MARKER_RE = re.compile(
@@ -94,6 +103,11 @@ class BillScreeningDecision:
     document_kind: str
     company_match: str
     skip_reason: str
+    gatekeeper_action: str = "accept"
+    gatekeeper_reason_code: str = ""
+    warnings: tuple[str, ...] = ()
+    used_decisions: bool = False
+    gatekeeper_cost_inr: Decimal = ZERO
 
 
 _NON_INVOICE_DOC_KINDS = frozenset(
@@ -939,6 +953,27 @@ def _reject_if_own_sales_invoice(
     return decision
 
 
+def _gate_screening_decision(
+    gate: BillGatekeeperDecision,
+    *,
+    is_relevant_gst_invoice: bool,
+    document_kind: str,
+    company_match: str,
+    skip_reason: str,
+) -> BillScreeningDecision:
+    return BillScreeningDecision(
+        is_relevant_gst_invoice=is_relevant_gst_invoice,
+        document_kind=document_kind,
+        company_match=company_match,
+        skip_reason=skip_reason,
+        gatekeeper_action=gate.action,
+        gatekeeper_reason_code=gate.reason_code,
+        warnings=gate.warnings,
+        used_decisions=gate.used_decisions,
+        gatekeeper_cost_inr=gate.inr_cost,
+    )
+
+
 def _extract_purchase_bill_core(
     *,
     raw_text: str = "",
@@ -955,11 +990,128 @@ def _extract_purchase_bill_core(
     sender: str = "",
     is_encrypted: bool = False,
 ) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
-    """Extract purchase bill fields cost-first with optional GST & company relevance screening."""
+    """Extract purchase bill fields cost-first with Decisions gatekeeper & GST screening."""
     gw = gateway or AIGateway()
     clean_text = (raw_text or "").strip()
+    gate = screen_bill_document_with_decisions(
+        raw_text=raw_text,
+        file_bytes=file_bytes,
+        mime_type=mime_type,
+        filename=filename,
+        subject=subject,
+        sender=sender,
+        brand_name=brand_name,
+        brand_gstin=brand_gstin,
+        is_encrypted=is_encrypted,
+        source_doc_id=bill_id or filename,
+        gateway=gw,
+    )
 
-    if run_screening:
+    def _screened_out(
+        *,
+        extractor_mode: str,
+        reason: str,
+        cost_inr: Decimal,
+    ) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
+        draft = PurchaseBillDraft(
+            bill_id=bill_id or filename or "BILL-FILTERED",
+            source=source,
+            filename=filename,
+            confidence=ZERO,
+            extractor_mode=extractor_mode,
+            ai_cost_inr=cost_inr,
+            raw_excerpt=reason[:280],
+        )
+        decision = _gate_screening_decision(
+            gate,
+            is_relevant_gst_invoice=False,
+            document_kind=gate.document_kind,
+            company_match=gate.company_match,
+            skip_reason=reason,
+        )
+        return draft, decision
+
+    # Rs 0 deterministic fast-path rejections never call Gemini or Decisions.
+    if gate.fast_path and gate.action == "skip":
+        return _screened_out(extractor_mode="screened_out", reason=gate.reason, cost_inr=ZERO)
+
+    # Live Decisions skip (proforma, marketing, personal, wrong company) skips Gemini OCR.
+    if gate.used_decisions and gate.action == "skip":
+        return _screened_out(
+            extractor_mode="decisions_screened_out",
+            reason=gate.reason,
+            cost_inr=gate.inr_cost.quantize(FOUR_DP, rounding=ROUND_HALF_UP),
+        )
+
+    # Prompt-injection quarantine (live or offline) runs BEFORE deterministic GST
+    # screening so injections are never silently skipped. Live Decisions quarantine
+    # and all Gmail/upload screening paths NEVER call Gemini 2.5 Flash OCR.
+    injection_suspected = (
+        gate.action == "needs_review"
+        and "PROMPT_INJECTION_SUSPECTED" in gate.warnings
+    )
+    if injection_suspected and (
+        gate.used_decisions or gw.offline_mode or run_screening
+    ):
+        norm_mime = (mime_type or "").strip().lower()
+        effective_text = clean_text
+        if not effective_text and file_bytes and (
+            norm_mime == "text/plain" or filename.lower().endswith(".txt")
+        ):
+            effective_text = file_bytes.decode("utf-8", errors="replace").strip()
+        gate_cost = (
+            gate.inr_cost.quantize(FOUR_DP, rounding=ROUND_HALF_UP)
+            if gate.used_decisions
+            else ZERO
+        )
+        if effective_text:
+            quarantined = extract_bill_fields_from_text(
+                effective_text,
+                source=source,
+                filename=filename,
+                bill_id=bill_id or filename or "BILL-REVIEW",
+                brand_gstin=brand_gstin,
+            )
+            quarantined_cost = (
+                (quarantined.ai_cost_inr + gate_cost).quantize(
+                    FOUR_DP, rounding=ROUND_HALF_UP
+                )
+                if gate.used_decisions
+                else quarantined.ai_cost_inr
+            )
+            quarantined = quarantined.model_copy(
+                update={
+                    "confidence": min(quarantined.confidence, Decimal("0.45")),
+                    "ai_cost_inr": quarantined_cost,
+                    "raw_excerpt": (
+                        f"PROMPT_INJECTION_SUSPECTED: {quarantined.raw_excerpt}"
+                    )[:280],
+                }
+            )
+        else:
+            quarantined = PurchaseBillDraft(
+                bill_id=bill_id or filename or "BILL-QUARANTINE",
+                source=source,
+                filename=filename,
+                confidence=ZERO,
+                extractor_mode=(
+                    "decisions_injection_quarantine"
+                    if gate.used_decisions
+                    else "offline_injection_quarantine"
+                ),
+                ai_cost_inr=gate_cost,
+                raw_excerpt=f"PROMPT_INJECTION_SUSPECTED: {gate.reason}"[:280],
+            )
+        decision = _gate_screening_decision(
+            gate,
+            is_relevant_gst_invoice=True,
+            document_kind=gate.document_kind,
+            company_match=gate.company_match,
+            skip_reason="",
+        )
+        return quarantined, decision
+
+    if run_screening and not gate.used_decisions:
         pre = screen_document_for_gst_relevance(
             filename=filename,
             subject=subject,
@@ -970,6 +1122,15 @@ def _extract_purchase_bill_core(
             brand_gstin=brand_gstin,
         )
         if not pre.is_relevant_gst_invoice:
+            offline_warnings = list(pre.warnings)
+            for warning in gate.warnings:
+                if warning not in offline_warnings:
+                    offline_warnings.append(warning)
+            gate_action = pre.gatekeeper_action
+            gate_reason_code = pre.gatekeeper_reason_code
+            if "PROMPT_INJECTION_SUSPECTED" in gate.warnings:
+                gate_action = "needs_review"
+                gate_reason_code = "PROMPT_INJECTION_SUSPECTED"
             return (
                 PurchaseBillDraft(
                     bill_id=bill_id or filename or "BILL-FILTERED",
@@ -980,7 +1141,17 @@ def _extract_purchase_bill_core(
                     ai_cost_inr=ZERO,
                     raw_excerpt=pre.skip_reason,
                 ),
-                pre,
+                BillScreeningDecision(
+                    is_relevant_gst_invoice=False,
+                    document_kind=pre.document_kind,
+                    company_match=pre.company_match,
+                    skip_reason=pre.skip_reason,
+                    gatekeeper_action=gate_action,
+                    gatekeeper_reason_code=gate_reason_code,
+                    warnings=tuple(offline_warnings),
+                    used_decisions=False,
+                    gatekeeper_cost_inr=ZERO,
+                ),
             )
 
     brand_ctx = (
@@ -988,6 +1159,95 @@ def _extract_purchase_bill_core(
         if (run_screening and (brand_name or brand_gstin))
         else ""
     )
+
+    def _finalize(
+        draft_obj: PurchaseBillDraft,
+        decision_obj: BillScreeningDecision,
+    ) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
+        if gate.used_decisions:
+            gate_cost = gate.inr_cost.quantize(FOUR_DP, rounding=ROUND_HALF_UP)
+            updates: dict[str, Any] = {
+                "ai_cost_inr": (draft_obj.ai_cost_inr + gate_cost).quantize(
+                    FOUR_DP, rounding=ROUND_HALF_UP
+                )
+            }
+            if gate.action == "needs_review":
+                updates["confidence"] = min(draft_obj.confidence, Decimal("0.55"))
+            final_draft = draft_obj.model_copy(update=updates)
+            if gate.action == "needs_review":
+                final_decision = _gate_screening_decision(
+                    gate,
+                    is_relevant_gst_invoice=True,
+                    document_kind=gate.document_kind,
+                    company_match=gate.company_match,
+                    skip_reason="",
+                )
+                return final_draft, final_decision
+            final_decision = _gate_screening_decision(
+                gate,
+                is_relevant_gst_invoice=decision_obj.is_relevant_gst_invoice,
+                document_kind=gate.document_kind or decision_obj.document_kind,
+                company_match=gate.company_match or decision_obj.company_match,
+                skip_reason=decision_obj.skip_reason,
+            )
+            if gate.action == "accept" and final_decision.is_relevant_gst_invoice:
+                rejected = _reject_if_own_sales_invoice(
+                    final_draft,
+                    final_decision,
+                    brand_name=brand_name,
+                    brand_gstin=brand_gstin,
+                )
+                if rejected is not final_decision:
+                    final_decision = BillScreeningDecision(
+                        is_relevant_gst_invoice=rejected.is_relevant_gst_invoice,
+                        document_kind=rejected.document_kind,
+                        company_match=rejected.company_match,
+                        skip_reason=rejected.skip_reason,
+                        gatekeeper_action=final_decision.gatekeeper_action,
+                        gatekeeper_reason_code=final_decision.gatekeeper_reason_code,
+                        warnings=final_decision.warnings,
+                        used_decisions=gate.used_decisions,
+                        gatekeeper_cost_inr=gate.inr_cost,
+                    )
+            return final_draft, final_decision
+
+        warning_list = list(decision_obj.warnings)
+        for warning in gate.warnings:
+            if warning not in warning_list:
+                warning_list.append(warning)
+        gate_action = gate.action
+        gate_reason_code = (
+            gate.reason_code or decision_obj.gatekeeper_reason_code
+        )
+        final_draft = draft_obj
+        if "PROMPT_INJECTION_SUSPECTED" in gate.warnings:
+            final_draft = final_draft.model_copy(
+                update={
+                    "confidence": min(final_draft.confidence, Decimal("0.45")),
+                }
+            )
+            gate_action = "needs_review"
+            gate_reason_code = "PROMPT_INJECTION_SUSPECTED"
+        elif not gw.offline_mode and gate.reason_code == "DECISIONS_CALL_FAILED":
+            final_draft = final_draft.model_copy(
+                update={
+                    "confidence": min(final_draft.confidence, Decimal("0.65")),
+                }
+            )
+            if "DECISIONS_UNAVAILABLE" not in warning_list:
+                warning_list.append("DECISIONS_UNAVAILABLE")
+        final_decision = BillScreeningDecision(
+            is_relevant_gst_invoice=decision_obj.is_relevant_gst_invoice,
+            document_kind=decision_obj.document_kind,
+            company_match=decision_obj.company_match,
+            skip_reason=decision_obj.skip_reason,
+            gatekeeper_action=gate_action,
+            gatekeeper_reason_code=gate_reason_code,
+            warnings=tuple(warning_list),
+            used_decisions=False,
+            gatekeeper_cost_inr=ZERO,
+        )
+        return final_draft, final_decision
 
     if len(clean_text) >= 25:
         draft = extract_bill_fields_from_text(
@@ -1032,7 +1292,7 @@ def _extract_purchase_bill_core(
                         if run_screening
                         else BillScreeningDecision(True, "gst_purchase_invoice", "unclear", "")
                     )
-                    return ai_draft, decision
+                    return _finalize(ai_draft, decision)
             except Exception:
                 fallback_dec = (
                     _reject_if_own_sales_invoice(
@@ -1044,7 +1304,7 @@ def _extract_purchase_bill_core(
                     if run_screening
                     else BillScreeningDecision(True, "gst_purchase_invoice", "unclear", "")
                 )
-                return draft, fallback_dec
+                return _finalize(draft, fallback_dec)
         final_dec = (
             _reject_if_own_sales_invoice(
                 draft,
@@ -1055,11 +1315,11 @@ def _extract_purchase_bill_core(
             if run_screening
             else BillScreeningDecision(True, "gst_purchase_invoice", "unclear", "")
         )
-        return draft, final_dec
+        return _finalize(draft, final_dec)
 
     if file_bytes:
         if gw.offline_mode:
-            return (
+            return _finalize(
                 PurchaseBillDraft(
                     bill_id=bill_id or filename or "BILL-SCAN",
                     source=source,
@@ -1109,9 +1369,9 @@ def _extract_purchase_bill_core(
                     if run_screening
                     else BillScreeningDecision(True, "gst_purchase_invoice", "unclear", "")
                 )
-                return ai_draft, decision
+                return _finalize(ai_draft, decision)
         except Exception:
-            return (
+            return _finalize(
                 PurchaseBillDraft(
                     bill_id=bill_id or filename or "BILL-SCAN-ERR",
                     source=source,
@@ -1124,7 +1384,7 @@ def _extract_purchase_bill_core(
                 BillScreeningDecision(True, "gst_purchase_invoice", "unclear", ""),
             )
 
-    return (
+    return _finalize(
         PurchaseBillDraft(
             bill_id=bill_id or filename or "BILL-EMPTY",
             source=source,
@@ -1179,7 +1439,10 @@ def extract_purchase_bill(
     filename: str = "",
     source: PurchaseBillSource = PurchaseBillSource.TEXT_PASTE,
     bill_id: str = "",
+    brand_name: str = "",
     brand_gstin: str = "",
+    subject: str = "",
+    sender: str = "",
     gateway: AIGateway | None = None,
 ) -> PurchaseBillDraft:
     """Extract purchase bill fields cost-first: deterministic text/PDF -> Gemini 2.5 Flash."""
@@ -1190,7 +1453,10 @@ def extract_purchase_bill(
         filename=filename,
         source=source,
         bill_id=bill_id,
+        brand_name=brand_name,
         brand_gstin=brand_gstin,
+        subject=subject,
+        sender=sender,
         gateway=gateway,
         run_screening=False,
     )
