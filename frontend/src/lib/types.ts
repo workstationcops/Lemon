@@ -453,11 +453,29 @@ export interface GmailConnectionStatus {
   configured: boolean;
   connected: boolean;
   mode: string;
+  provider?: string;
   user_id: string;
   connected_account_id: string;
   email_address: string;
   connected_accounts: GmailAccountInfo[];
   connected_accounts_count: number;
+  synced_emails_count: number;
+  last_sync_at: string;
+  plain_english_status: string;
+  setup_steps: string[];
+  imap_configured?: boolean;
+  imap_host?: string;
+  imap_email?: string;
+  available_providers?: string[];
+}
+
+export interface IMAPStatusResponse {
+  configured: boolean;
+  host: string;
+  port: number;
+  folder: string;
+  email_address: string;
+  allowed_hosts: string[];
   synced_emails_count: number;
   last_sync_at: string;
   plain_english_status: string;

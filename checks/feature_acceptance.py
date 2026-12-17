@@ -2174,6 +2174,314 @@ def _scenario_f04_a2_security_bill_hardening_and_packaging() -> ScenarioOutcome:
     )
 
 
+def _scenario_f04_c1b_routers_ui_cleanup_and_local_imap() -> ScenarioOutcome:
+    """Verify Sprint C1b: modular routers, safe 500 handler, UI/OpenAPI cleanup & local IMAP sync."""
+    import ast as _ast
+    import email as _email
+    from email.policy import default as _email_policy_default
+
+    from src.ai.imap_connector import LocalIMAPClient
+    from src.api.main import set_imap_client
+
+    main_src = (ROOT / "src" / "api" / "main.py").read_text(encoding="utf-8")
+    main_tree = _ast.parse(main_src)
+    direct_routes = 0
+    for node in _ast.walk(main_tree):
+        if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+            for deco in node.decorator_list:
+                if (
+                    isinstance(deco, _ast.Call)
+                    and isinstance(deco.func, _ast.Attribute)
+                    and deco.func.attr in {"get", "post", "put", "delete"}
+                    and isinstance(deco.func.value, _ast.Name)
+                    and deco.func.value.id == "app"
+                ):
+                    direct_routes += 1
+    router_modules = (
+        "workspace",
+        "founder",
+        "sales",
+        "bills",
+        "gstr2b",
+        "filing",
+        "exports",
+        "banking",
+        "tds",
+        "roc",
+        "browser",
+    )
+    routers_ok = all(
+        (ROOT / "src" / "api" / "routers" / f"{name}.py").exists()
+        for name in router_modules
+    ) and (ROOT / "src" / "api" / "deps.py").exists()
+
+    mounted_paths: set[str] = set()
+
+    def _collect(routes: Any) -> None:
+        for route in routes or ():
+            path = getattr(route, "path", "")
+            if isinstance(path, str) and path:
+                mounted_paths.add(path)
+            original = getattr(route, "original_router", None)
+            if original is not None:
+                _collect(getattr(original, "routes", ()))
+            nested = getattr(route, "routes", None)
+            if nested and isinstance(nested, (list, tuple)):
+                _collect(nested)
+
+    _collect(app.routes)
+    critical_paths = (
+        "/health",
+        "/api/v1/gmail/status",
+        "/api/v1/gmail/imap/status",
+        "/api/v1/gmail/imap/test",
+        "/api/v1/gmail/imap/sync",
+        "/api/v1/filing/prepare/{return_period}",
+        "/api/v1/export/ca-audit-pack/{return_period}",
+        "/api/v1/founder/assist",
+    )
+    routes_ok = (
+        len(main_src.splitlines()) < 200
+        and direct_routes == 0
+        and routers_ok
+        and all(p in mounted_paths for p in critical_paths)
+    )
+
+    canary = "LEMON_C1B_CANARY_555111"
+    safe_client = TestClient(app, raise_server_exceptions=False)
+    with patch(
+        "src.api.routers.workspace.get_workspace_store",
+        side_effect=RuntimeError(f"sensitive sql failure {canary}"),
+    ):
+        err_resp = safe_client.get("/api/v1/workspace/state")
+    err_body = err_resp.json()
+    exception_ok = (
+        err_resp.status_code == 500
+        and err_body.get("status") == "internal_error"
+        and err_body.get("code") == "INTERNAL_SERVER_ERROR"
+        and err_body.get("safe_end_state") == "hard_integrity_block"
+        and bool(err_body.get("error_id"))
+        and canary not in err_resp.text
+        and "Traceback" not in err_resp.text
+    )
+
+    openapi_paths = TestClient(app).get("/openapi.json").json().get("paths", {})
+    forbidden_tokens = (
+        "GST team pod",
+        "GSTP Pod",
+        "Policy 1.2.1",
+        "policy_1_2_1",
+        "/api/v1/pod/",
+    )
+    ui_leaks: list[str] = []
+    for scan_root in (ROOT / "frontend" / "src", ROOT / "src" / "api" / "static"):
+        for scan_file in sorted(scan_root.rglob("*")):
+            if not scan_file.is_file():
+                continue
+            if scan_root.name == "src" and scan_file.suffix.lower() not in {".ts", ".tsx"}:
+                continue
+            if scan_root.name == "static" and scan_file.suffix.lower() != ".js":
+                continue
+            try:
+                text = scan_file.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for token in forbidden_tokens:
+                if token in text:
+                    ui_leaks.append(f"{scan_file.name}:{token}")
+    ui_cleanup_ok = (
+        "/api/v1/pod/evaluate" not in openapi_paths
+        and "/api/v1/pod/policy-121-check" not in openapi_paths
+        and len(ui_leaks) == 0
+    )
+
+    mail_password = "c1bacceptpass16x"
+
+    def _mime(sender: str, subject: str, filename: str, mime_type: str, body: bytes) -> bytes:
+        msg = _email.message.EmailMessage(policy=_email_policy_default)
+        msg["From"] = sender
+        msg["To"] = "founder@lemonapparel.in"
+        msg["Subject"] = subject
+        msg["Date"] = "Mon, 14 Dec 2026 10:00:00 +0000"
+        maintype, subtype = mime_type.split("/", 1)
+        msg.add_attachment(body, maintype=maintype, subtype=subtype, filename=filename)
+        return msg.as_bytes()
+
+    invoice_text = "\n".join(
+        [
+            "Vendor: Shree Ganesh Packaging Works",
+            "Vendor GSTIN: 27AABCP3322K1ZI",
+            "Buyer GSTIN: 27AABCL1234C1Z4",
+            "Invoice No: SGP/2627/993",
+            "Invoice Date: 2026-12-14",
+            "HSN: 481910",
+            "Description: D2C Corrugated Mailer Boxes",
+            "Taxable Value: 10000.00",
+            "CGST: 250.00",
+            "SGST: 250.00",
+            "Total: 10500.00",
+        ]
+    ).encode("utf-8")
+    messages = {
+        "201": _mime(
+            "billing@ganeshpack.in",
+            "Tax Invoice SGP/2627/993",
+            "Arvind_Textiles.txt",
+            "text/plain",
+            invoice_text,
+        ),
+        "202": _mime(
+            "accounts@vendorpack.in",
+            "Vendor Tax Invoice Supporting Packet",
+            "Archive.zip",
+            "application/zip",
+            b"PK\x03\x04archive",
+        ),
+        "203": _mime(
+            "alerts@bank.example",
+            "Your Monthly Credit Card Statement",
+            "statement.pdf",
+            "application/pdf",
+            b"%PDF-1.4\nstatement\n",
+        ),
+    }
+    created_conns: list[Any] = []
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.select_calls: list[tuple[str, bool]] = []
+            self.uid_calls: list[tuple[str, tuple[Any, ...]]] = []
+            self.logout_calls = 0
+
+        def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+            return ("OK", [b"ok"])
+
+        def select(self, mailbox: str = "INBOX", readonly: bool = False) -> tuple[str, list[bytes]]:
+            self.select_calls.append((mailbox, readonly))
+            return ("OK", [str(len(messages)).encode("ascii")])
+
+        def uid(self, command: str, *args: Any) -> tuple[str, list[Any]]:
+            self.uid_calls.append((command, args))
+            if command == "SEARCH":
+                return ("OK", [" ".join(sorted(messages)).encode("ascii")])
+            if command == "FETCH":
+                raw = messages[str(args[0])]
+                return ("OK", [(f"1 (BODY[] {{{len(raw)}}}".encode("ascii"), raw), b")"])
+            return ("OK", [b""])
+
+        def logout(self) -> tuple[str, list[bytes]]:
+            self.logout_calls += 1
+            return ("BYE", [b"bye"])
+
+    def _factory(host: str, port: int, ctx: Any, timeout: float) -> _FakeConn:
+        conn = _FakeConn()
+        created_conns.append(conn)
+        return conn
+
+    imap_ok = False
+    books_balanced = False
+    metrics: dict[str, Any] = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "f04_c1b_accept.db"
+        store = WorkspaceStore(db_path)
+        set_workspace_store(store)
+        set_gmail_client(ComposioGmailClient(api_key="", auth_config_id=""))
+        set_imap_client(
+            LocalIMAPClient(
+                email_address="founder@lemonapparel.in",
+                app_password=mail_password,
+                host="imap.gmail.com",
+                port=993,
+                imap_factory=_factory,
+            )
+        )
+        try:
+            api = TestClient(app)
+            combined = api.get("/api/v1/gmail/status").json()
+            test_res = api.post("/api/v1/gmail/imap/test", json={})
+            sync1_resp = api.post(
+                "/api/v1/gmail/imap/sync",
+                json={"days_back": 30, "max_emails": 15, "save_to_workspace": True},
+            )
+            sync1 = sync1_resp.json()
+            ws1 = api.get("/api/v1/workspace/state").json()
+            sync2_resp = api.post(
+                "/api/v1/gmail/imap/sync",
+                json={"days_back": 30, "max_emails": 15, "save_to_workspace": True},
+            )
+            raw2 = sync2_resp.json()
+            sync2 = raw2.get("result", raw2)
+            ws2 = api.get("/api/v1/workspace/state").json()
+            audit_blob = "\n".join(ev["detail"] for ev in ws2["audit_events"])
+            db_latin = db_path.read_bytes().decode("latin-1")
+            readonly_ok = bool(created_conns) and all(
+                call[1] is True for conn in created_conns for call in conn.select_calls
+            )
+            peek_ok = any(
+                command == "FETCH"
+                for conn in created_conns
+                for command, _ in conn.uid_calls
+            ) and all(
+                "(BODY.PEEK[])" in args
+                for conn in created_conns
+                for command, args in conn.uid_calls
+                if command == "FETCH"
+            )
+            imap_ok = (
+                combined.get("provider") == "imap"
+                and combined.get("mode") == "live_imap"
+                and combined.get("connected") is True
+                and test_res.status_code == 200
+                and test_res.json().get("connected") is True
+                and sync1_resp.status_code == 200
+                and sync1.get("mode") == "live_imap"
+                and sync1.get("imported_count") == 1
+                and sync1.get("unsupported_skipped_count") == 1
+                and sync2.get("imported_count") == 0
+                and sync2.get("duplicate_skipped_count") == 1
+                and ws1.get("total_bills") == 1
+                and ws1.get("books_balanced") is True
+                and ws2.get("books_balanced") is True
+                and readonly_ok
+                and peek_ok
+                and all(conn.logout_calls >= 1 for conn in created_conns)
+                and mail_password not in audit_blob
+                and mail_password not in db_latin
+            )
+            books_balanced = bool(ws2.get("books_balanced"))
+            metrics = {
+                "router_modules": len(router_modules),
+                "critical_paths_mounted": len([p for p in critical_paths if p in mounted_paths]),
+                "imap_imported_first_sync": sync1.get("imported_count", 0),
+                "imap_unsupported_skipped": sync1.get("unsupported_skipped_count", 0),
+                "imap_duplicates_second_sync": sync2.get("duplicate_skipped_count", 0),
+                "ui_leak_count": len(ui_leaks),
+            }
+        finally:
+            set_imap_client(None)
+            set_gmail_client(None)
+            set_workspace_store(None)
+
+    checks_ok = routes_ok and exception_ok and ui_cleanup_ok and imap_ok
+    return ScenarioOutcome(
+        feature_id="F04",
+        scenario_id="F04-C1B",
+        title="Modular FastAPI Routers, Safe 500 Handler, UI Cleanup & Direct Local IMAP Sync",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=books_balanced,
+        metrics=metrics,
+        alerts=(),
+        detail=(
+            "Verified modular domain routers, secret-safe global 500 handler, hidden internal "
+            "SaaS calculators in OpenAPI/built UI, and direct local IMAP read-only fetch + dedup "
+            "with balanced SQLite books and zero password storage."
+            if checks_ok
+            else "Sprint C1b acceptance verification failed."
+        ),
+    )
+
+
 def _approved_f05_drafts() -> list[PurchaseBillDraft]:
     gw = AIGateway(offline_mode=True)
     drafts: list[PurchaseBillDraft] = []
@@ -5811,6 +6119,7 @@ def run_feature_acceptance(
         ("F04", _scenario_f04_gmail_connector_demo_and_dedup),
         ("F04", _scenario_f04_gmail_security_and_setup),
         ("F04", _scenario_f04_a2_security_bill_hardening_and_packaging),
+        ("F04", _scenario_f04_c1b_routers_ui_cleanup_and_local_imap),
         ("F05", _scenario_f05_gstr2b_leaks_and_nudges),
         ("F05", _scenario_f05_tally_xml_and_zoho_exports),
         ("F05", _scenario_f05_api_and_ui_roundtrip),

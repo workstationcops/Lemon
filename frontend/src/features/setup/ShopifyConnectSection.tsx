@@ -35,7 +35,6 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
   const [summary, setSummary] = useState('');
   const [diffs, setDiffs] = useState<ShopifyDiffItem[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [policyNotice, setPolicyNotice] = useState('');
   const [isBusy, setIsBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -45,7 +44,6 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
     setSummary('');
     setDiffs([]);
     setSelectedIds([]);
-    setPolicyNotice('');
   }, [isSampleMode]);
 
   async function handleCatalogUpload(file?: File) {
@@ -97,7 +95,6 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
     const auditRes = await apiPost<{
       diffs?: ShopifyDiffItem[];
       plain_english_summary?: string;
-      policy_1_2_1_notice?: string;
     }>('/api/v1/shopify/audit', {
       shop_domain: domain,
       api_version: '2026-07',
@@ -113,7 +110,6 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
     setDiffs(foundDiffs);
     setSelectedIds(foundDiffs.filter((d) => d.can_apply_via_api).map((d) => d.diff_id));
     setSummary(auditRes.data.plain_english_summary || 'Store catalog checked.');
-    setPolicyNotice(auditRes.data.policy_1_2_1_notice || '');
   }
 
   async function applyApprovedChanges() {
@@ -231,7 +227,11 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
           </VStack>
         )}
 
-        {policyNotice && <CADetailsDisclosure details={policyNotice} />}
+        {diffs.length > 0 && (
+          <CADetailsDisclosure
+            details={`Store: ${shopDomain || 'not set'} | API: 2026-07`}
+          />
+        )}
       </VStack>
     </Card>
   );

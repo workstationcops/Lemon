@@ -458,7 +458,7 @@ export function AskLemonPage({
                   ? 'Gmail inbox connected'
                   : configured
                     ? 'Ready for 1-click Google sign-in'
-                    : 'One-time Composio key setup needed'}
+                    : 'Connect email bills in Setup (Local IMAP or 1-Click Google)'}
               </Text>
             </HStack>
             {setupSteps.length > 0 && (

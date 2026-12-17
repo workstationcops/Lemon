@@ -1,0 +1,148 @@
+"""Domain FastAPI router: banking endpoints."""
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import APIRouter, File, Form, UploadFile
+from fastapi.responses import JSONResponse
+
+
+from src.ai.banking_feed import BankingFeedClient
+from src.engine.bank_recon import reconcile_bank_statement
+from src.engine.gstp_pod import check_policy_1_2_1_isolation, evaluate_gstp_pod
+from src.ingest.bank_csv import (
+    MAX_BANK_CSV_BYTES,
+    load_sample_bank_bundle,
+    parse_bank_statement_csv,
+)
+from src.schema import (
+    BankRailType,
+    BankReconRequest,
+    BankReconResult,
+    GSTPPodRequest,
+    MAX_SAFE_MONEY,
+    Policy121CheckRequest,
+    SafeEndState,
+)
+
+
+
+from src.api.deps import (
+    get_workspace_store,
+    _safe_response,
+)
+
+from src.api.routers.bills import _bill_upload_error
+
+router = APIRouter()
+
+
+@router.get("/api/v1/banking/sample-bundle")
+def banking_sample_bundle_endpoint() -> dict[str, Any]:
+    """Return Dec 2026 HDFC bank CSV, expected D2C flows, and 2-GSTP Pod queue."""
+    return load_sample_bank_bundle()
+
+
+@router.post("/api/v1/banking/reconcile")
+def banking_reconcile_endpoint(payload: BankReconRequest) -> JSONResponse:
+    """Reconcile bank statement CSV/rows against UTRs and post balanced Dr == Cr ledger."""
+    if payload.rail == BankRailType.CORPORATE_CONNECTED_BANKING_WEBHOOK:
+        bf_client = BankingFeedClient(base_url=payload.provider_host)
+        b_mode, b_host, bf_exs = bf_client.fetch_statement_or_simulate(
+            account_masked=payload.account_masked,
+            execute_live=payload.execute_live,
+        )
+        return _safe_response(
+            BankReconResult(
+                safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+                brand_name=payload.brand_name.strip(),
+                bank_name=payload.bank_name.strip(),
+                rail=payload.rail,
+                banking_mode=b_mode,
+                provider_host=b_host,
+                books_balanced=True,
+                exceptions=tuple(bf_exs),
+                plain_english_summary=(
+                    bf_exs[0].narration
+                    if bf_exs
+                    else "Live bank sync is disabled; upload a bank CSV statement."
+                ),
+            )
+        )
+
+    res = reconcile_bank_statement(payload)
+    if payload.persist_audit and res.safe_end_state == SafeEndState.AUTO_VERIFIED:
+        get_workspace_store().record_audit_event(
+            entity_type="bank_recon",
+            entity_id=f"{payload.bank_name.strip()}:{payload.account_masked.strip()}",
+            action="bank_recon_verified",
+            actor="founder",
+            detail=(
+                f"{res.banking_mode}: matched {res.matched_count}/{res.rows_processed} rows, "
+                f"closing balance Rs {res.computed_closing_balance} (Dr == Cr)."
+            ),
+        )
+    return _safe_response(res)
+
+
+@router.post("/api/v1/banking/upload-csv")
+async def banking_upload_csv_endpoint(
+    file: Annotated[UploadFile, File()],
+    opening_balance: Annotated[str, Form()] = "0.00",
+    brand_name: Annotated[str, Form()] = "Lemon Apparel Studio Pvt. Ltd.",
+    bank_name: Annotated[str, Form()] = "HDFC Bank",
+) -> JSONResponse:
+    """Upload a Top-6 Indian bank statement .csv file and verify exact balances & UTRs."""
+    filename = (file.filename or "statement.csv").strip()
+    ext = Path(filename).suffix.lower()
+    ct = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if ext != ".csv":
+        return _bill_upload_error(
+            f"Unsupported bank file extension '{ext or filename}'. Upload a .csv statement."
+        )
+    if ct and ct not in {"text/csv", "application/csv", "text/plain", "application/vnd.ms-excel", "application/octet-stream"}:
+        return _bill_upload_error(
+            f"Unsupported MIME type '{ct}'. Upload a valid .csv bank statement."
+        )
+
+    raw_bytes = await file.read(MAX_BANK_CSV_BYTES + 1)
+    if not raw_bytes:
+        return _bill_upload_error("Uploaded bank statement CSV is empty.")
+    if len(raw_bytes) > MAX_BANK_CSV_BYTES:
+        return _bill_upload_error("Uploaded bank statement CSV exceeds 5 MB limit.")
+
+    try:
+        open_dec = Decimal(opening_balance.strip() or "0.00")
+    except Exception:
+        return _bill_upload_error("Opening balance must be a valid Rupee number.")
+    if not open_dec.is_finite() or abs(open_dec) > MAX_SAFE_MONEY:
+        return _bill_upload_error("Opening balance must be a valid Rupee number.")
+
+    csv_text = raw_bytes.decode("utf-8-sig", errors="replace")
+    rows, errs = parse_bank_statement_csv(csv_text)
+    if errs and not rows:
+        return _bill_upload_error(errs[0])
+
+    req = BankReconRequest(
+        brand_name=brand_name,
+        bank_name=bank_name,
+        rail=BankRailType.CSV_STATEMENT_UPLOAD,
+        opening_balance=open_dec,
+        statement_csv=csv_text,
+        persist_audit=False,
+    )
+    return _safe_response(reconcile_bank_statement(req))
+
+
+@router.post("/api/v1/pod/evaluate", include_in_schema=False, deprecated=True, tags=["internal-ops"])
+def gstp_pod_evaluate_endpoint(payload: GSTPPodRequest) -> JSONResponse:
+    """Evaluate 2-GSTP Salaried Pod staffing, crunch hours, Rs 5,999 economics & legal scope."""
+    return _safe_response(evaluate_gstp_pod(payload))
+
+
+@router.post("/api/v1/pod/policy-121-check", include_in_schema=False, deprecated=True, tags=["internal-ops"])
+def policy_121_check_endpoint(payload: Policy121CheckRequest) -> JSONResponse:
+    """Audit Shopify Policy 1.2.1 billing isolation between Tier 1 App and Tier 2 Direct B2B."""
+    return _safe_response(check_policy_1_2_1_isolation(payload))

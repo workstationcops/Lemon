@@ -1,0 +1,897 @@
+"""Domain FastAPI router: founder endpoints."""
+from __future__ import annotations
+
+import json
+import queue
+import re
+import threading
+from collections.abc import Callable
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse, StreamingResponse
+
+
+from src.ai.founder_chat import DEFAULT_SUGGESTIONS, answer_founder_question
+from src.engine.founder_inbox import build_founder_inbox
+from src.engine.gst import (
+    compute_apparel_gst,
+    compute_rcm_igst,
+    search_hsn_catalog,
+    validate_gstin,
+)
+from src.schema import (
+    ChatAskRequest,
+    ChatAskResponse,
+    FounderAssistRequest,
+    FounderAssistResponse,
+    GmailSyncRequest,
+    SafeEndState,
+)
+
+
+
+from src.api.deps import (
+    get_workspace_store,
+    get_imap_client,
+)
+
+from src.api.routers.bills import (
+    _bill_upload_error,
+    _get_combined_email_status,
+    _run_gmail_sync,
+)
+
+router = APIRouter()
+
+
+@router.post("/api/v1/chat/ask")
+def ask_founder_chat_endpoint(payload: ChatAskRequest) -> JSONResponse:
+    """Answer a plain-English founder question grounded in saved SQLite numbers and persist chat."""
+    clean_question = payload.question.strip()
+    if not clean_question:
+        return _bill_upload_error("Please enter a plain-English question first.")
+    store = get_workspace_store()
+    ws = store.get_workspace_state()
+    reply = answer_founder_question(ws, clean_question)
+    user_msg, asst_msg = store.append_chat_exchange(
+        clean_question,
+        reply.content,
+        mode=reply.mode,
+        citations=reply.citations,
+        ai_cost_inr=reply.ai_cost_inr,
+    )
+    resp_model = ChatAskResponse(
+        safe_end_state=ws.safe_end_state,
+        user_message=user_msg,
+        assistant_message=asst_msg,
+        pending_approval_count=ws.pending_approval_count,
+        suggested_questions=DEFAULT_SUGGESTIONS,
+    )
+    return JSONResponse(status_code=200, content=resp_model.model_dump(mode="json"))
+
+
+@router.get("/api/v1/founder/inbox")
+def get_founder_inbox_endpoint(
+    company_id: str | None = None,
+    return_period: str | None = None,
+) -> JSONResponse:
+    """Return prioritized, jargon-free To-Do items & monthly snapshot from SQLite workspace."""
+    try:
+        ws = get_workspace_store().get_workspace_state(
+            company_id=company_id,
+            return_period=return_period,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    inbox = build_founder_inbox(ws)
+    return JSONResponse(status_code=200, content=inbox.model_dump(mode="json"))
+
+
+def _extract_price_and_discount(text: str) -> tuple[Decimal, Decimal, Decimal] | None:
+    """Extract (mrp, discount_amt, discount_pct) from natural-language price queries using Decimal only."""
+    cleaned = text.replace(",", "")
+    pct_match = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:%|percent\b)", cleaned, re.I)
+    pct = Decimal(pct_match.group(1)) if pct_match else Decimal("0.00")
+
+    # Remove percentage expression before scanning Rupee numbers
+    without_pct = re.sub(r"[0-9]+(?:\.[0-9]+)?\s*(?:%|percent\b)", " ", cleaned, flags=re.I)
+    nums = [
+        Decimal(m)
+        for m in re.findall(r"(?:₹|rs\.?\s*)?([0-9]+(?:\.[0-9]{1,2})?)", without_pct, re.I)
+        if Decimal(m) >= Decimal("100") and Decimal(m) <= Decimal("1000000")
+    ]
+    if not nums:
+        return None
+    mrp = nums[0].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if pct > Decimal("0.00") and pct < Decimal("100.00"):
+        disc_amt = (mrp * pct / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return mrp, disc_amt, pct
+    if len(nums) >= 2 and nums[1] < mrp:
+        disc_amt = nums[1].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return mrp, disc_amt, Decimal("0.00")
+    return mrp, Decimal("0.00"), Decimal("0.00")
+
+
+_GMAIL_SEARCH_STOPWORDS = frozenset(
+    {
+        "fetch",
+        "pull",
+        "sync",
+        "search",
+        "find",
+        "get",
+        "check",
+        "import",
+        "scan",
+        "look",
+        "show",
+        "list",
+        "read",
+        "from",
+        "in",
+        "on",
+        "of",
+        "for",
+        "to",
+        "by",
+        "with",
+        "my",
+        "our",
+        "the",
+        "a",
+        "an",
+        "all",
+        "any",
+        "new",
+        "recent",
+        "latest",
+        "older",
+        "last",
+        "past",
+        "this",
+        "that",
+        "it",
+        "me",
+        "please",
+        "can",
+        "you",
+        "could",
+        "days",
+        "day",
+        "week",
+        "month",
+        "months",
+        "year",
+        "years",
+        "gmail",
+        "email",
+        "emails",
+        "inbox",
+        "inboxes",
+        "mail",
+        "account",
+        "accounts",
+        "invoice",
+        "invoices",
+        "bill",
+        "bills",
+        "receipt",
+        "receipts",
+        "pdf",
+        "pdfs",
+        "photo",
+        "photos",
+        "attachment",
+        "attachments",
+        "purchase",
+        "purchases",
+        "sales",
+        "vendor",
+        "supplier",
+        "suppliers",
+        "and",
+        "or",
+    }
+)
+
+
+def _extract_gmail_days_back(q_lower: str) -> int:
+    day_match = re.search(r"\b(\d{1,3})\s*(?:days?|d)\b", q_lower)
+    if day_match:
+        return max(1, min(int(day_match.group(1)), 365))
+    if any(k in q_lower for k in ("year", "12 months", "365")):
+        return 365
+    if "6 months" in q_lower:
+        return 180
+    if "3 months" in q_lower or "quarter" in q_lower:
+        return 90
+    if "2 months" in q_lower:
+        return 60
+    if "week" in q_lower:
+        return 7
+    if "older" in q_lower or "all time" in q_lower:
+        return 90
+    return 30
+
+
+def _extract_gmail_search_keyword(clean_q: str) -> str:
+    stripped = re.sub(
+        r"\b(?:last|past|for|in)?\s*\d+\s*(?:days?|d|weeks?|months?|years?)\b",
+        " ",
+        clean_q,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"[^a-zA-Z0-9\s._@-]+", " ", stripped)
+    tokens = [
+        tok
+        for tok in cleaned.split()
+        if len(tok) >= 2 and not tok.isdigit() and tok.lower() not in _GMAIL_SEARCH_STOPWORDS
+    ]
+    return " ".join(tokens[:4])[:80]
+
+
+def _execute_founder_assist(
+    payload: FounderAssistRequest,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> FounderAssistResponse:
+    """Route plain-English founder requests to deterministic checks, Gmail sync, or workspace chat."""
+    def _emit_step(step_id: str, status: str, title: str, detail: str = "") -> None:
+        if on_progress is not None:
+            on_progress(
+                {
+                    "type": "step",
+                    "id": step_id,
+                    "status": status,
+                    "title": title,
+                    "detail": detail,
+                }
+            )
+
+    clean_q = payload.question.strip()
+    store = get_workspace_store()
+    ws = store.get_workspace_state()
+    q_lower = clean_q.lower()
+    _emit_step("understand", "done", "Understood your request", clean_q[:100])
+
+    # 1. Explicit 15-character GSTIN check
+    gstin_match = re.search(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", clean_q.upper())
+    if gstin_match and any(k in q_lower for k in ("check", "valid", "verify", "gstin", "number")):
+        gstin_val = gstin_match.group(0)
+        _emit_step("gstin", "running", f"Checking GSTIN {gstin_val}", "Running Mod-36 checksum & state code validation")
+        g_res = validate_gstin(gstin_val)
+        _emit_step("gstin", "done", f"Validated GSTIN {gstin_val}", g_res.state_name or g_res.state_code or "Checked")
+        reply_txt = (
+            f"Yes, {gstin_val} is a valid GST number registered in {g_res.state_name or g_res.state_code}."
+            if g_res.valid
+            else f"{gstin_val} does not look valid ({g_res.error}). Ask your supplier to double-check it."
+        )
+        store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_gstin_check")
+        return FounderAssistResponse(
+            safe_end_state=SafeEndState.AUTO_VERIFIED if g_res.valid else SafeEndState.NEEDS_REVIEW,
+            reply=reply_txt,
+            mode="deterministic_gstin_check",
+            card_type="gstin_check",
+            card_data=g_res.model_dump(mode="json"),
+            ca_details=f"GSTN Mod-36 checksum validation for {gstin_val} ({g_res.state_code}).",
+            pending_approval_count=ws.pending_approval_count,
+        )
+
+    # 2. Explicit foreign USD bill calculation (e.g. "$39 Shopify bill" or "49 USD")
+    usd_match = re.search(
+        r"(?:\$\s*([0-9]+(?:\.[0-9]+)?)|([0-9]+(?:\.[0-9]+)?)\s*usd\b)",
+        clean_q,
+        re.I,
+    )
+    if usd_match:
+        usd_val = Decimal(usd_match.group(1) or usd_match.group(2)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        fx_rate = Decimal("85.00")
+        if usd_val > Decimal("0.00") and usd_val <= Decimal("1000000.00"):
+            _emit_step("rcm", "running", f"Computing 18% Reverse Charge on ${usd_val}", "Using exact Decimal rupee arithmetic")
+            rcm_tax = compute_rcm_igst(usd_val, fx_rate)
+            inr_val = (usd_val * fx_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            _emit_step("rcm", "done", "Computed RCM tax pass-through", f"₹{rcm_tax} payable & claimable back (net ₹0)")
+            reply_txt = (
+                f"On a ${usd_val} foreign software bill (about ₹{inr_val} at ₹{fx_rate}/USD), "
+                f"you pay ₹{rcm_tax} GST and claim the exact same ₹{rcm_tax} right back — "
+                "so your net extra tax cost is ₹0."
+            )
+            store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_rcm_check")
+            return FounderAssistResponse(
+                safe_end_state=SafeEndState.AUTO_VERIFIED,
+                reply=reply_txt,
+                mode="deterministic_rcm_check",
+                card_type="rcm_check",
+                card_data={
+                    "usd_amount": str(usd_val),
+                    "fx_rate": str(fx_rate),
+                    "inr_value": str(inr_val),
+                    "rcm_igst_18": str(rcm_tax),
+                },
+                ca_details=(
+                    f"18% Reverse Charge IGST under Sec 5(3) IGST Act: report ₹{rcm_tax} in "
+                    f"GSTR-3B Table 3.1(d) and claim ₹{rcm_tax} ITC in Table 4(A)(3)."
+                ),
+                suggested_followups=(
+                    "Can I claim GST on our team lunch bill?",
+                    "What needs my approval right now?",
+                ),
+                pending_approval_count=ws.pending_approval_count,
+            )
+
+    # 3. Price / Discount / Coupon Cliff check
+    has_price_intent = any(
+        k in q_lower
+        for k in (
+            "discount",
+            "off",
+            "coupon",
+            "cliff",
+            "dead zone",
+            "mrp",
+            "price",
+            "jacket",
+            "hoodie",
+            "tee",
+            "kurta",
+            "shirt",
+            "apparel",
+        )
+    )
+    if has_price_intent:
+        extracted = _extract_price_and_discount(clean_q)
+        if extracted is not None:
+            mrp, disc_amt, disc_pct = extracted
+            buyer_state = ws.brand_profile.brand_state if "same state" in q_lower else "KA"
+            _emit_step("price", "running", "Checking GST 2.0 apparel slab", f"MRP ₹{mrp}, discount ₹{disc_amt}")
+            gst_res = compute_apparel_gst(
+                mrp=mrp,
+                discount=disc_amt,
+                seller_state=ws.brand_profile.brand_state,
+                buyer_state=buyer_state,
+            )
+            rate_pct = (gst_res.gst_rate * Decimal("100")).quantize(Decimal("1"))
+            is_cliff = bool(gst_res.metadata.get("coupon_cliff"))
+            is_dead = bool(gst_res.metadata.get("dead_zone"))
+            _emit_step(
+                "price",
+                "warning" if (is_cliff or is_dead) else "done",
+                f"Slab {rate_pct}% verified on ₹{gst_res.paid_amount}",
+                "Discount trap detected" if is_cliff else ("Dead zone warning" if is_dead else "No discount trap"),
+            )
+            if is_cliff:
+                reply_txt = (
+                    f"Heads up — discounting ₹{mrp} down to ₹{gst_res.paid_amount} drops the legal GST "
+                    f"rate from 18% to {rate_pct}%. If your Shopify store stays set to 18%, you could "
+                    f"accidentally over-collect ₹{gst_res.over_tax_risk} tax per unit."
+                )
+            elif is_dead:
+                reply_txt = (
+                    f"₹{gst_res.paid_amount} lands in the tricky ₹2,625–₹2,950 pricing dead zone. "
+                    "Price it at ₹2,625 to keep 5% GST, or ₹2,951+ for clean 18% GST."
+                )
+            else:
+                reply_txt = (
+                    f"Looks clean! Selling at ₹{gst_res.paid_amount} sits neatly in the {rate_pct}% GST "
+                    f"slab (₹{gst_res.total_tax} tax on ₹{gst_res.taxable_value} base price) with no discount trap."
+                )
+            store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_price_check")
+            return FounderAssistResponse(
+                safe_end_state=gst_res.safe_end_state,
+                reply=reply_txt,
+                mode="deterministic_price_check",
+                card_type="price_check",
+                card_data={
+                    "mrp": str(mrp),
+                    "discount_amt": str(disc_amt),
+                    "discount_pct": str(disc_pct),
+                    "paid_amount": str(gst_res.paid_amount),
+                    "taxable_value": str(gst_res.taxable_value),
+                    "gst_rate_pct": str(rate_pct),
+                    "total_tax": str(gst_res.total_tax),
+                    "over_tax_risk": str(gst_res.over_tax_risk),
+                    "coupon_cliff": is_cliff,
+                    "dead_zone": is_dead,
+                    "seller_state": ws.brand_profile.brand_state,
+                    "buyer_state": buyer_state,
+                },
+                ca_details=(
+                    "GST 2.0 Apparel Rule (Notification 09/2025-CT(R), threshold ₹2,500 pre-tax / ₹2,625 MRP); "
+                    + (" ".join(gst_res.warnings) if gst_res.warnings else "Clean slab calculation.")
+                ),
+                suggested_followups=(
+                    "Check ₹2,625 apparel price",
+                    "What needs my approval right now?",
+                ),
+                pending_approval_count=ws.pending_approval_count,
+            )
+
+    # 4. Product HSN / Tax Rate lookup
+    if any(k in q_lower for k in ("hsn", "tax rate for", "gst rate on", "gst on ", "slab for")):
+        kw = re.sub(
+            r"\b(what|is|the|hsn|code|gst|tax|rate|slab|for|on|of|a|an|in|india)\b",
+            " ",
+            q_lower,
+        )
+        kw_clean = " ".join(kw.split()).strip(" ?!.")
+        _emit_step("hsn", "running", f"Looking up GST 2.0 HSN rate for '{kw_clean}'", "")
+        matches = search_hsn_catalog(kw_clean)[:5] if kw_clean else []
+        if matches:
+            top = matches[0]
+            rate_str = (
+                "5% under ₹2,500 / 18% above"
+                if top.rate_rule == "value_threshold_2500"
+                else f"{(top.flat_rate * Decimal('100')).quantize(Decimal('1'))}%"
+            )
+            _emit_step("hsn", "done", f"Found {len(matches)} matching HSN code(s)", f"HSN {top.code} ({rate_str})")
+            reply_txt = f"Found {len(matches)} matching product type(s). Most relevant: {top.description} ({rate_str})."
+            store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_hsn_lookup")
+            return FounderAssistResponse(
+                safe_end_state=SafeEndState.AUTO_VERIFIED,
+                reply=reply_txt,
+                mode="deterministic_hsn_lookup",
+                card_type="hsn_lookup",
+                card_data={
+                    "query": kw_clean,
+                    "entries": [e.model_dump(mode="json") for e in matches],
+                },
+                ca_details="Notification No. 09/2025-CT(R) (GST 2.0) & May 2025 Table 12 HSN Master.",
+                pending_approval_count=ws.pending_approval_count,
+            )
+        _emit_step("hsn", "skipped", "No exact catalog match; checking workspace chat", "")
+
+    # 5. Cleanup failed/unreadable bill imports shortcut
+    if any(
+        k in q_lower
+        for k in ("clear failed", "clean failed", "cleanup bills", "clean up bills", "remove junk bills")
+    ):
+        _emit_step("cleanup", "running", "Scanning workspace for failed/unreadable imports", "")
+        removed, ws = store.cleanup_invalid_bills(actor="founder")
+        _emit_step("cleanup", "done", f"Removed {removed} failed bill import(s)", f"{ws.total_bills} valid bill(s) kept")
+        reply_txt = (
+            f"Cleaned up {removed} unreadable or zero-value bill import(s) from your workspace. "
+            f"You now have {ws.pending_approval_count} bill(s) awaiting review."
+            if removed > 0
+            else "No unreadable or zero-value failed imports were found — your To-Do list is clean."
+        )
+        store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_cleanup")
+        return FounderAssistResponse(
+            safe_end_state=ws.safe_end_state,
+            reply=reply_txt,
+            mode="deterministic_cleanup",
+            card_type="pending_approvals" if ws.pending_approval_count > 0 else "",
+            card_data=(
+                {
+                    "pending_count": ws.pending_approval_count,
+                    "items": [
+                        {
+                            "bill_id": b.bill_id,
+                            "vendor_name": b.result.vendor_name or b.bill_id,
+                            "total_amount": str(b.result.total_amount),
+                        }
+                        for b in ws.pending_bills[:3]
+                    ],
+                }
+                if ws.pending_approval_count > 0
+                else {}
+            ),
+            pending_approval_count=ws.pending_approval_count,
+        )
+
+    # 5a. Guided flow shortcuts (CA Pack, Launch, Filing, Gov Portal)
+    if any(k in q_lower for k in ("send to ca", "send clean files", "tally", "zoho", "ca pack", "export for ca")):
+        has_books = ws.total_bills > 0
+        _emit_step(
+            "ca_pack",
+            "done" if has_books else "warning",
+            f"Checked {ws.brand_profile.brand_name} books",
+            f"{ws.total_bills} saved bill(s)" if has_books else "No bills saved yet",
+        )
+        reply_txt = (
+            "Your accounting files are ready to send to your CA with zero manual cleanup. "
+            "Pick a format below to download right away."
+            if has_books
+            else "You haven't added any bills yet. Drop a purchase bill PDF/photo or upload your sales files first, and I'll prepare clean Tally, Zoho, and GST files for your CA."
+        )
+        store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_shortcut")
+        return FounderAssistResponse(
+            safe_end_state=SafeEndState.AUTO_VERIFIED if has_books else SafeEndState.NEEDS_REVIEW,
+            reply=reply_txt,
+            mode="deterministic_shortcut",
+            card_type="ca_pack",
+            card_data={
+                "brand_name": ws.brand_profile.brand_name,
+                "has_books": has_books,
+                "has_gstr2b": ws.latest_gstr2b_recon is not None,
+                "has_gstin": bool(ws.brand_profile.brand_gstin.strip()),
+            },
+            ca_details="Generates Tally Prime XML, Zoho Books CSV, GSTR-2B recon CSV, or GSTR-3B JSON.",
+            pending_approval_count=ws.pending_approval_count,
+        )
+
+    if any(k in q_lower for k in ("start a brand", "new brand", "udyam", "trademark", "register gst")):
+        _emit_step("launch", "done", "Prepared Brand Launch Toolkit", "")
+        reply_txt = (
+            "I can walk you through starting your brand step by step — choosing the right business "
+            "category, checking your GST documents, pricing products safely, and screening a brand name."
+        )
+        store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_shortcut")
+        return FounderAssistResponse(
+            safe_end_state=SafeEndState.AUTO_VERIFIED,
+            reply=reply_txt,
+            mode="deterministic_shortcut",
+            card_type="launch_helper",
+            card_data={},
+            ca_details="Covers Udyam MSME NIC 2008, REG-01 CBIC 03/2025 readiness, GST 2.0 pricing, and Nice classes.",
+            pending_approval_count=ws.pending_approval_count,
+        )
+
+    if any(k in q_lower for k in ("close this month", "file gst", "monthly filing", "gstr-3b", "gstr-1")):
+        _emit_step("filing", "done", "Prepared Monthly Filing workflow", "")
+        reply_txt = (
+            "Let's close your month in 3 calm steps: check your sales & bills, review supplier bills "
+            "before the 14th, and prepare your return or send it to your CA."
+        )
+        store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_shortcut")
+        return FounderAssistResponse(
+            safe_end_state=SafeEndState.AUTO_VERIFIED,
+            reply=reply_txt,
+            mode="deterministic_shortcut",
+            card_type="filing_wizard",
+            card_data={},
+            ca_details="Guided GSTR-1 / 1A / IMS->2B / GSTR-3B Rule 88A & Rule 26(1) preparation.",
+            pending_approval_count=ws.pending_approval_count,
+        )
+
+    if any(k in q_lower for k in ("government website", "gst portal", "mca portal", "browser co-pilot")):
+        _emit_step("copilot", "done", "Prepared Guided Website Co-Pilot", "")
+        reply_txt = (
+            "I can help guide you step by step on GST, Udyam, or Trademark government websites — "
+            "and I always pause for you to enter OTPs, passwords, or CAPTCHAs yourself."
+        )
+        store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_shortcut")
+        return FounderAssistResponse(
+            safe_end_state=SafeEndState.AUTO_VERIFIED,
+            reply=reply_txt,
+            mode="deterministic_shortcut",
+            card_type="browser_copilot",
+            card_data={},
+            ca_details="Playwright Guided Co-Pilot with fail-closed Human Pause Gates on auth/OTP/CAPTCHA.",
+            pending_approval_count=ws.pending_approval_count,
+        )
+
+    # 5b. Gmail sync or connect shortcut
+    mentions_gmail = "gmail" in q_lower or (
+        any(k in q_lower for k in ("email", "inbox", "mail"))
+        and any(
+            k in q_lower
+            for k in (
+                "fetch",
+                "sync",
+                "pull",
+                "search",
+                "find",
+                "connect",
+                "invoice",
+                "bill",
+                "receipt",
+                "import",
+                "scan",
+                "get",
+                "check",
+            )
+        )
+    )
+    mentions_pull_bills = any(
+        k in q_lower for k in ("pull", "fetch", "sync", "import", "scan", "search", "find")
+    ) and any(
+        k in q_lower for k in ("invoice", "invoices", "bill", "bills", "receipt", "receipts")
+    )
+    if mentions_gmail or mentions_pull_bills:
+        _emit_step("gmail_conn", "running", "Checking Gmail connection status", "")
+    g_status = (
+        _get_combined_email_status()
+        if (mentions_gmail or mentions_pull_bills)
+        else None
+    )
+    if g_status is not None and (mentions_gmail or (mentions_pull_bills and g_status.connected)):
+        wants_manage = any(
+            k in q_lower
+            for k in (
+                "connect another",
+                "add another",
+                "connect gmail",
+                "link gmail",
+                "disconnect",
+                "remove gmail",
+                "setup gmail",
+                "set up gmail",
+                "manage gmail",
+                "manage inbox",
+            )
+        )
+        if g_status.connected and not wants_manage:
+            days_back = _extract_gmail_days_back(q_lower)
+            search_kw = _extract_gmail_search_keyword(clean_q)
+            _emit_step(
+                "gmail_conn",
+                "done",
+                (
+                    f"Connected to {g_status.email_address} via direct local IMAP"
+                    if g_status.provider == "imap"
+                    else f"Connected to {g_status.connected_accounts_count} Gmail inbox(es)"
+                ),
+                f"Window: last {days_back} days" + (f" · Filter: {search_kw}" if search_kw else ""),
+            )
+            sync_res = _run_gmail_sync(
+                GmailSyncRequest(
+                    days_back=days_back,
+                    max_emails=15,
+                    custom_query=search_kw,
+                    demo_mode=False,
+                    save_to_workspace=True,
+                    provider="imap" if g_status.provider == "imap" else "auto",
+                ),
+                on_progress=on_progress,
+            )
+            ws = store.get_workspace_state()
+            if sync_res.imported_count == 0 and days_back < 90:
+                followups: tuple[str, ...] = (
+                    "Fetch invoices from my Gmail from last 90 days",
+                    "Fetch invoices from my Gmail from last 1 year",
+                )
+            elif sync_res.needs_review_count > 0:
+                followups = (
+                    "What needs my approval right now?",
+                    "Fetch invoices from my Gmail from last 90 days",
+                )
+            else:
+                followups = (
+                    "What needs my approval right now?",
+                    "Send clean files to my CA",
+                )
+
+            store.append_chat_exchange(
+                clean_q,
+                sync_res.plain_english_summary,
+                mode="deterministic_gmail_sync",
+            )
+            return FounderAssistResponse(
+                safe_end_state=sync_res.safe_end_state,
+                reply=sync_res.plain_english_summary,
+                mode="deterministic_gmail_sync",
+                card_type="gmail_sync_result",
+                card_data={
+                    "accounts_synced": sync_res.accounts_synced,
+                    "emails_scanned": sync_res.emails_scanned,
+                    "imported_count": sync_res.imported_count,
+                    "duplicate_skipped_count": sync_res.duplicate_skipped_count,
+                    "unsupported_skipped_count": sync_res.unsupported_skipped_count,
+                    "filtered_out_count": sync_res.filtered_out_count,
+                    "needs_review_count": sync_res.needs_review_count,
+                    "auto_verified_count": sync_res.auto_verified_count,
+                    "hard_blocked_count": sync_res.hard_blocked_count,
+                    "days_back": days_back,
+                    "search_filter": search_kw,
+                    "query_used": sync_res.query_used,
+                    "items": [
+                        {
+                            "bill_id": it.bill_id,
+                            "vendor_name": it.vendor_name,
+                            "invoice_no": it.invoice_no,
+                            "filename": it.filename,
+                            "subject": it.subject,
+                            "status": it.status,
+                            "safe_end_state": it.safe_end_state.value,
+                            "total_amount": str(it.total_amount),
+                            "plain_english_note": it.plain_english_note,
+                        }
+                        for it in sync_res.items[:15]
+                    ],
+                },
+                ca_details=(
+                    (
+                        f"Direct read-only TLS IMAP sync ({sync_res.query_used}) over port 993 "
+                        "with BODY.PEEK[] and GST & company screening."
+                    )
+                    if sync_res.mode == "live_imap"
+                    else (
+                        f"Read-only Composio Gmail sync ({sync_res.query_used}) across "
+                        f"{sync_res.accounts_synced} inbox(es) with GST & company screening."
+                    )
+                ),
+                suggested_followups=followups,
+                pending_approval_count=ws.pending_approval_count,
+            )
+
+        _emit_step(
+            "gmail_conn",
+            "done" if g_status.connected else "warning",
+            "Checked Gmail connection",
+            "Connected" if g_status.connected else "Sign-in or Setup needed",
+        )
+        if g_status.connected:
+            reply_txt = (
+                (
+                    f"Your inbox ({g_status.email_address}) is connected via direct local IMAP "
+                    "over TLS port 993 in read-only mode. You can pull bills right here in chat "
+                    "or review the connection in Setup."
+                )
+                if g_status.provider == "imap"
+                else (
+                    f"Your Gmail inbox is connected ({g_status.connected_accounts_count} account(s)). "
+                    "You can pull bills right here in chat or manage connected inboxes in Setup."
+                )
+            )
+            g_data: dict[str, Any] = {
+                "configured": True,
+                "connected": True,
+                "accounts": [a.model_dump(mode="json") for a in g_status.connected_accounts],
+            }
+        elif g_status.configured:
+            reply_txt = (
+                "Your Gmail connector is ready! Sign in with Google (read-only) in Setup so Lemon can "
+                "automatically fetch invoice attachments — or switch to Direct Local IMAP with an "
+                "App Password if you prefer no cloud proxy."
+            )
+            g_data = {"configured": True, "connected": False}
+        else:
+            reply_txt = (
+                "Automatically fetching email bills works two ways in Setup: (1) Direct Local IMAP "
+                "— connect straight from this computer over TLS port 993 with a 16-character App "
+                "Password and no cloud proxy, or (2) 1-Click Google via Composio — add a free "
+                "COMPOSIO_API_KEY to your local .env file and sign in with Google. Until then, you "
+                "can drop any bill PDF, photo, or CSV directly into this chat."
+            )
+            imap_status = get_imap_client().get_status()
+            g_data = {
+                "configured": False,
+                "connected": False,
+                "setup_steps": [
+                    *list(imap_status.setup_steps),
+                    *list(g_status.setup_steps),
+                ],
+            }
+        store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_gmail_status")
+        return FounderAssistResponse(
+            safe_end_state=SafeEndState.AUTO_VERIFIED if g_status.connected else SafeEndState.NEEDS_REVIEW,
+            reply=reply_txt,
+            mode="deterministic_gmail_status",
+            card_type="gmail_connect",
+            card_data=g_data,
+            ca_details=(
+                "Direct read-only TLS IMAP sync (BODY.PEEK[], port 993; no cloud proxy)."
+                if g_status.provider == "imap"
+                else (
+                    "Read-only Composio Gmail allowlist (GMAIL_FETCH_EMAILS, GMAIL_GET_ATTACHMENT, GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID only)."
+                    if g_status.configured
+                    else "Choose Direct Local IMAP (App Password, no cloud proxy) or 1-Click Composio Gmail (read-only allowlist)."
+                )
+            ),
+            pending_approval_count=ws.pending_approval_count,
+        )
+
+    # 6. Default grounded workspace chat
+    _emit_step(
+        "ws_read",
+        "running",
+        f"Checking {ws.brand_profile.brand_name} workspace",
+        f"{ws.total_bills} saved bill(s) · {ws.pending_approval_count} awaiting review",
+    )
+    reply = answer_founder_question(ws, clean_q)
+    _emit_step(
+        "ws_read",
+        "done",
+        "Grounded answer ready",
+        f"Verified against {ws.brand_profile.brand_name} SQLite books",
+    )
+    reply_content = reply.content
+    empty_real_workspace = False
+    if "Load Sample Brand Workspace" in reply_content and not ws.seeded:
+        reply_content = (
+            f"Your workspace for {ws.brand_profile.brand_name} doesn't have any saved bills or "
+            "sales files yet — so I won't guess any totals. Drop a purchase bill PDF/photo or sales "
+            "CSV right here, or open Setup to connect Gmail."
+        )
+        empty_real_workspace = True
+    store.append_chat_exchange(
+        clean_q,
+        reply_content,
+        mode=reply.mode,
+        citations=reply.citations,
+        ai_cost_inr=reply.ai_cost_inr,
+    )
+    show_pending_card = ws.pending_approval_count > 0 and any(
+        k in q_lower for k in ("approv", "pending", "todo", "to-do", "waiting", "review")
+    )
+    return FounderAssistResponse(
+        safe_end_state=ws.safe_end_state,
+        reply=reply_content,
+        mode=reply.mode,
+        citations=reply.citations,
+        card_type=(
+            "pending_approvals"
+            if show_pending_card
+            else ("empty_books_actions" if empty_real_workspace else "")
+        ),
+        card_data={
+            "pending_count": ws.pending_approval_count,
+            "items": [
+                {
+                    "bill_id": b.bill_id,
+                    "vendor_name": b.result.vendor_name or b.bill_id,
+                    "total_amount": str(b.result.total_amount),
+                }
+                for b in ws.pending_bills[:3]
+            ],
+        }
+        if show_pending_card
+        else {},
+        ca_details=(
+            " | ".join(f"{c.label}: {c.value} ({c.source})" for c in reply.citations)
+            if reply.citations
+            else ""
+        ),
+        suggested_followups=reply.suggested_questions[:3],
+        pending_approval_count=ws.pending_approval_count,
+    )
+
+
+@router.post("/api/v1/founder/assist")
+def founder_assist_endpoint(payload: FounderAssistRequest) -> JSONResponse:
+    """Route plain-English founder requests to deterministic checks or grounded SQLite chat."""
+    if not payload.question.strip():
+        return _bill_upload_error("Please type a question or drop a file first.")
+    resp = _execute_founder_assist(payload)
+    return JSONResponse(status_code=200, content=resp.model_dump(mode="json"))
+
+
+@router.post("/api/v1/founder/assist/stream")
+def founder_assist_stream_endpoint(payload: FounderAssistRequest):
+    """Stream live plain-English process steps via SSE before returning the final FounderAssistResponse."""
+    if not payload.question.strip():
+        return _bill_upload_error("Please type a question or drop a file first.")
+
+    event_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+    def _emit(evt: dict[str, Any]) -> None:
+        event_queue.put(evt)
+
+    def _worker() -> None:
+        try:
+            res = _execute_founder_assist(payload, on_progress=_emit)
+            event_queue.put({"type": "result", "data": res.model_dump(mode="json")})
+        except Exception as exc:
+            event_queue.put(
+                {
+                    "type": "error",
+                    "error": f"Request paused safely ({type(exc).__name__}). Please try again.",
+                }
+            )
+        finally:
+            event_queue.put(None)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    def _iter_sse():
+        while True:
+            try:
+                item = event_queue.get(timeout=15.0)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if item is None:
+                break
+            yield f"data: {json.dumps(item)}\n\n"
+
+    return StreamingResponse(
+        _iter_sse(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

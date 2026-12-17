@@ -19,6 +19,10 @@ __all__ = [
     "GmailSyncRequest",
     "GmailSyncedItem",
     "GmailSyncResponse",
+    "IMAPStatusResponse",
+    "IMAPTestRequest",
+    "IMAPTestResponse",
+    "IMAPSyncRequest",
 ]
 
 
@@ -48,6 +52,10 @@ class GmailConnectionStatus(BaseModel):
     last_sync_at: str = ""
     plain_english_status: str
     setup_steps: tuple[str, ...] = ()
+    imap_configured: bool = False
+    imap_host: str = ""
+    imap_email: str = ""
+    available_providers: tuple[str, ...] = ()
 
 
 class GmailConnectRequest(BaseModel):
@@ -91,6 +99,12 @@ class GmailSyncRequest(BaseModel):
     save_to_workspace: bool = True
     brand_state: str = Field(default="", max_length=64)
     brand_gstin: str = Field(default="", max_length=20)
+    provider: str = Field(default="auto", max_length=20)
+    imap_email: str = Field(default="", max_length=254)
+    imap_app_password: str = Field(default="", max_length=128)
+    imap_host: str = Field(default="", max_length=120)
+    imap_port: int = Field(default=0, ge=0, le=65535)
+    imap_folder: str = Field(default="", max_length=80)
 
 
 class GmailSyncedItem(BaseModel):
@@ -133,3 +147,57 @@ class GmailSyncResponse(BaseModel):
     drafts: tuple[PurchaseBillDraft, ...] = ()
     batch: PurchaseBillBatchResult | None = None
     plain_english_summary: str
+
+
+class IMAPStatusResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    configured: bool
+    host: str
+    port: int
+    folder: str
+    email_address: str = ""
+    allowed_hosts: tuple[str, ...] = ()
+    synced_emails_count: int = 0
+    last_sync_at: str = ""
+    plain_english_status: str
+    setup_steps: tuple[str, ...] = ()
+
+
+class IMAPTestRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    email_address: str = Field(default="", max_length=254)
+    app_password: str = Field(default="", max_length=128)
+    host: str = Field(default="", max_length=120)
+    port: int = Field(default=0, ge=0, le=65535)
+    folder: str = Field(default="", max_length=80)
+
+
+class IMAPTestResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    safe_end_state: SafeEndState
+    connected: bool = False
+    host: str = ""
+    port: int = 993
+    folder: str = "INBOX"
+    email_address: str = ""
+    message_count: int = 0
+    plain_english_message: str
+
+
+class IMAPSyncRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    days_back: int = Field(default=30, ge=1, le=365)
+    max_emails: int = Field(default=15, ge=1, le=25)
+    custom_query: str = Field(default="", max_length=300)
+    save_to_workspace: bool = True
+    brand_state: str = Field(default="", max_length=64)
+    brand_gstin: str = Field(default="", max_length=20)
+    email_address: str = Field(default="", max_length=254)
+    app_password: str = Field(default="", max_length=128)
+    host: str = Field(default="", max_length=120)
+    port: int = Field(default=0, ge=0, le=65535)
+    folder: str = Field(default="", max_length=80)

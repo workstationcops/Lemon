@@ -257,6 +257,10 @@ from src.schemas.gmail import (
     GmailSyncRequest,
     GmailSyncedItem,
     GmailSyncResponse,
+    IMAPStatusResponse,
+    IMAPTestRequest,
+    IMAPTestResponse,
+    IMAPSyncRequest,
 )
 
 from src.schemas.browser import (
@@ -506,6 +510,10 @@ __all__ = [
     "GmailSyncRequest",
     "GmailSyncedItem",
     "GmailSyncResponse",
+    "IMAPStatusResponse",
+    "IMAPTestRequest",
+    "IMAPTestResponse",
+    "IMAPSyncRequest",
     "BrowserPortalType",
     "BrowserStepKind",
     "BrowserStepStatus",

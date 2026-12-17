@@ -15,6 +15,7 @@ CLIENT_MODULES = {
     "google.generativeai",
     "httpx",
     "requests",
+    "imaplib",
 }
 
 

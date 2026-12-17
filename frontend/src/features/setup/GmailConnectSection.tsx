@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -6,13 +6,14 @@ import {List, ListItem} from '@astryxdesign/core/List';
 import {Selector} from '@astryxdesign/core/Selector';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
+import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
 import {CADetailsDisclosure} from '../../components/CADetailsDisclosure';
 import {apiDelete, apiGet, apiPost} from '../../lib/api';
 import {formatInr} from '../../lib/constants';
-import type {BrandProfile, GmailConnectionStatus} from '../../lib/types';
+import type {BrandProfile, GmailConnectionStatus, IMAPStatusResponse} from '../../lib/types';
 
 interface GmailSyncItemPreview {
   bill_id?: string;
@@ -24,10 +25,27 @@ interface GmailSyncItemPreview {
   plain_english_note?: string;
 }
 
+type EmailSetupTab = 'imap' | 'composio';
+type FeedbackStatus = 'info' | 'warning' | 'error' | 'success';
+
+interface FeedbackState {
+  status: FeedbackStatus;
+  title: string;
+  description: string;
+}
+
 const WINDOW_OPTIONS = [
   {value: '30', label: 'Last 30 days'},
   {value: '90', label: 'Last 90 days'},
   {value: '365', label: 'Last 1 year'},
+];
+
+const IMAP_SERVER_OPTIONS = [
+  {value: 'imap.gmail.com', label: 'Gmail (imap.gmail.com)'},
+  {value: 'imap.zoho.in', label: 'Zoho Mail India (imap.zoho.in)'},
+  {value: 'imap.zoho.com', label: 'Zoho Mail Global (imap.zoho.com)'},
+  {value: 'outlook.office365.com', label: 'Outlook / Microsoft 365 (outlook.office365.com)'},
+  {value: 'imap.fastmail.com', label: 'Fastmail (imap.fastmail.com)'},
 ];
 
 interface GmailConnectSectionProps {
@@ -39,6 +57,10 @@ interface GmailConnectSectionProps {
 export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConnectSectionProps) {
   const showToast = useToast();
   const [status, setStatus] = useState<GmailConnectionStatus | null>(null);
+  const [imapStatus, setImapStatus] = useState<IMAPStatusResponse | null>(null);
+  const [activeTab, setActiveTab] = useState<EmailSetupTab>('imap');
+  const tabInitializedRef = useRef(false);
+  const imapHostSyncedRef = useRef(false);
   const [alias, setAlias] = useState('Work Gmail');
   const [daysBack, setDaysBack] = useState('30');
   const [searchKeyword, setSearchKeyword] = useState('');
@@ -47,10 +69,23 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   const [connectError, setConnectError] = useState('');
   const [isBusy, setIsBusy] = useState(false);
 
+  const [imapHost, setImapHost] = useState('imap.gmail.com');
+  const [imapEmail, setImapEmail] = useState('');
+  const [imapPassword, setImapPassword] = useState('');
+  const [imapDaysBack, setImapDaysBack] = useState('30');
+  const [imapKeyword, setImapKeyword] = useState('');
+  const [imapFeedback, setImapFeedback] = useState<FeedbackState | null>(null);
+
   async function refreshStatus() {
-    const res = await apiGet<GmailConnectionStatus>('/api/v1/gmail/status');
-    if (res.ok) {
-      setStatus(res.data);
+    const [gmailRes, imapRes] = await Promise.all([
+      apiGet<GmailConnectionStatus>('/api/v1/gmail/status'),
+      apiGet<IMAPStatusResponse>('/api/v1/gmail/imap/status'),
+    ]);
+    if (gmailRes.ok) {
+      setStatus(gmailRes.data);
+    }
+    if (imapRes.ok) {
+      setImapStatus(imapRes.data);
     }
   }
 
@@ -62,6 +97,24 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, []);
+
+  useEffect(() => {
+    if (!status || tabInitializedRef.current) {
+      return;
+    }
+    tabInitializedRef.current = true;
+    setActiveTab(status.provider === 'imap' || !status.configured ? 'imap' : 'composio');
+  }, [status]);
+
+  useEffect(() => {
+    if (!imapStatus || imapHostSyncedRef.current) {
+      return;
+    }
+    imapHostSyncedRef.current = true;
+    if (IMAP_SERVER_OPTIONS.some((opt) => opt.value === imapStatus.host)) {
+      setImapHost(imapStatus.host);
+    }
+  }, [imapStatus]);
 
   useEffect(() => {
     const accounts = status?.connected_accounts ?? [];
@@ -145,6 +198,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
       max_emails: 15,
       custom_query: demoMode ? '' : searchKeyword.trim(),
       demo_mode: demoMode,
+      provider: demoMode ? 'auto' : 'composio',
       save_to_workspace: true,
       brand_state: profile.brand_state,
       brand_gstin: profile.brand_gstin,
@@ -155,6 +209,101 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
     await refreshStatus();
     await onSynced();
   }
+
+  async function testImapConnection() {
+    setIsBusy(true);
+    setImapFeedback(null);
+    const hasTypedCreds = Boolean(imapEmail.trim() || imapPassword.trim());
+    const res = await apiPost<{
+      connected?: boolean;
+      plain_english_message?: string;
+    }>(
+      '/api/v1/gmail/imap/test',
+      hasTypedCreds
+        ? {
+            email_address: imapEmail.trim(),
+            app_password: imapPassword,
+            host: imapHost,
+            port: 993,
+            folder: imapStatus?.folder || 'INBOX',
+          }
+        : {},
+    );
+    setIsBusy(false);
+    const connected = res.ok && Boolean(res.data.connected);
+    const message =
+      res.data.plain_english_message ||
+      res.error ||
+      'Could not test the direct local IMAP connection right now.';
+    setImapFeedback({
+      status: connected ? 'success' : 'error',
+      title: connected ? 'Local IMAP connected' : 'Local IMAP test needs attention',
+      description: message,
+    });
+    showToast({
+      body: message,
+      type: connected ? 'info' : 'error',
+      uniqueID: 'gmail-imap-test',
+    });
+    await refreshStatus();
+  }
+
+  async function runImapSync() {
+    setIsBusy(true);
+    setImapFeedback(null);
+    const hasTypedCreds = Boolean(imapEmail.trim() || imapPassword.trim());
+    const res = await apiPost<{
+      plain_english_summary?: string;
+      items?: GmailSyncItemPreview[];
+    }>('/api/v1/gmail/imap/sync', {
+      days_back: Number(imapDaysBack) || 30,
+      max_emails: 15,
+      custom_query: imapKeyword.trim(),
+      save_to_workspace: true,
+      brand_state: profile.brand_state,
+      brand_gstin: profile.brand_gstin,
+      ...(hasTypedCreds
+        ? {
+            email_address: imapEmail.trim(),
+            app_password: imapPassword,
+            host: imapHost,
+            port: 993,
+            folder: imapStatus?.folder || 'INBOX',
+          }
+        : {}),
+    });
+    setIsBusy(false);
+    const summary =
+      res.data.plain_english_summary ||
+      res.error ||
+      'Direct local IMAP bill fetch finished.';
+    setSyncSummary(summary);
+    setSyncedItems(Array.isArray(res.data.items) ? res.data.items : []);
+    setImapFeedback({
+      status: res.ok ? 'success' : 'warning',
+      title: res.ok ? 'Local IMAP fetch finished' : 'Local IMAP fetch needs your review',
+      description: summary,
+    });
+    if (res.ok) {
+      setImapPassword('');
+    }
+    await refreshStatus();
+    await onSynced();
+  }
+
+  const composioConfigured = Boolean(
+    status?.available_providers
+      ? status.available_providers.includes('composio')
+      : status?.configured && status.provider !== 'imap',
+  );
+  const composioAccounts = (status?.connected_accounts ?? []).filter(
+    (acc) => !acc.connected_account_id.startsWith('imap-'),
+  );
+  const composioConnected = composioConfigured && composioAccounts.length > 0;
+
+  const imapSetupGuide = (imapStatus?.setup_steps ?? [])
+    .map((step, idx) => `${idx + 1}. ${step}`)
+    .join(' ');
 
   return (
     <Card padding={4} variant="muted">
@@ -178,124 +327,232 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
           />
         </HStack>
 
-        {connectError && (
-          <Banner
-            status="error"
-            collapsible={false}
-            title="Could not open Gmail sign-in"
-            description={connectError}
-          />
-        )}
+        <TabList
+          hasDivider
+          value={activeTab}
+          onChange={(v) => setActiveTab(v as EmailSetupTab)}>
+          <Tab value="imap" label="Direct Local IMAP (Private)" />
+          <Tab value="composio" label="1-Click Google (Composio)" />
+        </TabList>
 
-        {status?.connected_accounts && status.connected_accounts.length > 0 && (
-          <List density="compact" hasDividers>
-            {status.connected_accounts.map((acc) => (
-              <ListItem
-                key={acc.connected_account_id}
-                label={acc.email_address || acc.alias || acc.connected_account_id}
-                description={acc.email_address && acc.alias ? acc.alias : 'Connected Gmail inbox'}
-                endContent={
-                  <Button
-                    label="Disconnect"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void disconnectAccount(acc.connected_account_id)}
-                  />
-                }
-              />
-            ))}
-          </List>
-        )}
-
-        {status && !status.configured && (
-          <VStack gap={2}>
+        {activeTab === 'imap' && (
+          <VStack gap={3}>
             <Banner
               status="info"
               collapsible={false}
-              title="One-time setup needed to connect real Gmail"
-              description="Add a free COMPOSIO_API_KEY to your local .env file and restart Lemon — then 1-click Google sign-in will pull invoice PDFs automatically. Until then, you can drop bill PDFs or photos right into Ask Lemon or Money & Tax."
+              title="Private direct connection from this computer"
+              description="Connects straight from this computer over TLS (port 993) in read-only mode (BODY.PEEK[]), with zero third-party cloud proxy. Your App Password is never saved to SQLite or browser storage."
             />
-            {status.setup_steps && status.setup_steps.length > 0 && (
-              <List density="compact" hasDividers>
-                {status.setup_steps.map((step, idx) => (
-                  <ListItem key={idx} label={`Step ${idx + 1}`} description={step} />
-                ))}
-              </List>
+
+            {imapStatus?.plain_english_status && (
+              <Text type="supporting" color="secondary">
+                {imapStatus.plain_english_status}
+              </Text>
             )}
-          </VStack>
-        )}
 
-        {status?.connected && !profile.brand_gstin.trim() && (
-          <Banner
-            status="info"
-            collapsible={false}
-            title="Add your GSTIN for strict B2B matching"
-            description="Your company GSTIN isn't saved in Setup → Your Business yet. Lemon is matching by company name right now — add your 15-digit GSTIN so only bills carrying your exact GSTIN are imported."
-          />
-        )}
+            {imapFeedback && (
+              <Banner
+                status={imapFeedback.status}
+                collapsible={false}
+                title={imapFeedback.title}
+                description={imapFeedback.description}
+              />
+            )}
 
-        {status?.configured && status?.connected && (
-          <HStack gap={2} vAlign="end" wrap="wrap">
-            <Selector
-              label="Search window"
-              options={WINDOW_OPTIONS}
-              value={daysBack}
-              onChange={(v) => v && setDaysBack(v)}
-            />
-            <TextInput
-              label="Vendor or keyword"
-              isOptional
-              placeholder="e.g. Amazon, Shiprocket"
-              value={searchKeyword}
-              onChange={setSearchKeyword}
-              width={220}
-            />
-            <Button
-              label="Sync bills now"
-              variant="primary"
-              size="sm"
-              isLoading={isBusy}
-              onClick={() => void runSync(false)}
-            />
-          </HStack>
-        )}
+            {imapStatus?.configured && !profile.brand_gstin.trim() && (
+              <Banner
+                status="info"
+                collapsible={false}
+                title="Add your GSTIN for strict B2B matching"
+                description="Your company GSTIN isn't saved in Setup → Your Business yet. Lemon is matching by company name right now — add your 15-digit GSTIN so only bills carrying your exact GSTIN are imported."
+              />
+            )}
 
-        <HStack gap={2} vAlign="end" wrap="wrap">
-          {status?.configured ? (
-            <>
+            <HStack gap={2} vAlign="end" wrap="wrap">
+              <Selector
+                label="Mail server"
+                options={IMAP_SERVER_OPTIONS}
+                value={imapHost}
+                onChange={(v) => v && setImapHost(v)}
+              />
               <TextInput
-                label="Inbox label"
-                value={alias}
-                onChange={setAlias}
+                type="email"
+                label="Email address"
+                isOptional
+                placeholder="accounts@yourbrand.in"
+                value={imapEmail}
+                onChange={setImapEmail}
+                width={240}
+              />
+              <TextInput
+                type="password"
+                autoComplete="off"
+                label="16-character App Password"
+                isOptional
+                placeholder="xxxx xxxx xxxx xxxx"
+                value={imapPassword}
+                onChange={setImapPassword}
+                width={240}
+              />
+            </HStack>
+
+            <HStack gap={2} vAlign="end" wrap="wrap">
+              <Selector
+                label="Search window"
+                options={WINDOW_OPTIONS}
+                value={imapDaysBack}
+                onChange={(v) => v && setImapDaysBack(v)}
+              />
+              <TextInput
+                label="Vendor or keyword"
+                isOptional
+                placeholder="e.g. Amazon, Shiprocket"
+                value={imapKeyword}
+                onChange={setImapKeyword}
                 width={220}
               />
               <Button
-                label={status?.connected ? 'Add another Gmail inbox' : 'Connect Gmail (1-Click)'}
+                label="Test connection"
                 variant="secondary"
                 size="sm"
                 isLoading={isBusy}
-                onClick={() => void connectGmail()}
+                onClick={() => void testImapConnection()}
               />
-            </>
-          ) : (
-            <Button
-              label="Refresh status"
-              variant="secondary"
-              size="sm"
-              isLoading={isBusy}
-              onClick={() => void refreshStatus()}
-            />
-          )}
-          {isSampleMode && (
-            <Button
-              label="Preview sample inbox sync"
-              variant="ghost"
-              size="sm"
-              isLoading={isBusy}
-              onClick={() => void runSync(true)}
-            />
-          )}
-        </HStack>
+              <Button
+                label="Fetch bills directly"
+                variant="primary"
+                size="sm"
+                isLoading={isBusy}
+                onClick={() => void runImapSync()}
+              />
+            </HStack>
+
+            {imapSetupGuide && <CADetailsDisclosure details={imapSetupGuide} />}
+          </VStack>
+        )}
+
+        {activeTab === 'composio' && (
+          <VStack gap={3}>
+            {connectError && (
+              <Banner
+                status="error"
+                collapsible={false}
+                title="Could not open Gmail sign-in"
+                description={connectError}
+              />
+            )}
+
+            {composioAccounts.length > 0 && (
+              <List density="compact" hasDividers>
+                {composioAccounts.map((acc) => (
+                  <ListItem
+                    key={acc.connected_account_id}
+                    label={acc.email_address || acc.alias || acc.connected_account_id}
+                    description={acc.email_address && acc.alias ? acc.alias : 'Connected Gmail inbox'}
+                    endContent={
+                      <Button
+                        label="Disconnect"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void disconnectAccount(acc.connected_account_id)}
+                      />
+                    }
+                  />
+                ))}
+              </List>
+            )}
+
+            {status && !composioConfigured && (
+              <VStack gap={2}>
+                <Banner
+                  status="info"
+                  collapsible={false}
+                  title="One-time setup needed to connect real Gmail"
+                  description="Add a free COMPOSIO_API_KEY to your local .env file and restart Lemon — then 1-click Google sign-in will pull invoice PDFs automatically. Until then, you can drop bill PDFs or photos right into Ask Lemon or Money & Tax."
+                />
+                {status.setup_steps && status.setup_steps.length > 0 && (
+                  <List density="compact" hasDividers>
+                    {status.setup_steps.map((step, idx) => (
+                      <ListItem key={idx} label={`Step ${idx + 1}`} description={step} />
+                    ))}
+                  </List>
+                )}
+              </VStack>
+            )}
+
+            {composioConnected && !profile.brand_gstin.trim() && (
+              <Banner
+                status="info"
+                collapsible={false}
+                title="Add your GSTIN for strict B2B matching"
+                description="Your company GSTIN isn't saved in Setup → Your Business yet. Lemon is matching by company name right now — add your 15-digit GSTIN so only bills carrying your exact GSTIN are imported."
+              />
+            )}
+
+            {composioConfigured && composioConnected && (
+              <HStack gap={2} vAlign="end" wrap="wrap">
+                <Selector
+                  label="Search window"
+                  options={WINDOW_OPTIONS}
+                  value={daysBack}
+                  onChange={(v) => v && setDaysBack(v)}
+                />
+                <TextInput
+                  label="Vendor or keyword"
+                  isOptional
+                  placeholder="e.g. Amazon, Shiprocket"
+                  value={searchKeyword}
+                  onChange={setSearchKeyword}
+                  width={220}
+                />
+                <Button
+                  label="Sync bills now"
+                  variant="primary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void runSync(false)}
+                />
+              </HStack>
+            )}
+
+            <HStack gap={2} vAlign="end" wrap="wrap">
+              {composioConfigured ? (
+                <>
+                  <TextInput
+                    label="Inbox label"
+                    value={alias}
+                    onChange={setAlias}
+                    width={220}
+                  />
+                  <Button
+                    label={composioConnected ? 'Add another Gmail inbox' : 'Connect Gmail (1-Click)'}
+                    variant="secondary"
+                    size="sm"
+                    isLoading={isBusy}
+                    onClick={() => void connectGmail()}
+                  />
+                </>
+              ) : (
+                <Button
+                  label="Refresh status"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void refreshStatus()}
+                />
+              )}
+              {isSampleMode && (
+                <Button
+                  label="Preview sample inbox sync"
+                  variant="ghost"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void runSync(true)}
+                />
+              )}
+            </HStack>
+          </VStack>
+        )}
 
         {syncSummary && <Text type="supporting">{syncSummary}</Text>}
 

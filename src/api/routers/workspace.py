@@ -1,0 +1,701 @@
+"""Domain FastAPI router: workspace endpoints."""
+from __future__ import annotations
+
+import base64
+import json
+import re
+import sys
+from datetime import date
+from decimal import Decimal
+from typing import Annotated, Any
+
+from fastapi import APIRouter, File, Form, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+
+from src.api.security import (
+    CSRF_HEADER_NAME,
+    get_csrf_token,
+    inject_csrf_meta,
+)
+
+from src.ai.fx_rates import lookup_usd_inr_rate
+from src.db.migrations import normalize_return_period
+from src.engine.gstr2b import reconcile_gstr2b
+from src.engine.reconcile_sales import reconcile_d2c_sales
+from src.ingest.gstr2b_json import (
+    MAX_GSTR2B_BYTES,
+    load_sample_gstr2b_json,
+    parse_gstr2b_json,
+)
+from src.ingest.purchase_bills import (
+    ALLOWED_UPLOAD_MIMES,
+)
+from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
+from src.ingest.shiprocket_csv import parse_shiprocket_csv
+from src.ingest.shopify_csv import parse_shopify_orders
+from src.schema import (
+    BrandProfile,
+    BrandProfileUpdateRequest,
+    CompanyCreateRequest,
+    CompanyGSTINCreateRequest,
+    default_today_ist,
+    GSTR2BReconRequest,
+    SafeEndState,
+    SalesReconRequest,
+    WorkspaceBillApproveRequest,
+    WorkspaceBillSaveRequest,
+)
+
+
+
+from src.api.deps import (
+    STATIC_DIR,
+    SAMPLE_DIR,
+    FEATURE_LIST_PATH,
+    HARNESS_REPORT_PATH,
+    get_workspace_store,
+    _build_initial_sample_drafts,
+)
+
+from src.api.routers.bills import _bill_upload_error
+
+def _lookup_usd_inr_rate(as_of: Any) -> Any:
+    """Honor legacy test patches on ``src.api.main.lookup_usd_inr_rate``."""
+    main_mod = sys.modules.get("src.api.main")
+    patched = getattr(main_mod, "lookup_usd_inr_rate", None) if main_mod is not None else None
+    if patched is not None:
+        return patched(as_of)
+    return lookup_usd_inr_rate(as_of)
+
+
+router = APIRouter()
+
+
+@router.get("/", include_in_schema=False)
+def serve_cockpit() -> HTMLResponse:
+    index_path = STATIC_DIR / "index.html"
+    if not index_path.exists():
+        return HTMLResponse(content="<!doctype html><html><body><div id=\"root\"></div></body></html>", status_code=200)
+    html_text = index_path.read_text(encoding="utf-8")
+    return HTMLResponse(
+        content=inject_csrf_meta(html_text),
+        status_code=200,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "same-origin",
+        },
+    )
+
+
+@router.get("/api/v1/security/csrf")
+def security_csrf_token() -> JSONResponse:
+    """Return the active per-session CSRF token for same-origin UI helpers."""
+    return JSONResponse(
+        status_code=200,
+        content={
+            "csrf_token": get_csrf_token(),
+            "header_name": CSRF_HEADER_NAME,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "service": "lemon-d2c-os"}
+
+
+@router.get("/api/v1/status")
+def system_status() -> dict[str, Any]:
+    """Return live feature roadmap progress and latest automated safety check status."""
+    features: list[dict[str, Any]] = []
+    if FEATURE_LIST_PATH.exists():
+        raw = json.loads(FEATURE_LIST_PATH.read_text(encoding="utf-8"))
+        features = raw.get("features", [])
+
+    harness_verdict = "NOT_RUN"
+    harness_summary = "Run the automated quality gate to generate a report."
+    if HARNESS_REPORT_PATH.exists():
+        report_text = HARNESS_REPORT_PATH.read_text(encoding="utf-8")
+        for line in report_text.splitlines():
+            if line.startswith("- **Overall Judge Verdict:**"):
+                harness_verdict = line.split("`")[1] if "`" in line else "PASS"
+            elif line.startswith("- **Summary:**"):
+                harness_summary = line.replace("- **Summary:**", "").strip()
+
+    completed = sum(1 for f in features if f.get("passes") is True)
+    return {
+        "service": "lemon-d2c-os",
+        "completed_features": completed,
+        "total_features": len(features),
+        "harness_verdict": harness_verdict,
+        "harness_summary": harness_summary,
+        "features": features,
+    }
+
+
+@router.get("/api/v1/demo/sample-month")
+def demo_sample_month() -> dict[str, str]:
+    """Return built-in sample D2C month CSVs (with alerts and resolved variant) for 1-click UI testing."""
+    shopify_csv = (SAMPLE_DIR / "shopify_orders.csv").read_text(encoding="utf-8")
+    shiprocket_csv = (SAMPLE_DIR / "shiprocket_shipments.csv").read_text(encoding="utf-8")
+    razorpay_csv = (SAMPLE_DIR / "razorpay_settlements.csv").read_text(encoding="utf-8")
+    resolved_shiprocket_csv = shiprocket_csv.replace(
+        "#1005,AWB90005,Delhivery,Delivered,COD,1499.00,1499.00,0.00,,,70.00,0.00,118.00,2026-12-06,",
+        "#1005,AWB90005,Delhivery,Delivered,COD,1499.00,1499.00,1499.00,SRUTR2026121405,2026-12-14,70.00,0.00,0.00,2026-12-06,",
+    )
+    return {
+        "seller_state": "MH",
+        "recon_date": "2026-12-14",
+        "shopify_csv": shopify_csv,
+        "shiprocket_csv": shiprocket_csv,
+        "resolved_shiprocket_csv": resolved_shiprocket_csv,
+        "razorpay_csv": razorpay_csv,
+    }
+
+
+@router.get("/api/v1/workspace/state")
+def get_workspace_state_endpoint(
+    company_id: str | None = None,
+    return_period: str | None = None,
+) -> JSONResponse:
+    """Return complete persisted SQLite workspace state, optionally scoped by company and return_period."""
+    try:
+        ws = get_workspace_store().get_workspace_state(
+            company_id=company_id,
+            return_period=return_period,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.get("/api/v1/workspace/companies")
+def list_workspace_companies_endpoint() -> JSONResponse:
+    """List all registered companies, active company ID, and per-company GSTINs."""
+    store = get_workspace_store()
+    companies = store.list_companies()
+    active_id = store.get_active_company_id()
+    gstins_by_company = {
+        comp.company_id: [g.model_dump(mode="json") for g in store.list_company_gstins(comp.company_id)]
+        for comp in companies
+    }
+    return JSONResponse(
+        status_code=200,
+        content={
+            "active_company_id": active_id,
+            "companies": [c.model_dump(mode="json") for c in companies],
+            "gstins_by_company": gstins_by_company,
+        },
+    )
+
+
+@router.post("/api/v1/workspace/companies")
+def create_workspace_company_endpoint(payload: CompanyCreateRequest) -> JSONResponse:
+    """Create a new company entity in SQLite for multi-company / CA firm isolation."""
+    store = get_workspace_store()
+    try:
+        comp = store.create_company(payload)
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "created",
+            "company": comp.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/companies/{company_id}/activate")
+def activate_workspace_company_endpoint(company_id: str) -> JSONResponse:
+    """Switch the active workspace company and return its isolated workspace state."""
+    store = get_workspace_store()
+    try:
+        comp = store.set_active_company_id(company_id)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": str(exc)},
+        )
+    ws = store.get_workspace_state(company_id=comp.company_id)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "activated",
+            "active_company_id": comp.company_id,
+            "company": comp.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/companies/{company_id}/gstins")
+def add_company_gstin_endpoint(
+    company_id: str, payload: CompanyGSTINCreateRequest
+) -> JSONResponse:
+    """Register an additional state GSTIN under a company."""
+    store = get_workspace_store()
+    try:
+        rec = store.add_company_gstin(company_id, payload)
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "added",
+            "gstin": rec.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/companies/{company_id}/gstins/{gstin_id}/activate")
+def activate_company_gstin_endpoint(company_id: str, gstin_id: str) -> JSONResponse:
+    """Set an existing state GSTIN as primary for the company and refresh workspace state."""
+    store = get_workspace_store()
+    try:
+        rec = store.set_primary_company_gstin(company_id, gstin_id)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": str(exc)},
+        )
+    ws = store.get_workspace_state(company_id=rec.company_id)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "activated",
+            "gstin": rec.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/backup")
+def backup_workspace_endpoint(format: str = "zip") -> Response:
+    """Create a verified SQLite online backup ZIP + SHA-256 checksum."""
+    store = get_workspace_store()
+    zip_bytes, meta = store.create_backup_zip()
+    if format.strip().lower() == "json":
+        return JSONResponse(
+            status_code=200,
+            content={
+                **meta,
+                "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
+            },
+        )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{meta["filename"]}"',
+            "X-Lemon-Backup-SHA256": str(meta["zip_sha256"]),
+            "X-Lemon-DB-SHA256": str(meta["db_sha256"]),
+            "X-Lemon-Schema-Version": str(meta["schema_version"]),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/restore")
+async def restore_workspace_endpoint(
+    file: Annotated[UploadFile, File()],
+    expected_sha256: Annotated[str, Form()] = "",
+) -> JSONResponse:
+    """Restore SQLite workspace atomically from a verified Lemon backup ZIP."""
+    raw_bytes = await file.read()
+    store = get_workspace_store()
+    try:
+        report = store.restore_from_backup_zip(
+            raw_bytes,
+            expected_sha256=expected_sha256,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    ws = store.get_workspace_state()
+    return JSONResponse(
+        status_code=200,
+        content={
+            **report,
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/profile")
+def update_workspace_profile_endpoint(payload: BrandProfileUpdateRequest) -> JSONResponse:
+    """Update brand profile and deterministically re-verify saved bills/GSTR-2B."""
+    if not payload.brand_name.strip():
+        return _bill_upload_error("Brand name cannot be blank or whitespace only.")
+    store = get_workspace_store()
+    try:
+        ws = store.update_brand_profile(payload)
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.post("/api/v1/workspace/seed-sample")
+def seed_sample_workspace_endpoint() -> JSONResponse:
+    """Seed Dec 2026 sample D2C sales, 6 purchase bills (3 verified + 3 pending), and GSTR-2B into SQLite."""
+    store = get_workspace_store()
+    brand_profile = BrandProfile()
+    recon_dt = date(2026, 12, 14)
+
+    shopify_csv = (SAMPLE_DIR / "shopify_orders.csv").read_text(encoding="utf-8")
+    shiprocket_csv = (SAMPLE_DIR / "shiprocket_shipments.csv").read_text(encoding="utf-8")
+    razorpay_csv = (SAMPLE_DIR / "razorpay_settlements.csv").read_text(encoding="utf-8")
+
+    orders = parse_shopify_orders(shopify_csv, default_date=recon_dt)
+    shipments = parse_shiprocket_csv(shiprocket_csv, default_date=recon_dt)
+    settlements = parse_razorpay_settlement_csv(razorpay_csv, default_date=recon_dt)
+    sales_summary = reconcile_d2c_sales(
+        orders=orders,
+        shipments=shipments,
+        settlements=settlements,
+        seller_state=brand_profile.brand_state,
+        recon_date=recon_dt,
+    )
+
+    drafts = _build_initial_sample_drafts(brand_gstin=brand_profile.brand_gstin)
+    gstr2b_json = load_sample_gstr2b_json()
+
+    ws = store.seed_workspace(
+        brand_profile=brand_profile,
+        bills=drafts,
+        sales_summary=sales_summary,
+        sales_recon_date=recon_dt,
+        gstr2b_json=gstr2b_json,
+        booking_date=recon_dt,
+    )
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.post("/api/v1/workspace/reset")
+def reset_workspace_endpoint() -> JSONResponse:
+    """Clear saved workspace books, runs, chat, and audit logs cleanly."""
+    ws = get_workspace_store().reset_workspace()
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.post("/api/v1/workspace/bills/save")
+def save_workspace_bill_endpoint(payload: WorkspaceBillSaveRequest) -> JSONResponse:
+    """Save or update a purchase bill draft in SQLite after deterministic verification."""
+    store = get_workspace_store()
+    try:
+        bill_res, ws = store.save_purchase_bill(
+            payload.draft,
+            booking_date=payload.booking_date,
+            return_period=payload.return_period,
+            company_id=payload.company_id,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    if bill_res.safe_end_state == SafeEndState.AUTO_VERIFIED:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "auto_verified",
+                "safe_end_state": bill_res.safe_end_state.value,
+                "bill": bill_res.model_dump(mode="json"),
+                "workspace": ws.model_dump(mode="json"),
+            },
+        )
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "review_draft",
+            "safe_end_state": bill_res.safe_end_state.value,
+            "bill": bill_res.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/bills/cleanup-invalid")
+def cleanup_invalid_bills_endpoint() -> JSONResponse:
+    """Remove failed/unreadable zero-value bill imports cleanly while keeping valid bills and profile."""
+    removed, ws = get_workspace_store().cleanup_invalid_bills(actor="founder")
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "cleaned",
+            "removed_count": removed,
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.get("/api/v1/workspace/bills/{bill_id}/document")
+def get_workspace_bill_document_endpoint(bill_id: str) -> Response:
+    """Serve stored original PDF/image invoice bytes inline for preview inside To-Do / Money & Tax."""
+    doc = get_workspace_store().get_bill_document(bill_id)
+    if doc is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "not_found",
+                "error": f"Original invoice file for '{bill_id}' was not saved locally.",
+            },
+        )
+    filename, mime_type, file_bytes = doc
+    safe_mime = mime_type if mime_type in ALLOWED_UPLOAD_MIMES else "application/pdf"
+    safe_fn = re.sub(r"[^A-Za-z0-9._ -]+", "_", filename).strip() or "invoice.pdf"
+    return Response(
+        content=file_bytes,
+        media_type=safe_mime,
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_fn}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.delete("/api/v1/workspace/bills/{bill_id}")
+def delete_workspace_bill_endpoint(bill_id: str) -> JSONResponse:
+    """Remove a saved purchase bill from SQLite without resetting the brand profile."""
+    deleted, ws = get_workspace_store().delete_purchase_bill(bill_id)
+    if not deleted:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": f"Bill '{bill_id}' was not found."},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "deleted",
+            "safe_end_state": ws.safe_end_state.value,
+            "bill_id": bill_id.strip(),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/bills/{bill_id}/approve")
+def approve_workspace_bill_endpoint(
+    bill_id: str, payload: WorkspaceBillApproveRequest
+) -> JSONResponse:
+    """Edit and verify/approve a saved bill in SQLite, enforcing all non-bypassable tax guards."""
+    store = get_workspace_store()
+    try:
+        bill_res, ws, err = store.approve_or_update_bill(bill_id, payload)
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    if err is not None or bill_res is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "not_found",
+                "error": err or f"Bill '{bill_id}' was not found.",
+            },
+        )
+    if bill_res.safe_end_state == SafeEndState.AUTO_VERIFIED:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "auto_verified",
+                "safe_end_state": bill_res.safe_end_state.value,
+                "bill": bill_res.model_dump(mode="json"),
+                "workspace": ws.model_dump(mode="json"),
+            },
+        )
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "review_draft",
+            "safe_end_state": bill_res.safe_end_state.value,
+            "bill": bill_res.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.get("/api/v1/fx/usd-inr")
+def lookup_usd_inr_endpoint(as_of: date | None = None) -> JSONResponse:
+    """Return CGST Rule 34(2) compliant historical/reference USD-to-INR exchange rate."""
+    quote = _lookup_usd_inr_rate(as_of)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "rate": str(quote.rate),
+            "requested_date": quote.requested_date.isoformat(),
+            "effective_date": quote.effective_date.isoformat(),
+            "source_label": quote.source_label,
+            "is_live_reference": quote.is_live_reference,
+            "legal_basis": quote.legal_basis,
+        },
+    )
+
+
+@router.post("/api/v1/workspace/bills/{bill_id}/refresh-fx")
+def refresh_bill_fx_endpoint(bill_id: str) -> JSONResponse:
+    """Populate a foreign USD bill with the Rule 34(2) exchange rate for its Time of Supply date without auto-approving."""
+    store = get_workspace_store()
+    target_id = bill_id.strip()
+    existing = next((d for d in store.get_saved_drafts() if d.bill_id == target_id), None)
+    if existing is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "not_found",
+                "error": f"Bill '{target_id}' was not found.",
+            },
+        )
+    if existing.usd_amount <= Decimal("0.00"):
+        return _bill_upload_error("Only foreign USD bills require an exchange rate lookup.")
+
+    quote = _lookup_usd_inr_rate(existing.invoice_date)
+    req = WorkspaceBillApproveRequest(
+        fx_rate=quote.rate,
+        fx_rate_source=quote.source_label,
+        fx_rate_date=quote.effective_date,
+        founder_approved=existing.founder_approved,
+    )
+    bill_res, ws, err = store.approve_or_update_bill(
+        target_id,
+        req,
+        actor="rule34_fx_lookup",
+    )
+    if err is not None or bill_res is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "not_found",
+                "error": err or f"Bill '{target_id}' was not found.",
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "updated",
+            "safe_end_state": bill_res.safe_end_state.value,
+            "quote": {
+                "rate": str(quote.rate),
+                "requested_date": quote.requested_date.isoformat(),
+                "effective_date": quote.effective_date.isoformat(),
+                "source_label": quote.source_label,
+                "is_live_reference": quote.is_live_reference,
+                "legal_basis": quote.legal_basis,
+            },
+            "bill": bill_res.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/sales/save")
+def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
+    """Reconcile D2C sales CSVs and persist summary in SQLite."""
+    store = get_workspace_store()
+    effective_recon_date = payload.recon_date or date.today()
+    try:
+        normalize_return_period(payload.return_period)
+        sku_overrides = store.get_sku_hsn_override_map(company_id=payload.company_id)
+        orders = parse_shopify_orders(payload.shopify_csv, default_date=payload.recon_date)
+        shipments = parse_shiprocket_csv(payload.shiprocket_csv, default_date=payload.recon_date)
+        settlements = parse_razorpay_settlement_csv(
+            payload.razorpay_csv,
+            default_date=payload.recon_date,
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": "hard_integrity_block",
+                "error": str(exc),
+            },
+        )
+    summary = reconcile_d2c_sales(
+        orders=orders,
+        shipments=shipments,
+        settlements=settlements,
+        seller_state=payload.seller_state,
+        recon_date=effective_recon_date,
+        cn_number_allocator=store.make_credit_note_allocator(company_id=payload.company_id),
+        sku_overrides=sku_overrides,
+    )
+    store.save_sales_recon(
+        summary,
+        seller_state=payload.seller_state,
+        recon_date=effective_recon_date,
+        return_period=payload.return_period,
+        company_id=payload.company_id,
+    )
+    ws = store.get_workspace_state(
+        company_id=payload.company_id,
+        return_period=payload.return_period,
+    )
+    if summary.safe_end_state == SafeEndState.AUTO_VERIFIED:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "auto_verified",
+                "safe_end_state": summary.safe_end_state.value,
+                "summary": summary.model_dump(mode="json"),
+                "workspace": ws.model_dump(mode="json"),
+            },
+        )
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "review_draft",
+            "safe_end_state": summary.safe_end_state.value,
+            "summary": summary.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/gstr2b/save")
+def save_workspace_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
+    """Reconcile GSTR-2B JSON against explicit or saved SQLite bills and persist run."""
+    if len(payload.gstr2b_json.encode("utf-8", errors="replace")) > MAX_GSTR2B_BYTES:
+        return _bill_upload_error("GSTR-2B JSON exceeds 10 MB maximum upload limit.")
+    store = get_workspace_store()
+    profile = store.get_brand_profile(company_id=payload.company_id)
+    active_state = payload.brand_state or profile.brand_state
+    active_gstin = payload.brand_gstin.strip().upper() or profile.brand_gstin
+    active_bills = (
+        payload.bills
+        if len(payload.bills) > 0
+        else store.get_saved_drafts(company_id=payload.company_id)
+    )
+
+    doc = parse_gstr2b_json(payload.gstr2b_json)
+    recon = reconcile_gstr2b(
+        doc,
+        active_bills,
+        brand_state=active_state,
+        brand_gstin=active_gstin,
+        booking_date=payload.booking_date or default_today_ist(),
+        scope_to_return_period=True,
+    )
+    store.save_gstr2b_recon(
+        payload.gstr2b_json,
+        recon,
+        return_period=doc.return_period or None,
+        company_id=payload.company_id,
+    )
+    ws = store.get_workspace_state(company_id=payload.company_id)
+    if recon.safe_end_state == SafeEndState.AUTO_VERIFIED:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "auto_verified",
+                "safe_end_state": recon.safe_end_state.value,
+                "recon": recon.model_dump(mode="json"),
+                "workspace": ws.model_dump(mode="json"),
+            },
+        )
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "review_draft",
+            "safe_end_state": recon.safe_end_state.value,
+            "recon": recon.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+

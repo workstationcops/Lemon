@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.6212`
-- **Summary:** All 57 scenarios across 13 features passed with balanced books (Dr == Cr) and safe end-states strictly respected. Founder alert messages are clear, actionable, and in plain English.
+- **Judge Cost:** `Rs 0.4645`
+- **Summary:** All 58 test scenarios across features F01 through F13 passed successfully. Accounting books remain perfectly balanced (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and founder alerts are crystal clear and actionable in plain English.
 
 ## Scenarios Checked
 
@@ -133,6 +133,11 @@
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified 403 cross-origin/missing-CSRF blocking, untrusted OCR confidence rejection, brand-GSTIN upload screening, httpx runtime dependency, loopback CLI & Start-Lemon.bat.
 - **Numbers Verified:** `evil_origin_http=403, missing_csrf_http=403, upload_screened_http=422, injected_bill_confidence=0.51, httpx_runtime=True`
+
+### [PASS] F04-C1B — Modular FastAPI Routers, Safe 500 Handler, UI Cleanup & Direct Local IMAP Sync
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified modular domain routers, secret-safe global 500 handler, hidden internal SaaS calculators in OpenAPI/built UI, and direct local IMAP read-only fetch + dedup with balanced SQLite books and zero password storage.
+- **Numbers Verified:** `router_modules=11, critical_paths_mounted=8, imap_imported_first_sync=1, imap_unsupported_skipped=1, imap_duplicates_second_sync=1, ui_leak_count=0`
 
 ### [PASS] F05-S1 — Dec 2026 GSTR-2B ITC Leak Detector, Sec 17(5) Block & WhatsApp Nudges
 - **Feature:** `F05` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -365,7 +370,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=769fed22101e799d`
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=18dfc56979d54733`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -374,17 +379,7 @@
 
 ## Judge Findings
 
-- {'feature': 'F01', 'scenario': 'F01-S1', 'findings': ['GST 2.0 & RCM checks matched expected values.', 'Coupon Cliff and MRP Dead Zone alerts are clear and actionable.']}
-- {'feature': 'F02', 'scenario': 'F02-S1', 'findings': ['Exact CGST==SGST, IGST, RTO CN, B2B GSTIN, and pending COD/weight dispute verified.', 'Alerts for weight discrepancy and pending COD are clear and actionable.']}
-- {'feature': 'F02', 'scenario': 'F02-S4', 'findings': ['Adversarial guardrails blocked invalid Partial-COD, premature RTO CN, cancelled-order cash, and non-INR orders.', 'Alerts for each block are clear and provide specific actions.']}
-- {'feature': 'F03', 'scenario': 'F03-S2', 'findings': ['Verified TDS sections, Rs 1L catch-up, Sec 206AA, Meta Ireland RCM, and Rule 89(5) guards.', 'Alerts for TDS compliance, treaty withholding, and trapped ITC are detailed and actionable.']}
-- {'feature': 'F04', 'scenario': 'F04-S1', 'findings': ['Verified Sec 17(5) food block, Foreign RCM, and approval queue for low-confidence scans.', 'Alerts for FX rate confirmation, blocked ITC, and invoice issues are clear.']}
-- {'feature': 'F05', 'scenario': 'F05-S1', 'findings': ['Verified GSTR-2B ITC leak detection, Sec 17(5) block, and WhatsApp nudges.', 'Alerts for value mismatches, blocked ITC, and missing invoices are precise and actionable.']}
-- {'feature': 'F06', 'scenario': 'F06-S2', 'findings': ['Verified grounded chat responses with zero hallucinations across empty and seeded DB.', 'Alerts and chat responses are in plain English and provide exact Rupee citations.']}
-- {'feature': 'F07', 'scenario': 'F07-S2', 'findings': ['Verified Coupon Cliff leak, Dead-Zone flag, and trademark conflict detection.', 'Alerts for pricing risks and trademark conflicts are clear and provide specific recommendations.']}
-- {'feature': 'F08', 'scenario': 'F08-S1', 'findings': ['Verified Shopify 2026-07 GST 2.0 audit, managed mode diffs, and HSN holds.', 'Alerts for Coupon Cliff risk and HSN holds are clear and actionable.']}
-- {'feature': 'F09', 'scenario': 'F09-A5a', 'findings': ['Verified official GSTN GSTR-1/3B compiler, opening credit ledger, and idempotent Tally masters.', 'Alerts for schema validation and credit ledger settlement are clear.']}
-- {'feature': 'F10', 'scenario': 'F10-S2', 'findings': ['Verified Udyam TM savings, LUT cashflow, and honest Sole Prop/Trader checks.', 'Alerts for Udyam registration and LUT filing are clear and provide specific savings.']}
-- {'feature': 'F11', 'scenario': 'F11-S1', 'findings': ['Verified HDFC CSV recon, GSTR-2B fee ITC, and RBI AA/live sync blocks.', 'Alerts for suspense clearing and unverified fee GST are clear and actionable.']}
-- {'feature': 'F12', 'scenario': 'F12-S1', 'findings': ['Verified 0.5% ECO TCS, B2B POs, stock transfers, and APOB detection.', 'Alerts for TCS mismatch, PO short-receipt, and APOB warehouse are clear and provide specific actions.']}
-- {'feature': 'F13', 'scenario': 'F13-S1', 'findings': ['Verified uncapped ROC fees, MSME-1, and LLP audit exemption.', 'Alerts for overdue forms and MSME-1 requirements are clear and provide specific penalties.']}
+- All 58 scenarios passed across features F01 to F13 with zero discrepancies.
+- Double-entry bookkeeping integrity is strictly maintained with debits equaling credits across all transaction sets, trial balances, and journals.
+- Safe end-states are appropriately assigned, utilizing hard integrity blocks for invalid mutations or unverified constraints, needs_review for items requiring human oversight, and auto_verified for fully cleared clean states.
+- Founder alerts and actionable notifications are written in plain English, highlighting precise compliance risks, discrepancies, and statutory deadlines without technical jargon.

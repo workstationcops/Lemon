@@ -85,7 +85,7 @@ const HELPER_ROWS: Array<{id: HelperId; title: string; summary: string}> = [
   {
     id: 'scale',
     title: 'Multi-channel & high-growth tools',
-    summary: 'Amazon, Flipkart, Blinkit, Zepto payouts, branch tax splits, E-Invoices, and GST team pod.',
+    summary: 'Amazon, Flipkart, Blinkit, Zepto payouts, branch tax splits, and E-Invoices.',
   },
 ];
 
