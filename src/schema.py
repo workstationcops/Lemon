@@ -716,6 +716,19 @@ class PurchaseBillBatchResult(BaseModel):
 # --- F05 Schemas: GSTR-2B ITC Leak Detector & CA Tally/Zoho Export Pack ---
 
 
+class GSTR2BSection(str, Enum):
+    B2B = "b2b"
+    B2BA = "b2ba"
+    CDNR = "cdnr"
+    CDNRA = "cdnra"
+    IMPG = "impg"
+    IMPGSEZ = "impgsez"
+    ISD = "isd"
+    ISDA = "isda"
+    ECOM = "ecom"
+    ECOMA = "ecoma"
+
+
 class GSTR2BMatchStatus(str, Enum):
     MATCHED = "matched"
     VALUE_MISMATCH = "value_mismatch"
@@ -723,14 +736,16 @@ class GSTR2BMatchStatus(str, Enum):
     INELIGIBLE_SEC_17_5 = "ineligible_sec_17_5"
     ONLY_IN_2B = "only_in_2b"
     RCM_SELF_ASSESSED = "rcm_self_assessed"
+    IMPORT_OF_GOODS = "import_of_goods"
+    ISD_CREDIT = "isd_credit"
 
 
 class GSTR2BInvoice(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    supplier_gstin: str
+    supplier_gstin: str = ""
     supplier_name: str = ""
-    doc_type: str = "INV"  # "INV", "CN", "DN"
+    doc_type: str = "INV"  # "INV", "CN", "DN", "BOE", "ISDI", "ISDC"
     invoice_no: str
     invoice_date: date | None = None
     place_of_supply: str = ""
@@ -743,6 +758,43 @@ class GSTR2BInvoice(BaseModel):
     igst: Decimal = Field(default=Decimal("0.00"), le=MAX_SAFE_MONEY)
     cess: Decimal = Field(default=Decimal("0.00"), le=MAX_SAFE_MONEY)
     invoice_total: Decimal = Field(default=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    section: str = "b2b"
+    is_amendment: bool = False
+    original_doc_no: str = ""
+    original_doc_date: date | None = None
+    port_code: str = ""
+    reference_date: date | None = None
+    gstr3b_table: str = ""
+
+
+class GSTR2BTaxHeads(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    igst: Decimal = Field(default=Decimal("0.00"))
+    cgst: Decimal = Field(default=Decimal("0.00"))
+    sgst: Decimal = Field(default=Decimal("0.00"))
+    cess: Decimal = Field(default=Decimal("0.00"))
+
+
+class GSTR2BSummaryMismatch(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    reported: Decimal
+    parsed: Decimal
+    diff: Decimal
+
+
+class GSTR2BSummaryAudit(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    present: bool = False
+    verified: bool = True
+    parsed_available_totals: GSTR2BTaxHeads = Field(default_factory=GSTR2BTaxHeads)
+    parsed_unavailable_totals: GSTR2BTaxHeads = Field(default_factory=GSTR2BTaxHeads)
+    reported_available_totals: GSTR2BTaxHeads = Field(default_factory=GSTR2BTaxHeads)
+    reported_unavailable_totals: GSTR2BTaxHeads = Field(default_factory=GSTR2BTaxHeads)
+    mismatches: tuple[GSTR2BSummaryMismatch, ...] = ()
 
 
 class GSTR2BDocument(BaseModel):
@@ -754,6 +806,11 @@ class GSTR2BDocument(BaseModel):
     invoices: tuple[GSTR2BInvoice, ...] = ()
     credit_debit_notes: tuple[GSTR2BInvoice, ...] = ()
     parse_errors: tuple[str, ...] = ()
+    imports: tuple[GSTR2BInvoice, ...] = ()
+    isd_credits: tuple[GSTR2BInvoice, ...] = ()
+    itcsumm: GSTR2BSummaryAudit = Field(default_factory=GSTR2BSummaryAudit)
+    section_counts: dict[str, int] = Field(default_factory=dict)
+    unknown_sections: tuple[str, ...] = ()
 
 
 class VendorWhatsAppNudge(BaseModel):
@@ -787,6 +844,8 @@ class GSTR2BMatchItem(BaseModel):
     ineligible_itc: Decimal = Field(default=Decimal("0.00"))
     action_required: str
     notes: tuple[str, ...] = ()
+    section: str = "b2b"
+    gstr3b_table: str = ""
 
 
 class GSTR2BReconRequest(BaseModel):
@@ -826,6 +885,14 @@ class GSTR2BReconResult(BaseModel):
     whatsapp_nudges: tuple[VendorWhatsAppNudge, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
     plain_english_summary: str = ""
+    import_goods_itc_table_4a1: Decimal = Field(default=Decimal("0.00"))
+    isd_itc_table_4a4: Decimal = Field(default=Decimal("0.00"))
+    import_goods_count: int = 0
+    isd_credit_count: int = 0
+    itcsumm_present: bool = False
+    itcsumm_verified: bool = True
+    section_counts: dict[str, int] = Field(default_factory=dict)
+    gstr3b_table_totals: dict[str, Decimal] = Field(default_factory=dict)
 
 
 class CAPackFormat(str, Enum):

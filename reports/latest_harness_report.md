@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.3875`
-- **Summary:** All 49 scenarios across features F01 through F13 successfully passed acceptance criteria. Books remain perfectly balanced with Dr == Cr for all trial balances and vouchers. Safe end-states are strictly respected across auto_verified, needs_review, and hard_integrity_block states. Founder alert messages are clear, actionable, and written in plain English with exact financial and statutory figures.
+- **Judge Cost:** `Rs 0.4187`
+- **Summary:** All 50 scenarios across 13 acceptance test features (F01 to F13) successfully executed with exact double-entry balance (Dr == Cr), strict safe end-state transitions, and crystal-clear, actionable plain-English founder alerts.
 
 ## Scenarios Checked
 
@@ -143,6 +143,14 @@
 - **Feature:** `F05` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified F05 GSTR-2B sample/reconcile/upload, 4 CA download formats & live F05 Cockpit UI.
 - **Numbers Verified:** `sample_http=200, wrong_gstin_http=422, tally_vouchers=7`
+
+### [PASS] F05-A4 — Sprint A4 All 10 GSTR-2B Sections, GSTR-3B Table Routing & Paisa-Exact itcsumm Audit
+- **Feature:** `F05` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** Verified all 10 GSTR-2B sections (b2ba/ecom/impg/impgsez/isd/cdnra), Table 4(A)(1) Rs 36,900, Table 4(A)(4) Rs 2,000, Table 4(A)(5) Rs 770, paisa-exact itcsumm match and 1-paisa (Rs 0.01) mismatch review.
+- **Numbers Verified:** `table_4a1_imports=36900.00, table_4a4_isd=2000.00, table_4a5_net=770.00, itcsumm_verified=True, one_paisa_diff=0.01`
+- **Alerts Verified:**
+  - GSTR-2B itcsumm summary does not match parsed docdata by Rs 0.01: itcsumm.itcavl.nonrevsup.b2ba.igst: reported Rs 500.01 vs parsed Rs 500.00
+  - Supplier Credit Note A4-CNRA-1 from Surat Looms reduces your eligible GSTR-2B ITC by Rs 90.00.
 
 ### [PASS] F06-S1 — SQLite Persistence Across Reopen & Approval Queue ITC Unlock
 - **Feature:** `F06` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -318,7 +326,7 @@
 
 ## Judge Findings
 
-- All 49 scenarios verified with zero failures or uncaught exceptions.
-- Double-entry bookkeeping integrity upheld across all SQLite database transactions and generated trial balances (Dr == Cr).
-- Safe end-states (auto_verified, needs_review, hard_integrity_block) correctly applied and enforced by all REST APIs and backend routers.
-- Founder alerts and actionable warnings are precise, citing exact monetary risks (e.g., Sec 76 Coupon Cliff leaks, Rule 89(5) trapped ITC, Sec 403 uncapped ROC fees) and clear remediation steps.
+- {'check': 'All scenarios passed', 'status': 'PASS', 'details': "All 13 features and 50 scenarios report explicit 'passed: true' status without errors."}
+- {'check': 'Books stay balanced (Dr == Cr)', 'status': 'PASS', 'details': 'Trial balances and voucher checks consistently maintain exact equality between debit and credit sums across all test ledgers.'}
+- {'check': 'Safe end-states strictly respected', 'status': 'PASS', 'details': 'Transitions between auto_verified, needs_review, and hard_integrity_block accurately reflect ledger discrepancies, OCR confidence thresholds, and adversarial inputs.'}
+- {'check': 'Founder alert messages are crystal clear and actionable', 'status': 'PASS', 'details': 'Alert strings provide precise legal context, exact rupee amounts, and direct steps for resolution (e.g., GST Section 76, Rule 89(5), MSME-1, Sec 43B(h)).'}

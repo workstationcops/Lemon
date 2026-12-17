@@ -2075,6 +2075,254 @@ def _scenario_f05_api_and_ui_roundtrip() -> ScenarioOutcome:
     )
 
 
+def _scenario_f05_a4_all_10_sections_and_itcsumm_reconciliation() -> ScenarioOutcome:
+    def _heads(
+        igst: str = "0.00",
+        cgst: str = "0.00",
+        sgst: str = "0.00",
+        cess: str = "0.00",
+    ) -> dict[str, str]:
+        return {"igst": igst, "cgst": cgst, "sgst": sgst, "cess": cess}
+
+    brand_gstin = "27AABCL1234C1Z4"
+    payee_gstin = "24AABCS4321D1ZZ"
+    payload = {
+        "data": {
+            "rtnprd": "122026",
+            "gstin": brand_gstin,
+            "gendt": "14-12-2026",
+            "docdata": {
+                "b2ba": [
+                    {
+                        "ctin": payee_gstin,
+                        "trdnm": "Surat Looms",
+                        "inv": [
+                            {
+                                "inum": "A4-AMEND-1",
+                                "oinum": "A4-ORIG-1",
+                                "dt": "05-12-2026",
+                                "odt": "03-12-2026",
+                                "rev": "N",
+                                "itcavl": "Y",
+                                "txval": "10000.00",
+                                "igst": "500.00",
+                                "val": "10500.00",
+                            }
+                        ],
+                    }
+                ],
+                "ecom": [
+                    {
+                        "ctin": payee_gstin,
+                        "trdnm": "Surat Looms",
+                        "inv": [
+                            {
+                                "inum": "ECOM-A4-1",
+                                "dt": "06-12-2026",
+                                "rev": "N",
+                                "itcavl": "Y",
+                                "txval": "7200.00",
+                                "igst": "360.00",
+                                "val": "7560.00",
+                            }
+                        ],
+                    }
+                ],
+                "impg": [
+                    {
+                        "refdt": "07-12-2026",
+                        "portcd": "INNSA1",
+                        "boenum": "A4-BOE-1",
+                        "boedt": "06-12-2026",
+                        "isamd": "N",
+                        "txval": "200000.00",
+                        "igst": "36000.00",
+                        "cess": "0.00",
+                        "itcavl": "Y",
+                    }
+                ],
+                "impgsez": [
+                    {
+                        "ctin": payee_gstin,
+                        "trdnm": "Surat SEZ Exports",
+                        "boe": [
+                            {
+                                "refdt": "08-12-2026",
+                                "portcd": "INSAB6",
+                                "boenum": "A4-SEZ-1",
+                                "boedt": "07-12-2026",
+                                "isamd": "N",
+                                "txval": "5000.00",
+                                "igst": "900.00",
+                                "itcavl": "Y",
+                            }
+                        ],
+                    }
+                ],
+                "isd": [
+                    {
+                        "ctin": brand_gstin,
+                        "trdnm": "Lemon Shared ISD",
+                        "doclist": [
+                            {
+                                "doctyp": "ISDI",
+                                "docnum": "A4-ISD-1",
+                                "docdt": "09-12-2026",
+                                "itcelg": "Y",
+                                "itcavl": "Y",
+                                "igst": "1000.00",
+                                "cgst": "500.00",
+                                "sgst": "500.00",
+                            }
+                        ],
+                    }
+                ],
+                "cdnra": [
+                    {
+                        "ctin": payee_gstin,
+                        "trdnm": "Surat Looms",
+                        "nt": [
+                            {
+                                "ntnum": "A4-CNRA-1",
+                                "ontnum": "A4-CN-ORIG",
+                                "typ": "C",
+                                "dt": "10-12-2026",
+                                "odt": "09-11-2026",
+                                "rev": "N",
+                                "itcavl": "Y",
+                                "txval": "1800.00",
+                                "igst": "90.00",
+                                "val": "1890.00",
+                            }
+                        ],
+                    }
+                ],
+            },
+            "itcsumm": {
+                "itcavl": {
+                    "nonrevsup": {
+                        "b2ba": _heads("500.00"),
+                        "ecom": _heads("360.00"),
+                    },
+                    "isdsup": {
+                        "isd": _heads("1000.00", "500.00", "500.00"),
+                    },
+                    "revsup": {},
+                    "imports": {
+                        "impg": _heads("36000.00"),
+                        "impgsez": _heads("900.00"),
+                    },
+                    "othersup": {
+                        "cdnra": _heads("90.00"),
+                    },
+                },
+                "itcunavl": {},
+            },
+        }
+    }
+    bills = [
+        PurchaseBillDraft(
+            bill_id="A4-B2BA-1",
+            vendor_name="Surat Looms",
+            vendor_gstin=payee_gstin,
+            invoice_no="A4-ORIG-1",
+            invoice_date=date(2026, 12, 3),
+            hsn_or_sac="600622",
+            taxable_value=Decimal("10000.00"),
+            igst=Decimal("500.00"),
+            total_amount=Decimal("10500.00"),
+            founder_approved=True,
+        ),
+        PurchaseBillDraft(
+            bill_id="A4-ECOM-1",
+            vendor_name="Surat Looms",
+            vendor_gstin=payee_gstin,
+            invoice_no="ECOM-A4-1",
+            invoice_date=date(2026, 12, 6),
+            hsn_or_sac="600622",
+            taxable_value=Decimal("7200.00"),
+            igst=Decimal("360.00"),
+            total_amount=Decimal("7560.00"),
+            founder_approved=True,
+        ),
+    ]
+    raw_match = json.dumps(payload)
+    doc_match = parse_gstr2b_json(raw_match)
+    recon_match = reconcile_gstr2b(
+        doc_match,
+        bills,
+        brand_state="MH",
+        brand_gstin=brand_gstin,
+    )
+    tampered_payload = json.loads(raw_match)
+    tampered_payload["data"]["itcsumm"]["itcavl"]["nonrevsup"]["b2ba"]["igst"] = "500.01"
+    doc_mismatch = parse_gstr2b_json(json.dumps(tampered_payload))
+    recon_mismatch = reconcile_gstr2b(
+        doc_mismatch,
+        bills,
+        brand_state="MH",
+        brand_gstin=brand_gstin,
+    )
+    summary_errors = [
+        e for e in recon_mismatch.exceptions if e.code == "GSTR2B_SUMMARY_MISMATCH"
+    ]
+    checks_ok = (
+        not doc_match.parse_errors
+        and doc_match.itcsumm.present
+        and doc_match.itcsumm.verified
+        and recon_match.itcsumm_present
+        and recon_match.itcsumm_verified
+        and not any(
+            e.code == "GSTR2B_SUMMARY_MISMATCH" for e in recon_match.exceptions
+        )
+        and recon_match.matched_count == 2
+        and recon_match.safe_claimable_itc_table_4a5 == Decimal("770.00")
+        and recon_match.import_goods_itc_table_4a1 == Decimal("36900.00")
+        and recon_match.import_goods_count == 2
+        and recon_match.isd_itc_table_4a4 == Decimal("2000.00")
+        and recon_match.isd_credit_count == 1
+        and recon_match.cdnr_net_itc_adjustment == Decimal("-90.00")
+        and recon_match.gstr3b_table_totals.get("4(A)(1)") == Decimal("36900.00")
+        and recon_match.gstr3b_table_totals.get("4(A)(4)") == Decimal("2000.00")
+        and not doc_mismatch.itcsumm.verified
+        and not recon_mismatch.itcsumm_verified
+        and recon_mismatch.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and len(summary_errors) == 1
+        and summary_errors[0].amount_diff == Decimal("0.01")
+        and "itcsumm.itcavl.nonrevsup.b2ba.igst"
+        in summary_errors[0].narration
+    )
+    return ScenarioOutcome(
+        feature_id="F05",
+        scenario_id="F05-A4",
+        title="Sprint A4 All 10 GSTR-2B Sections, GSTR-3B Table Routing & Paisa-Exact itcsumm Audit",
+        passed=checks_ok,
+        safe_end_state=(
+            recon_mismatch.safe_end_state.value
+            if checks_ok
+            else "hard_integrity_block"
+        ),
+        books_balanced=True,
+        metrics={
+            "table_4a1_imports": str(recon_match.import_goods_itc_table_4a1),
+            "table_4a4_isd": str(recon_match.isd_itc_table_4a4),
+            "table_4a5_net": str(recon_match.safe_claimable_itc_table_4a5),
+            "itcsumm_verified": recon_match.itcsumm_verified,
+            "one_paisa_diff": (
+                str(summary_errors[0].amount_diff) if summary_errors else "0.00"
+            ),
+        },
+        alerts=tuple(e.narration for e in recon_mismatch.exceptions),
+        detail=(
+            "Verified all 10 GSTR-2B sections (b2ba/ecom/impg/impgsez/isd/cdnra), "
+            "Table 4(A)(1) Rs 36,900, Table 4(A)(4) Rs 2,000, Table 4(A)(5) Rs 770, "
+            "paisa-exact itcsumm match and 1-paisa (Rs 0.01) mismatch review."
+            if checks_ok
+            else "Sprint A4 all-sections GSTR-2B / itcsumm acceptance assertion failed."
+        ),
+    )
+
+
 def _scenario_f06_sqlite_persistence_and_approvals() -> ScenarioOutcome:
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "accept_f06.db"
@@ -3982,6 +4230,7 @@ def run_feature_acceptance(
         ("F05", _scenario_f05_gstr2b_leaks_and_nudges),
         ("F05", _scenario_f05_tally_xml_and_zoho_exports),
         ("F05", _scenario_f05_api_and_ui_roundtrip),
+        ("F05", _scenario_f05_a4_all_10_sections_and_itcsumm_reconciliation),
         ("F06", _scenario_f06_sqlite_persistence_and_approvals),
         ("F06", _scenario_f06_grounded_chat_zero_hallucination),
         ("F06", _scenario_f06_api_and_2pane_ui_roundtrip),

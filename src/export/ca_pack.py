@@ -317,6 +317,8 @@ def export_gstr3b_ca_summary_json(
         "gstr3b_tables": {
             "table_3_1_d_inward_rcm_igst_liability": str(recon.rcm_itc_table_4a3),
             "table_4_a_3_inward_rcm_itc": str(recon.rcm_itc_table_4a3),
+            "table_4_a_1_import_of_goods_itc": str(recon.import_goods_itc_table_4a1),
+            "table_4_a_4_isd_itc": str(recon.isd_itc_table_4a4),
             "table_4_a_5_all_other_safe_itc": str(recon.safe_claimable_itc_table_4a5),
             "table_4_b_net_itc_reversal": str(recon.net_itc_reversal_table_4b),
             "table_4_d_1_ineligible_sec_17_5_and_blocked": str(

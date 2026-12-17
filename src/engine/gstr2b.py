@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from decimal import Decimal
+from typing import Any
 from urllib.parse import quote
 
 from src.engine.gst import VALID_STATE_CODES, _is_safe_decimal, _q, validate_gstin
@@ -51,7 +52,7 @@ def _norm_relaxed_inv(raw: str) -> str:
 
 
 def _inv_tax(inv: GSTR2BInvoice) -> Decimal:
-    return _q(inv.cgst + inv.sgst + inv.igst)
+    return _q(inv.cgst + inv.sgst + inv.igst + inv.cess)
 
 
 def _bill_return_period(dt: date | None) -> str:
@@ -78,7 +79,11 @@ def _add_ex(
     amount_diff: Decimal,
     narration: str,
     ref: str,
+    metadata: dict[str, Any] | None = None,
 ) -> None:
+    payload: dict[str, Any] = {"ref": ref}
+    if metadata:
+        payload.update(metadata)
     exceptions.append(
         ReconciliationException(
             source="gstr2b",
@@ -87,7 +92,7 @@ def _add_ex(
             bucket=bucket,
             amount_diff=_q(amount_diff),
             narration=narration,
-            metadata={"ref": ref},
+            metadata=payload,
         )
     )
 
@@ -263,6 +268,101 @@ def reconcile_gstr2b(
                 ref=g2b.invoice_no,
             )
 
+    # Validate Import of Goods BOEs (impg / impgsez) -> Table 4(A)(1) / 4(D)(1)
+    for idx, boe in enumerate(gstr2b_doc.imports):
+        ctin = boe.supplier_gstin.strip().upper()
+        if not boe.invoice_no.strip():
+            _add_ex(
+                exceptions,
+                code="INVALID_2B_BOE_NUMBER",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=_inv_tax(boe),
+                narration=(
+                    f"GSTR-2B import row {idx + 1} ({boe.section}) is missing a Bill of Entry "
+                    "number (boenum)."
+                ),
+                ref=boe.invoice_no or f"import-{idx + 1}",
+            )
+        if ctin and not validate_gstin(ctin).valid:
+            _add_ex(
+                exceptions,
+                code="INVALID_2B_SUPPLIER_GSTIN",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.C,
+                amount_diff=_inv_tax(boe),
+                narration=(
+                    f"GSTR-2B import BOE '{boe.invoice_no}' has invalid supplier GSTIN "
+                    f"'{ctin}'."
+                ),
+                ref=boe.invoice_no or ctin,
+            )
+        if boe.cgst != ZERO or boe.sgst != ZERO:
+            _add_ex(
+                exceptions,
+                code="INVALID_2B_IMPORT_TAX_HEAD",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.C,
+                amount_diff=boe.cgst + boe.sgst,
+                narration=(
+                    f"GSTR-2B import BOE '{boe.invoice_no}' carries non-zero CGST "
+                    f"(Rs {boe.cgst}) / SGST (Rs {boe.sgst}); imports can only carry IGST/cess."
+                ),
+                ref=boe.invoice_no or boe.section,
+            )
+        for val in (boe.taxable_value, boe.cgst, boe.sgst, boe.igst, boe.cess, boe.invoice_total):
+            if not _is_safe_decimal(val, MAX_SAFE_MONEY) or val < ZERO:
+                _add_ex(
+                    exceptions,
+                    code="INVALID_2B_AMOUNT",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration=f"GSTR-2B import BOE '{boe.invoice_no}' has invalid or negative amount.",
+                    ref=boe.invoice_no,
+                )
+
+    # Validate ISD credit rows (isd / isda) -> Table 4(A)(4) / 4(B) / 4(D)(1)
+    for idx, doc in enumerate(gstr2b_doc.isd_credits):
+        ctin = doc.supplier_gstin.strip().upper()
+        if not ctin or not validate_gstin(ctin).valid:
+            _add_ex(
+                exceptions,
+                code="INVALID_2B_SUPPLIER_GSTIN",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.C,
+                amount_diff=_inv_tax(doc),
+                narration=(
+                    f"GSTR-2B ISD row {idx + 1} has invalid supplier GSTIN "
+                    f"'{ctin or 'BLANK'}' on document '{doc.invoice_no}'."
+                ),
+                ref=doc.invoice_no or ctin,
+            )
+        for val in (doc.taxable_value, doc.cgst, doc.sgst, doc.igst, doc.cess, doc.invoice_total):
+            if not _is_safe_decimal(val, MAX_SAFE_MONEY) or val < ZERO:
+                _add_ex(
+                    exceptions,
+                    code="INVALID_2B_AMOUNT",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration=f"GSTR-2B ISD document '{doc.invoice_no}' has invalid or negative amount.",
+                    ref=doc.invoice_no,
+                )
+        if doc.cgst != doc.sgst:
+            _add_ex(
+                exceptions,
+                code="INVALID_2B_CGST_SGST_MISMATCH",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.C,
+                amount_diff=abs(doc.cgst - doc.sgst),
+                narration=(
+                    f"GSTR-2B ISD document '{doc.invoice_no}' has mismatched CGST "
+                    f"(Rs {doc.cgst}) != SGST (Rs {doc.sgst})."
+                ),
+                ref=doc.invoice_no,
+            )
+
     # Pre-verify PurchaseBillDraft inputs deterministically
     verified_bills: list[PurchaseBillResult]
     if not bills:
@@ -289,6 +389,95 @@ def reconcile_gstr2b(
             total_2b_invoices=len(gstr2b_doc.invoices),
             exceptions=tuple(exceptions),
             plain_english_summary=f"Blocked: {exceptions[0].narration}",
+            itcsumm_present=gstr2b_doc.itcsumm.present,
+            itcsumm_verified=gstr2b_doc.itcsumm.verified,
+            section_counts=dict(gstr2b_doc.section_counts),
+        )
+
+    # 0. Paisa-exact data.itcsumm cross-verification -> Bucket C needs_review
+    if gstr2b_doc.itcsumm.present and not gstr2b_doc.itcsumm.verified:
+        mismatches = gstr2b_doc.itcsumm.mismatches
+        leaf_totals: dict[tuple[str, ...], Decimal] = {}
+        group_totals: dict[tuple[str, ...], Decimal] = {}
+        for mismatch in mismatches:
+            parts = mismatch.path.split(".")
+            abs_diff = abs(mismatch.diff)
+            if len(parts) >= 5:
+                key = tuple(parts[:3])
+                leaf_totals[key] = leaf_totals.get(key, ZERO) + abs_diff
+            elif len(parts) == 4:
+                key = tuple(parts[:3])
+                group_totals[key] = group_totals.get(key, ZERO) + abs_diff
+            else:
+                key = ("itcsumm", "flat")
+                group_totals[key] = group_totals.get(key, ZERO) + abs_diff
+        discrepancy = ZERO
+        for key in set(leaf_totals) | set(group_totals):
+            if key in leaf_totals:
+                discrepancy += leaf_totals[key]
+            else:
+                discrepancy += group_totals[key]
+        if discrepancy <= ZERO:
+            for mismatch in mismatches:
+                discrepancy += abs(mismatch.diff)
+        if discrepancy <= ZERO:
+            audit = gstr2b_doc.itcsumm
+            for reported_heads, parsed_heads in (
+                (audit.reported_available_totals, audit.parsed_available_totals),
+                (audit.reported_unavailable_totals, audit.parsed_unavailable_totals),
+            ):
+                discrepancy += (
+                    abs(reported_heads.igst - parsed_heads.igst)
+                    + abs(reported_heads.cgst - parsed_heads.cgst)
+                    + abs(reported_heads.sgst - parsed_heads.sgst)
+                    + abs(reported_heads.cess - parsed_heads.cess)
+                )
+        discrepancy = _q(discrepancy)
+        mismatch_details = "; ".join(
+            f"{m.path}: reported Rs {m.reported} vs parsed Rs {m.parsed}"
+            for m in mismatches
+        )
+        if not mismatch_details:
+            mismatch_details = "itcsumm summary could not be verified against docdata."
+        _add_ex(
+            exceptions,
+            code="GSTR2B_SUMMARY_MISMATCH",
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=discrepancy,
+            narration=(
+                f"GSTR-2B itcsumm summary does not match parsed docdata by Rs {discrepancy}: "
+                f"{mismatch_details}"
+            ),
+            ref="itcsumm",
+            metadata={
+                "mismatches": [
+                    {
+                        "path": m.path,
+                        "reported": str(m.reported),
+                        "parsed": str(m.parsed),
+                        "diff": str(m.diff),
+                    }
+                    for m in mismatches
+                ]
+            },
+        )
+
+    # 0b. Unknown non-empty docdata sections -> Bucket C needs_review
+    if gstr2b_doc.unknown_sections:
+        unknown_list = list(gstr2b_doc.unknown_sections)
+        _add_ex(
+            exceptions,
+            code="GSTR2B_UNKNOWN_SECTION",
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=ZERO,
+            narration=(
+                "GSTR-2B JSON contains unknown non-empty section(s) not supported by Lemon: "
+                f"{', '.join(unknown_list)}. Verify with your CA before filing."
+            ),
+            ref=",".join(unknown_list),
+            metadata={"sections": unknown_list},
         )
 
     # Index GSTR-2B B2B invoices by exact and relaxed key within same supplier GSTIN
@@ -319,6 +508,13 @@ def reconcile_gstr2b(
         exact_index.setdefault(ex_key, []).append(idx)
         rx_key = (ctin, _norm_relaxed_inv(inv.invoice_no))
         relaxed_index.setdefault(rx_key, []).append(idx)
+        if inv.is_amendment and inv.original_doc_no:
+            orig_ex_key = (ctin, _norm_exact_inv(inv.original_doc_no))
+            if orig_ex_key != ex_key:
+                exact_index.setdefault(orig_ex_key, []).append(idx)
+            orig_rx_key = (ctin, _norm_relaxed_inv(inv.original_doc_no))
+            if orig_rx_key != rx_key:
+                relaxed_index.setdefault(orig_rx_key, []).append(idx)
 
     consumed_2b: set[int] = set()
     items: list[GSTR2BMatchItem] = []
@@ -333,9 +529,13 @@ def reconcile_gstr2b(
 
     safe_4a5 = ZERO
     rcm_4a3 = ZERO
+    import_4a1 = ZERO
+    isd_4a4 = ZERO
     at_risk_total = ZERO
     ineligible_4d1 = ZERO
     only_2b_total = ZERO
+    import_goods_count = 0
+    isd_credit_count = 0
 
     def _pop_matching_2b(vendor_gstin: str, invoice_no: str) -> int | None:
         if not vendor_gstin or not invoice_no:
@@ -346,6 +546,25 @@ def reconcile_gstr2b(
                 return idx
         for idx in relaxed_index.get((vendor_gstin, _norm_relaxed_inv(invoice_no)), []):
             if idx not in consumed_2b and idx not in duplicate_2b_indices:
+                consumed_2b.add(idx)
+                return idx
+        return None
+
+    def _pop_matching_rcm_2b(vendor_gstin: str, invoice_no: str) -> int | None:
+        if not vendor_gstin or not invoice_no:
+            return None
+        candidates = [
+            *exact_index.get((vendor_gstin, _norm_exact_inv(invoice_no)), []),
+            *relaxed_index.get((vendor_gstin, _norm_relaxed_inv(invoice_no)), []),
+        ]
+        seen_candidates: set[int] = set()
+        for idx in candidates:
+            if idx in seen_candidates:
+                continue
+            seen_candidates.add(idx)
+            if idx in consumed_2b or idx in duplicate_2b_indices:
+                continue
+            if gstr2b_doc.invoices[idx].reverse_charge:
                 consumed_2b.add(idx)
                 return idx
         return None
@@ -428,6 +647,8 @@ def reconcile_gstr2b(
                     safe_claimable_itc=ZERO,
                     at_risk_itc=books_tax,
                     action_required="Fix blocked bill math or GSTIN in Purchase Bill Vault first.",
+                    section=blocked_2b.section if blocked_2b is not None else "b2b",
+                    gstr3b_table="4(A)(5)",
                 )
             )
             mismatch_cnt += 1
@@ -436,6 +657,12 @@ def reconcile_gstr2b(
         # 2. Foreign SaaS RCM bills settle in Table 3.1(d) & 4(A)(3), NOT supplier GSTR-2B
         if bill.is_rcm:
             rcm_cnt += 1
+            rcm_2b_idx: int | None = None
+            if bill.vendor_gstin.strip():
+                rcm_2b_idx = _pop_matching_rcm_2b(bill.vendor_gstin, bill.invoice_no)
+            rcm_section = (
+                gstr2b_doc.invoices[rcm_2b_idx].section if rcm_2b_idx is not None else "b2b"
+            )
             if bill.posted_to_ledger:
                 rcm_4a3 += bill.rcm_igst_payable
                 items.append(
@@ -452,6 +679,8 @@ def reconcile_gstr2b(
                             f"Self-assessed 18% RCM IGST (Rs {bill.rcm_igst_payable}) paid in "
                             "Table 3.1(d) and claimed in Table 4(A)(3) — does not appear in GSTR-2B."
                         ),
+                        section=rcm_section,
+                        gstr3b_table="4(A)(3)",
                     )
                 )
             else:
@@ -479,6 +708,8 @@ def reconcile_gstr2b(
                         books_tax=bill.rcm_igst_payable,
                         at_risk_itc=bill.rcm_igst_payable,
                         action_required="Approve Foreign SaaS FX rate in Bill Vault to claim in Table 4(A)(3).",
+                        section=rcm_section,
+                        gstr3b_table="4(A)(3)",
                     )
                 )
             continue
@@ -489,6 +720,7 @@ def reconcile_gstr2b(
         g2b_tax = _inv_tax(g2b_inv) if g2b_inv else ZERO
         g2b_taxable = g2b_inv.taxable_value if g2b_inv else ZERO
         g2b_name = (g2b_inv.supplier_name if g2b_inv and g2b_inv.supplier_name else bill.vendor_name)
+        item_section = g2b_inv.section if g2b_inv is not None else "b2b"
 
         # 3. Sec 17(5) blocked credit or other-state CGST+SGST: NEVER claimable even if 2B shows itcavl="Y"
         if bill.sec_17_5_blocked or bill.blocked_itc > ZERO:
@@ -525,6 +757,8 @@ def reconcile_gstr2b(
                     action_required=(
                         f"Blocked Rs {ineligible_amt} safely in GSTR-3B Table 4(D)(1) — do NOT claim."
                     ),
+                    section=item_section,
+                    gstr3b_table="4(D)(1)",
                 )
             )
             continue
@@ -565,6 +799,8 @@ def reconcile_gstr2b(
                     safe_claimable_itc=ZERO,
                     at_risk_itc=books_tax,
                     action_required="Verify & Approve this bill in Purchase Bill Vault first.",
+                    section=item_section,
+                    gstr3b_table="4(A)(5)",
                 )
             )
             continue
@@ -614,6 +850,8 @@ def reconcile_gstr2b(
                     safe_claimable_itc=ZERO,
                     at_risk_itc=books_tax,
                     action_required=f"Send WhatsApp nudge to {bill.vendor_name} to file GSTR-1.",
+                    section="b2b",
+                    gstr3b_table="4(A)(5)",
                 )
             )
             continue
@@ -647,6 +885,8 @@ def reconcile_gstr2b(
                     safe_claimable_itc=ZERO,
                     ineligible_itc=books_tax,
                     action_required="Marked Ineligible on GST portal — do NOT claim in GSTR-3B.",
+                    section=item_section,
+                    gstr3b_table="4(D)(1)",
                 )
             )
             continue
@@ -680,6 +920,8 @@ def reconcile_gstr2b(
                     safe_claimable_itc=ZERO,
                     at_risk_itc=books_tax,
                     action_required="Mark bill as Reverse Charge (RCM) so Table 3.1(d) tax is paid first.",
+                    section=item_section,
+                    gstr3b_table="4(A)(3)",
                 )
             )
             continue
@@ -735,6 +977,8 @@ def reconcile_gstr2b(
                     safe_claimable_itc=ZERO,
                     at_risk_itc=books_tax,
                     action_required="Ask supplier to correct IGST vs CGST+SGST Place of Supply.",
+                    section=item_section,
+                    gstr3b_table="4(A)(5)",
                 )
             )
             continue
@@ -757,6 +1001,8 @@ def reconcile_gstr2b(
                     tax_variance=books_tax - g2b_tax,
                     safe_claimable_itc=safe_amt,
                     action_required="Clean match — safe to claim 100% in GSTR-3B Table 4(A)(5).",
+                    section=item_section,
+                    gstr3b_table="4(A)(5)",
                 )
             )
         else:
@@ -812,6 +1058,8 @@ def reconcile_gstr2b(
                         if shortfall > ZERO
                         else f"GSTR-2B is Rs {g2b_tax - books_tax} higher than Books — verify before accepting in IMS."
                     ),
+                    section=item_section,
+                    gstr3b_table="4(A)(5)",
                 )
             )
 
@@ -836,6 +1084,8 @@ def reconcile_gstr2b(
                     gstr2b_tax=g2b_tax,
                     ineligible_itc=g2b_tax,
                     action_required="Marked Ineligible on GSTR-2B — leave out of ITC claim.",
+                    section=inv.section,
+                    gstr3b_table="4(D)(1)",
                 )
             )
             continue
@@ -865,6 +1115,8 @@ def reconcile_gstr2b(
                     gstr2b_tax=g2b_tax,
                     safe_claimable_itc=ZERO,
                     action_required="Book this Reverse Charge bill in Purchase Vault first.",
+                    section=inv.section,
+                    gstr3b_table="4(A)(3)",
                 )
             )
             continue
@@ -897,6 +1149,198 @@ def reconcile_gstr2b(
                 action_required=(
                     f"Extra Rs {g2b_tax} ITC found! Upload/verify this bill in Purchase Vault to claim it."
                 ),
+                section=inv.section,
+                gstr3b_table="4(A)(5)",
+            )
+        )
+
+    # 6b. Route Import of Goods BOEs (impg / impgsez) -> Table 4(A)(1) or 4(D)(1)
+    seen_boe_keys: set[tuple[str, str, str]] = set()
+    for boe in gstr2b_doc.imports:
+        ctin = boe.supplier_gstin.strip().upper()
+        boe_tax = _inv_tax(boe)
+        boe_key = (boe.section, boe.port_code, _norm_exact_inv(boe.invoice_no))
+        if boe_key in seen_boe_keys:
+            _add_ex(
+                exceptions,
+                code="DUPLICATE_GSTR2B_BOE",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=boe_tax,
+                narration=(
+                    f"Duplicate import Bill of Entry '{boe.invoice_no}' (port {boe.port_code or 'NA'}) "
+                    f"inside GSTR-2B section '{boe.section}'. Verify with your CA so import ITC "
+                    "is not double-counted."
+                ),
+                ref=boe.invoice_no or boe.section,
+            )
+            continue
+        seen_boe_keys.add(boe_key)
+        name = boe.supplier_name or (
+            f"Customs ICEGATE ({boe.port_code})" if boe.port_code else "Customs ICEGATE"
+        )
+        if not boe.itc_available:
+            ineligible_4d1 += boe_tax
+            ineligible_cnt += 1
+            items.append(
+                GSTR2BMatchItem(
+                    status=GSTR2BMatchStatus.INELIGIBLE_SEC_17_5,
+                    supplier_gstin=ctin,
+                    supplier_name=name,
+                    invoice_no=boe.invoice_no,
+                    invoice_date=boe.invoice_date,
+                    gstr2b_taxable=boe.taxable_value,
+                    gstr2b_tax=boe_tax,
+                    ineligible_itc=boe_tax,
+                    action_required=(
+                        "Import BOE is marked Ineligible ('N') on GSTR-2B — route Rs "
+                        f"{boe_tax} to Table 4(D)(1) and do not claim."
+                    ),
+                    section=boe.section,
+                    gstr3b_table="4(D)(1)",
+                )
+            )
+            continue
+        import_4a1 += boe_tax
+        import_goods_count += 1
+        items.append(
+            GSTR2BMatchItem(
+                status=GSTR2BMatchStatus.IMPORT_OF_GOODS,
+                supplier_gstin=ctin,
+                supplier_name=name,
+                invoice_no=boe.invoice_no,
+                invoice_date=boe.invoice_date,
+                gstr2b_taxable=boe.taxable_value,
+                gstr2b_tax=boe_tax,
+                safe_claimable_itc=boe_tax,
+                action_required=(
+                    f"Claim import of goods ITC Rs {boe_tax} in GSTR-3B Table 4(A)(1) "
+                    f"(BOE {boe.invoice_no}, port {boe.port_code or 'NA'})."
+                ),
+                section=boe.section,
+                gstr3b_table="4(A)(1)",
+            )
+        )
+        if boe.is_amendment:
+            _add_ex(
+                exceptions,
+                code="GSTR2B_BOE_AMENDED",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=boe_tax,
+                narration=(
+                    f"Amended import BOE '{boe.invoice_no}' ({boe.section}) found in GSTR-2B "
+                    f"with Rs {boe_tax} IGST/cess. Your CA must verify differential customs ITC "
+                    "against the prior period before claiming."
+                ),
+                ref=boe.invoice_no or boe.section,
+            )
+
+    # 6c. Route ISD credit rows (isd / isda) -> Table 4(A)(4), 4(B) or 4(D)(1)
+    seen_isd_keys: set[tuple[str, str, str, str]] = set()
+    for doc in gstr2b_doc.isd_credits:
+        ctin = doc.supplier_gstin.strip().upper()
+        doc_tax = _inv_tax(doc)
+        name = doc.supplier_name or ctin
+        isd_key = (
+            doc.section,
+            ctin,
+            doc.doc_type,
+            _norm_exact_inv(doc.invoice_no),
+        )
+        if isd_key in seen_isd_keys:
+            _add_ex(
+                exceptions,
+                code="DUPLICATE_GSTR2B_ISD",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=doc_tax,
+                narration=(
+                    f"Duplicate ISD document '{doc.invoice_no}' ({doc.doc_type}) from {name} "
+                    f"inside GSTR-2B section '{doc.section}'. Verify with your CA so ISD ITC "
+                    "is not double-counted."
+                ),
+                ref=doc.invoice_no or doc.section,
+            )
+            continue
+        seen_isd_keys.add(isd_key)
+        if not doc.itc_available:
+            ineligible_cnt += 1
+            if doc.doc_type != "ISDC":
+                ineligible_4d1 += doc_tax
+            items.append(
+                GSTR2BMatchItem(
+                    status=GSTR2BMatchStatus.INELIGIBLE_SEC_17_5,
+                    supplier_gstin=ctin,
+                    supplier_name=name,
+                    invoice_no=doc.invoice_no,
+                    invoice_date=doc.invoice_date,
+                    gstr2b_taxable=doc.taxable_value,
+                    gstr2b_tax=doc_tax,
+                    ineligible_itc=doc_tax,
+                    action_required=(
+                        "ISD document is marked Ineligible on GSTR-2B — route it to "
+                        "Table 4(D)(1) and do not claim."
+                    ),
+                    section=doc.section,
+                    gstr3b_table="4(D)(1)",
+                )
+            )
+            continue
+        if doc.doc_type == "ISDI":
+            isd_4a4 += doc_tax
+            isd_credit_count += 1
+            items.append(
+                GSTR2BMatchItem(
+                    status=GSTR2BMatchStatus.ISD_CREDIT,
+                    supplier_gstin=ctin,
+                    supplier_name=name,
+                    invoice_no=doc.invoice_no,
+                    invoice_date=doc.invoice_date,
+                    gstr2b_taxable=doc.taxable_value,
+                    gstr2b_tax=doc_tax,
+                    safe_claimable_itc=doc_tax,
+                    action_required=(
+                        f"Claim Rs {doc_tax} ISD credit in GSTR-3B Table 4(A)(4) "
+                        f"(ISD document {doc.invoice_no})."
+                    ),
+                    section=doc.section,
+                    gstr3b_table="4(A)(4)",
+                )
+            )
+            continue
+        # ISDC (ISD Credit Note): reduce Table 4(A)(4) and flag Table 4(B) review
+        isd_4a4 -= doc_tax
+        isd_credit_count += 1
+        _add_ex(
+            exceptions,
+            code="GSTR2B_ISD_CREDIT_NOTE",
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=doc_tax,
+            narration=(
+                f"ISD Credit Note '{doc.invoice_no}' from {name} reduces available ISD credit "
+                f"by Rs {doc_tax} (Table 4(B)). Verify GSTR-6 credit note distribution."
+            ),
+            ref=doc.invoice_no or doc.section,
+        )
+        items.append(
+            GSTR2BMatchItem(
+                status=GSTR2BMatchStatus.ISD_CREDIT,
+                supplier_gstin=ctin,
+                supplier_name=name,
+                invoice_no=doc.invoice_no,
+                invoice_date=doc.invoice_date,
+                gstr2b_taxable=doc.taxable_value,
+                gstr2b_tax=doc_tax,
+                tax_variance=-doc_tax,
+                safe_claimable_itc=-doc_tax,
+                action_required=(
+                    f"Reduce ISD ITC by Rs {doc_tax} via GSTR-3B Table 4(B) for ISD Credit Note "
+                    f"{doc.invoice_no}."
+                ),
+                section=doc.section,
+                gstr3b_table="4(B)",
             )
         )
 
@@ -921,21 +1365,32 @@ def reconcile_gstr2b(
                         gstr2b_tax=n_tax,
                         ineligible_itc=n_tax,
                         action_required="Supplier Credit Note marked Ineligible ('N') on portal — valid ITC untouched.",
+                        section=note.section,
+                        gstr3b_table="4(D)(1)",
                     )
                 )
                 continue
-            cdnr_adj -= n_tax
+            if note.reverse_charge:
+                rcm_4a3 -= n_tax
+                cn_narration = (
+                    f"RCM Supplier Credit Note {note.invoice_no} from {name} reduces your "
+                    f"RCM ITC in Table 4(A)(3) by Rs {n_tax} (routed to Table 4(B))."
+                )
+            else:
+                cdnr_adj -= n_tax
+                cn_narration = (
+                    f"Supplier Credit Note {note.invoice_no} from {name} reduces your "
+                    f"eligible GSTR-2B ITC by Rs {n_tax}."
+                )
             _add_ex(
                 exceptions,
                 code="GSTR2B_SUPPLIER_CREDIT_NOTE",
                 severity=SafeEndState.NEEDS_REVIEW,
                 bucket=TriageBucket.C,
                 amount_diff=n_tax,
-                narration=(
-                    f"Supplier Credit Note {note.invoice_no} from {name} reduces your "
-                    f"eligible GSTR-2B ITC by Rs {n_tax}."
-                ),
+                narration=cn_narration,
                 ref=note.invoice_no,
+                metadata={"gstr3b_table": "4(B)"},
             )
             items.append(
                 GSTR2BMatchItem(
@@ -948,7 +1403,9 @@ def reconcile_gstr2b(
                     gstr2b_tax=n_tax,
                     tax_variance=-n_tax,
                     safe_claimable_itc=-n_tax,
-                    action_required=f"Credit Note reduces eligible GSTR-3B ITC by Rs {n_tax}.",
+                    action_required=f"Credit Note reduces eligible GSTR-3B ITC by Rs {n_tax} (Table 4(B)).",
+                    section=note.section,
+                    gstr3b_table="4(B)",
                 )
             )
         else:
@@ -967,11 +1424,14 @@ def reconcile_gstr2b(
                         gstr2b_tax=n_tax,
                         ineligible_itc=n_tax,
                         action_required="Supplier Debit Note marked Ineligible on GSTR-2B — do NOT claim.",
+                        section=note.section,
+                        gstr3b_table="4(D)(1)",
                     )
                 )
             else:
                 only_2b_cnt += 1
                 only_2b_total += n_tax
+                dn_table = "4(A)(3)" if note.reverse_charge else "4(A)(5)"
                 _add_ex(
                     exceptions,
                     code="INVOICE_ONLY_IN_GSTR2B",
@@ -996,14 +1456,18 @@ def reconcile_gstr2b(
                         tax_variance=-n_tax,
                         safe_claimable_itc=ZERO,
                         action_required=f"Extra Rs {n_tax} Debit Note in GSTR-2B — upload/verify in Vault first.",
+                        section=note.section,
+                        gstr3b_table=dn_table,
                     )
                 )
 
     net_4a5 = safe_4a5 + cdnr_adj
     net_reversal_4b = ZERO
+    net_reversal_emitted = False
     if net_4a5 < ZERO:
         net_reversal_4b = abs(net_4a5)
         net_4a5 = ZERO
+        net_reversal_emitted = True
         _add_ex(
             exceptions,
             code="NET_ITC_REVERSAL_REQUIRED",
@@ -1016,6 +1480,42 @@ def reconcile_gstr2b(
             ),
             ref="CDNR",
         )
+    if isd_4a4 < ZERO:
+        isd_overflow = abs(isd_4a4)
+        net_reversal_4b += isd_overflow
+        isd_4a4 = ZERO
+        if not net_reversal_emitted:
+            net_reversal_emitted = True
+            _add_ex(
+                exceptions,
+                code="NET_ITC_REVERSAL_REQUIRED",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=isd_overflow,
+                narration=(
+                    f"ISD Credit Notes exceed available ISD ITC by Rs {isd_overflow}; "
+                    "report net reversal in GSTR-3B Table 4(B)(2)."
+                ),
+                ref="ISD",
+            )
+    if rcm_4a3 < ZERO:
+        rcm_overflow = abs(rcm_4a3)
+        net_reversal_4b += rcm_overflow
+        rcm_4a3 = ZERO
+        if not net_reversal_emitted:
+            net_reversal_emitted = True
+            _add_ex(
+                exceptions,
+                code="NET_ITC_REVERSAL_REQUIRED",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=rcm_overflow,
+                narration=(
+                    f"RCM Credit Notes exceed available RCM ITC by Rs {rcm_overflow}; "
+                    "report net reversal in GSTR-3B Table 4(B)(2)."
+                ),
+                ref="RCM",
+            )
 
     has_block = any(e.severity == SafeEndState.HARD_INTEGRITY_BLOCK for e in exceptions)
     has_review = any(e.severity == SafeEndState.NEEDS_REVIEW for e in exceptions)
@@ -1029,7 +1529,18 @@ def reconcile_gstr2b(
     if safe_end_state == SafeEndState.AUTO_VERIFIED:
         summary = (
             f"All matched cleanly! Rs {_q(net_4a5)} safe to claim in GSTR-3B Table 4(A)(5)"
-            + (f" plus Rs {_q(rcm_4a3)} RCM credit in Table 4(A)(3)." if rcm_4a3 > ZERO else ".")
+            + (f" plus Rs {_q(rcm_4a3)} RCM credit in Table 4(A)(3)" if rcm_4a3 > ZERO else "")
+            + (
+                f" plus Rs {_q(import_4a1)} import of goods ITC in Table 4(A)(1)"
+                if import_4a1 > ZERO
+                else ""
+            )
+            + (
+                f" plus Rs {_q(isd_4a4)} ISD credit in Table 4(A)(4)"
+                if isd_4a4 > ZERO
+                else ""
+            )
+            + "."
         )
     else:
         summary = (
@@ -1051,6 +1562,15 @@ def reconcile_gstr2b(
                 else ""
             )
         ).strip()
+        if import_4a1 > ZERO or isd_4a4 > ZERO:
+            extra_parts: list[str] = []
+            if import_4a1 > ZERO:
+                extra_parts.append(
+                    f"Rs {_q(import_4a1)} import of goods ITC (Table 4(A)(1))"
+                )
+            if isd_4a4 > ZERO:
+                extra_parts.append(f"Rs {_q(isd_4a4)} ISD credit (Table 4(A)(4))")
+            summary = summary + " Also available: " + " and ".join(extra_parts) + "."
 
     return GSTR2BReconResult(
         safe_end_state=safe_end_state,
@@ -1075,4 +1595,19 @@ def reconcile_gstr2b(
         whatsapp_nudges=tuple(nudges),
         exceptions=tuple(exceptions),
         plain_english_summary=summary,
+        import_goods_itc_table_4a1=_q(import_4a1),
+        isd_itc_table_4a4=_q(isd_4a4),
+        import_goods_count=import_goods_count,
+        isd_credit_count=isd_credit_count,
+        itcsumm_present=gstr2b_doc.itcsumm.present,
+        itcsumm_verified=gstr2b_doc.itcsumm.verified,
+        section_counts=dict(gstr2b_doc.section_counts),
+        gstr3b_table_totals={
+            "4(A)(1)": _q(import_4a1),
+            "4(A)(3)": _q(rcm_4a3),
+            "4(A)(4)": _q(isd_4a4),
+            "4(A)(5)": _q(net_4a5),
+            "4(B)": _q(net_reversal_4b),
+            "4(D)(1)": _q(ineligible_4d1),
+        },
     )
