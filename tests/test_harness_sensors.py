@@ -28,6 +28,8 @@ class TestHarnessSensors(unittest.TestCase):
             (src_root / "engine").mkdir(parents=True)
             (src_root / "ai").mkdir(parents=True)
             (src_root / "db").mkdir(parents=True)
+            (src_root / "schemas").mkdir(parents=True)
+            (src_root / "db" / "repos").mkdir(parents=True)
             (src_root / "engine" / "bad_tax.py").write_text(
                 "import httpx\nfrom src.ai import gateway\n", encoding="utf-8"
             )
@@ -37,22 +39,42 @@ class TestHarnessSensors(unittest.TestCase):
             (src_root / "db" / "bad_db.py").write_text(
                 "from src.ai import founder_chat\n", encoding="utf-8"
             )
+            (src_root / "schemas" / "bad_schema.py").write_text(
+                "from src.ai import gateway\nimport httpx\n", encoding="utf-8"
+            )
+            (src_root / "schema.py").write_text(
+                "from src.ai import founder_chat\n", encoding="utf-8"
+            )
+            (src_root / "db" / "repos" / "bad_nested.py").write_text(
+                "from ...ai import gateway\n", encoding="utf-8"
+            )
             violations = find_ai_boundary_violations(src_root)
-            self.assertEqual(len(violations), 4)
+            self.assertEqual(len(violations), 8)
 
     def test_decimal_money_sensor_catches_synthetic_floats(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "src" / "engine").mkdir(parents=True)
             (root / "src" / "db").mkdir(parents=True)
+            (root / "src" / "schemas").mkdir(parents=True)
+            (root / "src" / "db" / "repos").mkdir(parents=True)
             (root / "src" / "engine" / "bad_math.py").write_text(
                 "x = float('1.5')\ny = 0.18\n", encoding="utf-8"
             )
             (root / "src" / "db" / "bad_db.py").write_text(
                 "timeout = 10.0\n", encoding="utf-8"
             )
+            (root / "src" / "schemas" / "bad_schema.py").write_text(
+                "x = float('2.5')\ny = 0.05\n", encoding="utf-8"
+            )
+            (root / "src" / "schema.py").write_text(
+                "rate = 0.18\n", encoding="utf-8"
+            )
+            (root / "src" / "db" / "repos" / "bad_nested.py").write_text(
+                "ratio = float('1.0')\n", encoding="utf-8"
+            )
             violations = find_decimal_money_violations(root)
-            self.assertEqual(len(violations), 3)
+            self.assertEqual(len(violations), 7)
 
     def test_evals_pass_pow_3_zero_regressions(self) -> None:
         root = Path(__file__).resolve().parents[1]

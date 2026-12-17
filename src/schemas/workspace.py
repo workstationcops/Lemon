@@ -1,0 +1,275 @@
+"""Core Pydantic v2 schemas: multi-company workspace state, profile, chat, and audit schemas.
+
+All monetary values, tax rates, and quantities use exact Decimal precision.
+Floats are strictly forbidden in this module.
+"""
+
+from datetime import date
+from decimal import Decimal
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.schemas.common import EntityType, MAX_SAFE_MONEY, SafeEndState
+from src.schemas.gst import Posting, ReconciliationException
+from src.schemas.bills import PurchaseBillDraft, PurchaseBillResult
+from src.schemas.gstr2b import VendorWhatsAppNudge
+
+__all__ = [
+    "CompanyRecord",
+    "CompanyCreateRequest",
+    "CompanyGSTINRecord",
+    "CompanyGSTINCreateRequest",
+    "BrandProfile",
+    "StoredPurchaseBill",
+    "WorkspaceSalesSnapshot",
+    "WorkspaceGSTR2BSnapshot",
+    "ChatCitation",
+    "ChatMessageRecord",
+    "AuditEventRecord",
+    "WorkspaceStateResponse",
+    "BrandProfileUpdateRequest",
+    "WorkspaceBillSaveRequest",
+    "WorkspaceBillApproveRequest",
+    "ChatAskRequest",
+    "ChatAskResponse",
+]
+
+
+class CompanyRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str
+    brand_name: str
+    gstin: str = ""
+    state_code: str = "MH"
+    entity_type: EntityType = EntityType.PRIVATE_LIMITED
+    prior_fy_turnover_inr: Decimal = Field(
+        default=Decimal("15000000.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    fy_start_month: int = Field(default=4, ge=1, le=12)
+    is_active: bool = True
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class CompanyCreateRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str = ""
+    brand_name: str = Field(..., min_length=1, max_length=200)
+    gstin: str = ""
+    state_code: str = "MH"
+    entity_type: EntityType = EntityType.PRIVATE_LIMITED
+    prior_fy_turnover_inr: Decimal = Field(
+        default=Decimal("15000000.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    fy_start_month: int = Field(default=4, ge=1, le=12)
+
+
+class CompanyGSTINRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    gstin_id: str
+    company_id: str
+    gstin: str
+    state_code: str
+    label: str = "Primary"
+    is_primary: bool = False
+    created_at: str = ""
+
+
+class CompanyGSTINCreateRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    gstin: str = Field(..., min_length=15, max_length=15)
+    state_code: str = ""
+    label: str = "Additional State"
+    is_primary: bool = False
+
+
+class BrandProfile(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    brand_id: str = "default"
+    brand_name: str = "Lemon Apparel Studio Pvt. Ltd."
+    brand_gstin: str = "27AABCL1234C1Z4"
+    brand_state: str = "MH"
+    entity_type: EntityType = EntityType.PRIVATE_LIMITED
+    prior_fy_turnover_inr: Decimal = Field(
+        default=Decimal("15000000.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    updated_at: str = ""
+
+
+class StoredPurchaseBill(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bill_id: str
+    draft: PurchaseBillDraft
+    result: PurchaseBillResult
+    has_document: bool = False
+    updated_at: str = ""
+    company_id: str = "default"
+    return_period: str = ""
+    invoice_fy: str = ""
+
+
+class WorkspaceSalesSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    recon_date: date
+    seller_state: str
+    safe_end_state: SafeEndState
+    net_gst_sales_total: Decimal = Field(default=Decimal("0.00"))
+    rto_credit_notes_total: Decimal = Field(default=Decimal("0.00"))
+    cod_pending_total: Decimal = Field(default=Decimal("0.00"))
+    weight_discrepancy_total: Decimal = Field(default=Decimal("0.00"))
+    bank_received_total: Decimal = Field(default=Decimal("0.00"))
+    exceptions_count: int = 0
+    exceptions: tuple[ReconciliationException, ...] = ()
+    created_at: str = ""
+    company_id: str = "default"
+    return_period: str = ""
+
+
+class WorkspaceGSTR2BSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    return_period: str = ""
+    recipient_gstin: str = ""
+    safe_end_state: SafeEndState
+    safe_claimable_itc_table_4a5: Decimal = Field(default=Decimal("0.00"))
+    rcm_itc_table_4a3: Decimal = Field(default=Decimal("0.00"))
+    at_risk_itc_missing_or_mismatch: Decimal = Field(default=Decimal("0.00"))
+    ineligible_itc_table_4d1: Decimal = Field(default=Decimal("0.00"))
+    unbooked_only_in_2b_itc: Decimal = Field(default=Decimal("0.00"))
+    whatsapp_nudges: tuple[VendorWhatsAppNudge, ...] = ()
+    plain_english_summary: str = ""
+    created_at: str = ""
+    company_id: str = "default"
+
+
+class ChatCitation(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    value: str
+    source: str
+
+
+class ChatMessageRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    msg_id: str
+    role: str
+    content: str
+    mode: str = "deterministic_grounded"
+    citations: tuple[ChatCitation, ...] = ()
+    ai_cost_inr: Decimal = Field(default=Decimal("0.00"))
+    created_at: str = ""
+
+
+class AuditEventRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    event_id: str
+    entity_type: str
+    entity_id: str
+    action: str
+    actor: str = "founder"
+    detail: str
+    created_at: str = ""
+
+
+class WorkspaceStateResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    safe_end_state: SafeEndState
+    db_engine: str = "sqlite_local"
+    seeded: bool = False
+    active_company_id: str = "default"
+    active_return_period: str = ""
+    available_return_periods: tuple[str, ...] = ()
+    schema_version: int = 2
+    brand_profile: BrandProfile
+    total_bills: int = 0
+    auto_verified_bills_count: int = 0
+    pending_approval_count: int = 0
+    hard_blocked_bills_count: int = 0
+    verified_goods_itc: Decimal = Field(default=Decimal("0.00"))
+    verified_services_itc: Decimal = Field(default=Decimal("0.00"))
+    verified_rcm_igst_payable: Decimal = Field(default=Decimal("0.00"))
+    pending_review_itc: Decimal = Field(default=Decimal("0.00"))
+    blocked_sec_17_5_itc: Decimal = Field(default=Decimal("0.00"))
+    books_balanced: bool = True
+    trial_balance: tuple[Posting, ...] = ()
+    pending_bills: tuple[StoredPurchaseBill, ...] = ()
+    verified_bills: tuple[StoredPurchaseBill, ...] = ()
+    latest_sales_recon: WorkspaceSalesSnapshot | None = None
+    latest_gstr2b_recon: WorkspaceGSTR2BSnapshot | None = None
+    chat_messages: tuple[ChatMessageRecord, ...] = ()
+    audit_events: tuple[AuditEventRecord, ...] = ()
+
+
+class BrandProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    brand_name: str = Field(..., min_length=1, max_length=200)
+    brand_gstin: str = ""
+    brand_state: str = "MH"
+    entity_type: EntityType = EntityType.PRIVATE_LIMITED
+    prior_fy_turnover_inr: Decimal = Field(
+        default=Decimal("15000000.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+
+
+class WorkspaceBillSaveRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    draft: PurchaseBillDraft
+    booking_date: date | None = Field(
+        default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
+    )
+    return_period: str | None = None
+    company_id: str | None = None
+
+
+class WorkspaceBillApproveRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    vendor_name: str | None = None
+    vendor_gstin: str | None = None
+    invoice_no: str | None = None
+    invoice_date: date | None = Field(
+        default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
+    )
+    clear_invoice_date: bool = False
+    taxable_value: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    cgst: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    sgst: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    igst: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    total_amount: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    fx_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("100000.00"))
+    fx_rate_source: str | None = None
+    fx_rate_date: date | None = None
+    founder_approved: bool = True
+    booking_date: date | None = Field(
+        default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
+    )
+
+
+class ChatAskRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    question: str = Field(..., min_length=1, max_length=1200)
+
+
+class ChatAskResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    safe_end_state: SafeEndState
+    user_message: ChatMessageRecord
+    assistant_message: ChatMessageRecord
+    pending_approval_count: int = 0
+    suggested_questions: tuple[str, ...] = ()

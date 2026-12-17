@@ -11,7 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _money_paths(root: Path) -> list[Path]:
     files: list[Path] = []
-    for folder in (root / "src" / "engine", root / "src" / "export", root / "src" / "db"):
+    for folder in (
+        root / "src" / "engine",
+        root / "src" / "export",
+        root / "src" / "db",
+        root / "src" / "schemas",
+    ):
         if folder.exists():
             files.extend(sorted(folder.rglob("*.py")))
     schema_file = root / "src" / "schema.py"

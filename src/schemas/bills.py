@@ -1,0 +1,186 @@
+"""Core Pydantic v2 schemas: purchase bill extraction, verification, and batch result schemas.
+
+All monetary values, tax rates, and quantities use exact Decimal precision.
+Floats are strictly forbidden in this module.
+"""
+
+from datetime import date
+from decimal import Decimal
+from enum import Enum
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.schemas.common import MAX_SAFE_MONEY, SafeEndState
+from src.schemas.gst import Posting, ReconciliationException, Voucher
+
+__all__ = [
+    "PurchaseBillSource",
+    "ExpenseCategory",
+    "PurchaseBillDraft",
+    "PurchaseBillExtractRequest",
+    "PurchaseBillVerifyRequest",
+    "PurchaseBillBatchRequest",
+    "PurchaseBillResult",
+    "PurchaseBillBatchResult",
+]
+
+
+class PurchaseBillSource(str, Enum):
+    PDF_DIGITAL = "pdf_digital"
+    WHATSAPP_PHOTO = "whatsapp_photo"
+    TEXT_PASTE = "text_paste"
+    SAMPLE_PACK = "sample_pack"
+    GMAIL_SYNC = "gmail_sync"
+
+
+class ExpenseCategory(str, Enum):
+    INVENTORY_GOODS = "inventory_goods"
+    PACKAGING_GOODS = "packaging_goods"
+    META_ADS_SERVICE = "meta_ads_service"
+    LOGISTICS_SERVICE = "logistics_service"
+    PAYMENT_GATEWAY_SERVICE = "payment_gateway_service"
+    FOREIGN_SAAS_RCM = "foreign_saas_rcm"
+    BLOCKED_SEC_17_5 = "blocked_sec_17_5"
+    OTHER_OVERHEAD = "other_overhead"
+
+
+class PurchaseBillDraft(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bill_id: str = ""
+    source: PurchaseBillSource = PurchaseBillSource.TEXT_PASTE
+    filename: str = ""
+    vendor_name: str = ""
+    vendor_gstin: str = ""
+    invoice_no: str = ""
+    invoice_date: date | None = None
+    place_of_supply: str = ""
+    hsn_or_sac: str = ""
+    description: str = ""
+    currency: str = "INR"
+    usd_amount: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    fx_rate: Decimal = Field(default=Decimal("85.00"), ge=Decimal("0.00"), le=Decimal("100000.00"))
+    fx_rate_source: str = ""
+    fx_rate_date: date | None = None
+    taxable_value: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    cgst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    sgst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    igst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    total_amount: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    category_hint: ExpenseCategory | None = None
+    is_rcm_hint: bool = False
+    sec_17_5_hint: bool = False
+    confidence: Decimal = Field(
+        default=Decimal("1.00"), ge=Decimal("0.00"), le=Decimal("1.00")
+    )
+    extractor_mode: str = "deterministic_text"
+    ai_cost_inr: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    raw_excerpt: str = ""
+    founder_approved: bool = False
+
+
+class PurchaseBillExtractRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    raw_text: str = ""
+    filename: str = ""
+    mime_type: str = ""
+    file_base64: str = ""
+    source: PurchaseBillSource = PurchaseBillSource.TEXT_PASTE
+    brand_state: str = "MH"
+    brand_gstin: str = ""
+    booking_date: date | None = Field(
+        default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
+    )
+
+
+class PurchaseBillVerifyRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    draft: PurchaseBillDraft
+    brand_state: str = "MH"
+    brand_gstin: str = ""
+    booking_date: date | None = Field(
+        default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
+    )
+
+
+class PurchaseBillBatchRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bills: list[PurchaseBillDraft]
+    brand_state: str = "MH"
+    brand_gstin: str = ""
+    booking_date: date | None = Field(
+        default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
+    )
+
+
+class PurchaseBillResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bill_id: str
+    safe_end_state: SafeEndState
+    posted_to_ledger: bool
+    founder_approved: bool
+    source: PurchaseBillSource
+    filename: str
+    extractor_mode: str
+    confidence: Decimal
+    ai_cost_inr: Decimal = Field(default=Decimal("0.00"))
+    vendor_name: str
+    vendor_gstin: str
+    vendor_gstin_valid: bool
+    vendor_state: str = ""
+    invoice_no: str
+    invoice_date: date | None = None
+    hsn_or_sac: str = ""
+    description: str = ""
+    category: ExpenseCategory
+    currency: str = "INR"
+    usd_amount: Decimal = Field(default=Decimal("0.00"))
+    fx_rate: Decimal = Field(default=Decimal("85.00"))
+    fx_rate_source: str = ""
+    fx_rate_date: date | None = None
+    taxable_value: Decimal = Field(default=Decimal("0.00"))
+    cgst: Decimal = Field(default=Decimal("0.00"))
+    sgst: Decimal = Field(default=Decimal("0.00"))
+    igst: Decimal = Field(default=Decimal("0.00"))
+    total_amount: Decimal = Field(default=Decimal("0.00"))
+    rounding_diff: Decimal = Field(default=Decimal("0.00"))
+    is_rcm: bool = False
+    rcm_igst_payable: Decimal = Field(default=Decimal("0.00"))
+    sec_17_5_blocked: bool = False
+    eligible_goods_itc: Decimal = Field(default=Decimal("0.00"))
+    eligible_services_itc: Decimal = Field(default=Decimal("0.00"))
+    blocked_itc: Decimal = Field(default=Decimal("0.00"))
+    tds_194c_advisory: str = ""
+    plain_english_summary: str = ""
+    exceptions: tuple[ReconciliationException, ...] = ()
+    warnings: tuple[str, ...] = ()
+    vouchers_posted: int = 0
+    trial_balance: tuple[Posting, ...] = ()
+
+
+class PurchaseBillBatchResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    safe_end_state: SafeEndState
+    total_bills: int
+    auto_verified_count: int
+    needs_review_count: int
+    hard_blocked_count: int
+    posted_bills_count: int
+    total_posted_expense: Decimal = Field(default=Decimal("0.00"))
+    verified_goods_itc: Decimal = Field(default=Decimal("0.00"))
+    verified_services_itc: Decimal = Field(default=Decimal("0.00"))
+    verified_rcm_igst_payable: Decimal = Field(default=Decimal("0.00"))
+    pending_review_itc: Decimal = Field(default=Decimal("0.00"))
+    blocked_sec_17_5_itc: Decimal = Field(default=Decimal("0.00"))
+    total_ai_cost_inr: Decimal = Field(default=Decimal("0.00"))
+    bills: tuple[PurchaseBillResult, ...] = ()
+    exceptions: tuple[ReconciliationException, ...] = ()
+    vouchers_posted: int = 0
+    vouchers: tuple[Voucher, ...] = ()
+    trial_balance: tuple[Posting, ...] = ()

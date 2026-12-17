@@ -42,6 +42,24 @@ def _extract_imports(path: Path) -> list[tuple[str, int]]:
     return found
 
 
+def _is_ai_import(name: str) -> bool:
+    if name in {"ai", "src.ai"} or name.startswith(("ai.", "src.ai.")):
+        return True
+    if name.startswith("."):
+        stripped = name.lstrip(".")
+        return stripped == "ai" or stripped.startswith("ai.")
+    return False
+
+
+def _is_engine_import(name: str) -> bool:
+    if name in {"engine", "src.engine"} or name.startswith(("engine.", "src.engine.")):
+        return True
+    if name.startswith("."):
+        stripped = name.lstrip(".")
+        return stripped == "engine" or stripped.startswith("engine.")
+    return False
+
+
 def find_ai_boundary_violations(src_root: Path) -> list[str]:
     """Return a list of boundary violation messages under src_root."""
     violations: list[str] = []
@@ -49,6 +67,8 @@ def find_ai_boundary_violations(src_root: Path) -> list[str]:
     engine_dir = src_root / "engine"
     export_dir = src_root / "export"
     db_dir = src_root / "db"
+    schemas_dir = src_root / "schemas"
+    schema_file = src_root / "schema.py"
 
     for path in sorted(src_root.rglob("*.py")):
         rel = path.relative_to(src_root).as_posix()
@@ -56,6 +76,11 @@ def find_ai_boundary_violations(src_root: Path) -> list[str]:
         in_engine = engine_dir in path.parents or path.parent == engine_dir
         in_export = export_dir in path.parents or path.parent == export_dir
         in_db = db_dir in path.parents or path.parent == db_dir
+        in_schemas = (
+            schemas_dir in path.parents
+            or path.parent == schemas_dir
+            or path == schema_file
+        )
 
         for name, lineno in _extract_imports(path):
             top = name.split(".", 1)[0]
@@ -63,17 +88,11 @@ def find_ai_boundary_violations(src_root: Path) -> list[str]:
                 violations.append(
                     f"{rel}:{lineno}: HTTP/LLM client import '{name}' is only allowed in src/ai/"
                 )
-            if (in_engine or in_export or in_db) and (
-                name == "ai"
-                or name.startswith(("ai.", "src.ai", "..ai"))
-            ):
+            if (in_engine or in_export or in_db or in_schemas) and _is_ai_import(name):
                 violations.append(
-                    f"{rel}:{lineno}: AI import '{name}' is forbidden in engine/export/db"
+                    f"{rel}:{lineno}: AI import '{name}' is forbidden in engine/export/db/schemas"
                 )
-            if in_ai and (
-                name == "engine"
-                or name.startswith(("engine.", "src.engine", "..engine"))
-            ):
+            if in_ai and _is_engine_import(name):
                 violations.append(
                     f"{rel}:{lineno}: Engine import '{name}' is forbidden in src/ai/"
                 )
