@@ -120,8 +120,14 @@ from src.engine.shopify_sync import (
 from src.engine.tds import (
     calculate_tds,
     check_meta_ads_and_tds,
+    indian_fy_for_date,
+    indian_quarter_for_date,
     normalize_indian_fy,
     normalize_tds_quarter,
+)
+from src.export.ca_audit_pack import (
+    CAAuditPackError,
+    build_complete_ca_audit_pack_zip,
 )
 from src.export.ca_pack import (
     export_gstr2b_recon_csv,
@@ -175,6 +181,7 @@ from src.schema import (
     BrowserSessionStartRequest,
     BrowserStepAdvanceRequest,
     BrowserStepKind,
+    CAAuditPackRequest,
     CACSHandoffRequest,
     CAPackExportRequest,
     CAPackFormat,
@@ -3711,31 +3718,18 @@ def put_filing_credit_ledger_endpoint(
     return JSONResponse(status_code=200, content=rec.model_dump(mode="json"))
 
 
-@app.post("/api/v1/filing/prepare/{return_period}")
-def prepare_unified_filing_endpoint(
+def _compile_period_filing_context(
+    store: WorkspaceStore,
     return_period: str,
-    payload: UnifiedFilingPrepareRequest | None = None,
-) -> JSONResponse:
-    """Compile official GSTN GSTR-1 & GSTR-3B JSONs directly from SQLite books for a period."""
-    store = get_workspace_store()
-    request = payload or UnifiedFilingPrepareRequest()
+    request: UnifiedFilingPrepareRequest,
+) -> dict[str, Any]:
+    """Compile official GSTN GSTR-1/3B JSONs, GSTR-2B replay & opening credit ledger for a period."""
     z = Decimal("0.00")
-    try:
-        period = normalize_return_period(return_period)
-        if not period:
-            raise ValueError("return_period must be MMYYYY (e.g. '122026').")
-        profile = store.get_brand_profile(company_id=request.company_id)
-        cid = profile.brand_id
-    except ValueError as exc:
-        return JSONResponse(
-            status_code=422,
-            content={
-                "status": "review_draft",
-                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
-                "error": str(exc),
-            },
-        )
-
+    period = normalize_return_period(return_period)
+    if not period:
+        raise ValueError("return_period must be MMYYYY (e.g. '122026').")
+    profile = store.get_brand_profile(company_id=request.company_id)
+    cid = profile.brand_id
     as_of_date = request.as_of_date or date.today()
     compile_exceptions: list[ReconciliationException] = []
     compile_warnings: list[str] = []
@@ -3748,9 +3742,13 @@ def prepare_unified_filing_endpoint(
     rcm_bills_count = sum(1 for b in bills if b.result.is_rcm)
     outward_lines: list[GSPOutwardSupplyLine] = []
     converted_cn_count = 0
+    sales_summary_out = None
+    sales_recon_date_out = None
 
     if sales_run is not None:
         summary, recon_date, _run_id = sales_run
+        sales_summary_out = summary
+        sales_recon_date_out = recon_date
         sales_run_id = _run_id
         for ex in summary.exceptions:
             if ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK:
@@ -3972,6 +3970,8 @@ def prepare_unified_filing_endpoint(
     isd_itc_c = z
     isd_itc_s = z
 
+    replayed_gstr2b_recon = None
+    gstr2b_replay_failed = False
     if request.ims_records is None:
         g2b_run = store.get_latest_gstr2b_run(return_period=period, company_id=cid)
         if g2b_run is None:
@@ -4024,7 +4024,9 @@ def prepare_unified_filing_endpoint(
                     )
                 )
                 recon = None
+                gstr2b_replay_failed = True
             if recon is not None:
+                replayed_gstr2b_recon = recon
                 for ex in recon.exceptions:
                     if ex.severity in {
                         SafeEndState.HARD_INTEGRITY_BLOCK,
@@ -4266,13 +4268,80 @@ def prepare_unified_filing_endpoint(
     else:
         final_state = SafeEndState.AUTO_VERIFIED
 
-    prep_dump = prep.model_dump(mode="json")
     schema_validation = {
         "gstr1_valid": gstr1_valid,
         "gstr3b_valid": gstr3b_valid,
         "gstr1_errors": gstr1_errors,
         "gstr3b_errors": gstr3b_errors,
     }
+    return {
+        "company_id": cid,
+        "period": period,
+        "profile": profile,
+        "as_of_date": as_of_date,
+        "prep": prep,
+        "gstr1_offline_text": gstr1_offline_text,
+        "gstr3b_offline_text": gstr3b_offline_text,
+        "gstr1_errors": gstr1_errors,
+        "gstr3b_errors": gstr3b_errors,
+        "gstr1_valid": gstr1_valid,
+        "gstr3b_valid": gstr3b_valid,
+        "opening_credit_ledger": {
+            "igst": _filing_q(eff_open_i),
+            "cgst": _filing_q(eff_open_c),
+            "sgst": _filing_q(eff_open_s),
+        },
+        "eff_open_i": eff_open_i,
+        "eff_open_c": eff_open_c,
+        "eff_open_s": eff_open_s,
+        "compile_warnings": compile_warnings,
+        "compile_exceptions": compile_exceptions,
+        "final_state": final_state,
+        "replayed_gstr2b_recon": replayed_gstr2b_recon,
+        "gstr2b_replay_failed": gstr2b_replay_failed,
+        "sales_summary": sales_summary_out,
+        "sales_recon_date": sales_recon_date_out,
+        "sales_run_id": sales_run_id,
+        "period_bills": bills,
+        "g2b_run_id": g2b_run_id,
+        "rcm_bills_count": rcm_bills_count,
+        "has_sales_data": has_sales_data,
+        "outward_lines": outward_lines,
+        "converted_cn_count": converted_cn_count,
+        "rcm_taxable": rcm_taxable,
+        "rcm_igst_req": rcm_igst_req,
+        "rcm_cgst_req": rcm_cgst_req,
+        "rcm_sgst_req": rcm_sgst_req,
+        "all_exceptions": all_exceptions,
+        "schema_validation": schema_validation,
+    }
+
+
+@app.post("/api/v1/filing/prepare/{return_period}")
+def prepare_unified_filing_endpoint(
+    return_period: str,
+    payload: UnifiedFilingPrepareRequest | None = None,
+) -> JSONResponse:
+    """Compile official GSTN GSTR-1 & GSTR-3B JSONs directly from SQLite books for a period."""
+    store = get_workspace_store()
+    request = payload or UnifiedFilingPrepareRequest()
+    try:
+        ctx = _compile_period_filing_context(store, return_period, request)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    cid = ctx["company_id"]
+    period = ctx["period"]
+    profile = ctx["profile"]
+    prep = ctx["prep"]
+    final_state = ctx["final_state"]
+    prep_dump = prep.model_dump(mode="json")
     response_body: dict[str, Any] = {
         "status": (
             "auto_verified"
@@ -4286,39 +4355,242 @@ def prepare_unified_filing_endpoint(
         "brand_name": profile.brand_name,
         "plain_english_summary": prep.plain_english_summary,
         "compiled_sources": {
-            "sales_run_id": sales_run_id,
-            "gstr2b_run_id": g2b_run_id,
-            "purchase_bills_count": len(bills),
-            "rcm_bills_count": rcm_bills_count,
+            "sales_run_id": ctx["sales_run_id"],
+            "gstr2b_run_id": ctx["g2b_run_id"],
+            "purchase_bills_count": len(ctx["period_bills"]),
+            "rcm_bills_count": ctx["rcm_bills_count"],
         },
-        "has_sales_data": has_sales_data,
-        "outward_lines_count": len(outward_lines),
-        "credit_notes_count": converted_cn_count,
-        "rcm_taxable_value": str(rcm_taxable),
-        "rcm_igst": str(rcm_igst_req),
-        "rcm_cgst": str(rcm_cgst_req),
-        "rcm_sgst": str(rcm_sgst_req),
+        "has_sales_data": ctx["has_sales_data"],
+        "outward_lines_count": len(ctx["outward_lines"]),
+        "credit_notes_count": ctx["converted_cn_count"],
+        "rcm_taxable_value": str(ctx["rcm_taxable"]),
+        "rcm_igst": str(ctx["rcm_igst_req"]),
+        "rcm_cgst": str(ctx["rcm_cgst_req"]),
+        "rcm_sgst": str(ctx["rcm_sgst_req"]),
         "opening_credit_ledger": {
-            "igst": str(_filing_q(eff_open_i)),
-            "cgst": str(_filing_q(eff_open_c)),
-            "sgst": str(_filing_q(eff_open_s)),
+            "igst": str(_filing_q(ctx["eff_open_i"])),
+            "cgst": str(_filing_q(ctx["eff_open_c"])),
+            "sgst": str(_filing_q(ctx["eff_open_s"])),
         },
         "gstr1_payload": prep.gstr1_payload,
         "gstr3b_payload": prep.gstr3b_payload,
         "gstr1_json": prep.gstr1_payload,
         "gstr3b_json": prep.gstr3b_payload,
-        "gstr1_offline_json_text": gstr1_offline_text,
-        "gstr3b_offline_json_text": gstr3b_offline_text,
-        "schema_validation": schema_validation,
-        "gstr1_valid": gstr1_valid,
-        "gstr3b_valid": gstr3b_valid,
+        "gstr1_offline_json_text": ctx["gstr1_offline_text"],
+        "gstr3b_offline_json_text": ctx["gstr3b_offline_text"],
+        "schema_validation": ctx["schema_validation"],
+        "gstr1_valid": ctx["gstr1_valid"],
+        "gstr3b_valid": ctx["gstr3b_valid"],
         "result": prep_dump,
-        "warnings": list(prep.warnings) + compile_warnings,
-        "exceptions": [e.model_dump(mode="json") for e in all_exceptions],
+        "warnings": list(prep.warnings) + list(ctx["compile_warnings"]),
+        "exceptions": [e.model_dump(mode="json") for e in ctx["all_exceptions"]],
     }
-    if final_state == SafeEndState.AUTO_VERIFIED and gstr1_valid and gstr3b_valid:
+    if final_state == SafeEndState.AUTO_VERIFIED and ctx["gstr1_valid"] and ctx["gstr3b_valid"]:
         return JSONResponse(status_code=200, content=response_body)
     return JSONResponse(status_code=422, content=response_body)
+
+
+# --- Sprint B2 Endpoints: 1-Click Complete CA Audit Pack (.zip) ---
+
+
+def _audit_pack_blocked_response(code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "review_draft",
+            "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+            "code": code,
+            "error": message,
+        },
+    )
+
+
+def _safe_audit_pack_header_filename(raw: str) -> str:
+    base = (raw or "").replace("\\", "/").split("/")[-1]
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip("._-")
+    if not cleaned:
+        cleaned = "lemon_ca_audit_pack"
+    if not cleaned.lower().endswith(".zip"):
+        cleaned = f"{cleaned}.zip"
+    return cleaned
+
+
+def _execute_ca_audit_pack_export(
+    store: WorkspaceStore,
+    return_period: str,
+    req: CAAuditPackRequest,
+    *,
+    output_format: str = "zip",
+) -> Response:
+    fmt = (output_format or "").strip().lower()
+    if fmt not in {"zip", "json"}:
+        return _audit_pack_blocked_response(
+            "INVALID_OUTPUT_FORMAT",
+            f"Unsupported CA Audit Pack format '{output_format}'. Use 'zip' or 'json'.",
+        )
+
+    prep_req = UnifiedFilingPrepareRequest(
+        company_id=req.company_id,
+        as_of_date=req.as_of_date,
+        opening_itc_igst=req.opening_itc_igst,
+        opening_itc_cgst=req.opening_itc_cgst,
+        opening_itc_sgst=req.opening_itc_sgst,
+        persist_opening_itc=False,
+        carry_forward_bill_ids=list(req.carry_forward_bill_ids),
+    )
+    try:
+        ctx = _compile_period_filing_context(store, return_period, prep_req)
+    except ValueError as exc:
+        return _audit_pack_blocked_response("INVALID_AUDIT_PACK_REQUEST", str(exc))
+
+    if ctx["gstr2b_replay_failed"]:
+        return _audit_pack_blocked_response(
+            "GSTR2B_REPLAY_FAILED",
+            f"Saved GSTR-2B JSON for {ctx['period']} could not be replayed; fix or re-upload GSTR-2B before export.",
+        )
+
+    cid = ctx["company_id"]
+    period = ctx["period"]
+    profile = ctx["profile"]
+    period_bills = ctx["period_bills"]
+
+    purchase_batch = reconcile_purchase_bill_batch(
+        [b.draft for b in period_bills],
+        brand_state=profile.brand_state,
+        brand_gstin=profile.brand_gstin,
+        booking_date=None,
+    )
+    if purchase_batch.hard_blocked_count > 0:
+        hard_note = next(
+            (
+                ex.narration
+                for ex in purchase_batch.exceptions
+                if ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK
+            ),
+            "One or more period purchase bills have a hard integrity block.",
+        )
+        return _audit_pack_blocked_response("PURCHASE_BILL_HARD_BLOCK", hard_note)
+
+    period_start_date = date(int(period[2:]), int(period[:2]), 1)
+    fy = indian_fy_for_date(period_start_date)
+    quarter = indian_quarter_for_date(period_start_date)
+    tds_quarter_entries = store.list_tds_entries(company_id=cid, financial_year=fy, quarter=quarter)
+    tds_period_entries = store.list_tds_entries(company_id=cid, return_period=period)
+
+    original_bill_files: list[tuple[str, str, str, bytes]] = []
+    for b in period_bills:
+        doc = store.get_bill_document(b.bill_id, company_id=cid)
+        if doc is not None and len(doc[2]) > 0:
+            original_bill_files.append((b.bill_id, doc[0], doc[1], doc[2]))
+
+    try:
+        zip_bytes, meta = build_complete_ca_audit_pack_zip(
+            company_id=cid,
+            profile=profile,
+            return_period=period,
+            as_of_date=ctx["as_of_date"],
+            prep=ctx["prep"],
+            gstr1_offline_text=ctx["gstr1_offline_text"],
+            gstr3b_offline_text=ctx["gstr3b_offline_text"],
+            gstr1_errors=ctx["gstr1_errors"],
+            gstr3b_errors=ctx["gstr3b_errors"],
+            sales_summary=ctx["sales_summary"],
+            sales_recon_date=ctx["sales_recon_date"],
+            sales_run_id=ctx["sales_run_id"],
+            period_bills=period_bills,
+            gstr2b_recon=ctx["replayed_gstr2b_recon"],
+            purchase_batch=purchase_batch,
+            tds_quarter_entries=tds_quarter_entries,
+            tds_period_entries=tds_period_entries,
+            original_bill_files=original_bill_files,
+            opening_credit_ledger=ctx["opening_credit_ledger"],
+            compile_warnings=ctx["compile_warnings"],
+            compile_exceptions=ctx["compile_exceptions"],
+            final_state=ctx["final_state"],
+            require_auto_verified=req.require_auto_verified,
+            practitioner_name=req.practitioner_name,
+        )
+    except CAAuditPackError as exc:
+        return _audit_pack_blocked_response(exc.code, exc.message)
+
+    if req.persist_audit:
+        store.record_audit_event(
+            entity_type="ca_audit_pack",
+            entity_id=f"{cid}:{period}",
+            action="ca_audit_pack_exported",
+            actor="founder",
+            detail=(
+                f"Exported Complete CA Audit Pack ZIP '{meta.filename}' "
+                f"({meta.files_count} files, {meta.original_bills_attached_count} original bills, "
+                f"SHA-256: {meta.zip_sha256[:16]}...)"
+            ),
+            company_id=cid,
+        )
+
+    if fmt == "json":
+        return JSONResponse(
+            status_code=200,
+            content={
+                **meta.model_dump(mode="json"),
+                "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
+            },
+        )
+
+    safe_fn = _safe_audit_pack_header_filename(meta.filename)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_fn}"',
+            "X-Lemon-Audit-Pack-SHA256": meta.zip_sha256,
+            "X-Lemon-Audit-Pack-Files": str(meta.files_count),
+            "X-Lemon-Safe-End-State": meta.safe_end_state.value,
+            "X-Lemon-Filing-Ready": "true" if meta.filing_ready else "false",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.get("/api/v1/export/ca-audit-pack/{return_period}")
+def export_ca_audit_pack_get_endpoint(
+    return_period: str,
+    company_id: str | None = None,
+    as_of_date: date | None = None,
+    format: str = "zip",
+    require_auto_verified: bool = False,
+    persist_audit: bool = True,
+    practitioner_name: str = "",
+) -> Response:
+    """Download the 1-click SHA-256-verified Complete CA Audit Pack (.zip) for a return period."""
+    req = CAAuditPackRequest(
+        company_id=company_id,
+        as_of_date=as_of_date,
+        require_auto_verified=require_auto_verified,
+        persist_audit=persist_audit,
+        practitioner_name=practitioner_name[:200],
+    )
+    return _execute_ca_audit_pack_export(
+        get_workspace_store(),
+        return_period,
+        req,
+        output_format=format,
+    )
+
+
+@app.post("/api/v1/export/ca-audit-pack/{return_period}")
+def export_ca_audit_pack_post_endpoint(
+    return_period: str,
+    payload: CAAuditPackRequest | None = None,
+    format: str = "zip",
+) -> Response:
+    """Build the 1-click Complete CA Audit Pack with optional POST overrides."""
+    req = payload or CAAuditPackRequest()
+    return _execute_ca_audit_pack_export(
+        get_workspace_store(),
+        return_period,
+        req,
+        output_format=format,
+    )
 
 
 # --- F10 Endpoints: Compliance Calendar, Regulatory Alerts & Honest Govt Schemes ---
@@ -4868,10 +5140,21 @@ def roc_dir3_kyc_endpoint(payload: Dir3KycRequest) -> JSONResponse:
 @app.post("/api/v1/roc/ca-handoff")
 def roc_ca_handoff_endpoint(payload: CACSHandoffRequest) -> JSONResponse:
     """Assemble 0%-commission, ICAI/Sec 144 compliant CA/CS Data Room package with SHA-256."""
-    ws = get_workspace_store().get_workspace_state() if payload.include_workspace_books else None
+    store = get_workspace_store()
+    ws = store.get_workspace_state() if payload.include_workspace_books else None
     res = build_ca_cs_data_room_handoff(payload, workspace_state=ws)
+    try:
+        periods = store.list_return_periods()
+    except Exception:
+        periods = []
+    latest_period = periods[0] if periods else date.today().strftime("%m%Y")
+    res = res.model_copy(
+        update={
+            "audit_pack_download_url": f"/api/v1/export/ca-audit-pack/{latest_period}",
+        }
+    )
     if payload.persist_audit and res.safe_end_state == SafeEndState.AUTO_VERIFIED:
-        get_workspace_store().record_audit_event(
+        store.record_audit_event(
             entity_type="ca_cs_handoff",
             entity_id=f"{res.brand_name}:{res.fy_label}",
             action="ca_cs_dataroom_packaged",

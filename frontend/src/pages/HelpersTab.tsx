@@ -20,11 +20,12 @@ import {useToast} from '@astryxdesign/core/Toast';
 import {ChevronRightIcon} from '@heroicons/react/24/outline';
 import {BrowserCopilotPanel} from '../components/BrowserCopilotPanel';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
-import {apiGet, apiPost} from '../lib/api';
+import {apiGet, apiPost, downloadCompleteCAAuditPack} from '../lib/api';
 import {
   INDIAN_STATES,
   formatInr,
   formatPctFromRate,
+  getDefaultRealReturnPeriod,
   getTodayIsoDate,
   isCorporateEntity,
 } from '../lib/constants';
@@ -33,6 +34,7 @@ import type {BrandProfile, HelperId} from '../lib/types';
 interface HelpersTabProps {
   profile: BrandProfile;
   isSampleMode: boolean;
+  defaultAuditPeriod?: string;
   openHelper: HelperId | null;
   onSelectHelper: (helper: HelperId | null) => void;
 }
@@ -71,8 +73,9 @@ const HELPER_ROWS: Array<{id: HelperId; title: string; summary: string}> = [
   },
   {
     id: 'schemes_roc',
-    title: 'Government schemes & yearly company paperwork',
-    summary: 'Honest scheme eligibility, key dates, and annual company filings or CA data room.',
+    title: 'ROC Deadline Tracker & CA Audit Data Room',
+    summary:
+      'Honest scheme eligibility, MCA/ROC due dates, Sec 403 late-fee exposure, and offline CA Audit Data Room ZIP.',
   },
   {
     id: 'portal_copilot',
@@ -89,6 +92,7 @@ const HELPER_ROWS: Array<{id: HelperId; title: string; summary: string}> = [
 export function HelpersTab({
   profile,
   isSampleMode,
+  defaultAuditPeriod,
   openHelper,
   onSelectHelper,
 }: HelpersTabProps) {
@@ -137,6 +141,7 @@ export function HelpersTab({
   // 5. Schemes & ROC state
   const [overviewRes, setOverviewRes] = useState<Record<string, unknown> | null>(null);
   const [rocRes, setRocRes] = useState<Record<string, unknown> | null>(null);
+  const [isAuditDownloading, setIsAuditDownloading] = useState(false);
 
   // 6. Scale tools state
   const [scaleSummary, setScaleSummary] = useState('');
@@ -168,6 +173,28 @@ export function HelpersTab({
       void loadSchemesAndRoc();
     }
   }, [openHelper, priceTab, overviewRes]);
+
+  async function downloadAuditPackFromHelper() {
+    const period = isSampleMode
+      ? '122026'
+      : defaultAuditPeriod || getDefaultRealReturnPeriod();
+    setIsAuditDownloading(true);
+    const res = await downloadCompleteCAAuditPack(period, profile.brand_id || undefined);
+    setIsAuditDownloading(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not build the Complete CA Audit Pack ZIP.',
+        type: 'error',
+        uniqueID: 'helper-audit-pack-err',
+      });
+      return;
+    }
+    showToast({
+      body: `Downloaded ${res.filename} (${res.filesCount} files, SHA-256 ${res.sha256.slice(0, 12)}...).`,
+      type: 'info',
+      uniqueID: 'helper-audit-pack-ok',
+    });
+  }
 
   async function runPriceCheck() {
     setIsBusy(true);
@@ -807,9 +834,14 @@ export function HelpersTab({
         padding={5}>
         <VStack gap={4}>
           <DialogHeader
-            title="Government schemes & yearly paperwork"
+            title="ROC Deadline Tracker & CA Audit Data Room"
             onOpenChange={(open) => !open && onSelectHelper(null)}
           />
+          <Text color="secondary">
+            Lemon tracks MCA/ROC deadlines, computes Sec 403 late-fee exposure, and packages your
+            offline CA Audit Data Room. Lemon does not perform live MCA V3 portal filing — hand
+            your verified ZIP to your CA or CS.
+          </Text>
           {isBusy && <Text color="secondary">Checking your business profile…</Text>}
           {overviewRes && (
             <VStack gap={3}>
@@ -817,7 +849,7 @@ export function HelpersTab({
               <Divider />
               {rocRes ? (
                 <VStack gap={2}>
-                  <Heading level={4}>Yearly Company Paperwork</Heading>
+                  <Heading level={4}>ROC Deadline Tracker & CA Audit Data Room</Heading>
                   <Text>{String(rocRes.plain_english_summary || '')}</Text>
                   <CADetailsDisclosure
                     details={`Annual form: ${String(rocRes.annual_return_form || 'N/A')} | Late fee exposure: ${formatInr(String(rocRes.total_accrued_late_fee_inr || '0'))}`}
@@ -828,7 +860,7 @@ export function HelpersTab({
                   status="info"
                   collapsible={false}
                   title="Yearly company deadlines are tracked in To-Do"
-                  description="Real MCA / ROC filing dates depend on your AGM and DIR-3 KYC records. Review upcoming due dates in To-Do or prepare a CA Data Room in Setup."
+                  description="Real MCA / ROC filing dates depend on your AGM and DIR-3 KYC records. Review upcoming due dates in To-Do or download the Complete CA Audit Pack (.zip) for your CA or CS."
                 />
               ) : (
                 <Banner
@@ -840,6 +872,14 @@ export function HelpersTab({
               )}
             </VStack>
           )}
+          <HStack gap={2} wrap="wrap">
+            <Button
+              label="Download Complete CA Audit Pack (.zip)"
+              variant="primary"
+              isLoading={isAuditDownloading}
+              onClick={() => void downloadAuditPackFromHelper()}
+            />
+          </HStack>
         </VStack>
       </Dialog>
 

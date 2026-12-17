@@ -1,5 +1,6 @@
 import type {
   AgentTraceStep,
+  CAAuditPackDownloadResult,
   OpeningCreditLedgerRecord,
   OpeningCreditLedgerUpdatePayload,
   SafeEndState,
@@ -407,4 +408,76 @@ export async function prepareMonthlyFiling(
     `/api/v1/filing/prepare/${encodeURIComponent(returnPeriod)}`,
     payload,
   );
+}
+
+export async function downloadCompleteCAAuditPack(
+  returnPeriod: string,
+  companyId?: string,
+): Promise<CAAuditPackDownloadResult> {
+  const cleanPeriod = returnPeriod.trim();
+  const query = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+  const url = `/api/v1/export/ca-audit-pack/${encodeURIComponent(cleanPeriod)}${query}`;
+  let res: Response;
+  try {
+    res = await fetch(url, {headers: {Accept: 'application/zip, application/json'}});
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      filename: '',
+      sha256: '',
+      filesCount: 0,
+      safeEndState: 'hard_integrity_block',
+      filingReady: false,
+      error: 'Could not reach Lemon to build the Complete CA Audit Pack.',
+    };
+  }
+  if (!res.ok) {
+    const raw = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const state = (raw.safe_end_state as SafeEndState) || 'hard_integrity_block';
+    return {
+      ok: false,
+      status: res.status,
+      filename: '',
+      sha256: '',
+      filesCount: 0,
+      safeEndState: state,
+      filingReady: false,
+      error:
+        typeof raw.error === 'string'
+          ? raw.error
+          : 'Could not build the Complete CA Audit Pack ZIP.',
+    };
+  }
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const filenameMatch = /filename="?([^";]+)"?/i.exec(disposition);
+  const filename =
+    filenameMatch?.[1]?.trim() || `lemon_ca_audit_pack_${cleanPeriod}.zip`;
+  const sha256 = (res.headers.get('X-Lemon-Audit-Pack-SHA256') || '').trim();
+  const filesCount =
+    Number.parseInt(res.headers.get('X-Lemon-Audit-Pack-Files') || '0', 10) || 0;
+  const safeEndState = (res.headers.get('X-Lemon-Safe-End-State') ||
+    'needs_review') as SafeEndState;
+  const filingReady =
+    (res.headers.get('X-Lemon-Filing-Ready') || 'false').toLowerCase() === 'true';
+
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
+
+  return {
+    ok: true,
+    status: res.status,
+    filename,
+    sha256,
+    filesCount,
+    safeEndState,
+    filingReady,
+  };
 }

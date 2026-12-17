@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4515`
-- **Summary:** All 55 test scenarios across features F01 through F13 successfully passed acceptance criteria. Accounting books remain perfectly balanced (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and all founder alerts are crystal clear, actionable, and presented in plain English.
+- **Judge Cost:** `Rs 0.4477`
+- **Summary:** All 56 feature acceptance scenarios across features F01 through F13 successfully passed. The accounting books strictly remain in balance (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are properly respected, and all founder alerts and plain-English messaging are actionable and precise.
 
 ## Scenarios Checked
 
@@ -362,9 +362,14 @@
 - **Detail:** Verified all F13 REST endpoints, SQLite audit trail events & Astryx UI.
 - **Numbers Verified:** `roc_http=200, kyc_http=200, handoff_http=200, audit_events_count=3`
 
+### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
+- **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
+- **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=14f0317cf26c9917`
+
 ## Judge Findings
 
-- All 55 scenarios across F01 to F13 passed without errors.
-- Trial balance books remain perfectly balanced across all transactional and reconciled states (Dr == Cr verified in every scenario).
-- Safe end-states (auto_verified, needs_review, hard_integrity_block) correctly triggered based on risk, discrepancy, or incomplete compliance checks.
-- Founder alert messages provide clear, plain-English guidance with specific statutory citations (e.g., CGST Sec 76, Sec 17(5), Sec 403, Rule 89(5), Udyam NIC 47912) and exact financial impacts.
+- Every scenario across F01 to F13 passed without errors or exceptions.
+- Double-entry bookkeeping is intact with debits equaling credits across all simulated scenarios and trial balances.
+- Safe end-state governance rules (auto_verified, needs_review, hard_integrity_block) were correctly triggered and adhered to.
+- Founder alerts and plain-English error/warning messages are accurate, highly descriptive, and actionable.

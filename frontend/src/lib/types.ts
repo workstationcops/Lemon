@@ -304,6 +304,17 @@ export interface UnifiedFilingPrepareResponse {
   error?: string;
 }
 
+export interface CAAuditPackDownloadResult {
+  ok: boolean;
+  status: number;
+  filename: string;
+  sha256: string;
+  filesCount: number;
+  safeEndState: SafeEndState;
+  filingReady: boolean;
+  error?: string;
+}
+
 export interface VendorWhatsAppNudge {
   vendor_name: string;
   vendor_gstin: string;
@@ -338,6 +349,8 @@ export interface Posting {
 export interface WorkspaceStateResponse {
   safe_end_state: SafeEndState;
   seeded: boolean;
+  active_company_id?: string;
+  available_return_periods?: string[];
   brand_profile: BrandProfile;
   total_bills: number;
   auto_verified_bills_count: number;

@@ -8,6 +8,8 @@ reports/latest_harness_report.md.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import re
@@ -15,6 +17,7 @@ import sys
 import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
+import zipfile
 from dataclasses import asdict, dataclass
 from datetime import date
 from decimal import Decimal
@@ -5315,6 +5318,197 @@ def _scenario_f13_api_audit_and_ui() -> ScenarioOutcome:
     )
 
 
+def _scenario_f13_b2_complete_ca_audit_pack_zip() -> ScenarioOutcome:
+    pdf_bytes = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n% Acceptance original bill\n%%EOF\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f13_b2_acc.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            token_resp = client.get("/api/v1/security/csrf")
+            headers = {"X-Lemon-CSRF": token_resp.json()["csrf_token"]}
+            client.post("/api/v1/workspace/seed-sample", headers=headers)
+            ws_seeded = store.get_workspace_state()
+            target_bill_id = (
+                ws_seeded.verified_bills[0].bill_id
+                if ws_seeded.verified_bills
+                else "BILL-01"
+            )
+            store.save_bill_document(
+                target_bill_id,
+                filename="../../acceptance/invoice.pdf",
+                mime_type="application/pdf",
+                file_bytes=pdf_bytes,
+                company_id="default",
+            )
+            store.record_tds_entry(
+                TDSRegisterCreateRequest(
+                    company_id="default",
+                    section="194C",
+                    vendor_name="Acceptance Packaging Pvt Ltd",
+                    vendor_pan="AABCP1234C",
+                    deductee_type="company",
+                    invoice_no="ACC-B2-26Q-1",
+                    invoice_date=date(2026, 12, 14),
+                    invoice_taxable_inr=Decimal("50000.00"),
+                )
+            )
+            r_pack = client.get("/api/v1/export/ca-audit-pack/122026")
+        finally:
+            set_workspace_store(None)
+
+    checks_ok = False
+    manifest_checksums = 0
+    files_count = 0
+    original_bills_count = 0
+    tally_vouchers_count = 0
+    tb_total_dr = ZERO
+    if r_pack.status_code == 200:
+        header_sha = r_pack.headers.get("x-lemon-audit-pack-sha256", "")
+        body_sha = hashlib.sha256(r_pack.content).hexdigest()
+        with zipfile.ZipFile(io.BytesIO(r_pack.content)) as zf:
+            zip_ok = zf.testzip() is None
+            names = zf.namelist()
+            manifest = zf.read("MANIFEST.txt").decode("utf-8")
+            checksum_lines = [
+                line
+                for line in manifest.splitlines()
+                if line.strip() and not line.startswith("#")
+            ]
+            manifest_paths: set[str] = set()
+            digest_ok = True
+            for line in checksum_lines:
+                digest, path = line.split("  ", 1)
+                if digest != hashlib.sha256(zf.read(path)).hexdigest():
+                    digest_ok = False
+                manifest_paths.add(path)
+            manifest_checksums = len(checksum_lines)
+            digest_ok = digest_ok and manifest_paths == (
+                {n for n in names if n != "MANIFEST.txt"}
+            )
+
+            gstr1_obj = json.loads(
+                zf.read("01_gst_filing/gstr1_offline_122026.json").decode("utf-8"),
+                parse_float=Decimal,
+            )
+            gstr3b_obj = json.loads(
+                zf.read("01_gst_filing/gstr3b_offline_122026.json").decode("utf-8"),
+                parse_float=Decimal,
+            )
+            schemas_ok = (
+                validate_gstn_gstr1_payload(gstr1_obj) == []
+                and validate_gstn_gstr3b_payload(gstr3b_obj) == []
+            )
+
+            xml_root = ET.fromstring(
+                zf.read("03_books_and_tally/tally_prime_vouchers_122026.xml")
+            )
+            elems = list(xml_root.iter())
+            ledger_idx = [i for i, e in enumerate(elems) if e.tag == "LEDGER"]
+            voucher_idx = [i for i, e in enumerate(elems) if e.tag == "VOUCHER"]
+            vouchers = xml_root.findall(".//VOUCHER")
+            tally_vouchers_count = len(vouchers)
+            tally_ok = bool(ledger_idx) and bool(voucher_idx)
+            if tally_ok:
+                tally_ok = max(ledger_idx) < min(voucher_idx)
+            for voucher in vouchers:
+                if not (
+                    (voucher.findtext("GUID") or "").strip()
+                    and (voucher.findtext("REMOTEID") or "").strip()
+                ):
+                    tally_ok = False
+                amounts = [
+                    Decimal(a.text or "0.00")
+                    for a in voucher.findall(".//ALLLEDGERENTRIES.LIST/AMOUNT")
+                ]
+                if not amounts or sum(amounts, ZERO) != ZERO:
+                    tally_ok = False
+
+            tb_json = json.loads(
+                zf.read("03_books_and_tally/trial_balance_122026.json")
+            )
+            tb_total_dr = Decimal(tb_json["total_dr_inr"])
+            tb_total_cr = Decimal(tb_json["total_cr_inr"])
+            tb_csv = zf.read("03_books_and_tally/trial_balance_122026.csv").decode(
+                "utf-8"
+            )
+            tb_rows = [line for line in tb_csv.splitlines()[1:] if line.strip()]
+            tb_ok = (
+                tb_json["books_balanced"] is True
+                and tb_total_dr == tb_total_cr
+                and tb_total_dr > ZERO
+                and len(tb_rows) > 0
+            )
+
+            pdf_paths = [
+                n
+                for n in names
+                if n.startswith("05_original_bills/") and zf.read(n) == pdf_bytes
+            ]
+            original_bills_count = len(pdf_paths)
+            no_traversal = all(
+                ".." not in n and not n.startswith("/") and "\\" not in n
+                for n in names
+            )
+            pdf_ok = len(pdf_paths) == 1 and no_traversal
+
+            roc_json = json.loads(
+                zf.read("04_roc_and_ca_dataroom/roc_dataroom_summary_122026.json")
+            )
+            honest_roc_ok = (
+                roc_json["service_positioning"]
+                == "ROC Deadline Tracker & CA Audit Data Room"
+                and roc_json["live_mca_filing_supported"] is False
+                and "ROC Deadline Tracker & CA Audit Data Room" in manifest
+                and "does NOT perform live MCA V3 or GSTN portal filing" in manifest
+            )
+            files_count = len(names) - 1
+            checks_ok = (
+                r_pack.headers["content-type"].startswith("application/zip")
+                and r_pack.headers.get("x-content-type-options") == "nosniff"
+                and header_sha == body_sha
+                and zip_ok
+                and digest_ok
+                and schemas_ok
+                and tally_ok
+                and tb_ok
+                and pdf_ok
+                and honest_roc_ok
+                and r_pack.headers.get("x-lemon-filing-ready") == "false"
+            )
+
+    safe_state = (
+        r_pack.headers.get("x-lemon-safe-end-state", SafeEndState.NEEDS_REVIEW.value)
+        if r_pack.status_code == 200
+        else SafeEndState.HARD_INTEGRITY_BLOCK.value
+    )
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="F13-B2",
+        title="1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room",
+        passed=checks_ok,
+        safe_end_state=safe_state,
+        books_balanced=checks_ok,
+        metrics={
+            "pack_http": r_pack.status_code,
+            "files_count": files_count,
+            "manifest_checksums": manifest_checksums,
+            "original_bills_count": original_bills_count,
+            "tally_vouchers": tally_vouchers_count,
+            "trial_balance_dr": str(tb_total_dr),
+            "zip_sha256_prefix": r_pack.headers.get("x-lemon-audit-pack-sha256", "")[:16],
+        },
+        alerts=(),
+        detail=(
+            "Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML "
+            "masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 "
+            "digest and honest ROC Deadline Tracker & CA Audit Data Room positioning."
+            if checks_ok
+            else f"Complete CA Audit Pack ZIP verification failed (HTTP {r_pack.status_code})."
+        ),
+    )
+
+
 def _scenario_founder_os_ux() -> ScenarioOutcome:
     """Verify calm Founder OS inbox & intent-routing assistant endpoints."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -5435,6 +5629,7 @@ def run_feature_acceptance(
         ("F13", _scenario_f13_roc_sec403_and_llp_rule24),
         ("F13", _scenario_f13_dir3_kyc_and_zero_comm_handoff),
         ("F13", _scenario_f13_api_audit_and_ui),
+        ("F13", _scenario_f13_b2_complete_ca_audit_pack_zip),
     ]
 
     outcomes: list[ScenarioOutcome] = []

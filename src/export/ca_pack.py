@@ -173,6 +173,8 @@ def _infer_tally_voucher_type(v: Voucher, explicit_voucher_type: str | None) -> 
     cr_accounts = [line.account for line in v.lines if line.cr > ZERO]
     all_accounts = [line.account for line in v.lines]
 
+    if "consolidated sales" in purpose or "settlement summary" in purpose:
+        return "Journal"
     rto_is_credit_note = "rto" in purpose and not any(
         w in purpose for w in ("freight", "charge", "weight", "discrepancy")
     )

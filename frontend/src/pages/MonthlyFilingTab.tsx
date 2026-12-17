@@ -21,6 +21,7 @@ import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {
   apiGet,
   apiPost,
+  downloadCompleteCAAuditPack,
   getOpeningCreditLedger,
   prepareMonthlyFiling,
   saveOpeningCreditLedger,
@@ -810,6 +811,44 @@ export function MonthlyFilingTab({
     });
   }
 
+  async function downloadCompleteAuditPack() {
+    if (!periodIsValid) {
+      showToast({
+        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        type: 'error',
+        uniqueID: 'filing-audit-period-invalid',
+      });
+      return;
+    }
+    if (!isSampleMode && !activeGstin) {
+      showToast({
+        body: 'Add your 15-digit GSTIN in Setup → Your Business first.',
+        type: 'error',
+        uniqueID: 'filing-audit-gstin-err',
+      });
+      return;
+    }
+    setIsLoading(true);
+    const res = await downloadCompleteCAAuditPack(
+      activeReturnPeriod,
+      profile.brand_id || undefined,
+    );
+    setIsLoading(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not build the Complete CA Audit Pack ZIP.',
+        type: 'error',
+        uniqueID: 'filing-audit-pack-err',
+      });
+      return;
+    }
+    showToast({
+      body: `Downloaded ${res.filename} (${res.filesCount} files, SHA-256 ${res.sha256.slice(0, 12)}...).`,
+      type: 'info',
+      uniqueID: 'filing-audit-pack-ok',
+    });
+  }
+
   async function downloadCAPack(format: 'tally_xml' | 'zoho_csv' | 'gstr2b_csv') {
     if (!isSampleMode && !activeGstin && format === 'gstr2b_csv') {
       showToast({
@@ -1352,8 +1391,16 @@ export function MonthlyFilingTab({
               <Divider />
 
               <VStack gap={2}>
-                <Text weight="medium">Download official GST &amp; CA files</Text>
+                <Text weight="medium">Download official GST & CA files</Text>
                 <HStack gap={2} wrap="wrap">
+                  <Button
+                    label="Download Complete CA Audit Pack (.zip)"
+                    variant="primary"
+                    size="sm"
+                    isLoading={isLoading}
+                    isDisabled={!periodIsValid || (!isSampleMode && !activeGstin)}
+                    onClick={() => void downloadCompleteAuditPack()}
+                  />
                   <Button
                     label="GSTR-1 Offline JSON"
                     variant="primary"
@@ -1397,6 +1444,11 @@ export function MonthlyFilingTab({
                     onClick={() => void downloadCAPack('gstr2b_csv')}
                   />
                 </HStack>
+                <Text type="supporting" color="secondary">
+                  One SHA-256-verified ZIP: GSTR-1 & GSTR-3B offline JSONs, GSTR-2B recon,
+                  registers, TDS 26Q, Tally XML, balanced Trial Balance, original bills,
+                  MANIFEST.txt and the ROC Deadline Tracker & CA Audit Data Room summary.
+                </Text>
               </VStack>
             </VStack>
           )}

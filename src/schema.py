@@ -3215,6 +3215,13 @@ class BoardMinutesChecklistItem(BaseModel):
 class ROCComplianceResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    service_positioning: str = "ROC Deadline Tracker & CA Audit Data Room"
+    live_mca_filing_supported: bool = False
+    honest_scope_note: str = (
+        "Tracks MCA/ROC statutory deadlines and Sec 403 late-fee exposure only. "
+        "Lemon does not perform live MCA V3 portal filing; share the Complete CA Audit Pack ZIP "
+        "with your independent CA or CS for certification and filing."
+    )
     safe_end_state: SafeEndState
     brand_name: str
     entity_type: EntityType
@@ -3329,6 +3336,13 @@ class DataRoomDocumentItem(BaseModel):
 class CACSHandoffResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    service_positioning: str = "ROC Deadline Tracker & CA Audit Data Room"
+    live_mca_filing_supported: bool = False
+    honest_scope_note: str = (
+        "Offline CA Audit Data Room & ROC Deadline Tracker only. Lemon does not file forms "
+        "directly on MCA V3; share the SHA-256-verified CA Audit Pack ZIP with your independent CA/CS."
+    )
+    audit_pack_download_url: str = ""
     safe_end_state: SafeEndState
     brand_name: str
     entity_type: EntityType
@@ -3346,6 +3360,74 @@ class CACSHandoffResult(BaseModel):
     bundle_sha256: str = ""
     documents: tuple[DataRoomDocumentItem, ...] = ()
     ethics_attestations: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    exceptions: tuple[ReconciliationException, ...] = ()
+    plain_english_summary: str = ""
+
+
+# --- Sprint B2 Schemas: 1-Click Complete CA Audit Pack (.zip) ---
+
+
+class CAAuditPackFileEntry(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    sha256: str
+    size_bytes: int = Field(..., ge=0)
+    category: str
+
+
+class CAAuditPackRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str | None = None
+    as_of_date: date | None = None
+    carry_forward_bill_ids: list[str] = Field(default_factory=list)
+    opening_itc_igst: Decimal | None = Field(
+        default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    opening_itc_cgst: Decimal | None = Field(
+        default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    opening_itc_sgst: Decimal | None = Field(
+        default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
+    require_auto_verified: bool = False
+    persist_audit: bool = True
+    practitioner_name: str = Field(default="", max_length=200)
+
+
+class CAAuditPackMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    safe_end_state: SafeEndState
+    filing_ready: bool
+    service_positioning: str = "ROC Deadline Tracker & CA Audit Data Room"
+    live_mca_filing_supported: bool = False
+    honest_scope_note: str = (
+        "Offline CA Audit Data Room & ROC Deadline Tracker only. Lemon does not perform live MCA V3 or GSTN portal filing."
+    )
+    company_id: str
+    company_name: str
+    brand_gstin: str
+    brand_state: str
+    entity_type: EntityType
+    return_period: str
+    financial_year: str
+    quarter: str
+    generated_at_utc: str
+    filename: str
+    zip_sha256: str
+    zip_size_bytes: int = Field(..., ge=0)
+    files_count: int = Field(..., ge=0)
+    original_bills_attached_count: int = Field(..., ge=0)
+    books_balanced: bool
+    trial_balance_dr_inr: Decimal = Field(default=Decimal("0.00"))
+    trial_balance_cr_inr: Decimal = Field(default=Decimal("0.00"))
+    vouchers_count: int = Field(default=0, ge=0)
+    gstr1_valid: bool
+    gstr3b_valid: bool
+    files: tuple[CAAuditPackFileEntry, ...] = ()
     warnings: tuple[str, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
     plain_english_summary: str = ""

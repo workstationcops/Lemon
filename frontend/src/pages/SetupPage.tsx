@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Divider} from '@astryxdesign/core/Divider';
@@ -30,7 +30,12 @@ import {BankingConnectSection} from '../features/setup/BankingConnectSection';
 import {GmailConnectSection} from '../features/setup/GmailConnectSection';
 import {MarketplacesConnectSection} from '../features/setup/MarketplacesConnectSection';
 import {ShopifyConnectSection} from '../features/setup/ShopifyConnectSection';
-import {apiGet, apiPost, triggerTextDownload} from '../lib/api';
+import {
+  apiGet,
+  apiPost,
+  downloadCompleteCAAuditPack,
+  triggerTextDownload,
+} from '../lib/api';
 import {
   ENTITY_TYPE_OPTIONS,
   INDIAN_STATES,
@@ -40,6 +45,7 @@ import {
 } from '../lib/constants';
 import type {
   BrandProfile,
+  CAAuditPackDownloadResult,
   EntityType,
   SetupSection,
   WorkspaceStateResponse,
@@ -78,6 +84,13 @@ export function SetupPage({
   const showToast = useToast();
   const isNarrow = useMediaQuery('(max-width: 767px)');
   const [mobileShowContent, setMobileShowContent] = useState(false);
+  const derivedAuditPeriod = workspace.seeded
+    ? '122026'
+    : workspace.latest_sales_recon?.return_period ||
+      workspace.latest_gstr2b_recon?.return_period ||
+      workspace.available_return_periods?.[0] ||
+      getDefaultRealReturnPeriod();
+  const auditPeriodTouchedRef = useRef(false);
 
   // Business form state
   const [brandName, setBrandName] = useState(profile.brand_name);
@@ -97,6 +110,10 @@ export function SetupPage({
   );
   const [caNote, setCaNote] = useState('');
   const [caSha, setCaSha] = useState('');
+  const [auditPeriod, setAuditPeriod] = useState(derivedAuditPeriod);
+  const [auditPackResult, setAuditPackResult] = useState<CAAuditPackDownloadResult | null>(
+    null,
+  );
 
   const [isBusy, setIsBusy] = useState(false);
 
@@ -111,6 +128,18 @@ export function SetupPage({
   useEffect(() => {
     setCaName(workspace.seeded ? 'Rohan Mehta & Co.' : '');
   }, [workspace.seeded]);
+
+  useEffect(() => {
+    auditPeriodTouchedRef.current = false;
+    setAuditPeriod(derivedAuditPeriod);
+    setAuditPackResult(null);
+  }, [workspace.seeded, workspace.active_company_id]);
+
+  useEffect(() => {
+    if (!auditPeriodTouchedRef.current) {
+      setAuditPeriod(derivedAuditPeriod);
+    }
+  }, [derivedAuditPeriod]);
 
   async function validateGstinInline(raw: string) {
     const clean = raw.trim().toUpperCase();
@@ -197,6 +226,35 @@ export function SetupPage({
       res.data.mime_type || 'text/plain',
     );
     showToast({body: `Downloaded ${res.data.filename}.`, type: 'info', uniqueID: 'setup-ca-ok'});
+  }
+
+  async function downloadCompleteAuditPack() {
+    const cleanPeriod = auditPeriod.trim();
+    if (!/^(0[1-9]|1[0-2])\d{4}$/.test(cleanPeriod)) {
+      showToast({
+        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        type: 'error',
+        uniqueID: 'setup-audit-period-err',
+      });
+      return;
+    }
+    setIsBusy(true);
+    const res = await downloadCompleteCAAuditPack(cleanPeriod, profile.brand_id || undefined);
+    setIsBusy(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not build the Complete CA Audit Pack ZIP.',
+        type: 'error',
+        uniqueID: 'setup-audit-pack-err',
+      });
+      return;
+    }
+    setAuditPackResult(res);
+    showToast({
+      body: `Downloaded ${res.filename} (${res.filesCount} files).`,
+      type: 'info',
+      uniqueID: 'setup-audit-pack-ok',
+    });
   }
 
   async function packageDataRoom() {
@@ -327,6 +385,50 @@ export function SetupPage({
             </Text>
           </VStack>
 
+          <VStack gap={3}>
+            <Heading level={4}>Complete CA Audit Pack (.zip)</Heading>
+            <Text color="secondary">
+              One SHA-256-verified ZIP for your CA or CS with GSTR-1 &amp; GSTR-3B offline JSONs,
+              GSTR-2B reconciliation, Sales/RTO/COD/Razorpay &amp; Purchase registers, TDS 26Q
+              working CSV, Tally Prime XML, balanced Trial Balance, stored original bills, and
+              the SHA-256 MANIFEST.txt.
+            </Text>
+            <HStack gap={2} wrap="wrap" vAlign="end">
+              <TextInput
+                label="Return period (MMYYYY)"
+                placeholder="e.g. 122026"
+                value={auditPeriod}
+                onChange={(val) => {
+                  auditPeriodTouchedRef.current = true;
+                  setAuditPeriod(val);
+                }}
+              />
+              <Button
+                label="Download Complete CA Audit Pack (.zip)"
+                variant="primary"
+                isLoading={isBusy}
+                onClick={() => void downloadCompleteAuditPack()}
+              />
+            </HStack>
+            {auditPackResult && (
+              <VStack gap={2}>
+                <Banner
+                  status={auditPackResult.filingReady ? 'success' : 'info'}
+                  collapsible={false}
+                  title={`Downloaded ${auditPackResult.filename}`}
+                  description={`${auditPackResult.filesCount} files included · ${
+                    auditPackResult.filingReady ? 'Filing ready' : 'Review items noted in MANIFEST'
+                  } · ${auditPackResult.safeEndState}`}
+                />
+                <CADetailsDisclosure
+                  details={`Filename: ${auditPackResult.filename} | Files: ${auditPackResult.filesCount} | Filing ready: ${auditPackResult.filingReady ? 'Yes' : 'No'} | SHA-256: ${auditPackResult.sha256}`}
+                />
+              </VStack>
+            )}
+          </VStack>
+
+          <Divider />
+
           <VStack gap={2}>
             <Heading level={4}>Monthly accounting files</Heading>
             <HStack gap={2} wrap="wrap">
@@ -364,7 +466,12 @@ export function SetupPage({
           <Divider />
 
           <VStack gap={3}>
-            <Heading level={4}>Yearly Data Room Handoff (0% commission)</Heading>
+            <Heading level={4}>ROC Deadline Tracker & CA Audit Data Room (0% commission)</Heading>
+            <Text color="secondary">
+              Lemon tracks MCA/ROC deadlines and prepares your SHA-256-verified CA Audit Data
+              Room. Lemon does not file forms directly on the MCA portal — share the ZIP with
+              your independent CA or CS.
+            </Text>
             <FormLayout>
               <TextInput
                 label="Your CA or Company Secretary's name"
