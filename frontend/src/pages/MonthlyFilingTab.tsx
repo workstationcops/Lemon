@@ -4,17 +4,28 @@ import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {Divider} from '@astryxdesign/core/Divider';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {Grid} from '@astryxdesign/core/Grid';
 import {Icon} from '@astryxdesign/core/Icon';
 import {List, ListItem} from '@astryxdesign/core/List';
+import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
+import {Section} from '@astryxdesign/core/Section';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Step, Stepper} from '@astryxdesign/core/Stepper';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
 import {DocumentTextIcon} from '@heroicons/react/24/outline';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
-import {apiGet, apiPost, triggerTextDownload} from '../lib/api';
+import {
+  apiGet,
+  apiPost,
+  getOpeningCreditLedger,
+  prepareMonthlyFiling,
+  saveOpeningCreditLedger,
+  triggerTextDownload,
+} from '../lib/api';
 import {
   addMoneyStrings,
   formatInr,
@@ -26,6 +37,8 @@ import type {
   BrandProfile,
   FounderInboxResponse,
   NavDestination,
+  UnifiedFilingPreparePayload,
+  UnifiedFilingPrepareResponse,
   WorkspaceStateResponse,
 } from '../lib/types';
 
@@ -69,6 +82,104 @@ interface GspSampleBundle {
   ims_records: ImsRecord[];
 }
 
+interface StagedBannerState {
+  status: 'success' | 'warning' | 'error' | 'info';
+  title: string;
+  description: string;
+}
+
+const MONTH_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function isValidReturnPeriod(value: string): boolean {
+  return /^(0[1-9]|1[0-2])\d{4}$/.test(value);
+}
+
+function derivePeriodFromIsoDate(value: string | null | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  const match = /^(\d{4})-(\d{2})/.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+  const candidate = `${match[2]}${match[1]}`;
+  return isValidReturnPeriod(candidate) ? candidate : null;
+}
+
+function formatReturnPeriodLabel(period: string): string {
+  if (!isValidReturnPeriod(period)) {
+    return '';
+  }
+  const monthIdx = Number.parseInt(period.slice(0, 2), 10) - 1;
+  const year = period.slice(2);
+  return `${MONTH_SHORT[monthIdx] ?? ''} ${year}`;
+}
+
+function normalizeNonNegativeMoney(raw: string): string | null {
+  const cleaned = raw.replace(/[₹,\s]/g, '');
+  if (cleaned === '') {
+    return '0.00';
+  }
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
+    return null;
+  }
+  const [whole, frac = ''] = cleaned.split('.');
+  const normalizedWhole = whole.replace(/^0+(?=\d)/, '');
+  return `${normalizedWhole}.${frac.padEnd(2, '0')}`;
+}
+
+function moneyFieldStatus(raw: string): {type: 'error'; message: string} | undefined {
+  if (raw.trim() !== '' && normalizeNonNegativeMoney(raw) === null) {
+    return {type: 'error', message: 'Enter a valid amount, e.g. 500.00'};
+  }
+  return undefined;
+}
+
+function deriveDefaultReturnPeriod(
+  isSampleMode: boolean,
+  bundle: GspSampleBundle | null,
+  workspace: WorkspaceStateResponse,
+): string {
+  if (isSampleMode) {
+    const samplePeriod = bundle?.return_period;
+    return samplePeriod && isValidReturnPeriod(samplePeriod) ? samplePeriod : '122026';
+  }
+  const candidates: Array<string | null | undefined> = [
+    workspace.latest_sales_recon?.return_period,
+    workspace.latest_gstr2b_recon?.return_period,
+    derivePeriodFromIsoDate(workspace.latest_sales_recon?.recon_date),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && isValidReturnPeriod(candidate)) {
+      return candidate;
+    }
+  }
+  const invoiceDates = [...workspace.verified_bills, ...workspace.pending_bills]
+    .map((bill) => bill.result.invoice_date || bill.draft.invoice_date || '')
+    .filter((iso) => /^\d{4}-\d{2}-\d{2}/.test(iso))
+    .sort();
+  if (invoiceDates.length > 0) {
+    const derived = derivePeriodFromIsoDate(invoiceDates[invoiceDates.length - 1]);
+    if (derived) {
+      return derived;
+    }
+  }
+  return getDefaultRealReturnPeriod();
+}
+
 function buildWorkspaceImsRecords(workspace: WorkspaceStateResponse): ImsRecord[] {
   const fallbackDate = getTodayIsoDate();
   return [...workspace.verified_bills, ...workspace.pending_bills]
@@ -95,6 +206,56 @@ function buildWorkspaceImsRecords(workspace: WorkspaceStateResponse): ImsRecord[
     }));
 }
 
+function buildCaDetails(filing: UnifiedFilingPrepareResponse): string {
+  const parts: string[] = [];
+  if (filing.plain_english_summary) {
+    parts.push(filing.plain_english_summary);
+  }
+  const resultSummary = filing.result?.plain_english_summary;
+  if (resultSummary && resultSummary !== filing.plain_english_summary) {
+    parts.push(resultSummary);
+  }
+  const authGuidance = filing.result?.auth_routing?.plain_english_guidance;
+  if (authGuidance) {
+    parts.push(`Signing guidance: ${authGuidance}`);
+  }
+  const sources = filing.compiled_sources;
+  if (sources) {
+    parts.push(
+      `Compiled sources — sales run: ${sources.sales_run_id || 'none'}, GSTR-2B run: ${
+        sources.gstr2b_run_id || 'none'
+      }, purchase bills: ${sources.purchase_bills_count} (RCM bills: ${sources.rcm_bills_count}).`,
+    );
+  }
+  const validation = filing.schema_validation;
+  if (validation) {
+    const gstr1Status = validation.gstr1_valid
+      ? 'valid'
+      : `invalid (${validation.gstr1_errors.join('; ') || 'schema error'})`;
+    const gstr3bStatus = validation.gstr3b_valid
+      ? 'valid'
+      : `invalid (${validation.gstr3b_errors.join('; ') || 'schema error'})`;
+    parts.push(
+      `Official schema check — GSTR-1: ${gstr1Status}; GSTR-3B: ${gstr3bStatus}.`,
+    );
+  }
+  if (filing.warnings && filing.warnings.length > 0) {
+    parts.push(`Warnings: ${filing.warnings.join(' · ')}`);
+  }
+  if (filing.exceptions && filing.exceptions.length > 0) {
+    const exceptionText = filing.exceptions
+      .map((item) => {
+        const code = item.code || 'ISSUE';
+        const narration = item.narration || '';
+        const diff = item.amount_diff ? ` [difference ₹${item.amount_diff}]` : '';
+        return `${code}: ${narration}${diff}`;
+      })
+      .join(' | ');
+    parts.push(`Review exceptions — ${exceptionText}`);
+  }
+  return parts.join(' ');
+}
+
 export function MonthlyFilingTab({
   profile,
   workspace,
@@ -104,50 +265,71 @@ export function MonthlyFilingTab({
 }: MonthlyFilingTabProps) {
   const showToast = useToast();
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const periodTouchedRef = useRef(false);
   const [activeStep, setActiveStep] = useState(0);
   const [step1Summary, setStep1Summary] = useState('');
   const [step2Summary, setStep2Summary] = useState('');
   const [bundle, setBundle] = useState<GspSampleBundle | null>(null);
   const [imsRecords, setImsRecords] = useState<ImsRecord[]>([]);
+  const [hasImsOverrides, setHasImsOverrides] = useState(false);
   const [imsSummary, setImsSummary] = useState<{
     recomputed_2b_net_itc?: string;
     held_pending_itc?: string;
     table_4d1_ineligible_itc?: string;
     plain_english_summary?: string;
   } | null>(null);
-  const [prepSummary, setPrepSummary] = useState<{
-    total_cash_payable?: string;
-    table_4a5_eligible?: string;
-    table_4a3_rcm?: string;
-    gstr1a_required?: boolean;
-    plain_english_summary?: string;
-    auth_guidance?: string;
-  } | null>(null);
-  const [stagedNote, setStagedNote] = useState('');
+  const [compiledFiling, setCompiledFiling] = useState<UnifiedFilingPrepareResponse | null>(
+    null,
+  );
+  const [stagedBanner, setStagedBanner] = useState<StagedBannerState | null>(null);
   const [confirmStage, setConfirmStage] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isOpeningSaving, setIsOpeningSaving] = useState(false);
+  const [openingIgst, setOpeningIgst] = useState('0.00');
+  const [openingCgst, setOpeningCgst] = useState('0.00');
+  const [openingSgst, setOpeningSgst] = useState('0.00');
+  const [openingLedgerDirty, setOpeningLedgerDirty] = useState(false);
+  const [selectedPeriod, setSelectedPeriod] = useState(() =>
+    deriveDefaultReturnPeriod(workspace.seeded, null, workspace),
+  );
 
+  const isSampleMode = workspace.seeded;
   const isCorp = isCorporateEntity(profile.entity_type);
   const authMode: 'dsc_class3' | 'evc_otp' = isCorp ? 'dsc_class3' : 'evc_otp';
-  const isSampleMode = workspace.seeded;
   const activeGstin = isSampleMode
     ? profile.brand_gstin || bundle?.taxpayer_gstin || '27AABCL1234C1Z4'
     : profile.brand_gstin.trim();
-  const activeReturnPeriod = isSampleMode
-    ? bundle?.return_period || '122026'
-    : workspace.latest_gstr2b_recon?.return_period || getDefaultRealReturnPeriod();
+  const activeReturnPeriod = selectedPeriod.trim();
+  const periodIsValid = isValidReturnPeriod(activeReturnPeriod);
+  const periodLabel = formatReturnPeriodLabel(activeReturnPeriod);
   const activeAsOfDate = isSampleMode ? bundle?.as_of_date || '2026-12-15' : getTodayIsoDate();
   const hasActivity =
     workspace.total_bills > 0 ||
     workspace.latest_sales_recon !== null ||
     workspace.latest_gstr2b_recon !== null;
 
+  const derivedDefaultPeriod = deriveDefaultReturnPeriod(isSampleMode, bundle, workspace);
   useEffect(() => {
+    if (!periodTouchedRef.current) {
+      setSelectedPeriod(derivedDefaultPeriod);
+    }
+  }, [derivedDefaultPeriod]);
+
+  useEffect(() => {
+    setCompiledFiling(null);
+    setStagedBanner(null);
+  }, [activeReturnPeriod]);
+
+  useEffect(() => {
+    periodTouchedRef.current = false;
+    setSelectedPeriod(deriveDefaultReturnPeriod(workspace.seeded, null, workspace));
     setImsSummary(null);
-    setPrepSummary(null);
-    setStagedNote('');
+    setCompiledFiling(null);
+    setStagedBanner(null);
     setStep1Summary('');
     setStep2Summary('');
+    setConfirmStage(false);
+    setHasImsOverrides(false);
     setActiveStep(0);
     if (workspace.seeded) {
       let cancelled = false;
@@ -165,6 +347,128 @@ export function MonthlyFilingTab({
     setBundle(null);
     setImsRecords(buildWorkspaceImsRecords(workspace));
   }, [workspace.seeded, workspace.verified_bills, workspace.pending_bills]);
+
+  useEffect(() => {
+    if (!isValidReturnPeriod(activeReturnPeriod)) {
+      return;
+    }
+    let cancelled = false;
+    setOpeningIgst('0.00');
+    setOpeningCgst('0.00');
+    setOpeningSgst('0.00');
+    setOpeningLedgerDirty(false);
+    void (async () => {
+      const res = await getOpeningCreditLedger(
+        activeReturnPeriod,
+        profile.brand_id || undefined,
+      );
+      if (cancelled || !res.ok || !res.data) {
+        return;
+      }
+      setOpeningIgst(res.data.opening_itc_igst || '0.00');
+      setOpeningCgst(res.data.opening_itc_cgst || '0.00');
+      setOpeningSgst(res.data.opening_itc_sgst || '0.00');
+      setOpeningLedgerDirty(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeReturnPeriod, profile.brand_id, workspace.seeded]);
+
+  const periodStatus = periodIsValid
+    ? undefined
+    : {type: 'error' as const, message: 'Use MMYYYY, for example 122026'};
+
+  const schemaGstr1Valid =
+    compiledFiling?.schema_validation?.gstr1_valid ?? compiledFiling?.gstr1_valid ?? false;
+  const schemaGstr3bValid =
+    compiledFiling?.schema_validation?.gstr3b_valid ?? compiledFiling?.gstr3b_valid ?? false;
+  const isBlocked = Boolean(
+    compiledFiling &&
+      (compiledFiling.safe_end_state === 'hard_integrity_block' ||
+        !schemaGstr1Valid ||
+        !schemaGstr3bValid),
+  );
+  const utilization = compiledFiling?.result?.gstr3b_utilization;
+  const openingApplied = compiledFiling?.opening_credit_ledger ?? {
+    igst: '0.00',
+    cgst: '0.00',
+    sgst: '0.00',
+  };
+
+  function validateOpeningLedgerInputs(): {igst: string; cgst: string; sgst: string} | null {
+    const igst = normalizeNonNegativeMoney(openingIgst);
+    const cgst = normalizeNonNegativeMoney(openingCgst);
+    const sgst = normalizeNonNegativeMoney(openingSgst);
+    if (igst === null || cgst === null || sgst === null) {
+      return null;
+    }
+    return {igst, cgst, sgst};
+  }
+
+  function makePreparePayload(opts: {
+    sendOpening: boolean;
+    persistOpening: boolean;
+    normalizedOpening: {igst: string; cgst: string; sgst: string} | null;
+  }): UnifiedFilingPreparePayload {
+    const payload: UnifiedFilingPreparePayload = {
+      company_id: profile.brand_id || undefined,
+      as_of_date: activeAsOfDate,
+      auth_mode: authMode,
+    };
+    if (hasImsOverrides && imsRecords.length > 0) {
+      payload.ims_records = imsRecords as unknown as Array<Record<string, unknown>>;
+    }
+    if (opts.sendOpening && opts.normalizedOpening) {
+      payload.opening_itc_igst = opts.normalizedOpening.igst;
+      payload.opening_itc_cgst = opts.normalizedOpening.cgst;
+      payload.opening_itc_sgst = opts.normalizedOpening.sgst;
+    }
+    if (opts.persistOpening) {
+      payload.persist_opening_itc = true;
+    }
+    return payload;
+  }
+
+  async function runPrepare(opts: {
+    sendOpening: boolean;
+    persistOpening: boolean;
+    normalizedOpening: {igst: string; cgst: string; sgst: string} | null;
+    syncOpening: boolean;
+  }): Promise<UnifiedFilingPrepareResponse | null> {
+    if (!isValidReturnPeriod(activeReturnPeriod)) {
+      showToast({
+        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        type: 'error',
+        uniqueID: 'filing-period-invalid',
+      });
+      return null;
+    }
+    const res = await prepareMonthlyFiling(activeReturnPeriod, makePreparePayload(opts));
+    const raw = res.data;
+    if (!raw || typeof raw !== 'object' || Object.keys(raw).length === 0) {
+      showToast({
+        body: res.error || 'Could not prepare your GST filing.',
+        type: 'error',
+        uniqueID: 'filing-prepare-err',
+      });
+      return null;
+    }
+    const normalized: UnifiedFilingPrepareResponse = {
+      ...raw,
+      safe_end_state: raw.safe_end_state || res.safeEndState,
+      gstr1_valid: raw.gstr1_valid ?? raw.schema_validation?.gstr1_valid,
+      gstr3b_valid: raw.gstr3b_valid ?? raw.schema_validation?.gstr3b_valid,
+    };
+    setCompiledFiling(normalized);
+    if (opts.syncOpening && normalized.opening_credit_ledger) {
+      setOpeningIgst(normalized.opening_credit_ledger.igst || '0.00');
+      setOpeningCgst(normalized.opening_credit_ledger.cgst || '0.00');
+      setOpeningSgst(normalized.opening_credit_ledger.sgst || '0.00');
+      setOpeningLedgerDirty(false);
+    }
+    return normalized;
+  }
 
   async function recomputeIms(records: ImsRecord[]) {
     if (!activeGstin || records.length === 0) {
@@ -191,10 +495,12 @@ export function MonthlyFilingTab({
   async function goToStep2() {
     setStep1Summary(
       hasActivity || isSampleMode
-        ? `${workspace.auto_verified_bills_count} of ${workspace.total_bills} bills ready · ${workspace.books_balanced ? 'Books balanced' : 'Check needed'}`
+        ? `${workspace.auto_verified_bills_count} of ${workspace.total_bills} bills ready · ${
+            workspace.books_balanced ? 'Books balanced' : 'Check needed'
+          }`
         : 'No activity added yet (Nil return preview)',
     );
-    if (imsRecords.length > 0 && activeGstin) {
+    if ((isSampleMode || hasImsOverrides) && imsRecords.length > 0 && activeGstin && periodIsValid) {
       await recomputeIms(imsRecords);
     } else {
       setImsSummary(null);
@@ -203,60 +509,151 @@ export function MonthlyFilingTab({
   }
 
   async function goToStep3() {
+    if (!periodIsValid) {
+      showToast({
+        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        type: 'error',
+        uniqueID: 'filing-period-invalid',
+      });
+      return;
+    }
     if (!isSampleMode && !activeGstin) {
       setStep2Summary(`${imsRecords.length} supplier bill(s)`);
-      setPrepSummary(null);
+      setCompiledFiling(null);
       setActiveStep(2);
       return;
     }
-    const ims = imsRecords.length > 0 ? await recomputeIms(imsRecords) : null;
-    setStep2Summary(
-      ims
-        ? `${formatInr(ims.recomputed_2b_net_itc)} safe credit confirmed`
-        : `${imsRecords.length} supplier bill(s)`,
-    );
+    let normalizedOpening: {igst: string; cgst: string; sgst: string} | null = null;
+    if (openingLedgerDirty) {
+      normalizedOpening = validateOpeningLedgerInputs();
+      if (!normalizedOpening) {
+        setActiveStep(2);
+        showToast({
+          body: 'Check the opening GST credit amounts — use numbers up to 2 decimals.',
+          type: 'error',
+          uniqueID: 'filing-opening-invalid',
+        });
+        return;
+      }
+    }
+    if (isSampleMode || hasImsOverrides) {
+      const ims =
+        imsRecords.length > 0 && activeGstin ? await recomputeIms(imsRecords) : null;
+      setStep2Summary(
+        ims
+          ? `${formatInr(ims.recomputed_2b_net_itc)} safe credit confirmed`
+          : `${imsRecords.length} supplier bill(s)`,
+      );
+    } else {
+      const uploaded2b = workspace.latest_gstr2b_recon;
+      if (
+        uploaded2b &&
+        (!uploaded2b.return_period || uploaded2b.return_period === activeReturnPeriod)
+      ) {
+        setStep2Summary(
+          `${formatInr(uploaded2b.safe_claimable_itc_table_4a5)} credit from uploaded GSTR-2B`,
+        );
+      } else {
+        setStep2Summary(
+          imsRecords.length > 0
+            ? `${imsRecords.length} purchase bill(s) · GSTR-2B not uploaded`
+            : 'No supplier bills',
+        );
+      }
+    }
     setIsLoading(true);
-    const res = await apiPost<{
-      gstr1a_required?: boolean;
-      gstr3b_utilization?: {
-        total_cash_payable?: string;
-        table_4a5_eligible_itc?: string;
-        table_4a3_rcm_itc?: string;
-      };
-      auth_routing?: {plain_english_guidance?: string};
-      plain_english_summary?: string;
-    }>('/api/v1/gsp/prepare-returns', {
-      taxpayer_gstin: activeGstin,
-      brand_name: profile.brand_name,
-      entity_type: profile.entity_type,
-      return_period: activeReturnPeriod,
-      as_of_date: activeAsOfDate,
-      aato_inr: profile.prior_fy_turnover_inr || (isSampleMode ? '15000000.00' : '0.00'),
-      auth_mode: authMode,
-      outward_lines: isSampleMode ? bundle?.outward_lines || [] : [],
-      late_adjustments: isSampleMode ? bundle?.late_adjustments || [] : [],
-      rcm_taxable_value: isSampleMode ? bundle?.rcm_taxable_value || '0.00' : '0.00',
-      rcm_igst: isSampleMode
-        ? bundle?.rcm_igst || '0.00'
-        : workspace.verified_rcm_igst_payable || '0.00',
-      ims_records: imsRecords,
+    const prepared = await runPrepare({
+      sendOpening: openingLedgerDirty,
+      persistOpening: openingLedgerDirty,
+      normalizedOpening,
+      syncOpening: true,
     });
     setIsLoading(false);
-    setPrepSummary({
-      total_cash_payable: res.data.gstr3b_utilization?.total_cash_payable ?? '0.00',
-      table_4a5_eligible: res.data.gstr3b_utilization?.table_4a5_eligible_itc ?? '0.00',
-      table_4a3_rcm: res.data.gstr3b_utilization?.table_4a3_rcm_itc ?? '0.00',
-      gstr1a_required: Boolean(res.data.gstr1a_required),
-      plain_english_summary: res.data.plain_english_summary || '',
-      auth_guidance: res.data.auth_routing?.plain_english_guidance || '',
-    });
+    if (!prepared) {
+      setActiveStep(2);
+      return;
+    }
     setActiveStep(2);
   }
 
-  async function stageReturn() {
+  async function saveAndRecalculateOpeningLedger() {
+    if (!periodIsValid) {
+      showToast({
+        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        type: 'error',
+        uniqueID: 'filing-period-invalid',
+      });
+      return;
+    }
+    const normalized = validateOpeningLedgerInputs();
+    if (!normalized) {
+      showToast({
+        body: 'Enter valid non-negative opening credit amounts (up to 2 decimals).',
+        type: 'error',
+        uniqueID: 'opening-ledger-invalid',
+      });
+      return;
+    }
+    setIsOpeningSaving(true);
+    const saveRes = await saveOpeningCreditLedger(activeReturnPeriod, {
+      company_id: profile.brand_id || undefined,
+      opening_itc_igst: normalized.igst,
+      opening_itc_cgst: normalized.cgst,
+      opening_itc_sgst: normalized.sgst,
+    });
+    if (!saveRes.ok) {
+      setIsOpeningSaving(false);
+      showToast({
+        body: saveRes.error || 'Could not save opening credit ledger.',
+        type: 'error',
+        uniqueID: 'opening-ledger-save-err',
+      });
+      return;
+    }
+    setOpeningIgst(normalized.igst);
+    setOpeningCgst(normalized.cgst);
+    setOpeningSgst(normalized.sgst);
+    setOpeningLedgerDirty(false);
+    if (!isSampleMode && !activeGstin) {
+      setIsOpeningSaving(false);
+      showToast({
+        body: 'Opening GST credit saved. Add your 15-digit GSTIN in Setup to calculate GSTR-3B.',
+        type: 'info',
+        uniqueID: 'opening-ledger-saved',
+      });
+      return;
+    }
+    setIsLoading(true);
+    const prepared = await runPrepare({
+      sendOpening: false,
+      persistOpening: false,
+      normalizedOpening: null,
+      syncOpening: true,
+    });
+    setIsLoading(false);
+    setIsOpeningSaving(false);
+    if (prepared) {
+      setStagedBanner(null);
+      showToast({
+        body: 'Opening GST credit saved. Cash tax and GSTR-3B recalculated.',
+        type: 'info',
+        uniqueID: 'opening-ledger-saved',
+      });
+    }
+  }
+
+  async function confirmAndPrepareFiling() {
+    if (!periodIsValid) {
+      showToast({
+        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        type: 'error',
+        uniqueID: 'filing-period-invalid',
+      });
+      return;
+    }
     if (!isSampleMode && !activeGstin) {
       showToast({
-        body: 'Add your 15-digit GSTIN in Setup → Business Details before staging a GST return.',
+        body: 'Add your 15-digit GSTIN in Setup → Business Details before preparing a GST return.',
         type: 'error',
         uniqueID: 'gsp-gstin-required',
       });
@@ -264,60 +661,169 @@ export function MonthlyFilingTab({
     }
     if (!confirmStage) {
       showToast({
-        body: 'Tick the confirmation box before staging your GST return.',
+        body: 'Tick the confirmation box before preparing your GST return.',
         type: 'error',
         uniqueID: 'gsp-confirm-err',
       });
       return;
     }
+    let normalizedOpening: {igst: string; cgst: string; sgst: string} | null = null;
+    if (openingLedgerDirty) {
+      normalizedOpening = validateOpeningLedgerInputs();
+      if (!normalizedOpening) {
+        showToast({
+          body: 'Check the opening GST credit amounts — use numbers up to 2 decimals.',
+          type: 'error',
+          uniqueID: 'filing-opening-invalid',
+        });
+        return;
+      }
+    }
     setIsLoading(true);
-    const res = await apiPost<{
-      mode?: string;
-      arn_or_reference_id?: string;
-      plain_english_summary?: string;
-      error?: string;
-    }>('/api/v1/gsp/stage-or-file', {
-      return_type: 'gstr3b',
-      explicit_founder_approval: true,
-      execute_live: false,
-      taxpayer_gstin: activeGstin,
-      brand_name: profile.brand_name,
-      entity_type: profile.entity_type,
-      return_period: activeReturnPeriod,
-      as_of_date: activeAsOfDate,
-      aato_inr: profile.prior_fy_turnover_inr || (isSampleMode ? '15000000.00' : '0.00'),
-      auth_mode: authMode,
-      outward_lines: isSampleMode ? bundle?.outward_lines || [] : [],
-      late_adjustments: isSampleMode ? bundle?.late_adjustments || [] : [],
-      rcm_taxable_value: isSampleMode ? bundle?.rcm_taxable_value || '0.00' : '0.00',
-      rcm_igst: isSampleMode
-        ? bundle?.rcm_igst || '0.00'
-        : workspace.verified_rcm_igst_payable || '0.00',
-      ims_records: imsRecords,
+    const prepared = await runPrepare({
+      sendOpening: openingLedgerDirty,
+      persistOpening: openingLedgerDirty,
+      normalizedOpening,
+      syncOpening: true,
     });
+    let sandboxNote = '';
+    if (isSampleMode && bundle && bundle.outward_lines.length > 0) {
+      const stageRes = await apiPost<{
+        mode?: string;
+        arn_or_reference_id?: string;
+        plain_english_summary?: string;
+        error?: string;
+      }>('/api/v1/gsp/stage-or-file', {
+        return_type: 'gstr3b',
+        explicit_founder_approval: true,
+        execute_live: false,
+        taxpayer_gstin: activeGstin,
+        brand_name: profile.brand_name,
+        entity_type: profile.entity_type,
+        return_period: activeReturnPeriod,
+        as_of_date: activeAsOfDate,
+        aato_inr: profile.prior_fy_turnover_inr || bundle.aato_inr || '15000000.00',
+        auth_mode: authMode,
+        outward_lines: bundle.outward_lines,
+        late_adjustments: bundle.late_adjustments,
+        rcm_taxable_value: bundle.rcm_taxable_value,
+        rcm_igst: bundle.rcm_igst,
+        ims_records: imsRecords,
+      });
+      sandboxNote =
+        stageRes.data.plain_english_summary ||
+        stageRes.error ||
+        (stageRes.ok
+          ? `Return prepared (${stageRes.data.arn_or_reference_id || 'Sandbox'}).`
+          : '');
+    }
     setIsLoading(false);
-    setStagedNote(
-      res.data.plain_english_summary ||
-        res.error ||
-        `Return prepared (${res.data.arn_or_reference_id || 'Sandbox'}).`,
-    );
+    if (!prepared) {
+      setStagedBanner({
+        status: 'error',
+        title: 'Could not prepare the GST files',
+        description:
+          sandboxNote || 'Please check your saved sales, bills, and return period and try again.',
+      });
+      return;
+    }
+    const gstr1Ok =
+      Boolean(prepared.gstr1_valid ?? prepared.schema_validation?.gstr1_valid);
+    const gstr3bOk =
+      Boolean(prepared.gstr3b_valid ?? prepared.schema_validation?.gstr3b_valid);
+    const blockedNow = prepared.safe_end_state === 'hard_integrity_block' || !gstr1Ok || !gstr3bOk;
+    const suffix = sandboxNote ? ` ${sandboxNote}` : '';
+    if (blockedNow) {
+      setStagedBanner({
+        status: 'error',
+        title: 'Blocked — fix the issue before filing',
+        description: `${
+          prepared.plain_english_summary ||
+          prepared.result?.plain_english_summary ||
+          prepared.error ||
+          'Lemon found a blocking issue in your GST figures.'
+        }${suffix}`,
+      });
+    } else if (prepared.safe_end_state === 'needs_review') {
+      const exceptionCount = prepared.exceptions?.length ?? 0;
+      setStagedBanner({
+        status: 'warning',
+        title: 'Draft prepared — review items before filing',
+        description: `${
+          exceptionCount > 0
+            ? `${exceptionCount} item(s) need your review before filing.`
+            : 'Some items need your review before filing.'
+        }${suffix}`,
+      });
+    } else {
+      setStagedBanner({
+        status: 'success',
+        title: 'Official GSTN GSTR-1 & GSTR-3B files verified and ready to download',
+        description: `Both offline JSON files for ${
+          periodLabel || activeReturnPeriod
+        } passed schema validation.${suffix}`,
+      });
+    }
     showToast({
-      body: res.data.plain_english_summary || 'Return staged safely.',
-      type: res.ok ? 'info' : 'error',
-      uniqueID: 'gsp-staged',
+      body: blockedNow
+        ? 'Blocked — review the noted issue before downloading GST files.'
+        : prepared.safe_end_state === 'needs_review'
+          ? 'Draft prepared — review the notes before filing.'
+          : 'GST files verified and ready to download.',
+      type: blockedNow ? 'error' : 'info',
+      uniqueID: 'filing-confirmed',
     });
   }
 
-  async function downloadCAPack(format: 'tally_xml' | 'zoho_csv' | 'gstr2b_csv' | 'gstr3b_json') {
-    if (
-      !isSampleMode &&
-      !activeGstin &&
-      (format === 'gstr2b_csv' || format === 'gstr3b_json')
-    ) {
+  function downloadOfficialJson(kind: 'gstr1' | 'gstr3b') {
+    if (!compiledFiling) {
+      showToast({
+        body: 'Prepare your GST filing first.',
+        type: 'error',
+        uniqueID: 'filing-download-missing',
+      });
+      return;
+    }
+    const isGstr1 = kind === 'gstr1';
+    const content = isGstr1
+      ? compiledFiling.gstr1_offline_json_text
+      : compiledFiling.gstr3b_offline_json_text;
+    const valid = isGstr1
+      ? Boolean(compiledFiling.gstr1_valid ?? compiledFiling.schema_validation?.gstr1_valid)
+      : Boolean(compiledFiling.gstr3b_valid ?? compiledFiling.schema_validation?.gstr3b_valid);
+    if (!content || !valid || isBlocked) {
+      showToast({
+        body: 'Fix the blocking issue before downloading official GST files.',
+        type: 'error',
+        uniqueID: 'filing-download-blocked',
+      });
+      return;
+    }
+    const filename = isGstr1
+      ? `lemon_gstr1_offline_${activeReturnPeriod}.json`
+      : `lemon_gstr3b_offline_${activeReturnPeriod}.json`;
+    triggerTextDownload(filename, content, 'application/json');
+    showToast({
+      body: `Downloaded ${filename}.`,
+      type: 'info',
+      uniqueID: 'filing-download-ok',
+    });
+  }
+
+  async function downloadCAPack(format: 'tally_xml' | 'zoho_csv' | 'gstr2b_csv') {
+    if (!isSampleMode && !activeGstin && format === 'gstr2b_csv') {
       showToast({
         body: 'Add your 15-digit GSTIN in Setup → Business Details first.',
         type: 'error',
         uniqueID: 'filing-ca-gstin-err',
+      });
+      return;
+    }
+    if (!periodIsValid) {
+      showToast({
+        body: 'Enter a valid return period in MMYYYY format (for example 122026).',
+        type: 'error',
+        uniqueID: 'filing-period-invalid',
       });
       return;
     }
@@ -347,6 +853,12 @@ export function MonthlyFilingTab({
     );
     showToast({body: `Downloaded ${res.data.filename}.`, type: 'info', uniqueID: 'filing-ca-ok'});
   }
+
+  const salesCompiledLabel = `${compiledFiling?.outward_lines_count ?? 0} invoice line(s)${
+    (compiledFiling?.credit_notes_count ?? 0) > 0
+      ? ` + ${compiledFiling?.credit_notes_count} credit note(s)`
+      : ''
+  }`;
 
   return (
     <VStack gap={5} maxWidth={800}>
@@ -427,9 +939,34 @@ export function MonthlyFilingTab({
                   status="success"
                   collapsible={false}
                   title="Your books are balanced and ready"
-                  description={`Total verified GST credit: ${formatInr(inbox.snapshot.bills_credit_safe_inr)}.`}
+                  description={`Total verified GST credit: ${formatInr(
+                    inbox.snapshot.bills_credit_safe_inr,
+                  )}.`}
                 />
               )}
+
+              <Section variant="muted" padding={4}>
+                <VStack gap={2}>
+                  <Text weight="medium">Return period</Text>
+                  <HStack gap={3} vAlign="end" wrap="wrap">
+                    <TextInput
+                      label="Return period (MMYYYY)"
+                      inputMode="numeric"
+                      value={selectedPeriod}
+                      status={periodStatus}
+                      onChange={(value) => {
+                        periodTouchedRef.current = true;
+                        setSelectedPeriod(value.trim());
+                      }}
+                    />
+                    {periodLabel && (
+                      <Text type="supporting" color="secondary">
+                        Filing month: {periodLabel}
+                      </Text>
+                    )}
+                  </HStack>
+                </VStack>
+              </Section>
 
               <HStack gap={2} wrap="wrap">
                 {!isSampleMode && !hasActivity && (
@@ -443,6 +980,7 @@ export function MonthlyFilingTab({
                   label="Continue to supplier bills"
                   variant="primary"
                   isLoading={isLoading}
+                  isDisabled={!periodIsValid}
                   onClick={() => void goToStep2()}
                 />
               </HStack>
@@ -496,6 +1034,7 @@ export function MonthlyFilingTab({
                           label="Continue to return & CA export"
                           variant="primary"
                           isLoading={isLoading}
+                          isDisabled={!periodIsValid}
                           onClick={() => void goToStep3()}
                         />
                       </HStack>
@@ -504,6 +1043,27 @@ export function MonthlyFilingTab({
                 </VStack>
               ) : (
                 <VStack gap={4}>
+                  {!isSampleMode && imsRecords.length > 0 && workspace.latest_gstr2b_recon && (
+                    <Banner
+                      status="info"
+                      collapsible={false}
+                      title={`Uploaded GSTR-2B loaded (${workspace.latest_gstr2b_recon.return_period})`}
+                      description={`Lemon uses your uploaded GSTR-2B file (${workspace.latest_gstr2b_recon.return_period}) automatically unless you change an invoice action below.`}
+                      endContent={
+                        hasImsOverrides ? (
+                          <Button
+                            label="Use uploaded GSTR-2B"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setHasImsOverrides(false);
+                              setImsSummary(null);
+                            }}
+                          />
+                        ) : undefined
+                      }
+                    />
+                  )}
                   <Text color="secondary">
                     Choose what to do with each supplier invoice for your GST return. Holding or
                     rejecting mismatched bills keeps notices away.
@@ -528,6 +1088,7 @@ export function MonthlyFilingTab({
                             size="sm"
                             value={rec.action}
                             onChange={(val) => {
+                              setHasImsOverrides(true);
                               const next = imsRecords.map((item, i) =>
                                 i === idx ? {...item, action: val as ImsRecord['action']} : item,
                               );
@@ -566,6 +1127,7 @@ export function MonthlyFilingTab({
                       label="Continue to return & CA export"
                       variant="primary"
                       isLoading={isLoading}
+                      isDisabled={!periodIsValid}
                       onClick={() => void goToStep3()}
                     />
                   </HStack>
@@ -595,51 +1157,227 @@ export function MonthlyFilingTab({
                 />
               )}
 
-              {prepSummary && (
+              {compiledFiling &&
+                (isBlocked ? (
+                  <Banner
+                    status="error"
+                    collapsible={false}
+                    title="Fix blocking issue before downloading GST files"
+                    description={
+                      compiledFiling.plain_english_summary ||
+                      compiledFiling.result?.plain_english_summary ||
+                      compiledFiling.error ||
+                      'Lemon found a blocking integrity issue in these GST figures.'
+                    }
+                  />
+                ) : compiledFiling.safe_end_state === 'needs_review' ? (
+                  <Banner
+                    status="warning"
+                    collapsible={false}
+                    title="Draft compiled — review items before filing"
+                    description={
+                      (compiledFiling.exceptions?.length ?? 0) > 0
+                        ? `${
+                            compiledFiling.exceptions?.length ?? 0
+                          } review item(s) need a quick look before you file. Full notes are in the CA details below.`
+                        : compiledFiling.plain_english_summary ||
+                          'Some items need your review before filing.'
+                    }
+                  />
+                ) : (
+                  <Banner
+                    status="success"
+                    collapsible={false}
+                    title="GSTR-1 & GSTR-3B compiled and validated"
+                    description={
+                      compiledFiling.plain_english_summary ||
+                      `Official GSTN offline JSON files for ${
+                        periodLabel || activeReturnPeriod
+                      } are ready to download.`
+                    }
+                  />
+                ))}
+
+              {compiledFiling && compiledFiling.result && (
                 <VStack gap={2}>
-                  <Heading level={4}>
-                    Estimated cash tax to pay: {formatInr(prepSummary.total_cash_payable)}
-                  </Heading>
-                  <Text color="secondary">
-                    Safe purchase credit used: {formatInr(prepSummary.table_4a5_eligible)} · Foreign
-                    software pass-through: {formatInr(prepSummary.table_4a3_rcm)}
-                  </Text>
+                  <Heading level={4}>Compiled GST filing summary</Heading>
+                  <MetadataList columns="multi" orientation="vertical">
+                    <MetadataListItem label="Estimated cash tax to pay">
+                      {formatInr(utilization?.total_cash_payable)}
+                    </MetadataListItem>
+                    <MetadataListItem label="Sales compiled">
+                      {salesCompiledLabel}
+                    </MetadataListItem>
+                    <MetadataListItem label="Output GST on sales">
+                      {formatInr(
+                        addMoneyStrings([
+                          utilization?.output_igst,
+                          utilization?.output_cgst,
+                          utilization?.output_sgst,
+                        ]),
+                      )}
+                    </MetadataListItem>
+                    <MetadataListItem label="Reverse-charge / foreign software tax">
+                      {`${formatInr(
+                        addMoneyStrings([
+                          compiledFiling.rcm_igst,
+                          compiledFiling.rcm_cgst,
+                          compiledFiling.rcm_sgst,
+                        ]),
+                      )} on taxable value ${formatInr(compiledFiling.rcm_taxable_value)}`}
+                    </MetadataListItem>
+                    <MetadataListItem label="Opening credit applied">
+                      {formatInr(
+                        addMoneyStrings([
+                          openingApplied.igst,
+                          openingApplied.cgst,
+                          openingApplied.sgst,
+                        ]),
+                      )}
+                    </MetadataListItem>
+                    <MetadataListItem label="Safe purchase credit">
+                      {`${formatInr(
+                        utilization?.table_4a5_eligible_itc,
+                      )} (plus ${formatInr(utilization?.table_4a3_rcm_itc)} reverse-charge credit)`}
+                    </MetadataListItem>
+                    <MetadataListItem label="Credit carried forward">
+                      {formatInr(
+                        addMoneyStrings([
+                          utilization?.closing_itc_igst,
+                          utilization?.closing_itc_cgst,
+                          utilization?.closing_itc_sgst,
+                        ]),
+                      )}
+                    </MetadataListItem>
+                  </MetadataList>
                   <Text type="supporting" color="secondary">
                     Signing method for your business:{' '}
                     {isCorp
                       ? 'Director USB Key (mandatory for companies & LLPs)'
                       : 'Phone OTP (allowed for solo founders & partnerships)'}
                   </Text>
-                  <CADetailsDisclosure
-                    details={`${prepSummary.plain_english_summary || ''} ${prepSummary.auth_guidance || ''}`}
-                  />
+                  <CADetailsDisclosure details={buildCaDetails(compiledFiling)} />
                 </VStack>
               )}
 
+              <Section variant="muted" padding={4}>
+                <VStack gap={3}>
+                  <VStack gap={1}>
+                    <Heading level={4}>Opening GST credit carried forward (optional)</Heading>
+                    <Text color="secondary" type="supporting">
+                      Enter any leftover IGST, CGST, or SGST balance from your gst.gov.in
+                      Electronic Credit Ledger. Lemon saves it for this month and applies it before
+                      cash tax.
+                    </Text>
+                  </VStack>
+                  <Grid columns={{minWidth: 160}} gap={3}>
+                    <TextInput
+                      label="Opening IGST (₹)"
+                      inputMode="decimal"
+                      value={openingIgst}
+                      status={moneyFieldStatus(openingIgst)}
+                      onChange={(value) => {
+                        setOpeningIgst(value);
+                        setOpeningLedgerDirty(true);
+                      }}
+                    />
+                    <TextInput
+                      label="Opening CGST (₹)"
+                      inputMode="decimal"
+                      value={openingCgst}
+                      status={moneyFieldStatus(openingCgst)}
+                      onChange={(value) => {
+                        setOpeningCgst(value);
+                        setOpeningLedgerDirty(true);
+                      }}
+                    />
+                    <TextInput
+                      label="Opening SGST (₹)"
+                      inputMode="decimal"
+                      value={openingSgst}
+                      status={moneyFieldStatus(openingSgst)}
+                      onChange={(value) => {
+                        setOpeningSgst(value);
+                        setOpeningLedgerDirty(true);
+                      }}
+                    />
+                  </Grid>
+                  <HStack gap={2} wrap="wrap" vAlign="center">
+                    <Button
+                      label="Save & recalculate"
+                      variant="secondary"
+                      size="sm"
+                      isLoading={isOpeningSaving}
+                      isDisabled={!periodIsValid || isLoading}
+                      onClick={() => void saveAndRecalculateOpeningLedger()}
+                    />
+                    {openingLedgerDirty && (
+                      <Text type="supporting" color="secondary">
+                        Unsaved changes — save to update cash tax and GSTR-3B.
+                      </Text>
+                    )}
+                  </HStack>
+                </VStack>
+              </Section>
+
               <CheckboxInput
-                label="I confirm these monthly figures and want to stage a sandbox GST return draft"
+                label={
+                  isSampleMode
+                    ? 'I confirm these monthly figures and want to stage a sandbox GST return draft'
+                    : 'I confirm these monthly figures are correct and want Lemon to prepare my official GST files'
+                }
                 value={confirmStage}
                 onChange={setConfirmStage}
               />
 
               <HStack gap={2} wrap="wrap">
                 <Button
-                  label="Stage safe GST draft"
+                  label={isSampleMode ? 'Confirm & stage sandbox draft' : 'Confirm & prepare GST files'}
                   variant="primary"
                   isLoading={isLoading}
-                  onClick={() => void stageReturn()}
+                  isDisabled={!periodIsValid}
+                  onClick={() => void confirmAndPrepareFiling()}
                 />
               </HStack>
 
-              {stagedNote && (
-                <Banner status="info" collapsible={false} title="Draft status" description={stagedNote} />
+              {stagedBanner && (
+                <Banner
+                  status={stagedBanner.status}
+                  collapsible={false}
+                  title={stagedBanner.title}
+                  description={stagedBanner.description}
+                />
               )}
 
               <Divider />
 
               <VStack gap={2}>
-                <Text weight="medium">Or send clean accounting files to your CA</Text>
+                <Text weight="medium">Download official GST &amp; CA files</Text>
                 <HStack gap={2} wrap="wrap">
+                  <Button
+                    label="GSTR-1 Offline JSON"
+                    variant="primary"
+                    size="sm"
+                    isDisabled={
+                      !activeGstin ||
+                      isBlocked ||
+                      !schemaGstr1Valid ||
+                      !compiledFiling?.gstr1_offline_json_text
+                    }
+                    onClick={() => downloadOfficialJson('gstr1')}
+                  />
+                  <Button
+                    label="GSTR-3B Offline JSON"
+                    variant="primary"
+                    size="sm"
+                    isDisabled={
+                      !activeGstin ||
+                      isBlocked ||
+                      !schemaGstr3bValid ||
+                      !compiledFiling?.gstr3b_offline_json_text
+                    }
+                    onClick={() => downloadOfficialJson('gstr3b')}
+                  />
                   <Button
                     label="Tally Prime XML"
                     variant="secondary"
@@ -657,12 +1395,6 @@ export function MonthlyFilingTab({
                     variant="secondary"
                     size="sm"
                     onClick={() => void downloadCAPack('gstr2b_csv')}
-                  />
-                  <Button
-                    label="GSTR-3B Summary"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void downloadCAPack('gstr3b_json')}
                   />
                 </HStack>
               </VStack>

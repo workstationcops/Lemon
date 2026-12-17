@@ -178,6 +178,130 @@ export interface WorkspaceSalesSnapshot {
   bank_received_total: string;
   exceptions_count: number;
   created_at: string;
+  return_period?: string;
+  company_id?: string;
+}
+
+export interface OpeningCreditLedgerRecord {
+  company_id: string;
+  return_period: string;
+  opening_itc_igst: string;
+  opening_itc_cgst: string;
+  opening_itc_sgst: string;
+  updated_at?: string;
+}
+
+export interface OpeningCreditLedgerUpdatePayload {
+  company_id?: string;
+  opening_itc_igst: string;
+  opening_itc_cgst: string;
+  opening_itc_sgst: string;
+}
+
+export interface UnifiedFilingPreparePayload {
+  company_id?: string;
+  as_of_date?: string;
+  auth_mode?: 'dsc_class3' | 'evc_otp';
+  opening_itc_igst?: string;
+  opening_itc_cgst?: string;
+  opening_itc_sgst?: string;
+  persist_opening_itc?: boolean;
+  ims_records?: Array<Record<string, unknown>>;
+}
+
+export interface FilingSchemaValidation {
+  gstr1_valid: boolean;
+  gstr3b_valid: boolean;
+  gstr1_errors: string[];
+  gstr3b_errors: string[];
+}
+
+export interface FilingCompiledSources {
+  sales_run_id: string;
+  gstr2b_run_id: string;
+  purchase_bills_count: number;
+  rcm_bills_count: number;
+}
+
+export interface FilingExceptionItem {
+  source?: string;
+  code?: string;
+  severity?: SafeEndState;
+  bucket?: string;
+  amount_diff?: string;
+  narration?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface Gstr3bUtilizationSummary {
+  output_igst?: string;
+  output_cgst?: string;
+  output_sgst?: string;
+  rcm_igst_cash_mandatory?: string;
+  rcm_cgst_cash_mandatory?: string;
+  rcm_sgst_cash_mandatory?: string;
+  itc_igst_available?: string;
+  itc_cgst_available?: string;
+  itc_sgst_available?: string;
+  itc_used_on_igst?: string;
+  itc_used_on_cgst?: string;
+  itc_used_on_sgst?: string;
+  cash_payable_igst?: string;
+  cash_payable_cgst?: string;
+  cash_payable_sgst?: string;
+  cash_payable_rcm_igst?: string;
+  cash_payable_rcm_cgst?: string;
+  cash_payable_rcm_sgst?: string;
+  total_cash_payable?: string;
+  closing_itc_igst?: string;
+  closing_itc_cgst?: string;
+  closing_itc_sgst?: string;
+  table_4a3_rcm_itc?: string;
+  table_4a5_eligible_itc?: string;
+  table_4b2_itc_reversal?: string;
+  table_4d1_ineligible_itc?: string;
+  opening_itc_igst?: string;
+  opening_itc_cgst?: string;
+  opening_itc_sgst?: string;
+  table_4a1_import_goods_itc?: string;
+  table_4a4_isd_itc?: string;
+}
+
+export interface UnifiedFilingPrepareResponse {
+  status?: 'auto_verified' | 'review_draft';
+  safe_end_state?: SafeEndState;
+  company_id?: string;
+  return_period?: string;
+  taxpayer_gstin?: string;
+  brand_name?: string;
+  plain_english_summary?: string;
+  compiled_sources?: FilingCompiledSources;
+  has_sales_data?: boolean;
+  outward_lines_count?: number;
+  credit_notes_count?: number;
+  rcm_taxable_value?: string;
+  rcm_igst?: string;
+  rcm_cgst?: string;
+  rcm_sgst?: string;
+  opening_credit_ledger?: {igst: string; cgst: string; sgst: string};
+  gstr1_payload?: Record<string, unknown>;
+  gstr3b_payload?: Record<string, unknown>;
+  gstr1_offline_json_text?: string;
+  gstr3b_offline_json_text?: string;
+  schema_validation?: FilingSchemaValidation;
+  gstr1_valid?: boolean;
+  gstr3b_valid?: boolean;
+  result?: {
+    safe_end_state?: SafeEndState;
+    is_nil_return?: boolean;
+    gstr1a_required?: boolean;
+    gstr3b_utilization?: Gstr3bUtilizationSummary;
+    auth_routing?: {plain_english_guidance?: string};
+    plain_english_summary?: string;
+  };
+  warnings?: string[];
+  exceptions?: FilingExceptionItem[];
+  error?: string;
 }
 
 export interface VendorWhatsAppNudge {

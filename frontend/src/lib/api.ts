@@ -1,4 +1,11 @@
-import type {AgentTraceStep, SafeEndState} from './types';
+import type {
+  AgentTraceStep,
+  OpeningCreditLedgerRecord,
+  OpeningCreditLedgerUpdatePayload,
+  SafeEndState,
+  UnifiedFilingPreparePayload,
+  UnifiedFilingPrepareResponse,
+} from './types';
 
 export interface ApiResult<T = Record<string, unknown>> {
   ok: boolean;
@@ -120,6 +127,83 @@ export async function apiPost<T = Record<string, unknown>>(
     ok: res.ok,
     status: res.status,
     ...unwrapped,
+  };
+}
+
+export async function apiPut<T = Record<string, unknown>>(
+  path: string,
+  body: unknown = {},
+): Promise<ApiResult<T>> {
+  const send = async (token: string) =>
+    fetch(path, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(token ? {[CSRF_HEADER]: token} : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  let res = await send(await ensureCsrfToken());
+  let raw = await res.json().catch(() => ({}));
+  if (isCsrfInvalidResponse(res, raw)) {
+    const refreshed = await ensureCsrfToken(true);
+    if (refreshed) {
+      res = await send(refreshed);
+      raw = await res.json().catch(() => ({}));
+    }
+  }
+  const unwrapped = unwrapPayload<T>(raw);
+  return {
+    ok: res.ok,
+    status: res.status,
+    ...unwrapped,
+  };
+}
+
+export async function apiPostRaw<T = Record<string, unknown>>(
+  path: string,
+  body: unknown = {},
+): Promise<ApiResult<T>> {
+  const send = async (token: string) =>
+    fetch(path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(token ? {[CSRF_HEADER]: token} : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+  let res = await send(await ensureCsrfToken());
+  let raw: unknown = await res.json().catch(() => ({}));
+  if (isCsrfInvalidResponse(res, raw)) {
+    const refreshed = await ensureCsrfToken(true);
+    if (refreshed) {
+      res = await send(refreshed);
+      raw = await res.json().catch(() => ({}));
+    }
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const state =
+      (obj.safe_end_state as SafeEndState) || (res.ok ? 'auto_verified' : 'needs_review');
+    return {
+      ok: res.ok,
+      status: res.status,
+      safeEndState: state,
+      data: obj as T,
+      error: typeof obj.error === 'string' ? obj.error : undefined,
+    };
+  }
+  return {
+    ok: res.ok,
+    status: res.status,
+    safeEndState: res.ok ? 'auto_verified' : 'needs_review',
+    data: {} as T,
+    error: 'Unexpected response from Lemon.',
   };
 }
 
@@ -293,4 +377,34 @@ export function triggerTextDownload(filename: string, content: string, mimeType:
   anchor.click();
   anchor.remove();
   URL.revokeObjectURL(url);
+}
+
+export async function getOpeningCreditLedger(
+  returnPeriod: string,
+  companyId?: string,
+): Promise<ApiResult<OpeningCreditLedgerRecord>> {
+  const query = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+  return apiGet<OpeningCreditLedgerRecord>(
+    `/api/v1/filing/credit-ledger/${encodeURIComponent(returnPeriod)}${query}`,
+  );
+}
+
+export async function saveOpeningCreditLedger(
+  returnPeriod: string,
+  payload: OpeningCreditLedgerUpdatePayload,
+): Promise<ApiResult<OpeningCreditLedgerRecord>> {
+  return apiPut<OpeningCreditLedgerRecord>(
+    `/api/v1/filing/credit-ledger/${encodeURIComponent(returnPeriod)}`,
+    payload,
+  );
+}
+
+export async function prepareMonthlyFiling(
+  returnPeriod: string,
+  payload: UnifiedFilingPreparePayload = {},
+): Promise<ApiResult<UnifiedFilingPrepareResponse>> {
+  return apiPostRaw<UnifiedFilingPrepareResponse>(
+    `/api/v1/filing/prepare/${encodeURIComponent(returnPeriod)}`,
+    payload,
+  );
 }

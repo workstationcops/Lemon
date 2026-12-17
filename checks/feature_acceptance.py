@@ -3640,6 +3640,280 @@ def _scenario_f09_a5a_official_gstn_tally_and_filing_compiler() -> ScenarioOutco
     )
 
 
+def _scenario_f09_a5b_real_company_filing_ui_e2e() -> ScenarioOutcome:
+    """A5b: real non-sample company Monthly Filing UI wiring, official JSON & Tally download."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "lemon_f09_a5b_acc.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            headers = {CSRF_HEADER_NAME: get_csrf_token()}
+            r_profile = client.post(
+                "/api/v1/workspace/profile",
+                headers=headers,
+                json={
+                    "brand_name": "Kora Botanics Pvt Ltd",
+                    "brand_state": "MH",
+                    "brand_gstin": "27AABCL1234C1Z4",
+                    "entity_type": "private_limited",
+                    "prior_fy_turnover_inr": "15000000.00",
+                },
+            )
+            r_ws0 = client.get("/api/v1/workspace/state")
+            shopify_csv = (
+                "Name,Created at,Financial Status,Fulfillment Status,Payment Method,Shipping Name,"
+                "Shipping Province,Buyer GSTIN,Subtotal,Taxes,Total,Lineitem price,Lineitem quantity,"
+                "Lineitem name,Lineitem sku,HSN,Currency,Notes\n"
+                "#8101,2026-12-02 10:00:00 +0530,paid,fulfilled,Razorpay,Customer,Karnataka,,"
+                "120000.00,21600.00,141600.00,120000.00,1,Cotton Tee,TEE-1,610910,INR,\n"
+                "#8102,2026-12-03 10:00:00 +0530,paid,fulfilled,Razorpay,Customer,Maharashtra,,"
+                "4000.00,200.00,4200.00,4000.00,1,Cotton Tee,TEE-1,610910,INR,\n"
+                "#8103,2026-12-04 10:00:00 +0530,paid,fulfilled,Razorpay,Customer,Maharashtra,"
+                "27AABCP3322K1ZI,10000.00,500.00,10500.00,10000.00,1,Cotton Tee,TEE-1,610910,INR,\n"
+            )
+            shiprocket_csv = (
+                "Channel Order ID,AWB Code,Courier Company,Status,Payment Mode,Order Total,"
+                "COD Amount,Remitted Amount,Remittance UTR,Remittance Date,Forward Freight,"
+                "RTO Freight,Weight Discrepancy,Shipped Date,RTO Delivered Date\n"
+                "#8101,AWB8101,Delhivery,Delivered,Prepaid,141600.00,0.00,0.00,,,"
+                "0.00,0.00,0.00,2026-12-02,\n"
+                "#8102,AWB8102,Delhivery,Delivered,Prepaid,4200.00,0.00,0.00,,,"
+                "0.00,0.00,0.00,2026-12-03,\n"
+                "#8103,AWB8103,Delhivery,Delivered,Prepaid,10500.00,0.00,0.00,,,"
+                "0.00,0.00,0.00,2026-12-04,\n"
+            )
+            razorpay_csv = (
+                "entity_id,order_receipt,type,amount,fee,tax,credit,debit,settlement_utr,settled_at\n"
+                "pay_8101,#8101,payment,141600.00,0.00,0.00,141600.00,0.00,UTR8101,2026-12-05\n"
+                "pay_8102,#8102,payment,4200.00,0.00,0.00,4200.00,0.00,UTR8102,2026-12-06\n"
+                "pay_8103,#8103,payment,10500.00,0.00,0.00,10500.00,0.00,UTR8103,2026-12-07\n"
+            )
+            r_sales = client.post(
+                "/api/v1/workspace/sales/save",
+                headers=headers,
+                json={
+                    "seller_state": "MH",
+                    "shopify_csv": shopify_csv,
+                    "shiprocket_csv": shiprocket_csv,
+                    "razorpay_csv": razorpay_csv,
+                    "recon_date": "2026-12-15",
+                    "company_id": "default",
+                    "return_period": "122026",
+                },
+            )
+            r_bill = client.post(
+                "/api/v1/workspace/bills/save",
+                headers=headers,
+                json={
+                    "draft": {
+                        "bill_id": "REAL-SAAS-SHOPIFY",
+                        "vendor_name": "Shopify Inc.",
+                        "invoice_no": "SHP-USD-122026",
+                        "invoice_date": "2026-12-10",
+                        "currency": "USD",
+                        "usd_amount": "39.00",
+                        "fx_rate": "85.00",
+                        "taxable_value": "3315.00",
+                        "total_amount": "3315.00",
+                        "confidence": "0.98",
+                        "founder_approved": True,
+                    },
+                    "booking_date": "2026-12-14",
+                    "return_period": "122026",
+                    "company_id": "default",
+                },
+            )
+            r_ws = client.get("/api/v1/workspace/state")
+            r_put = client.put(
+                "/api/v1/filing/credit-ledger/122026",
+                headers=headers,
+                json={
+                    "company_id": "default",
+                    "opening_itc_igst": "1000.00",
+                    "opening_itc_cgst": "200.00",
+                    "opening_itc_sgst": "200.00",
+                },
+            )
+            r_prep = client.post(
+                "/api/v1/filing/prepare/122026",
+                headers=headers,
+                json={
+                    "company_id": "default",
+                    "as_of_date": "2027-01-10",
+                    "auth_mode": "dsc_class3",
+                },
+            )
+            r_tally = client.post(
+                "/api/v1/export/ca-pack",
+                headers=headers,
+                json={
+                    "export_format": "tally_xml",
+                    "use_workspace_books": True,
+                    "company_id": "default",
+                    "company_name": "Kora Botanics Pvt Ltd",
+                    "brand_state": "MH",
+                    "brand_gstin": "27AABCL1234C1Z4",
+                    "return_period": "122026",
+                },
+            )
+        finally:
+            set_workspace_store(None)
+
+    ws_body = r_ws.json() if r_ws.status_code == 200 else {}
+    body = r_prep.json() if r_prep.status_code in (200, 422) else {}
+    g1 = body.get("gstr1_payload") or {}
+    g3b = body.get("gstr3b_payload") or {}
+    g1_errors = validate_gstn_gstr1_payload(g1) if g1 else ["missing gstr1"]
+    g3b_errors = validate_gstn_gstr3b_payload(g3b) if g3b else ["missing gstr3b"]
+    util = (body.get("result") or {}).get("gstr3b_utilization") or {}
+    b2cl = g1.get("b2cl") or []
+    b2cl_item = (
+        ((b2cl[0].get("inv") or [{}])[0].get("itms") or [{}])[0].get("itm_det") or {}
+        if b2cl
+        else {}
+    )
+    b2cs_rows = [
+        r for r in (g1.get("b2cs") or []) if r.get("pos") == "27" and r.get("sply_ty") == "INTRA"
+    ]
+    b2b_groups = [g for g in (g1.get("b2b") or []) if g.get("ctin") == "27AABCP3322K1ZI"]
+    b2b_item = (
+        ((b2b_groups[0].get("inv") or [{}])[0].get("itms") or [{}])[0].get("itm_det") or {}
+        if b2b_groups
+        else {}
+    )
+    g1_text = body.get("gstr1_offline_json_text") or ""
+    g3b_text = body.get("gstr3b_offline_json_text") or ""
+    osup = (g3b.get("sup_details") or {}).get("osup_det") or {}
+    isup_rev = (g3b.get("sup_details") or {}).get("isup_rev") or {}
+    unreg = (g3b.get("inter_sup") or {}).get("unreg_details") or []
+    itc_avl = {row.get("ty"): row for row in (g3b.get("itc_elg") or {}).get("itc_avl", [])}
+
+    xml_ok = False
+    if r_tally.status_code == 200:
+        xml_text = r_tally.json().get("content", "")
+        root = ET.fromstring(xml_text)
+        request_data = root.find(".//REQUESTDATA")
+        nodes = list(request_data) if request_data is not None else []
+        ledger_idx = [i for i, n in enumerate(nodes) if n.find("LEDGER") is not None]
+        voucher_idx = [i for i, n in enumerate(nodes) if n.find("VOUCHER") is not None]
+        vouchers = root.findall(".//VOUCHER")
+        balanced = bool(vouchers) and all(
+            sum(
+                (Decimal((node.text or "0").strip()) for node in v.findall(".//ALLLEDGERENTRIES.LIST/AMOUNT")),
+                Decimal("0.00"),
+            )
+            == Decimal("0.00")
+            for v in vouchers
+        )
+        xml_ok = (
+            bool(ledger_idx)
+            and bool(voucher_idx)
+            and max(ledger_idx) < min(voucher_idx)
+            and "<GUID>lemon-default-" in xml_text
+            and balanced
+        )
+
+    static_dir = ROOT / "src" / "api" / "static"
+    js_files = list((static_dir / "assets").glob("*.js"))
+    bundle_text = (
+        "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in js_files)
+        if js_files
+        else ""
+    )
+    tab_path = ROOT / "frontend" / "src" / "pages" / "MonthlyFilingTab.tsx"
+    tab_source = tab_path.read_text(encoding="utf-8") if tab_path.exists() else ""
+    bundle_ok = (
+        "/api/v1/filing/prepare/" in bundle_text
+        and "/api/v1/filing/credit-ledger/" in bundle_text
+        and "GSTR-1 Offline JSON" in tab_source
+        and "GSTR-3B Offline JSON" in tab_source
+        and "outward_lines: []" not in tab_source
+        and "rcm_taxable_value: '0.00'" not in tab_source
+    )
+
+    checks_ok = (
+        r_profile.status_code == 200
+        and r_ws0.status_code == 200
+        and r_ws0.json().get("seeded") is False
+        and r_sales.status_code in (200, 422)
+        and r_bill.status_code == 200
+        and r_ws.status_code == 200
+        and ws_body.get("seeded") is False
+        and ws_body.get("total_bills") == 1
+        and ws_body.get("verified_rcm_igst_payable") == "596.70"
+        and (ws_body.get("latest_sales_recon") or {}).get("return_period") == "122026"
+        and r_put.status_code == 200
+        and r_prep.status_code == 200
+        and body.get("status") == "auto_verified"
+        and body.get("safe_end_state") == "auto_verified"
+        and body.get("exceptions") == []
+        and body.get("has_sales_data") is True
+        and body.get("outward_lines_count") == 3
+        and len(b2cl) == 1
+        and b2cl[0].get("pos") == "29"
+        and b2cl_item.get("txval") == "120000.00"
+        and b2cl_item.get("iamt") == "21600.00"
+        and len(b2cs_rows) == 1
+        and b2cs_rows[0].get("txval") == "4000.00"
+        and b2cs_rows[0].get("camt") == "100.00"
+        and b2cs_rows[0].get("samt") == "100.00"
+        and len(b2b_groups) == 1
+        and b2b_item.get("txval") == "10000.00"
+        and b2b_item.get("camt") == "250.00"
+        and b2b_item.get("samt") == "250.00"
+        and osup.get("txval") == "134000.00"
+        and osup.get("iamt") == "21600.00"
+        and osup.get("camt") == "350.00"
+        and osup.get("samt") == "350.00"
+        and bool(unreg)
+        and unreg[0].get("pos") == "29"
+        and unreg[0].get("txval") == "120000.00"
+        and unreg[0].get("iamt") == "21600.00"
+        and body.get("rcm_taxable_value") == "3315.00"
+        and body.get("rcm_igst") == "596.70"
+        and isup_rev.get("txval") == "3315.00"
+        and isup_rev.get("iamt") == "596.70"
+        and itc_avl.get("ISRC", {}).get("iamt") == "596.70"
+        and body.get("opening_credit_ledger")
+        == {"igst": "1000.00", "cgst": "200.00", "sgst": "200.00"}
+        and util.get("cash_payable_rcm_igst") == "596.70"
+        and util.get("total_cash_payable") == "20900.00"
+        and not g1_errors
+        and not g3b_errors
+        and '"txval": 120000.00' in g1_text
+        and '"txval": 3315.00' in g3b_text
+        and '"iamt": 596.70' in g3b_text
+        and xml_ok
+        and bundle_ok
+    )
+    return ScenarioOutcome(
+        feature_id="F09",
+        scenario_id="F09-A5b",
+        title="F09-A5b Monthly Filing UI Wiring: Real Company Sales + SaaS RCM, Opening Credit Ledger & Official Downloads",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "prep_http": r_prep.status_code,
+            "outward_lines": body.get("outward_lines_count", 0),
+            "rcm_igst": body.get("rcm_igst", ""),
+            "total_cash_payable": util.get("total_cash_payable", ""),
+            "tally_xml_ok": str(xml_ok),
+            "static_bundle_ok": str(bundle_ok),
+        },
+        alerts=(
+            "Real non-sample company compiled GSTR-1/GSTR-3B from SQLite without outward_lines/rcm_taxable_value payload hacks.",
+            "Opening Electronic Credit Ledger, Foreign SaaS RCM, official offline JSON and Tally downloads verified.",
+        ),
+        detail=(
+            "Verified real-company monthly filing UI wiring, exact sales/RCM/credit-ledger numbers, "
+            "official GSTR-1/GSTR-3B offline JSON, balanced Tally XML and rebuilt static bundle endpoints."
+            if checks_ok
+            else "A5b real-company monthly filing UI acceptance check failed."
+        ),
+    )
+
+
 def _scenario_f10_calendar_qrmp_and_march_tds() -> ScenarioOutcome:
     presets = load_sample_compliance_profile()["presets"]
     dl_req = ComplianceProfileRequest.model_validate(presets["qrmp_delhi_brand"])
@@ -4430,6 +4704,7 @@ def run_feature_acceptance(
         ("F09", _scenario_f09_rule26_gstr1a_and_rule88d_guards),
         ("F09", _scenario_f09_api_and_ui_roundtrip),
         ("F09", _scenario_f09_a5a_official_gstn_tally_and_filing_compiler),
+        ("F09", _scenario_f09_a5b_real_company_filing_ui_e2e),
         ("F10", _scenario_f10_calendar_qrmp_and_march_tds),
         ("F10", _scenario_f10_honest_schemes_and_exclusions),
         ("F10", _scenario_f10_workspace_hydration_and_ui),

@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4070`
-- **Summary:** All 51 feature acceptance scenarios successfully passed with rigorous validation. Double-entry bookkeeping rules (Dr == Cr) are strictly respected across all modules, safe end-states (auto_verified, needs_review, hard_integrity_block) are properly enforced, and founder alerts are exceptionally clear, actionable, and formatted in plain English.
+- **Judge Cost:** `Rs 0.4334`
+- **Summary:** All 52 scenarios across features F01 through F13 successfully passed acceptance testing. Double-entry accounting invariants (Dr == Cr) are strictly maintained across all scenarios, safe end-states (auto_verified, needs_review, hard_integrity_block) are properly respected, and all founder alert messages are exceptionally clear, actionable, and formatted in plain English.
 
 ## Scenarios Checked
 
@@ -261,6 +261,14 @@
   - Official GSTN GSTR-1 B2CL > Rs 1L & Table 3.2 inter-state supplies verified.
   - Opening Electronic Credit Ledger & Foreign SaaS RCM cash settled cleanly.
 
+### [PASS] F09-A5b — F09-A5b Monthly Filing UI Wiring: Real Company Sales + SaaS RCM, Opening Credit Ledger & Official Downloads
+- **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified real-company monthly filing UI wiring, exact sales/RCM/credit-ledger numbers, official GSTR-1/GSTR-3B offline JSON, balanced Tally XML and rebuilt static bundle endpoints.
+- **Numbers Verified:** `prep_http=200, outward_lines=3, rcm_igst=596.70, total_cash_payable=20900.00, tally_xml_ok=True, static_bundle_ok=True`
+- **Alerts Verified:**
+  - Real non-sample company compiled GSTR-1/GSTR-3B from SQLite without outward_lines/rcm_taxable_value payload hacks.
+  - Opening Electronic Credit Ledger, Foreign SaaS RCM, official offline JSON and Tally downloads verified.
+
 ### [PASS] F10-S1 — F10 Statutory Calendar: QRMP 22nd vs 24th Groups, March TDS Apr-30 & OPC Sep-27 AOC-4
 - **Feature:** `F10` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified QRMP state groups (24th DL vs 22nd MH), March TDS Apr-30, OPC Sep-27 & >5Cr QRMP block.
@@ -334,7 +342,7 @@
 
 ## Judge Findings
 
-- Every single scenario in the dossier reported 'passed: true' with verified trial balances ensuring total debits equal total credits.
-- Safe end-states (auto_verified, needs_review, hard_integrity_block) are correctly governed by underlying data integrity checks and strict business rules.
-- Founder alerts provide precise financial and regulatory figures (e.g., Sec 76 tax leakages, TDS calculations, Sec 17(5) ITC blocks) in clear, plain English without ambiguity.
-- Robust API response codes (200, 422, 403) and SQLite database persistence layers operate reliably across concurrency and edge case scenarios.
+- {'check': 'Scenario Pass Rate', 'status': 'PASS', 'details': "All 52 test scenarios report 'passed': true with no unhandled exceptions."}
+- {'check': 'Accounting Integrity (Dr == Cr)', 'status': 'PASS', 'details': 'Trial balances and vouchers across SQLite states, Tally XML outputs, and Zoho exports balance perfectly (Debits equal Credits).'}
+- {'check': 'Safe End-States', 'status': 'PASS', 'details': 'Appropriate safe end-states (auto_verified, needs_review, hard_integrity_block) are correctly assigned and enforced based on validation rules and exceptions.'}
+- {'check': 'Founder Alerts Actionability', 'status': 'PASS', 'details': 'Alert messages are crystal clear, cite specific legal/tax rules in plain English, and provide direct steps for resolution.'}
