@@ -19,7 +19,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 DEFAULT_COMPANY_ID = "default"
-LATEST_SCHEMA_VERSION = 5
+LATEST_SCHEMA_VERSION = 6
 
 _MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
 
@@ -620,6 +620,100 @@ def _migrate_v5_opening_credit_ledger(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v6_tds_register(conn: sqlite3.Connection) -> None:
+    """Add per-company TDS register entries and vendor FY cumulative totals tables."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tds_register_entries (
+            entry_id TEXT PRIMARY KEY,
+            company_id TEXT NOT NULL DEFAULT 'default',
+            financial_year TEXT NOT NULL,
+            return_period TEXT NOT NULL,
+            quarter TEXT NOT NULL,
+            invoice_date TEXT NOT NULL,
+            invoice_no TEXT NOT NULL DEFAULT '',
+            vendor_key TEXT NOT NULL,
+            vendor_name TEXT NOT NULL,
+            vendor_pan TEXT NOT NULL DEFAULT '',
+            vendor_gstin TEXT NOT NULL DEFAULT '',
+            deductee_type TEXT NOT NULL,
+            section_enum TEXT NOT NULL,
+            section_code TEXT NOT NULL,
+            threshold_bucket TEXT NOT NULL,
+            challan_281_code TEXT NOT NULL DEFAULT '',
+            challan_281_major_head TEXT NOT NULL DEFAULT '0020',
+            tds_return_form TEXT NOT NULL DEFAULT '26Q',
+            invoice_taxable_inr TEXT NOT NULL,
+            gst_amount_inr TEXT NOT NULL DEFAULT '0.00',
+            gross_invoice_inr TEXT NOT NULL DEFAULT '0.00',
+            prior_fy_spend_inr TEXT NOT NULL DEFAULT '0.00',
+            new_fy_cumulative_spend_inr TEXT NOT NULL DEFAULT '0.00',
+            tds_applicable INTEGER NOT NULL DEFAULT 0,
+            tds_rate TEXT NOT NULL DEFAULT '0.00',
+            tds_amount_inr TEXT NOT NULL DEFAULT '0.00',
+            catchup_tds_inr TEXT NOT NULL DEFAULT '0.00',
+            total_tds_payable_inr TEXT NOT NULL DEFAULT '0.00',
+            net_payable_to_vendor_inr TEXT NOT NULL DEFAULT '0.00',
+            rcm_igst_inr TEXT NOT NULL DEFAULT '0.00',
+            sec_206aa_applied INTEGER NOT NULL DEFAULT 0,
+            sec_195_dtaa_review_required INTEGER NOT NULL DEFAULT 0,
+            tds_deposit_due_date TEXT NOT NULL DEFAULT '',
+            form_26q_due_date TEXT NOT NULL DEFAULT '',
+            safe_end_state TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tds_vendor_fy_totals (
+            company_id TEXT NOT NULL DEFAULT 'default',
+            financial_year TEXT NOT NULL,
+            vendor_key TEXT NOT NULL,
+            threshold_bucket TEXT NOT NULL,
+            vendor_name TEXT NOT NULL,
+            vendor_pan TEXT NOT NULL DEFAULT '',
+            cumulative_taxable_inr TEXT NOT NULL DEFAULT '0.00',
+            cumulative_tds_deducted_inr TEXT NOT NULL DEFAULT '0.00',
+            entry_count INTEGER NOT NULL DEFAULT 0,
+            last_invoice_date TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, financial_year, vendor_key, threshold_bucket),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_tds_entries_company_vendor_inv_fy_sec
+        ON tds_register_entries (
+            company_id, vendor_key, UPPER(TRIM(invoice_no)), financial_year, section_enum
+        )
+        WHERE TRIM(invoice_no) != ''
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_tds_entries_company_fy_vendor
+        ON tds_register_entries (company_id, financial_year, vendor_key, threshold_bucket)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_tds_entries_company_fy_quarter
+        ON tds_register_entries (company_id, financial_year, quarter)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_tds_entries_company_period
+        ON tds_register_entries (company_id, return_period)
+        """
+    )
+
+
 @dataclass(frozen=True)
 class MigrationSpec:
     version: int
@@ -652,6 +746,11 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version=5,
         name="electronic_credit_ledger_opening_table",
         apply=_migrate_v5_opening_credit_ledger,
+    ),
+    MigrationSpec(
+        version=6,
+        name="tds_register_and_vendor_fy_totals",
+        apply=_migrate_v6_tds_register,
     ),
 )
 

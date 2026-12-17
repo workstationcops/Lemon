@@ -42,6 +42,17 @@ from src.db.migrations import (
 from src.engine.gst import VALID_STATE_CODES, _q, validate_gstin
 from src.engine.gstr2b import reconcile_gstr2b
 from src.engine.purchase_bills import reconcile_purchase_bill_batch
+from src.engine.tds import (
+    calculate_tds,
+    derive_vendor_key,
+    indian_fy_for_date,
+    indian_quarter_for_date,
+    normalize_indian_fy,
+    normalize_tds_quarter,
+    normalize_tds_section_code,
+    threshold_bucket_for_section,
+    validate_pan,
+)
 from src.ingest.gstr2b_json import parse_gstr2b_json
 from src.ingest.shopify_csv import normalize_state_code
 from src.schema import (
@@ -58,6 +69,7 @@ from src.schema import (
     EntityType,
     ExpenseCategory,
     GSTR2BReconResult,
+    MetaTDSVendorKind,
     OpeningCreditLedgerRecord,
     PurchaseBillDraft,
     PurchaseBillResult,
@@ -66,6 +78,13 @@ from src.schema import (
     SKUHsnOverrideRecord,
     SKUHsnOverrideUpsertRequest,
     StoredPurchaseBill,
+    TDSCheckRequest,
+    TDSCheckResult,
+    TDSDeducteeType,
+    TDSRegisterCreateRequest,
+    TDSRegisterEntryRecord,
+    TDSSection,
+    TDSVendorFYSummary,
     WorkspaceBillApproveRequest,
     WorkspaceGSTR2BSnapshot,
     WorkspaceSalesSnapshot,
@@ -158,6 +177,63 @@ def _row_to_sku_override(row: sqlite3.Row) -> SKUHsnOverrideRecord:
         updated_by=str(row["updated_by"] or "founder"),
         created_at=str(row["created_at"] or ""),
         updated_at=str(row["updated_at"] or ""),
+    )
+
+
+def _row_to_tds_entry_record(row: sqlite3.Row) -> TDSRegisterEntryRecord:
+    raw_result = str(row["result_json"] or "{}")
+    warnings: tuple[str, ...] = ()
+    summary = ""
+    try:
+        parsed_result = TDSCheckResult.model_validate_json(raw_result)
+        warnings = parsed_result.warnings
+        summary = parsed_result.plain_english_summary
+    except ValueError:
+        warnings = ()
+        summary = ""
+    raw_deposit = str(row["tds_deposit_due_date"] or "").strip()
+    raw_return_due = str(row["form_26q_due_date"] or "").strip()
+    return TDSRegisterEntryRecord(
+        entry_id=str(row["entry_id"]),
+        company_id=str(row["company_id"]),
+        financial_year=str(row["financial_year"]),
+        return_period=str(row["return_period"]),
+        quarter=str(row["quarter"]),
+        invoice_date=date.fromisoformat(str(row["invoice_date"])),
+        invoice_no=str(row["invoice_no"] or ""),
+        vendor_key=str(row["vendor_key"]),
+        vendor_name=str(row["vendor_name"]),
+        vendor_pan=str(row["vendor_pan"] or ""),
+        vendor_gstin=str(row["vendor_gstin"] or ""),
+        deductee_type=TDSDeducteeType(str(row["deductee_type"])),
+        section_enum=TDSSection(str(row["section_enum"])),
+        section_code=str(row["section_code"]),
+        threshold_bucket=str(row["threshold_bucket"]),
+        challan_281_code=str(row["challan_281_code"] or ""),
+        challan_281_major_head=str(row["challan_281_major_head"] or "0020"),
+        tds_return_form=str(row["tds_return_form"] or "26Q"),
+        invoice_taxable_inr=_q(Decimal(str(row["invoice_taxable_inr"]))),
+        gst_amount_inr=_q(Decimal(str(row["gst_amount_inr"]))),
+        gross_invoice_inr=_q(Decimal(str(row["gross_invoice_inr"]))),
+        prior_fy_spend_inr=_q(Decimal(str(row["prior_fy_spend_inr"]))),
+        new_fy_cumulative_spend_inr=_q(
+            Decimal(str(row["new_fy_cumulative_spend_inr"]))
+        ),
+        tds_applicable=bool(int(row["tds_applicable"])),
+        tds_rate=Decimal(str(row["tds_rate"])),
+        tds_amount_inr=_q(Decimal(str(row["tds_amount_inr"]))),
+        catchup_tds_inr=_q(Decimal(str(row["catchup_tds_inr"]))),
+        total_tds_payable_inr=_q(Decimal(str(row["total_tds_payable_inr"]))),
+        net_payable_to_vendor_inr=_q(Decimal(str(row["net_payable_to_vendor_inr"]))),
+        rcm_igst_inr=_q(Decimal(str(row["rcm_igst_inr"]))),
+        sec_206aa_applied=bool(int(row["sec_206aa_applied"])),
+        sec_195_dtaa_review_required=bool(int(row["sec_195_dtaa_review_required"])),
+        tds_deposit_due_date=date.fromisoformat(raw_deposit) if raw_deposit else None,
+        form_26q_due_date=date.fromisoformat(raw_return_due) if raw_return_due else None,
+        safe_end_state=SafeEndState(str(row["safe_end_state"])),
+        warnings=warnings,
+        plain_english_summary=summary,
+        created_at=str(row["created_at"] or ""),
     )
 
 
@@ -817,6 +893,596 @@ class WorkspaceStore:
             opening_itc_sgst=sgst,
             updated_at=now,
         )
+
+    def record_tds_entry(
+        self,
+        req: TDSRegisterCreateRequest,
+        *,
+        actor: str = "founder",
+    ) -> tuple[TDSRegisterEntryRecord, TDSCheckResult]:
+        """Atomically record a TDS register entry and update exact Decimal vendor FY totals."""
+        now = _now_iso()
+        with self._write_tx() as conn:
+            cid = self._resolve_company_id(conn, req.company_id)
+            comp_row = conn.execute(
+                "SELECT entity_type, prior_fy_turnover_inr FROM companies WHERE company_id = ?",
+                (cid,),
+            ).fetchone()
+            entity_type = req.entity_type
+            if entity_type is None:
+                entity_type = (
+                    EntityType(str(comp_row["entity_type"]))
+                    if comp_row is not None
+                    else EntityType.PRIVATE_LIMITED
+                )
+            prior_turnover = req.prior_fy_turnover_inr
+            if prior_turnover is None:
+                prior_turnover = (
+                    _q(Decimal(str(comp_row["prior_fy_turnover_inr"])))
+                    if comp_row is not None
+                    else ZERO
+                )
+
+            pan_clean = (req.vendor_pan or "").strip().upper()
+            if pan_clean and not validate_pan(pan_clean):
+                raise ValueError("Invalid 10-character PAN format.")
+
+            fy = indian_fy_for_date(req.invoice_date)
+            period = date_to_return_period(req.invoice_date)
+            quarter = indian_quarter_for_date(req.invoice_date)
+            bucket = threshold_bucket_for_section(req.section)
+            vendor_gstin = (req.vendor_gstin or "").strip().upper()
+            if req.vendor_pan_available:
+                vendor_key, resolved_pan = derive_vendor_key(
+                    req.vendor_name, pan_clean, vendor_gstin
+                )
+            else:
+                vendor_key, resolved_pan = derive_vendor_key(req.vendor_name, "", "")
+            invoice_no_clean = req.invoice_no.strip()
+
+            if invoice_no_clean:
+                dup = conn.execute(
+                    """
+                    SELECT entry_id FROM tds_register_entries
+                    WHERE company_id = ?
+                      AND vendor_key = ?
+                      AND UPPER(TRIM(invoice_no)) = UPPER(?)
+                      AND financial_year = ?
+                      AND section_enum = ?
+                    """,
+                    (cid, vendor_key, invoice_no_clean, fy, req.section.value),
+                ).fetchone()
+                if dup is not None:
+                    raise ValueError(
+                        f"Duplicate TDS register entry for vendor invoice "
+                        f"'{invoice_no_clean}' ({req.section.value}) in FY {fy}."
+                    )
+
+            tot_row = conn.execute(
+                """
+                SELECT * FROM tds_vendor_fy_totals
+                WHERE company_id = ? AND financial_year = ?
+                  AND vendor_key = ? AND threshold_bucket = ?
+                """,
+                (cid, fy, vendor_key, bucket),
+            ).fetchone()
+            prior_fy_spend = (
+                _q(Decimal(str(tot_row["cumulative_taxable_inr"])))
+                if tot_row is not None
+                else ZERO
+            )
+            prior_fy_tds = (
+                _q(Decimal(str(tot_row["cumulative_tds_deducted_inr"])))
+                if tot_row is not None
+                else ZERO
+            )
+            prior_count = int(tot_row["entry_count"]) if tot_row is not None else 0
+            prior_last_invoice = (
+                str(tot_row["last_invoice_date"] or "") if tot_row is not None else ""
+            )
+
+            month_rows = conn.execute(
+                """
+                SELECT invoice_taxable_inr, gross_invoice_inr, total_tds_payable_inr,
+                       section_enum
+                FROM tds_register_entries
+                WHERE company_id = ? AND return_period = ?
+                  AND vendor_key = ? AND threshold_bucket = ?
+                """,
+                (cid, period, vendor_key, bucket),
+            ).fetchall()
+            prior_month_spend = ZERO
+            prior_month_tds = ZERO
+            for mrow in month_rows:
+                if str(mrow["section_enum"]) == TDSSection.SEC_195.value:
+                    prior_month_spend += Decimal(str(mrow["gross_invoice_inr"]))
+                else:
+                    prior_month_spend += Decimal(str(mrow["invoice_taxable_inr"]))
+                prior_month_tds += Decimal(str(mrow["total_tds_payable_inr"]))
+            prior_month_spend = _q(prior_month_spend)
+            prior_month_tds = _q(prior_month_tds)
+
+            prior_194i_plant_spend = ZERO
+            prior_194i_land_spend = ZERO
+            if req.section in {TDSSection.SEC_194I_PLANT, TDSSection.SEC_194I_LAND}:
+                if req.invoice_date >= date(2025, 4, 1):
+                    for mrow in month_rows:
+                        sec_val = str(mrow["section_enum"])
+                        if sec_val == TDSSection.SEC_194I_PLANT.value:
+                            prior_194i_plant_spend += Decimal(
+                                str(mrow["invoice_taxable_inr"])
+                            )
+                        elif sec_val == TDSSection.SEC_194I_LAND.value:
+                            prior_194i_land_spend += Decimal(
+                                str(mrow["invoice_taxable_inr"])
+                            )
+                else:
+                    fy_194i_rows = conn.execute(
+                        """
+                        SELECT invoice_taxable_inr, section_enum
+                        FROM tds_register_entries
+                        WHERE company_id = ? AND financial_year = ?
+                          AND vendor_key = ? AND threshold_bucket = ?
+                        """,
+                        (cid, fy, vendor_key, bucket),
+                    ).fetchall()
+                    for frow in fy_194i_rows:
+                        sec_val = str(frow["section_enum"])
+                        if sec_val == TDSSection.SEC_194I_PLANT.value:
+                            prior_194i_plant_spend += Decimal(
+                                str(frow["invoice_taxable_inr"])
+                            )
+                        elif sec_val == TDSSection.SEC_194I_LAND.value:
+                            prior_194i_land_spend += Decimal(
+                                str(frow["invoice_taxable_inr"])
+                            )
+                prior_194i_plant_spend = _q(prior_194i_plant_spend)
+                prior_194i_land_spend = _q(prior_194i_land_spend)
+
+            vendor_kind = req.vendor_kind
+            if vendor_kind is None:
+                vendor_kind = (
+                    MetaTDSVendorKind.FOREIGN_SAAS
+                    if req.section == TDSSection.SEC_195
+                    else MetaTDSVendorKind.DOMESTIC_AGENCY
+                )
+
+            calc_req = TDSCheckRequest(
+                entity_type=entity_type,
+                prior_fy_turnover_inr=prior_turnover,
+                vendor_kind=vendor_kind,
+                vendor_name=req.vendor_name,
+                vendor_pan_available=req.vendor_pan_available,
+                invoice_taxable_inr=req.invoice_taxable_inr,
+                fy_cumulative_spend_inr=prior_fy_spend,
+                prior_tds_deducted_inr=prior_fy_tds,
+                invoice_date=req.invoice_date,
+                usd_amount=req.usd_amount,
+                fx_rate=req.fx_rate,
+                payee_is_individual=(req.deductee_type == TDSDeducteeType.INDIVIDUAL_HUF),
+                section=req.section,
+                deductee_type=req.deductee_type,
+                vendor_pan=pan_clean,
+                vendor_gstin=vendor_gstin,
+                invoice_no=invoice_no_clean,
+                month_cumulative_spend_inr=prior_month_spend,
+                prior_month_tds_deducted_inr=prior_month_tds,
+                prior_194i_plant_spend_inr=prior_194i_plant_spend,
+                prior_194i_land_spend_inr=prior_194i_land_spend,
+                gst_rate=req.gst_rate,
+                sec_195_treaty_rate=req.sec_195_treaty_rate,
+                dtaa_country=req.dtaa_country,
+                has_trc_and_form10f=req.has_trc_and_form10f,
+                apply_gst_rcm=req.apply_gst_rcm,
+            )
+            result = calculate_tds(calc_req)
+            if result.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
+                raise ValueError(result.plain_english_summary or "Invalid TDS entry.")
+
+            if req.section == TDSSection.SEC_195:
+                base_taxable_used = _q(result.gross_invoice_inr)
+            else:
+                base_taxable_used = _q(req.invoice_taxable_inr)
+            invoice_taxable_q = base_taxable_used
+            new_cum_taxable = _q(prior_fy_spend + base_taxable_used)
+            new_cum_tds = _q(prior_fy_tds + result.total_tds_payable)
+            new_entry_count = prior_count + 1
+            inv_iso = req.invoice_date.isoformat()
+            new_last_invoice = (
+                inv_iso if not prior_last_invoice or inv_iso >= prior_last_invoice else prior_last_invoice
+            )
+
+            entry_id = f"tds-{uuid.uuid4().hex[:12]}"
+            deposit_due_str = (
+                result.tds_deposit_due_date.isoformat()
+                if result.tds_deposit_due_date is not None
+                else ""
+            )
+            form_due_str = (
+                result.form_26q_due_date.isoformat()
+                if result.form_26q_due_date is not None
+                else ""
+            )
+            conn.execute(
+                """
+                INSERT INTO tds_register_entries (
+                    entry_id, company_id, financial_year, return_period, quarter,
+                    invoice_date, invoice_no, vendor_key, vendor_name, vendor_pan,
+                    vendor_gstin, deductee_type, section_enum, section_code,
+                    threshold_bucket, challan_281_code, challan_281_major_head,
+                    tds_return_form, invoice_taxable_inr, gst_amount_inr,
+                    gross_invoice_inr, prior_fy_spend_inr, new_fy_cumulative_spend_inr,
+                    tds_applicable, tds_rate, tds_amount_inr, catchup_tds_inr,
+                    total_tds_payable_inr, net_payable_to_vendor_inr, rcm_igst_inr,
+                    sec_206aa_applied, sec_195_dtaa_review_required,
+                    tds_deposit_due_date, form_26q_due_date, safe_end_state,
+                    result_json, created_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                """,
+                (
+                    entry_id,
+                    cid,
+                    fy,
+                    period,
+                    quarter,
+                    inv_iso,
+                    invoice_no_clean,
+                    vendor_key,
+                    req.vendor_name,
+                    resolved_pan,
+                    vendor_gstin,
+                    req.deductee_type.value,
+                    req.section.value,
+                    result.section_code,
+                    bucket,
+                    result.challan_281_section_code,
+                    result.challan_281_major_head,
+                    result.tds_return_form,
+                    str(invoice_taxable_q),
+                    str(result.gst_forward_charge_18),
+                    str(result.gross_invoice_inr),
+                    str(prior_fy_spend),
+                    str(result.new_fy_cumulative_spend_inr),
+                    1 if result.tds_applicable else 0,
+                    str(result.tds_rate),
+                    str(result.tds_amount),
+                    str(result.prior_spend_catchup_tds),
+                    str(result.total_tds_payable),
+                    str(result.net_payable_to_vendor),
+                    str(result.rcm_igst_18),
+                    1 if result.sec_206aa_applied else 0,
+                    1 if result.sec_195_dtaa_review_required else 0,
+                    deposit_due_str,
+                    form_due_str,
+                    result.safe_end_state.value,
+                    result.model_dump_json(),
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO tds_vendor_fy_totals (
+                    company_id, financial_year, vendor_key, threshold_bucket,
+                    vendor_name, vendor_pan, cumulative_taxable_inr,
+                    cumulative_tds_deducted_inr, entry_count, last_invoice_date, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(company_id, financial_year, vendor_key, threshold_bucket)
+                DO UPDATE SET
+                    vendor_name = excluded.vendor_name,
+                    vendor_pan = excluded.vendor_pan,
+                    cumulative_taxable_inr = excluded.cumulative_taxable_inr,
+                    cumulative_tds_deducted_inr = excluded.cumulative_tds_deducted_inr,
+                    entry_count = excluded.entry_count,
+                    last_invoice_date = excluded.last_invoice_date,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    cid,
+                    fy,
+                    vendor_key,
+                    bucket,
+                    req.vendor_name,
+                    resolved_pan,
+                    str(new_cum_taxable),
+                    str(new_cum_tds),
+                    new_entry_count,
+                    new_last_invoice,
+                    now,
+                ),
+            )
+            self._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="tds_register",
+                entity_id=entry_id,
+                action="tds_entry_recorded",
+                actor=actor,
+                detail=(
+                    f"Recorded TDS {result.section_code} entry for {req.vendor_name} "
+                    f"(Invoice {invoice_no_clean or '-'}): TDS Rs {result.total_tds_payable}, "
+                    f"state {result.safe_end_state.value}."
+                ),
+                created_at=now,
+            )
+            record = TDSRegisterEntryRecord(
+                entry_id=entry_id,
+                company_id=cid,
+                financial_year=fy,
+                return_period=period,
+                quarter=quarter,
+                invoice_date=req.invoice_date,
+                invoice_no=invoice_no_clean,
+                vendor_key=vendor_key,
+                vendor_name=req.vendor_name,
+                vendor_pan=resolved_pan,
+                vendor_gstin=vendor_gstin,
+                deductee_type=req.deductee_type,
+                section_enum=req.section,
+                section_code=result.section_code,
+                threshold_bucket=bucket,
+                challan_281_code=result.challan_281_section_code,
+                challan_281_major_head=result.challan_281_major_head,
+                tds_return_form=result.tds_return_form,
+                invoice_taxable_inr=invoice_taxable_q,
+                gst_amount_inr=result.gst_forward_charge_18,
+                gross_invoice_inr=result.gross_invoice_inr,
+                prior_fy_spend_inr=prior_fy_spend,
+                new_fy_cumulative_spend_inr=result.new_fy_cumulative_spend_inr,
+                tds_applicable=result.tds_applicable,
+                tds_rate=result.tds_rate,
+                tds_amount_inr=result.tds_amount,
+                catchup_tds_inr=result.prior_spend_catchup_tds,
+                total_tds_payable_inr=result.total_tds_payable,
+                net_payable_to_vendor_inr=result.net_payable_to_vendor,
+                rcm_igst_inr=result.rcm_igst_18,
+                sec_206aa_applied=result.sec_206aa_applied,
+                sec_195_dtaa_review_required=result.sec_195_dtaa_review_required,
+                tds_deposit_due_date=result.tds_deposit_due_date,
+                form_26q_due_date=result.form_26q_due_date,
+                safe_end_state=result.safe_end_state,
+                warnings=result.warnings,
+                plain_english_summary=result.plain_english_summary,
+                created_at=now,
+            )
+            return record, result
+
+    def list_tds_entries(
+        self,
+        *,
+        company_id: str | None = None,
+        financial_year: str = "",
+        quarter: str = "",
+        section_code: str = "",
+        return_period: str = "",
+    ) -> list[TDSRegisterEntryRecord]:
+        """List TDS register entries for a company with optional filters."""
+        fy_norm = normalize_indian_fy(financial_year)
+        quarter_norm = normalize_tds_quarter(quarter)
+        section_norm = normalize_tds_section_code(section_code)
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            clauses = ["company_id = ?"]
+            params: list[Any] = [cid]
+            if fy_norm:
+                clauses.append("financial_year = ?")
+                params.append(fy_norm)
+            if quarter_norm:
+                clauses.append("quarter = ?")
+                params.append(quarter_norm)
+            if section_norm:
+                clauses.append("section_code = ?")
+                params.append(section_norm)
+            if return_period.strip():
+                clauses.append("return_period = ?")
+                params.append(normalize_return_period(return_period))
+            sql = (
+                "SELECT * FROM tds_register_entries WHERE "
+                + " AND ".join(clauses)
+                + " ORDER BY invoice_date ASC, created_at ASC, entry_id ASC"
+            )
+            rows = conn.execute(sql, tuple(params)).fetchall()
+            return [_row_to_tds_entry_record(row) for row in rows]
+
+    def _row_to_tds_vendor_total(self, row: sqlite3.Row) -> TDSVendorFYSummary:
+        return TDSVendorFYSummary(
+            company_id=str(row["company_id"]),
+            financial_year=str(row["financial_year"]),
+            vendor_key=str(row["vendor_key"]),
+            threshold_bucket=str(row["threshold_bucket"]),
+            vendor_name=str(row["vendor_name"]),
+            vendor_pan=str(row["vendor_pan"] or ""),
+            cumulative_taxable_inr=_q(Decimal(str(row["cumulative_taxable_inr"]))),
+            cumulative_tds_deducted_inr=_q(
+                Decimal(str(row["cumulative_tds_deducted_inr"]))
+            ),
+            entry_count=int(row["entry_count"]),
+            last_invoice_date=str(row["last_invoice_date"] or ""),
+            updated_at=str(row["updated_at"] or ""),
+        )
+
+    def list_tds_vendor_fy_totals(
+        self,
+        *,
+        company_id: str | None = None,
+        financial_year: str = "",
+    ) -> list[TDSVendorFYSummary]:
+        """List exact Decimal vendor FY cumulative totals for a company."""
+        fy_norm = normalize_indian_fy(financial_year)
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            if fy_norm:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM tds_vendor_fy_totals
+                    WHERE company_id = ? AND financial_year = ?
+                    ORDER BY financial_year ASC, vendor_name ASC,
+                             vendor_key ASC, threshold_bucket ASC
+                    """,
+                    (cid, fy_norm),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM tds_vendor_fy_totals
+                    WHERE company_id = ?
+                    ORDER BY financial_year ASC, vendor_name ASC,
+                             vendor_key ASC, threshold_bucket ASC
+                    """,
+                    (cid,),
+                ).fetchall()
+            return [self._row_to_tds_vendor_total(row) for row in rows]
+
+    def get_tds_vendor_fy_total(
+        self,
+        *,
+        vendor_name: str,
+        section: TDSSection,
+        financial_year: str,
+        vendor_pan: str = "",
+        vendor_gstin: str = "",
+        company_id: str | None = None,
+    ) -> TDSVendorFYSummary | None:
+        """Return one vendor FY total bucket for the given section, or None."""
+        vendor_key, _ = derive_vendor_key(
+            vendor_name,
+            (vendor_pan or "").strip().upper(),
+            (vendor_gstin or "").strip().upper(),
+        )
+        bucket = threshold_bucket_for_section(section)
+        with self._connect() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                """
+                SELECT * FROM tds_vendor_fy_totals
+                WHERE company_id = ? AND financial_year = ?
+                  AND vendor_key = ? AND threshold_bucket = ?
+                """,
+                (cid, financial_year.strip(), vendor_key, bucket),
+            ).fetchone()
+            if row is None and not (vendor_pan or "").strip() and not (vendor_gstin or "").strip():
+                fallback_rows = conn.execute(
+                    """
+                    SELECT * FROM tds_vendor_fy_totals
+                    WHERE company_id = ? AND financial_year = ?
+                      AND vendor_name = ? AND threshold_bucket = ?
+                    """,
+                    (cid, financial_year.strip(), vendor_name, bucket),
+                ).fetchall()
+                if len(fallback_rows) == 1:
+                    row = fallback_rows[0]
+            if row is None:
+                return None
+            return self._row_to_tds_vendor_total(row)
+
+    def delete_tds_entry(
+        self,
+        entry_id: str,
+        *,
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> bool:
+        """Delete a TDS entry and recompute vendor FY totals in exact Python Decimal."""
+        now = _now_iso()
+        with self._write_tx() as conn:
+            cid = self._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                """
+                SELECT * FROM tds_register_entries
+                WHERE entry_id = ? AND company_id = ?
+                """,
+                (entry_id, cid),
+            ).fetchone()
+            if row is None:
+                return False
+            fy = str(row["financial_year"])
+            vendor_key = str(row["vendor_key"])
+            bucket = str(row["threshold_bucket"])
+            vendor_name = str(row["vendor_name"])
+            conn.execute(
+                "DELETE FROM tds_register_entries WHERE entry_id = ? AND company_id = ?",
+                (entry_id, cid),
+            )
+            remaining = conn.execute(
+                """
+                SELECT invoice_taxable_inr, gross_invoice_inr, total_tds_payable_inr,
+                       section_enum, invoice_date, vendor_name, vendor_pan, created_at
+                FROM tds_register_entries
+                WHERE company_id = ? AND financial_year = ?
+                  AND vendor_key = ? AND threshold_bucket = ?
+                ORDER BY invoice_date DESC, created_at DESC, entry_id DESC
+                """,
+                (cid, fy, vendor_key, bucket),
+            ).fetchall()
+            if not remaining:
+                conn.execute(
+                    """
+                    DELETE FROM tds_vendor_fy_totals
+                    WHERE company_id = ? AND financial_year = ?
+                      AND vendor_key = ? AND threshold_bucket = ?
+                    """,
+                    (cid, fy, vendor_key, bucket),
+                )
+            else:
+                cum_taxable = ZERO
+                cum_tds = ZERO
+                last_invoice = ""
+                latest_row = remaining[0]
+                latest_vendor_name = str(latest_row["vendor_name"] or vendor_name)
+                latest_vendor_pan = str(latest_row["vendor_pan"] or "")
+                for rrow in remaining:
+                    if str(rrow["section_enum"]) == TDSSection.SEC_195.value:
+                        cum_taxable += Decimal(str(rrow["gross_invoice_inr"]))
+                    else:
+                        cum_taxable += Decimal(str(rrow["invoice_taxable_inr"]))
+                    cum_tds += Decimal(str(rrow["total_tds_payable_inr"]))
+                    inv_date_s = str(rrow["invoice_date"])
+                    if inv_date_s > last_invoice:
+                        last_invoice = inv_date_s
+                conn.execute(
+                    """
+                    INSERT INTO tds_vendor_fy_totals (
+                        company_id, financial_year, vendor_key, threshold_bucket,
+                        vendor_name, vendor_pan, cumulative_taxable_inr,
+                        cumulative_tds_deducted_inr, entry_count, last_invoice_date, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(company_id, financial_year, vendor_key, threshold_bucket)
+                    DO UPDATE SET
+                        vendor_name = excluded.vendor_name,
+                        vendor_pan = excluded.vendor_pan,
+                        cumulative_taxable_inr = excluded.cumulative_taxable_inr,
+                        cumulative_tds_deducted_inr = excluded.cumulative_tds_deducted_inr,
+                        entry_count = excluded.entry_count,
+                        last_invoice_date = excluded.last_invoice_date,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        cid,
+                        fy,
+                        vendor_key,
+                        bucket,
+                        latest_vendor_name,
+                        latest_vendor_pan,
+                        str(_q(cum_taxable)),
+                        str(_q(cum_tds)),
+                        len(remaining),
+                        last_invoice,
+                        now,
+                    ),
+                )
+            self._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="tds_register",
+                entity_id=entry_id,
+                action="tds_entry_deleted",
+                actor=actor,
+                detail=f"Deleted TDS register entry {entry_id} for {vendor_name}.",
+                created_at=now,
+            )
+            return True
 
     def get_latest_sales_summary(
         self,
@@ -2185,6 +2851,8 @@ class WorkspaceStore:
             conn.execute("DELETE FROM sku_hsn_overrides WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM credit_note_sequences WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM electronic_credit_ledger_opening WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM tds_register_entries WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM tds_vendor_fy_totals WHERE company_id = ?", (cid,))
 
             if cid == DEFAULT_COMPANY_ID:
                 conn.execute(
@@ -2263,6 +2931,8 @@ class WorkspaceStore:
             conn.execute("DELETE FROM sku_hsn_overrides WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM credit_note_sequences WHERE company_id = ?", (cid,))
             conn.execute("DELETE FROM electronic_credit_ledger_opening WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM tds_register_entries WHERE company_id = ?", (cid,))
+            conn.execute("DELETE FROM tds_vendor_fy_totals WHERE company_id = ?", (cid,))
 
             norm_gstin = brand_profile.brand_gstin.strip().upper()
             norm_state = normalize_state_code(brand_profile.brand_state)
@@ -3151,6 +3821,8 @@ class WorkspaceStore:
             "sku_hsn_overrides",
             "credit_note_sequences",
             "electronic_credit_ledger_opening",
+            "tds_register_entries",
+            "tds_vendor_fy_totals",
         ):
             row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
             counts[table] = int(row[0]) if row is not None else 0

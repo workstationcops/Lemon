@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4334`
-- **Summary:** All 52 scenarios across features F01 through F13 successfully passed acceptance testing. Double-entry accounting invariants (Dr == Cr) are strictly maintained across all scenarios, safe end-states (auto_verified, needs_review, hard_integrity_block) are properly respected, and all founder alert messages are exceptionally clear, actionable, and formatted in plain English.
+- **Judge Cost:** `Rs 0.4290`
+- **Summary:** All 53 scenarios across features F01 through F13 passed successfully. The trial balances consistently remain perfectly balanced (Dr == Cr), all safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and all founder alert messages are crystal clear, grounded, and actionable in plain English.
 
 ## Scenarios Checked
 
@@ -69,12 +69,14 @@
 
 ### [PASS] F03-S2 — Meta India 194C TDS, Rs 1L Catch-Up, Sec 206AA, Foreign RCM & Rule 89(5) Edge Cases
 - **Feature:** `F03` | **Status:** `needs_review` | **Books Balanced:** `True`
-- **Detail:** Verified Sole-Prop >1Cr TDS, Rs 1L catch-up (Rs 1,500), Sec 206AA (20%), Meta Ireland RCM & Rule 89(5) edge guards.
+- **Detail:** Verified Sole-Prop >1Cr TDS, Rs 1L catch-up (Rs 1,500), Sec 206AA (20%), Meta Ireland Sec 195 review + RCM & Rule 89(5) edge guards.
 - **Numbers Verified:** `meta_india_tds=3000.00, cum_1l_catchup_tds=1500.00, sec206aa_20pct=10000.00, meta_ireland_rcm=18360.00, trapped_services_itc=53333.33`
 - **Alerts Verified:**
   - Sole Proprietor > Rs 1 Cr Rule (Finance Act 2020): Even if you are exempt from the Rs 10 Cr digital tax audit, prior-FY turnover > Rs 1 Crore makes Section 194C TDS mandatory!
   - Meta India Action Required: Deposit Rs 3000.00 TDS by 2027-04-30 and upload Form 16A after Q4 FY 26-27 filing to recover Rs 3000.00 as Meta ad credits.
   - Rs 1,00,000 FY Limit Crossed (Total Rs 110000.00): Under Sec 194C, TDS also applies retroactively to your earlier FY bills (Rs 75000.00). Catch-up TDS due on prior untaxed bills: Rs 1500.00 (Total TDS to deposit now: Rs 2200.00).
+  - Section 195 non-resident withholding review required: verify India DTAA (Business Profits Art. 7 vs Royalty/FTS Art. 12), collect TRC + Form 10F + No-PE declaration, obtain Form 15CA/15CB (mandatory CA Form 15CB if taxable FY remittance > Rs 5,00,000), and report in Form 27Q (NOT Form 26Q).
+  - TRC + Form 10F + No-PE declaration are NOT yet on file; obtain them before remitting to support treaty withholding.
   - Trapped Service ITC Warning (CGST Sec 54(3) + Rule 89(5)): Rs 53333.33 of your 18% Input Services GST credit (Meta Ads, Shiprocket, Razorpay, SaaS) CANNOT be claimed as a cash refund. It stays locked in your GST Credit Ledger unless offset against higher-rate (18%) future sales.
 
 ### [PASS] F03-S3 — Rule 46 Invoice, XSS/Overflow Safety & Full F03 API/UI Payload Verification
@@ -86,6 +88,14 @@
 - **Feature:** `F03` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified exact CGST==SGST odd-paise invariant, pre-Sept-22-2025 vs GST 2.0 rates, 110-entry catalog with unlisted split-rate guards, v3 SKU overrides, and REST endpoints.
 - **Numbers Verified:** `catalog_entries=110, odd_paise_cgst_sgst=0.03==0.03, pre_gst2_rate=0.12, gst2_rate=0.05, shampoo_2025_08_15=0.18, custom_340130_rate=0.18`
+
+### [PASS] F03-A6 — Full Indian D2C TDS Register (194C/O/H/J/I/Q/195), SQLite FY Catch-Up & Formula-Safe Form 26Q Export
+- **Feature:** `F03` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** Verified all 7 TDS sections, SQLite-driven 4-bill FY catch-up (Rs 2,100) with March Apr-30 deposit, Sec 195 needs_review + DTAA/Form 27Q review, and formula-injection-safe Challan 281 + Form 26Q exports via FastAPI.
+- **Numbers Verified:** `tds_194c_march_due=2027-04-30, tds_194o=200.00, tds_194h=600.00, tds_194j=1200.00, tds_194i_total=6000.00, tds_194q_excess_base=700000.00, tds_195_rcm_igst=18360.00, sqlite_catchup_total=2100.00`
+- **Alerts Verified:**
+  - Section 195 non-resident withholding review required: verify India DTAA (Business Profits Art. 7 vs Royalty/FTS Art. 12), collect TRC + Form 10F + No-PE declaration, obtain Form 15CA/15CB (mandatory CA Form 15CB if taxable FY remittance > Rs 5,00,000), and report in Form 27Q (NOT Form 26Q).
+  - TRC + Form 10F + No-PE declaration are NOT yet on file; obtain them before remitting to support treaty withholding.
 
 ### [PASS] F04-S1 — 6 Scattered Purchase Bills, Goods vs Services ITC, Sec 17(5) & Approval Flow
 - **Feature:** `F04` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -170,7 +180,7 @@
 ### [PASS] F06-A1 — Sprint A1 Period Partitioning, Vendor Uniqueness, 24-Thread Concurrency & ZIP Backup/Restore
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified PRAGMA user_version>=2, Nov/Dec GSTR-2B period isolation, 2-vendor INV-001 uniqueness, 24-thread BEGIN IMMEDIATE concurrency, and SHA-256 ZIP backup/restore.
-- **Numbers Verified:** `schema_version=5, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
+- **Numbers Verified:** `schema_version=6, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
 
 ### [PASS] FOUNDER-UX — Calm Founder OS Inbox, Welcome Trigger & Plain-English Intent Routing
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -342,7 +352,7 @@
 
 ## Judge Findings
 
-- {'check': 'Scenario Pass Rate', 'status': 'PASS', 'details': "All 52 test scenarios report 'passed': true with no unhandled exceptions."}
-- {'check': 'Accounting Integrity (Dr == Cr)', 'status': 'PASS', 'details': 'Trial balances and vouchers across SQLite states, Tally XML outputs, and Zoho exports balance perfectly (Debits equal Credits).'}
-- {'check': 'Safe End-States', 'status': 'PASS', 'details': 'Appropriate safe end-states (auto_verified, needs_review, hard_integrity_block) are correctly assigned and enforced based on validation rules and exceptions.'}
-- {'check': 'Founder Alerts Actionability', 'status': 'PASS', 'details': 'Alert messages are crystal clear, cite specific legal/tax rules in plain English, and provide direct steps for resolution.'}
+- Every evaluated feature dossier (F01 to F13) returned passing test marks with zero regression failures.
+- Accounting integrity is fully preserved across all scenarios, with total debits strictly equalling total credits in every trial balance snapshot.
+- State transitions and safety end-states (such as hard integrity blocks on invalid inputs and needs_review flags on tax discrepancies) operated exactly as specified.
+- Founder alerts provide precise rupee amounts, specific statutory references (such as CGST Sec 76, Sec 17(5), and ROC Sec 403), and actionable steps.

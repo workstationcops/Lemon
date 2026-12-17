@@ -1,18 +1,23 @@
-"""Deterministic Indian Section 194C TDS & Foreign SaaS / Meta Ads RCM Engine.
+"""Deterministic Indian TDS engine: 194C, 194O, 194H, 194J, 194I, 194Q & Sec 195.
 
 Implements:
-- Facebook India Online Services Pvt. Ltd. (18% forward-charge GST + 2% TDS u/s 194C, NOT RCM)
-- Meta Platforms Ireland / Shopify USD / OpenAI / Klaviyo (18% IGST under RCM u/s 5(3), no 194C TDS)
-- Finance Act 2020 decoupled Sole Proprietor/HUF > Rs 1 Cr prior-FY turnover TDS liability
-- Section 194C Rs 30,000 single / Rs 1,00,000 FY aggregate threshold + prior-spend catch-up TDS
+- Section 194C (contractors, ad agencies, Meta India, logistics, packaging job-work)
+- Section 194O (e-commerce operators: 0.1% w.e.f. 2024-10-01, 1% prior 2020-10-01..2024-09-30)
+- Section 194H (commission/brokerage: 2% w.e.f. 2024-10-01 vs 5% prior; Rs 20k/15k threshold)
+- Section 194J (technical 2%/10%, professional 10%, director 10% Rs 0 threshold)
+- Section 194I (plant 2%, land/building 10%; Rs 50k/month w.e.f. 2025-04-01 vs Rs 2.4L/FY prior)
+- Section 194Q (goods purchases: 0.1% on excess over Rs 50L per vendor/FY if buyer turnover > Rs 10 Cr)
+- Section 195 (non-resident / foreign SaaS: ALWAYS needs_review, DTAA/TRC/15CA-15CB/Form 27Q,
+  preserves 18% IGST RCM, supports optional CA-confirmed treaty withholding rate)
+- Section 206AA missing-PAN higher-rate rules (20%, or 5% for 194O/194Q per provisos)
+- March -> April 30 deposit due date; quarterly Form 26Q/27Q due dates
 - CBDT Circular 23/2017 (TDS strictly on pre-GST taxable value)
-- Section 206AA 20% higher TDS penalty when vendor PAN is missing
-- Monthly TDS deposit due date (7th of next month; April 30 for March), Form 26Q due dates,
-  and Meta India Form 16A ad-credit refund workflow.
+- Exact Decimal math only (zero floats).
 """
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -23,18 +28,47 @@ from src.schema import (
     SafeEndState,
     TDSCheckRequest,
     TDSCheckResult,
+    TDSDeducteeType,
+    TDSSection,
 )
 
 ZERO = Decimal("0.00")
 PAISE = Decimal("0.01")
+RATE_0_1_PCT = Decimal("0.001")
 RATE_1_PCT = Decimal("0.01")
 RATE_2_PCT = Decimal("0.02")
+RATE_5_PCT = Decimal("0.05")
+RATE_10_PCT = Decimal("0.10")
 RATE_18_PCT = Decimal("0.18")
 RATE_20_PCT = Decimal("0.20")
+MAX_RATE = Decimal("0.40")
+HUNDRED = Decimal("100")
 
 ONE_CRORE_INR = Decimal("10000000.00")
+TEN_CRORE_INR = Decimal("100000000.00")
 SEC_194C_SINGLE_LIMIT = Decimal("30000.00")
 SEC_194C_AGGREGATE_LIMIT = Decimal("100000.00")
+SEC_194O_INDIVIDUAL_LIMIT = Decimal("500000.00")
+SEC_194H_LIMIT_PRE_2025 = Decimal("15000.00")
+SEC_194H_LIMIT_POST_2025 = Decimal("20000.00")
+SEC_194J_LIMIT_PRE_2025 = Decimal("30000.00")
+SEC_194J_LIMIT_POST_2025 = Decimal("50000.00")
+SEC_194I_MONTHLY_LIMIT_2025 = Decimal("50000.00")
+SEC_194I_FY_LIMIT_PRE_2025 = Decimal("240000.00")
+SEC_194Q_LIMIT = Decimal("5000000.00")
+
+_PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+_SOLE_PROP_EXEMPT_SECTIONS = frozenset(
+    {
+        TDSSection.SEC_194C,
+        TDSSection.SEC_194H,
+        TDSSection.SEC_194J_TECH,
+        TDSSection.SEC_194J_PROF,
+        TDSSection.SEC_194J_DIRECTOR,
+        TDSSection.SEC_194I_PLANT,
+        TDSSection.SEC_194I_LAND,
+    }
+)
 
 
 def _is_safe(val: Decimal) -> bool:
@@ -50,6 +84,143 @@ def _q(amount: Decimal) -> Decimal:
         raise ValueError(f"Monetary value out of supported precision range: {amount}") from exc
 
 
+_FY_LABEL_RE = re.compile(r"^(\d{4})-(\d{2})$")
+_TDS_QUARTERS = frozenset({"Q1", "Q2", "Q3", "Q4"})
+_TDS_SECTION_CODES = frozenset({"194C", "194O", "194H", "194J", "194I", "194Q", "195"})
+
+
+def validate_pan(pan: str) -> bool:
+    """Return True iff pan is a strict 10-character Indian PAN (AAAAA9999A)."""
+    return bool(_PAN_RE.fullmatch(pan or ""))
+
+
+def normalize_indian_fy(raw: str) -> str:
+    """Validate and normalize an Indian FY label ('2026-27'), or return '' when blank."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    match = _FY_LABEL_RE.fullmatch(cleaned)
+    if not match:
+        raise ValueError(
+            f"Financial year '{cleaned}' must look like '2026-27' (YYYY-YY)."
+        )
+    start_year = int(match.group(1))
+    end_short = int(match.group(2))
+    if start_year < 2017 or start_year > 2100 or end_short != (start_year + 1) % 100:
+        raise ValueError(
+            f"Financial year '{cleaned}' is not a valid contiguous Indian FY (2017-18 to 2100-01)."
+        )
+    return f"{start_year:04d}-{end_short:02d}"
+
+
+def normalize_tds_quarter(raw: str) -> str:
+    """Validate and normalize a TDS return quarter ('Q1'..'Q4'), or return '' when blank."""
+    cleaned = (raw or "").strip().upper()
+    if not cleaned:
+        return ""
+    if cleaned not in _TDS_QUARTERS:
+        raise ValueError(f"TDS quarter '{cleaned}' must be one of Q1, Q2, Q3, Q4.")
+    return cleaned
+
+
+def normalize_tds_section_code(raw: str) -> str:
+    """Validate and normalize a canonical TDS section code, or return '' when blank."""
+    cleaned = (raw or "").strip().upper()
+    if not cleaned:
+        return ""
+    if cleaned not in _TDS_SECTION_CODES:
+        raise ValueError(
+            f"TDS section_code '{cleaned}' must be one of 194C, 194O, 194H, "
+            "194J, 194I, 194Q, 195."
+        )
+    return cleaned
+
+
+def derive_vendor_key(
+    vendor_name: str,
+    vendor_pan: str = "",
+    vendor_gstin: str = "",
+) -> tuple[str, str]:
+    """Resolve deterministic vendor key ('PAN:...' preferred, else 'NAME:...')."""
+    pan_clean = (vendor_pan or "").strip().upper()
+    if validate_pan(pan_clean):
+        return f"PAN:{pan_clean}", pan_clean
+    gstin_clean = (vendor_gstin or "").strip().upper()
+    if len(gstin_clean) == 15 and validate_pan(gstin_clean[2:12]):
+        return f"PAN:{gstin_clean[2:12]}", gstin_clean[2:12]
+    normalized = re.sub(r"[^A-Z0-9]+", "_", (vendor_name or "").strip().upper()).strip("_")
+    if not normalized:
+        normalized = "UNKNOWN"
+    return f"NAME:{normalized}", ""
+
+
+def threshold_bucket_for_section(section: TDSSection) -> str:
+    """Return the cumulative-threshold bucket (194I plant+land share one combined bucket)."""
+    if section == TDSSection.SEC_194C:
+        return "194C"
+    if section == TDSSection.SEC_194O:
+        return "194O"
+    if section == TDSSection.SEC_194H:
+        return "194H"
+    if section == TDSSection.SEC_194J_TECH:
+        return "194J_TECH"
+    if section == TDSSection.SEC_194J_PROF:
+        return "194J_PROF"
+    if section == TDSSection.SEC_194J_DIRECTOR:
+        return "194J_DIRECTOR"
+    if section in {TDSSection.SEC_194I_PLANT, TDSSection.SEC_194I_LAND}:
+        return "194I"
+    if section == TDSSection.SEC_194Q:
+        return "194Q"
+    return "195"
+
+
+def indian_fy_for_date(dt: date) -> str:
+    """Return Indian financial year label (e.g. '2026-27')."""
+    start_year = dt.year if dt.month >= 4 else dt.year - 1
+    return f"{start_year:04d}-{(start_year + 1) % 100:02d}"
+
+
+def indian_quarter_for_date(dt: date) -> str:
+    """Return Indian FY TDS quarter label ('Q1'..'Q4')."""
+    if dt.month in (4, 5, 6):
+        return "Q1"
+    if dt.month in (7, 8, 9):
+        return "Q2"
+    if dt.month in (10, 11, 12):
+        return "Q3"
+    return "Q4"
+
+
+def _section_code(section: TDSSection) -> str:
+    if section in {
+        TDSSection.SEC_194J_TECH,
+        TDSSection.SEC_194J_PROF,
+        TDSSection.SEC_194J_DIRECTOR,
+    }:
+        return "194J"
+    if section in {TDSSection.SEC_194I_PLANT, TDSSection.SEC_194I_LAND}:
+        return "194I"
+    if section == TDSSection.SEC_195:
+        return "195"
+    return section.value
+
+
+def _challan_section_code(section: TDSSection) -> str:
+    code = _section_code(section)
+    if code == "195":
+        return "195"
+    return f"94{code[-1]}"
+
+
+def _pct_label(rate: Decimal) -> str:
+    pct = (rate * HUNDRED).normalize()
+    text = format(pct, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
 def _tds_deposit_due_date(invoice_date: date) -> date:
     """TDS deducted in a month is due by the 7th of the next month (March -> April 30)."""
     if invoice_date.month == 3:
@@ -60,7 +231,7 @@ def _tds_deposit_due_date(invoice_date: date) -> date:
 
 
 def _form_26q_schedule(invoice_date: date) -> tuple[str, date]:
-    """Return Indian FY quarter label and Form 26Q quarterly TDS return due date."""
+    """Return Indian FY quarter label and Form 26Q/27Q quarterly return due date."""
     m = invoice_date.month
     y = invoice_date.year
     if m in (4, 5, 6):
@@ -78,214 +249,701 @@ def _meta_form_16a_oct_deadline(invoice_date: date) -> date:
     return date(fy_end_year, 10, 31)
 
 
-def check_meta_ads_and_tds(request: TDSCheckRequest) -> TDSCheckResult:
-    """Determine exact TDS 194C vs Reverse Charge IGST obligations on Meta Ads & D2C SaaS bills."""
-    num_fields = (
+def _block_result(request: TDSCheckRequest, message: str, warning: str) -> TDSCheckResult:
+    return TDSCheckResult(
+        safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+        vendor_kind=request.vendor_kind,
+        vendor_name=request.vendor_name,
+        tds_applicable=False,
+        plain_english_summary=message,
+        warnings=(warning,),
+    )
+
+
+def _fy_threshold_catchup(
+    prior_spend: Decimal,
+    prior_tds_paid: Decimal,
+    limit: Decimal,
+    eff_rate: Decimal,
+    new_cumulative: Decimal,
+) -> Decimal:
+    if prior_spend > ZERO and prior_spend <= limit and new_cumulative > limit:
+        expected_prior = _q(prior_spend * eff_rate)
+        return max(ZERO, _q(expected_prior - prior_tds_paid))
+    return ZERO
+
+
+def _applicable_section_label(
+    section: TDSSection,
+    rate: Decimal,
+    deductee_type: TDSDeducteeType,
+) -> str:
+    pct = _pct_label(rate)
+    if section == TDSSection.SEC_194C:
+        if deductee_type == TDSDeducteeType.INDIVIDUAL_HUF and rate == RATE_1_PCT:
+            return "Sec 194C (1% — Individual/HUF Contractor)"
+        if rate == RATE_2_PCT:
+            return "Sec 194C (2% — Company / Meta India)"
+        return f"Sec 194C ({pct} — Contractor TDS)"
+    if section == TDSSection.SEC_194O:
+        return f"Sec 194O ({pct} — E-Commerce Operator TDS)"
+    if section == TDSSection.SEC_194H:
+        return f"Sec 194H ({pct} — Commission / Brokerage TDS)"
+    if section == TDSSection.SEC_194J_TECH:
+        return f"Sec 194J ({pct} — Fees for Technical Services)"
+    if section == TDSSection.SEC_194J_PROF:
+        return f"Sec 194J ({pct} — Professional Services)"
+    if section == TDSSection.SEC_194J_DIRECTOR:
+        return f"Sec 194J ({pct} — Director Remuneration)"
+    if section == TDSSection.SEC_194I_PLANT:
+        return f"Sec 194I ({pct} — Plant & Machinery Rent)"
+    if section == TDSSection.SEC_194I_LAND:
+        return f"Sec 194I ({pct} — Land / Building / Warehouse / Furniture Rent)"
+    if section == TDSSection.SEC_194Q:
+        return f"Sec 194Q ({pct} — Purchase of Goods over Rs 50 Lakh)"
+    return f"Sec {_section_code(section)} ({pct})"
+
+
+def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
+    """Calculate exact TDS obligations and filing schedules for all Indian D2C sections."""
+    money_fields = (
         request.invoice_taxable_inr,
         request.fy_cumulative_spend_inr,
         request.prior_tds_deducted_inr,
         request.prior_fy_turnover_inr,
         request.usd_amount,
-        request.fx_rate,
+        request.month_cumulative_spend_inr,
+        request.prior_month_tds_deducted_inr,
+        request.prior_194i_plant_spend_inr,
+        request.prior_194i_land_spend_inr,
     )
     if (
-        any(not _is_safe(v) for v in num_fields)
-        or request.invoice_taxable_inr < ZERO
-        or request.fy_cumulative_spend_inr < ZERO
-        or request.prior_tds_deducted_inr < ZERO
-        or request.prior_fy_turnover_inr < ZERO
-        or request.usd_amount < ZERO
+        any(not _is_safe(v) or v < ZERO for v in money_fields)
+        or not _is_safe(request.fx_rate)
         or request.fx_rate <= ZERO
+        or not _is_safe(request.gst_rate)
+        or request.gst_rate < ZERO
+        or request.gst_rate > MAX_RATE
+        or (
+            request.sec_195_treaty_rate is not None
+            and (
+                not _is_safe(request.sec_195_treaty_rate)
+                or request.sec_195_treaty_rate < ZERO
+                or request.sec_195_treaty_rate > MAX_RATE
+            )
+        )
         or request.invoice_date.year < 2017
         or request.invoice_date.year > 2100
     ):
-        return TDSCheckResult(
-            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
-            vendor_kind=request.vendor_kind,
-            vendor_name=request.vendor_name,
-            tds_applicable=False,
-            plain_english_summary="Invalid spend, turnover, date, or exchange rate provided.",
-            warnings=("Monetary amounts must be finite and >= Rs 0; FX rate > 0; valid invoice date required.",),
+        return _block_result(
+            request,
+            "Invalid spend, turnover, date, GST rate, or exchange rate provided.",
+            "Monetary amounts must be finite and >= Rs 0; FX rate > 0; GST/treaty rate 0-40%; valid invoice date required.",
         )
 
-    # Branch 1: Foreign Vendors (Meta Platforms Ireland, Shopify USD, OpenAI, Klaviyo) -> 18% RCM IGST, NO 194C TDS!
-    if request.vendor_kind in {MetaTDSVendorKind.META_IRELAND, MetaTDSVendorKind.FOREIGN_SAAS}:
+    pan_input = (request.vendor_pan or "").strip().upper()
+    if pan_input and not validate_pan(pan_input):
+        return _block_result(
+            request,
+            "Invalid 10-character PAN format.",
+            "Vendor PAN must match the 10-character Indian PAN format (e.g. AABCL1234C).",
+        )
+
+    if request.section is not None:
+        section = request.section
+    elif request.vendor_kind in {
+        MetaTDSVendorKind.META_IRELAND,
+        MetaTDSVendorKind.FOREIGN_SAAS,
+    }:
+        section = TDSSection.SEC_195
+    else:
+        section = TDSSection.SEC_194C
+
+    if request.deductee_type is not None:
+        deductee_type = request.deductee_type
+    elif section == TDSSection.SEC_195:
+        deductee_type = TDSDeducteeType.FOREIGN_NON_RESIDENT
+    elif request.payee_is_individual and request.vendor_kind != MetaTDSVendorKind.META_INDIA:
+        deductee_type = TDSDeducteeType.INDIVIDUAL_HUF
+    else:
+        deductee_type = TDSDeducteeType.COMPANY
+
+    major_head = (
+        "0021"
+        if deductee_type in {TDSDeducteeType.INDIVIDUAL_HUF, TDSDeducteeType.FIRM_LLP}
+        else "0020"
+    )
+    section_code = _section_code(section)
+    challan_code = _challan_section_code(section)
+    fy = indian_fy_for_date(request.invoice_date)
+    quarter = indian_quarter_for_date(request.invoice_date)
+    q_label, q_due = _form_26q_schedule(request.invoice_date)
+    deposit_due = _tds_deposit_due_date(request.invoice_date)
+
+    # Branch 1: Section 195 non-resident / foreign SaaS (ALWAYS needs review).
+    if section == TDSSection.SEC_195:
         inr_base = (
             _q(request.usd_amount * request.fx_rate)
             if request.usd_amount > ZERO
             else _q(request.invoice_taxable_inr)
         )
         if inr_base <= ZERO or not _is_safe(inr_base):
-            return TDSCheckResult(
-                safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
-                vendor_kind=request.vendor_kind,
-                vendor_name=request.vendor_name,
-                tds_applicable=False,
-                plain_english_summary="Enter a valid positive USD amount or INR bill amount.",
-                warnings=("Bill amount must be strictly greater than Rs 0.00.",),
+            return _block_result(
+                request,
+                "Enter a valid positive USD amount or INR bill amount.",
+                "Bill amount must be strictly greater than Rs 0.00.",
+            )
+        rcm_igst = _q(inr_base * RATE_18_PCT) if request.apply_gst_rcm else ZERO
+        new_fy_cum = _q(request.fy_cumulative_spend_inr + inr_base)
+        new_month_cum = _q(request.month_cumulative_spend_inr + inr_base)
+
+        warnings: list[str] = [
+            "Section 195 non-resident withholding review required: verify India DTAA "
+            "(Business Profits Art. 7 vs Royalty/FTS Art. 12), collect TRC + Form 10F + "
+            "No-PE declaration, obtain Form 15CA/15CB (mandatory CA Form 15CB if taxable "
+            "FY remittance > Rs 5,00,000), and report in Form 27Q (NOT Form 26Q)."
+        ]
+        country = request.dtaa_country.strip()
+        if country:
+            warnings.append(
+                f"DTAA country: {country} — verify the applicable treaty article and "
+                "beneficial ownership before remitting."
+            )
+        if not request.has_trc_and_form10f:
+            warnings.append(
+                "TRC + Form 10F + No-PE declaration are NOT yet on file; obtain them "
+                "before remitting to support treaty withholding."
             )
 
-        rcm_igst = _q(inr_base * RATE_18_PCT)
-        summary = (
-            f"{request.vendor_name} is a foreign entity, so domestic Section 194C TDS does NOT apply. "
-            f"Instead, pay Rs {rcm_igst} (18% IGST) under Reverse Charge (Sec 5(3) IGST Act) in "
-            f"GSTR-3B Table 3.1(d) — and claim the exact same Rs {rcm_igst} back as GST credit in Table 4(A)(3)."
-        )
+        if (
+            request.sec_195_treaty_rate is not None
+            and request.sec_195_treaty_rate > ZERO
+        ):
+            tds_rate = request.sec_195_treaty_rate
+            tds_amount = _q(inr_base * tds_rate)
+            tds_applicable = True
+            net_payable = _q(inr_base - tds_amount)
+            tds_section = (
+                f"Sec 195 ({_pct_label(tds_rate)} DTAA / Non-Resident — "
+                "Form 15CA/15CB & Form 27Q Review)"
+            )
+            summary = (
+                f"{request.vendor_name} is a non-resident vendor: Section 195 withholding "
+                f"applies at {_pct_label(tds_rate)} on Rs {inr_base} = Rs {tds_amount} "
+                f"(Form 27Q; deposit by {deposit_due.isoformat()}). "
+                f"Pay Rs {net_payable} to the vendor. Preserve Rs {rcm_igst} 18% IGST under "
+                "Reverse Charge (Sec 5(3) IGST Act) in GSTR-3B Table 3.1(d) and claim the same "
+                "credit in Table 4(A)(3). Verify DTAA/TRC/Form 10F/No-PE and obtain "
+                "Form 15CA/15CB before remittance."
+            )
+        else:
+            tds_rate = ZERO
+            tds_amount = ZERO
+            tds_applicable = False
+            net_payable = inr_base
+            tds_section = (
+                "Sec 195 (Foreign Vendor — DTAA / TRC / Form 15CA-15CB Review Required)"
+            )
+            summary = (
+                f"{request.vendor_name} is a foreign/non-resident entity: Section 195 review "
+                "is required before remitting — no CA-confirmed DTAA treaty rate was provided. "
+                f"Preserve Rs {rcm_igst} 18% IGST under Reverse Charge (Sec 5(3) IGST Act) in "
+                "GSTR-3B Table 3.1(d) and claim the same credit in Table 4(A)(3). Collect "
+                "TRC + Form 10F + No-PE declaration, determine DTAA Art. 7 vs Art. 12 taxability, "
+                "obtain Form 15CA/15CB where applicable, and report any withholding in Form 27Q "
+                "(NOT Form 26Q)."
+            )
+
         return TDSCheckResult(
-            safe_end_state=SafeEndState.AUTO_VERIFIED,
+            safe_end_state=SafeEndState.NEEDS_REVIEW,
             vendor_kind=request.vendor_kind,
             vendor_name=request.vendor_name,
-            tds_applicable=False,
-            tds_section="Not Applicable (Foreign Entity — Verify Sec 195 / DTAA if applicable)",
-            tds_rate=ZERO,
-            tds_amount=ZERO,
+            tds_applicable=tds_applicable,
+            tds_section=tds_section,
+            tds_rate=tds_rate,
+            tds_amount=tds_amount,
+            prior_spend_catchup_tds=ZERO,
             gst_forward_charge_18=ZERO,
-            rcm_applicable=True,
+            rcm_applicable=request.apply_gst_rcm,
             rcm_igst_18=rcm_igst,
             gross_invoice_inr=inr_base,
-            net_payable_to_vendor=inr_base,
+            net_payable_to_vendor=net_payable,
+            tds_deposit_due_date=deposit_due if tds_applicable else None,
+            form_26q_quarter=q_label,
+            form_26q_due_date=q_due if tds_applicable else None,
+            form_16a_meta_credit_note="",
             plain_english_summary=summary,
-            warnings=(),
+            warnings=tuple(warnings),
+            section_code="195",
+            section_enum=section.value,
+            challan_281_section_code="195",
+            challan_281_major_head=major_head,
+            tds_return_form="27Q",
+            financial_year=fy,
+            quarter=quarter,
+            threshold_applied_inr=ZERO,
+            threshold_basis="sec_195_dtaa_review",
+            effective_rule_note=(
+                "Section 195 read with DTAA Art. 7/12; Form 15CA/15CB and Form 27Q apply."
+            ),
+            taxable_base_for_tds=inr_base if tds_applicable else ZERO,
+            total_tds_payable=tds_amount,
+            sec_206aa_applied=False,
+            sec_195_dtaa_review_required=True,
+            new_fy_cumulative_spend_inr=new_fy_cum,
+            new_month_cumulative_spend_inr=new_month_cum,
         )
 
-    # Branch 2: Domestic Vendors (Facebook India Online Services Pvt. Ltd. / Indian Ad Agencies)
+    # Branch 2: Domestic resident sections.
     taxable = _q(request.invoice_taxable_inr)
     if taxable <= ZERO:
-        return TDSCheckResult(
-            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
-            vendor_kind=request.vendor_kind,
-            vendor_name=request.vendor_name,
-            tds_applicable=False,
-            plain_english_summary="Enter a positive domestic invoice taxable amount (before GST).",
-            warnings=("Domestic invoice taxable amount must be strictly greater than Rs 0.00.",),
+        return _block_result(
+            request,
+            "Enter a positive domestic invoice taxable amount (before GST).",
+            "Domestic invoice taxable amount must be strictly greater than Rs 0.00.",
         )
+    gst_amt = _q(taxable * request.gst_rate)
+    gross_invoice = _q(taxable + gst_amt)
+    prior_fy = request.fy_cumulative_spend_inr
+    prior_tds = request.prior_tds_deducted_inr
+    prior_month = request.month_cumulative_spend_inr
+    prior_month_tds = request.prior_month_tds_deducted_inr
+    new_fy_cum = _q(prior_fy + taxable)
+    new_month_cum = _q(prior_month + taxable)
 
-    gst_18 = _q(taxable * RATE_18_PCT)
-    gross_invoice = _q(taxable + gst_18)
-    warnings: list[str] = []
-
-    if request.entity_type == EntityType.PROPRIETORSHIP:
-        if request.prior_fy_turnover_inr <= ONE_CRORE_INR:
-            summary = (
-                f"No TDS required! As a Sole Proprietorship with prior-year turnover of "
-                f"Rs {request.prior_fy_turnover_inr} (<= Rs 1 Crore), you are exempt from Section 194C TDS. "
-                f"Pay the full Rs {gross_invoice} (Rs {taxable} + Rs {gst_18} domestic 18% GST) "
-                f"and claim Rs {gst_18} as normal GST Input Tax Credit (NOT Reverse Charge)."
-            )
-            return TDSCheckResult(
-                safe_end_state=SafeEndState.AUTO_VERIFIED,
-                vendor_kind=request.vendor_kind,
-                vendor_name=request.vendor_name,
-                tds_applicable=False,
-                tds_section="Exempt u/s 194C (Sole Prop prior-FY turnover <= Rs 1 Cr)",
-                gst_forward_charge_18=gst_18,
-                rcm_applicable=False,
-                gross_invoice_inr=gross_invoice,
-                net_payable_to_vendor=gross_invoice,
-                plain_english_summary=summary,
-                warnings=(),
-            )
-        warnings.append(
-            "Sole Proprietor > Rs 1 Cr Rule (Finance Act 2020): Even if you are exempt from "
-            "the Rs 10 Cr digital tax audit, prior-FY turnover > Rs 1 Crore makes Section 194C TDS mandatory!"
-        )
-
-    new_cumulative = _q(request.fy_cumulative_spend_inr + taxable)
-    crosses_threshold = (
-        taxable > SEC_194C_SINGLE_LIMIT or new_cumulative > SEC_194C_AGGREGATE_LIMIT
-    )
-
-    if not crosses_threshold:
-        summary = (
-            f"Below Section 194C limit (this bill Rs {taxable} <= Rs 30,000 and yearly total "
-            f"Rs {new_cumulative} <= Rs 1,00,000). No TDS due on this invoice yet — pay Rs {gross_invoice} "
-            f"and claim Rs {gst_18} domestic GST credit."
-        )
+    def _auto_result(
+        tds_section_text: str,
+        summary: str,
+        *,
+        threshold_applied: Decimal = ZERO,
+        threshold_basis: str = "",
+        effective_rule_note: str = "",
+        warnings: tuple[str, ...] | list[str] = (),
+    ) -> TDSCheckResult:
         return TDSCheckResult(
             safe_end_state=SafeEndState.AUTO_VERIFIED,
             vendor_kind=request.vendor_kind,
             vendor_name=request.vendor_name,
             tds_applicable=False,
-            tds_section="Below Sec 194C threshold (<= Rs 30k single & <= Rs 1L FY)",
-            gst_forward_charge_18=gst_18,
+            tds_section=tds_section_text,
+            tds_rate=ZERO,
+            tds_amount=ZERO,
+            prior_spend_catchup_tds=ZERO,
+            gst_forward_charge_18=gst_amt,
             rcm_applicable=False,
+            rcm_igst_18=ZERO,
             gross_invoice_inr=gross_invoice,
             net_payable_to_vendor=gross_invoice,
+            form_26q_quarter="",
+            form_26q_due_date=None,
             plain_english_summary=summary,
+            warnings=tuple(warnings),
+            section_code=section_code,
+            section_enum=section.value,
+            challan_281_section_code=challan_code,
+            challan_281_major_head=major_head,
+            tds_return_form="26Q",
+            financial_year=fy,
+            quarter=quarter,
+            threshold_applied_inr=threshold_applied,
+            threshold_basis=threshold_basis,
+            effective_rule_note=effective_rule_note,
+            taxable_base_for_tds=ZERO,
+            total_tds_payable=ZERO,
+            sec_206aa_applied=False,
+            sec_195_dtaa_review_required=False,
+            new_fy_cumulative_spend_inr=new_fy_cum,
+            new_month_cumulative_spend_inr=new_month_cum,
+        )
+
+    # Effective-date pre-inception checks.
+    if section == TDSSection.SEC_194O and request.invoice_date < date(2020, 10, 1):
+        return _auto_result(
+            "Not Applicable (Sec 194O effective from 2020-10-01)",
+            "Sec 194O was not in force before 2020-10-01; no e-commerce operator TDS applies.",
+            threshold_basis="pre_inception_194O",
+            effective_rule_note="Sec 194O effective from 2020-10-01.",
+        )
+    if section == TDSSection.SEC_194Q and request.invoice_date < date(2021, 7, 1):
+        return _auto_result(
+            "Not Applicable (Sec 194Q effective from 2021-07-01)",
+            "Sec 194Q was not in force before 2021-07-01; no TDS on purchase of goods applies.",
+            threshold_basis="pre_inception_194Q",
+            effective_rule_note="Sec 194Q effective from 2021-07-01.",
+        )
+
+    # Turnover / entity exemptions.
+    if section == TDSSection.SEC_194Q:
+        if request.prior_fy_turnover_inr <= TEN_CRORE_INR:
+            return _auto_result(
+                "Exempt u/s 194Q (Buyer prior-FY turnover <= Rs 10 Cr)",
+                "No TDS under Section 194Q: buyer's prior-FY turnover is <= Rs 10 Crore. "
+                f"Pay Rs {gross_invoice} and claim Rs {gst_amt} GST Input Tax Credit.",
+                threshold_applied=SEC_194Q_LIMIT,
+                threshold_basis="exempt_buyer_turnover_le_10cr",
+                effective_rule_note="Sec 194Q applies only if buyer prior-FY turnover > Rs 10 Cr.",
+            )
+    elif section in _SOLE_PROP_EXEMPT_SECTIONS:
+        if request.entity_type == EntityType.PROPRIETORSHIP:
+            if request.prior_fy_turnover_inr <= ONE_CRORE_INR:
+                exempt_warnings: list[str] = []
+                if (
+                    section in {TDSSection.SEC_194I_PLANT, TDSSection.SEC_194I_LAND}
+                    and taxable > Decimal("50000.00")
+                ):
+                    exempt_warnings.append(
+                        "Section 194-IB reminder: even though Sec 194I TDS is exempt for a "
+                        "Sole Proprietorship <= Rs 1 Cr, verify Section 194-IB (2% w.e.f. "
+                        "2024-10-01 on monthly rent > Rs 50,000 paid by non-audit "
+                        "Individuals/HUFs — including sole proprietors not subject to tax "
+                        "audit for the preceding FY)."
+                    )
+                return _auto_result(
+                    f"Exempt u/s {section_code} (Sole Prop prior-FY turnover <= Rs 1 Cr)",
+                    f"No TDS required! As a Sole Proprietorship with prior-year turnover of "
+                    f"Rs {request.prior_fy_turnover_inr} (<= Rs 1 Crore), you are exempt from "
+                    f"Section {section_code} TDS. Pay the full Rs {gross_invoice} "
+                    f"(Rs {taxable} + Rs {gst_amt} GST) and claim Rs {gst_amt} as normal GST "
+                    "Input Tax Credit (NOT Reverse Charge).",
+                    warnings=tuple(exempt_warnings),
+                )
+
+    warnings: list[str] = []
+    if (
+        section in _SOLE_PROP_EXEMPT_SECTIONS
+        and request.entity_type == EntityType.PROPRIETORSHIP
+        and request.prior_fy_turnover_inr > ONE_CRORE_INR
+    ):
+        warnings.append(
+            "Sole Proprietor > Rs 1 Cr Rule (Finance Act 2020): Even if you are exempt from "
+            "the Rs 10 Cr digital tax audit, prior-FY turnover > Rs 1 Crore makes "
+            f"Section {section_code} TDS mandatory!"
+        )
+
+    pan_available = request.vendor_pan_available
+    normal_rate = ZERO
+    missing_pan_rate = RATE_20_PCT
+    threshold_applied = ZERO
+    threshold_basis = ""
+    effective_rule_note = ""
+    crosses = False
+
+    if section == TDSSection.SEC_194C:
+        normal_rate = (
+            RATE_1_PCT if deductee_type == TDSDeducteeType.INDIVIDUAL_HUF else RATE_2_PCT
+        )
+        missing_pan_rate = RATE_20_PCT
+        threshold_applied = SEC_194C_AGGREGATE_LIMIT
+        threshold_basis = "single_gt_30000_or_fy_aggregate_gt_100000"
+        effective_rule_note = (
+            "Sec 194C: 1% Individual/HUF, 2% others; Rs 30,000 single / "
+            "Rs 1,00,000 FY aggregate threshold."
+        )
+        crosses = (
+            taxable > SEC_194C_SINGLE_LIMIT or new_fy_cum > SEC_194C_AGGREGATE_LIMIT
+        )
+    elif section == TDSSection.SEC_194O:
+        if request.invoice_date >= date(2024, 10, 1):
+            normal_rate = RATE_0_1_PCT
+            effective_rule_note = "Finance (No. 2) Act 2024: 0.1% w.e.f. 2024-10-01"
+        else:
+            normal_rate = RATE_1_PCT
+            effective_rule_note = "Pre-Oct 2024 rate: 1% (2020-10-01 to 2024-09-30)"
+        missing_pan_rate = RATE_5_PCT
+        if deductee_type == TDSDeducteeType.INDIVIDUAL_HUF and pan_available:
+            threshold_applied = SEC_194O_INDIVIDUAL_LIMIT
+            threshold_basis = "fy_aggregate_gt_500000_individual_huf"
+            crosses = new_fy_cum > threshold_applied
+        else:
+            threshold_applied = ZERO
+            threshold_basis = "zero_first_rupee_company_or_missing_pan"
+            crosses = True
+    elif section == TDSSection.SEC_194H:
+        normal_rate = RATE_2_PCT if request.invoice_date >= date(2024, 10, 1) else RATE_5_PCT
+        missing_pan_rate = RATE_20_PCT
+        if request.invoice_date >= date(2025, 4, 1):
+            threshold_applied = SEC_194H_LIMIT_POST_2025
+            threshold_basis = "fy_aggregate_gt_20000"
+            effective_rule_note = (
+                "Sec 194H: 2% w.e.f. 2024-10-01; FY threshold Rs 20,000 w.e.f. 2025-04-01."
+            )
+        elif request.invoice_date >= date(2024, 10, 1):
+            threshold_applied = SEC_194H_LIMIT_PRE_2025
+            threshold_basis = "fy_aggregate_gt_15000"
+            effective_rule_note = (
+                "Sec 194H: 2% w.e.f. 2024-10-01; FY threshold Rs 15,000 (pre-Apr 2025)."
+            )
+        else:
+            threshold_applied = SEC_194H_LIMIT_PRE_2025
+            threshold_basis = "fy_aggregate_gt_15000"
+            effective_rule_note = "Sec 194H: 5% pre-Oct 2024; FY threshold Rs 15,000."
+        crosses = new_fy_cum > threshold_applied
+    elif section in {
+        TDSSection.SEC_194J_TECH,
+        TDSSection.SEC_194J_PROF,
+        TDSSection.SEC_194J_DIRECTOR,
+    }:
+        missing_pan_rate = RATE_20_PCT
+        if section == TDSSection.SEC_194J_DIRECTOR:
+            normal_rate = RATE_10_PCT
+            threshold_applied = ZERO
+            threshold_basis = "zero_director_remuneration"
+            effective_rule_note = "Sec 194J director remuneration: 10%, Rs 0 threshold."
+            crosses = True
+        else:
+            post_apr_2025 = request.invoice_date >= date(2025, 4, 1)
+            limit = SEC_194J_LIMIT_POST_2025 if post_apr_2025 else SEC_194J_LIMIT_PRE_2025
+            threshold_applied = limit
+            threshold_basis = (
+                "fy_aggregate_gt_50000" if post_apr_2025 else "fy_aggregate_gt_30000"
+            )
+            if section == TDSSection.SEC_194J_TECH:
+                normal_rate = (
+                    RATE_2_PCT if request.invoice_date >= date(2020, 4, 1) else RATE_10_PCT
+                )
+                effective_rule_note = (
+                    f"Sec 194J technical fees: {_pct_label(normal_rate)}; "
+                    f"FY threshold Rs {limit} "
+                    f"({'w.e.f. 2025-04-01' if post_apr_2025 else 'pre-Apr 2025'})."
+                )
+            else:
+                normal_rate = RATE_10_PCT
+                effective_rule_note = (
+                    f"Sec 194J professional fees: 10%; FY threshold Rs {limit} "
+                    f"({'w.e.f. 2025-04-01' if post_apr_2025 else 'pre-Apr 2025'})."
+                )
+            crosses = new_fy_cum > threshold_applied
+    elif section in {TDSSection.SEC_194I_PLANT, TDSSection.SEC_194I_LAND}:
+        normal_rate = (
+            RATE_2_PCT if section == TDSSection.SEC_194I_PLANT else RATE_10_PCT
+        )
+        missing_pan_rate = RATE_20_PCT
+        if request.invoice_date >= date(2025, 4, 1):
+            threshold_applied = SEC_194I_MONTHLY_LIMIT_2025
+            threshold_basis = "monthly_aggregate_gt_50000_finance_act_2025"
+            effective_rule_note = (
+                "Finance Act 2025: Sec 194I threshold Rs 50,000 per month w.e.f. 2025-04-01."
+            )
+            crosses = new_month_cum > SEC_194I_MONTHLY_LIMIT_2025
+        else:
+            threshold_applied = SEC_194I_FY_LIMIT_PRE_2025
+            threshold_basis = "fy_aggregate_gt_240000"
+            effective_rule_note = (
+                "Pre-Apr 2025 Sec 194I rule: Rs 2,40,000 FY aggregate threshold."
+            )
+            crosses = new_fy_cum > SEC_194I_FY_LIMIT_PRE_2025
+    elif section == TDSSection.SEC_194Q:
+        normal_rate = RATE_0_1_PCT
+        missing_pan_rate = RATE_5_PCT
+        threshold_applied = SEC_194Q_LIMIT
+        threshold_basis = "excess_over_5000000_per_vendor_fy"
+        effective_rule_note = (
+            "Finance Act 2021: Sec 194Q 0.1% w.e.f. 2021-07-01 on purchases over "
+            "Rs 50,00,000 per vendor per FY (buyer turnover > Rs 10 Cr)."
+        )
+        crosses = new_fy_cum > SEC_194Q_LIMIT
+
+    if not crosses:
+        if section == TDSSection.SEC_194C:
+            below_section = "Below Sec 194C threshold (<= Rs 30k single & <= Rs 1L FY)"
+            below_summary = (
+                f"Below Section 194C limit (this bill Rs {taxable} <= Rs 30,000 and yearly "
+                f"total Rs {new_fy_cum} <= Rs 1,00,000). No TDS due on this invoice yet — "
+                f"pay Rs {gross_invoice} and claim Rs {gst_amt} domestic GST credit."
+            )
+        elif section == TDSSection.SEC_194I_PLANT or section == TDSSection.SEC_194I_LAND:
+            if request.invoice_date >= date(2025, 4, 1):
+                below_section = (
+                    "Below Sec 194I threshold (monthly aggregate <= Rs 50,000)"
+                )
+                below_summary = (
+                    f"Below Section 194I monthly limit (this month Rs {new_month_cum} <= "
+                    f"Rs 50,000). No TDS due yet — pay Rs {gross_invoice} and claim "
+                    f"Rs {gst_amt} GST credit."
+                )
+            else:
+                below_section = "Below Sec 194I threshold (FY aggregate <= Rs 2,40,000)"
+                below_summary = (
+                    f"Below Section 194I yearly limit (this FY Rs {new_fy_cum} <= "
+                    f"Rs 2,40,000). No TDS due yet — pay Rs {gross_invoice} and claim "
+                    f"Rs {gst_amt} GST credit."
+                )
+        else:
+            below_section = (
+                f"Below Sec {section_code} threshold "
+                f"(aggregate Rs {new_fy_cum} <= Rs {threshold_applied})"
+            )
+            below_summary = (
+                f"Below Section {section_code} threshold (aggregate Rs {new_fy_cum} <= "
+                f"Rs {threshold_applied}). No TDS due on this invoice yet — pay "
+                f"Rs {gross_invoice} and claim Rs {gst_amt} GST credit."
+            )
+        return _auto_result(
+            below_section,
+            below_summary,
+            threshold_applied=threshold_applied,
+            threshold_basis=threshold_basis,
+            effective_rule_note=effective_rule_note,
             warnings=tuple(warnings),
         )
 
-    normal_rate = (
-        RATE_1_PCT
-        if (request.payee_is_individual and request.vendor_kind != MetaTDSVendorKind.META_INDIA)
-        else RATE_2_PCT
-    )
-    normal_pct_label = "1%" if normal_rate == RATE_1_PCT else "2%"
-
-    if not request.vendor_pan_available:
-        tds_rate = RATE_20_PCT
-        tds_section = "Sec 194C + Sec 206AA (20% — Missing Vendor PAN)"
+    sec_206aa_applied = False
+    if not pan_available:
+        eff_rate = missing_pan_rate
+        sec_206aa_applied = True
+        if section == TDSSection.SEC_194C:
+            tds_section = "Sec 194C + Sec 206AA (20% — Missing Vendor PAN)"
+        else:
+            tds_section = (
+                f"Sec {section_code} + Sec 206AA "
+                f"({_pct_label(missing_pan_rate)} — Missing Vendor PAN)"
+            )
         warnings.append(
-            f"Vendor PAN is missing! Section 206AA forces a 20% TDS deduction instead of {normal_pct_label}. "
+            f"Vendor PAN is missing! Section 206AA forces a {_pct_label(missing_pan_rate)} "
+            f"TDS deduction instead of {_pct_label(normal_rate)}. "
             "Collect vendor PAN immediately before paying."
         )
-    elif normal_rate == RATE_1_PCT:
-        tds_rate = RATE_1_PCT
-        tds_section = "Sec 194C (1% — Individual/HUF Contractor)"
     else:
-        tds_rate = RATE_2_PCT
-        tds_section = "Sec 194C (2% — Company / Meta India)"
+        eff_rate = normal_rate
+        tds_section = _applicable_section_label(section, normal_rate, deductee_type)
 
-    tds_amount = _q(taxable * tds_rate)
+    taxable_base = taxable
+    catchup = ZERO
+    if section == TDSSection.SEC_194C:
+        catchup = _fy_threshold_catchup(
+            prior_fy, prior_tds, SEC_194C_AGGREGATE_LIMIT, eff_rate, new_fy_cum
+        )
+    elif section == TDSSection.SEC_194O:
+        if threshold_applied > ZERO:
+            catchup = _fy_threshold_catchup(
+                prior_fy, prior_tds, threshold_applied, eff_rate, new_fy_cum
+            )
+    elif section == TDSSection.SEC_194H:
+        catchup = _fy_threshold_catchup(
+            prior_fy, prior_tds, threshold_applied, eff_rate, new_fy_cum
+        )
+    elif section in {
+        TDSSection.SEC_194J_TECH,
+        TDSSection.SEC_194J_PROF,
+    }:
+        catchup = _fy_threshold_catchup(
+            prior_fy, prior_tds, threshold_applied, eff_rate, new_fy_cum
+        )
+    elif section == TDSSection.SEC_194J_DIRECTOR:
+        catchup = ZERO
+    elif section in {TDSSection.SEC_194I_PLANT, TDSSection.SEC_194I_LAND}:
+        has_194i_split = (
+            request.prior_194i_plant_spend_inr > ZERO
+            or request.prior_194i_land_spend_inr > ZERO
+        )
+        if request.invoice_date >= date(2025, 4, 1):
+            if (
+                prior_month > ZERO
+                and prior_month <= SEC_194I_MONTHLY_LIMIT_2025
+                and new_month_cum > SEC_194I_MONTHLY_LIMIT_2025
+            ):
+                if has_194i_split:
+                    plant_rate = RATE_20_PCT if not pan_available else RATE_2_PCT
+                    land_rate = RATE_20_PCT if not pan_available else RATE_10_PCT
+                    expected_prior = _q(
+                        request.prior_194i_plant_spend_inr * plant_rate
+                        + request.prior_194i_land_spend_inr * land_rate
+                    )
+                    catchup = max(ZERO, _q(expected_prior - prior_month_tds))
+                else:
+                    expected_prior = _q(prior_month * eff_rate)
+                    catchup = max(ZERO, _q(expected_prior - prior_month_tds))
+        else:
+            if (
+                prior_fy > ZERO
+                and prior_fy <= SEC_194I_FY_LIMIT_PRE_2025
+                and new_fy_cum > SEC_194I_FY_LIMIT_PRE_2025
+            ):
+                if has_194i_split:
+                    plant_rate = RATE_20_PCT if not pan_available else RATE_2_PCT
+                    land_rate = RATE_20_PCT if not pan_available else RATE_10_PCT
+                    expected_prior = _q(
+                        request.prior_194i_plant_spend_inr * plant_rate
+                        + request.prior_194i_land_spend_inr * land_rate
+                    )
+                    catchup = max(ZERO, _q(expected_prior - prior_tds))
+                else:
+                    expected_prior = _q(prior_fy * eff_rate)
+                    catchup = max(ZERO, _q(expected_prior - prior_tds))
+    elif section == TDSSection.SEC_194Q:
+        prior_excess = max(ZERO, _q(prior_fy - SEC_194Q_LIMIT))
+        new_excess = max(ZERO, _q(new_fy_cum - SEC_194Q_LIMIT))
+        taxable_base = _q(new_excess - prior_excess)
+        if taxable_base < ZERO:
+            taxable_base = ZERO
+        if prior_excess > ZERO:
+            expected_prior = _q(prior_excess * eff_rate)
+            catchup = max(ZERO, _q(expected_prior - prior_tds))
 
-    # Quantify prior-spend catch-up TDS whenever the Rs 1,00,000 FY aggregate limit is breached
-    # (regardless of whether this individual invoice is <= Rs 30k or > Rs 30k!).
-    prior_spend_catchup = ZERO
-    if (
-        request.fy_cumulative_spend_inr > ZERO
-        and request.fy_cumulative_spend_inr <= SEC_194C_AGGREGATE_LIMIT
-        and new_cumulative > SEC_194C_AGGREGATE_LIMIT
-    ):
-        prior_expected_tds = _q(request.fy_cumulative_spend_inr * tds_rate)
-        prior_spend_catchup = max(ZERO, _q(prior_expected_tds - request.prior_tds_deducted_inr))
-        if prior_spend_catchup > ZERO:
+    tds_amount = _q(taxable_base * eff_rate)
+    total_tds_to_deposit = _q(tds_amount + catchup)
+
+    if catchup > ZERO:
+        if section == TDSSection.SEC_194C:
             warnings.append(
-                f"Rs 1,00,000 FY Limit Crossed (Total Rs {new_cumulative}): Under Sec 194C, "
-                f"TDS also applies retroactively to your earlier FY bills (Rs {request.fy_cumulative_spend_inr}). "
-                f"Catch-up TDS due on prior untaxed bills: Rs {prior_spend_catchup} "
-                f"(Total TDS to deposit now: Rs {_q(tds_amount + prior_spend_catchup)})."
+                f"Rs 1,00,000 FY Limit Crossed (Total Rs {new_fy_cum}): Under Sec 194C, "
+                f"TDS also applies retroactively to your earlier FY bills (Rs {prior_fy}). "
+                f"Catch-up TDS due on prior untaxed bills: Rs {catchup} "
+                f"(Total TDS to deposit now: Rs {total_tds_to_deposit})."
+            )
+        elif (
+            section in {TDSSection.SEC_194I_PLANT, TDSSection.SEC_194I_LAND}
+            and request.invoice_date >= date(2025, 4, 1)
+        ):
+            warnings.append(
+                f"Rs 50,000 Monthly Limit Crossed (Month total Rs {new_month_cum}): "
+                f"Sec 194I monthly catch-up TDS on earlier bills this month is Rs {catchup} "
+                f"(Total TDS to deposit now: Rs {total_tds_to_deposit})."
+            )
+        elif section == TDSSection.SEC_194Q:
+            warnings.append(
+                "Prior Sec 194Q excess over Rs 50,00,000 was under-deducted: "
+                f"catch-up TDS Rs {catchup} (Total TDS to deposit now: "
+                f"Rs {total_tds_to_deposit})."
+            )
+        else:
+            warnings.append(
+                f"FY threshold crossed (Total Rs {new_fy_cum}): Sec {section_code} "
+                f"catch-up TDS on earlier FY bills is Rs {catchup} "
+                f"(Total TDS to deposit now: Rs {total_tds_to_deposit})."
             )
 
-    deposit_due = _tds_deposit_due_date(request.invoice_date)
-    q_label, q_due = _form_26q_schedule(request.invoice_date)
     oct_cutoff = _meta_form_16a_oct_deadline(request.invoice_date)
-    total_tds_to_deposit = _q(tds_amount + prior_spend_catchup)
-
-    if request.vendor_kind == MetaTDSVendorKind.META_INDIA:
+    if request.vendor_kind == MetaTDSVendorKind.META_INDIA and section == TDSSection.SEC_194C:
         net_payable = gross_invoice
         meta_note = (
-            f"Deposit Rs {total_tds_to_deposit} TDS to govt by {deposit_due.isoformat()} (Challan 281), "
-            f"file Form 26Q ({q_label}) by {q_due.isoformat()}, download Form 16A from TRACES, "
-            f"and submit it to Meta India (cutoff {oct_cutoff.isoformat()}) so Meta refunds "
-            f"Rs {total_tds_to_deposit} right back into your ad account as ad credits!"
+            f"Deposit Rs {total_tds_to_deposit} TDS to govt by {deposit_due.isoformat()} "
+            f"(Challan 281), file Form 26Q ({q_label}) by {q_due.isoformat()}, download "
+            f"Form 16A from TRACES, and submit it to Meta India (cutoff "
+            f"{oct_cutoff.isoformat()}) so Meta refunds Rs {total_tds_to_deposit} right "
+            "back into your ad account as ad credits!"
         )
         warnings.append(
-            f"Meta India Action Required: Deposit Rs {total_tds_to_deposit} TDS by {deposit_due.isoformat()} "
-            f"and upload Form 16A after {q_label} filing to recover Rs {total_tds_to_deposit} as Meta ad credits."
+            f"Meta India Action Required: Deposit Rs {total_tds_to_deposit} TDS by "
+            f"{deposit_due.isoformat()} and upload Form 16A after {q_label} filing to "
+            f"recover Rs {total_tds_to_deposit} as Meta ad credits."
         )
     else:
         net_payable = _q(gross_invoice - total_tds_to_deposit)
         meta_note = (
-            f"Deduct Rs {total_tds_to_deposit} TDS when paying vendor (pay Rs {net_payable} to vendor), "
-            f"deposit Rs {total_tds_to_deposit} via Challan 281 by {deposit_due.isoformat()}, and file "
-            f"Form 26Q ({q_label}) by {q_due.isoformat()}."
+            f"Deduct Rs {total_tds_to_deposit} TDS when paying vendor (pay Rs {net_payable} "
+            f"to vendor), deposit Rs {total_tds_to_deposit} via Challan 281 by "
+            f"{deposit_due.isoformat()}, and file Form 26Q ({q_label}) by "
+            f"{q_due.isoformat()}."
         )
 
     summary = (
-        f"TDS Applies ({tds_section}): Rs {tds_amount} on this bill (pre-GST value Rs {taxable} "
-        f"per CBDT Circular 23/2017; domestic 18% GST of Rs {gst_18} is claimable ITC)"
-        f"{f' + Rs {prior_spend_catchup} catch-up TDS on prior untaxed FY bills' if prior_spend_catchup > ZERO else ''}. "
-        f"Deposit by {deposit_due.isoformat()} and report in Form 26Q ({q_label}) by {q_due.isoformat()}."
+        f"TDS Applies ({tds_section}): Rs {tds_amount} on taxable base Rs {taxable_base} "
+        f"(pre-GST value Rs {taxable} per CBDT Circular 23/2017; GST of Rs {gst_amt} is "
+        "claimable ITC)"
+        f"{f' + Rs {catchup} catch-up TDS on prior untaxed bills' if catchup > ZERO else ''}. "
+        f"Deposit by {deposit_due.isoformat()} and report in Form 26Q ({q_label}) by "
+        f"{q_due.isoformat()}."
     )
 
     return TDSCheckResult(
@@ -294,10 +952,10 @@ def check_meta_ads_and_tds(request: TDSCheckRequest) -> TDSCheckResult:
         vendor_name=request.vendor_name,
         tds_applicable=True,
         tds_section=tds_section,
-        tds_rate=tds_rate,
+        tds_rate=eff_rate,
         tds_amount=tds_amount,
-        prior_spend_catchup_tds=prior_spend_catchup,
-        gst_forward_charge_18=gst_18,
+        prior_spend_catchup_tds=catchup,
+        gst_forward_charge_18=gst_amt,
         rcm_applicable=False,
         rcm_igst_18=ZERO,
         gross_invoice_inr=gross_invoice,
@@ -308,4 +966,25 @@ def check_meta_ads_and_tds(request: TDSCheckRequest) -> TDSCheckResult:
         form_16a_meta_credit_note=meta_note,
         plain_english_summary=summary,
         warnings=tuple(warnings),
+        section_code=section_code,
+        section_enum=section.value,
+        challan_281_section_code=challan_code,
+        challan_281_major_head=major_head,
+        tds_return_form="26Q",
+        financial_year=fy,
+        quarter=quarter,
+        threshold_applied_inr=threshold_applied,
+        threshold_basis=threshold_basis,
+        effective_rule_note=effective_rule_note,
+        taxable_base_for_tds=taxable_base,
+        total_tds_payable=total_tds_to_deposit,
+        sec_206aa_applied=sec_206aa_applied,
+        sec_195_dtaa_review_required=False,
+        new_fy_cumulative_spend_inr=new_fy_cum,
+        new_month_cumulative_spend_inr=new_month_cum,
     )
+
+
+def check_meta_ads_and_tds(request: TDSCheckRequest) -> TDSCheckResult:
+    """Backward-compatible entrypoint delegating to the full multi-section TDS engine."""
+    return calculate_tds(request)

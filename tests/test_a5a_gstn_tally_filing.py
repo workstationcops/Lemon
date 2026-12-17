@@ -1523,11 +1523,11 @@ class TestA5aUnifiedFilingCompilerAPI(unittest.TestCase):
         self.assertTrue(body["schema_validation"]["gstr3b_valid"])
 
     def test_migration_v4_to_v5_and_backup_restore_preserves_opening_ledger(self) -> None:
-        self.assertEqual(LATEST_SCHEMA_VERSION, 5)
+        self.assertGreaterEqual(LATEST_SCHEMA_VERSION, 5)
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "mig.db"
             store = WorkspaceStore(db)
-            self.assertEqual(store.schema_version, 5)
+            self.assertEqual(store.schema_version, LATEST_SCHEMA_VERSION)
             self._store_save_opening(store, "122026")
 
             # Simulate a v4 database by dropping the v5 table and lowering user_version
@@ -1542,8 +1542,8 @@ class TestA5aUnifiedFilingCompilerAPI(unittest.TestCase):
             self.assertEqual(get_schema_version(db), 4)
 
             upgraded = WorkspaceStore(db)
-            self.assertEqual(upgraded.schema_version, 5)
-            self.assertEqual(get_schema_version(db), 5)
+            self.assertEqual(upgraded.schema_version, LATEST_SCHEMA_VERSION)
+            self.assertEqual(get_schema_version(db), LATEST_SCHEMA_VERSION)
             self.assertIsNotNone(upgraded.last_migration_snapshot)
             rec = upgraded.get_opening_credit_ledger("122026")
             self.assertEqual(rec.opening_itc_igst, ZERO)  # table re-created cleanly

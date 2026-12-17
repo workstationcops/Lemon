@@ -158,6 +158,9 @@ from src.schema import (
     ShopifySyncActionType,
     TaxSupplyType,
     TDSCheckRequest,
+    TDSDeducteeType,
+    TDSRegisterCreateRequest,
+    TDSSection,
     TrademarkPreCheckRequest,
     UdyamAdvisorRequest,
     Voucher,
@@ -1026,6 +1029,8 @@ def _scenario_f03_tds_and_inverted_duty() -> ScenarioOutcome:
         and no_pan.tds_amount == Decimal("10000.00")
         and ireland.rcm_applicable
         and ireland.rcm_igst_18 == Decimal("18360.00")
+        and ireland.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and ireland.sec_195_dtaa_review_required
         and inv_duty.max_refundable_goods_itc == Decimal("26666.67")
         and inv_duty.trapped_services_itc == Decimal("53333.33")
         and inv_zero_out.safe_end_state == SafeEndState.NEEDS_REVIEW
@@ -1046,8 +1051,8 @@ def _scenario_f03_tds_and_inverted_duty() -> ScenarioOutcome:
             "meta_ireland_rcm": str(ireland.rcm_igst_18),
             "trapped_services_itc": str(inv_duty.trapped_services_itc),
         },
-        alerts=prop_over.warnings + cum_cross.warnings + inv_duty.warnings,
-        detail="Verified Sole-Prop >1Cr TDS, Rs 1L catch-up (Rs 1,500), Sec 206AA (20%), Meta Ireland RCM & Rule 89(5) edge guards."
+        alerts=prop_over.warnings + cum_cross.warnings + ireland.warnings + inv_duty.warnings,
+        detail="Verified Sole-Prop >1Cr TDS, Rs 1L catch-up (Rs 1,500), Sec 206AA (20%), Meta Ireland Sec 195 review + RCM & Rule 89(5) edge guards."
         if checks_ok
         else "F03 TDS or Rule 89(5) exact assertion failed.",
     )
@@ -1466,6 +1471,229 @@ def _scenario_f03_a3a_cgst_invariant_effective_dates_and_overrides() -> Scenario
         )
         if checks_ok
         else "F03-A3a exact CGST invariant, effective-date catalog, or SKU override assertion failed.",
+    )
+
+
+def _scenario_f03_a6_full_tds_register_and_26q_export() -> ScenarioOutcome:
+    s194c = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            vendor_kind=MetaTDSVendorKind.META_INDIA,
+            section=TDSSection.SEC_194C,
+            deductee_type=TDSDeducteeType.COMPANY,
+            invoice_taxable_inr=Decimal("150000.00"),
+            invoice_date=date(2027, 3, 20),
+        )
+    )
+    s194o = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            vendor_kind=MetaTDSVendorKind.DOMESTIC_AGENCY,
+            section=TDSSection.SEC_194O,
+            deductee_type=TDSDeducteeType.COMPANY,
+            invoice_taxable_inr=Decimal("200000.00"),
+            invoice_date=date(2024, 10, 1),
+        )
+    )
+    s194h = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            vendor_kind=MetaTDSVendorKind.DOMESTIC_AGENCY,
+            section=TDSSection.SEC_194H,
+            deductee_type=TDSDeducteeType.COMPANY,
+            invoice_taxable_inr=Decimal("30000.00"),
+            invoice_date=date(2026, 12, 14),
+        )
+    )
+    s194j = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            vendor_kind=MetaTDSVendorKind.DOMESTIC_AGENCY,
+            section=TDSSection.SEC_194J_TECH,
+            deductee_type=TDSDeducteeType.COMPANY,
+            invoice_taxable_inr=Decimal("60000.00"),
+            invoice_date=date(2026, 12, 14),
+        )
+    )
+    s194i = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            vendor_kind=MetaTDSVendorKind.DOMESTIC_AGENCY,
+            section=TDSSection.SEC_194I_LAND,
+            deductee_type=TDSDeducteeType.COMPANY,
+            invoice_taxable_inr=Decimal("15000.00"),
+            month_cumulative_spend_inr=Decimal("45000.00"),
+            invoice_date=date(2026, 12, 20),
+        )
+    )
+    s194q = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            prior_fy_turnover_inr=Decimal("150000000.00"),
+            vendor_kind=MetaTDSVendorKind.DOMESTIC_AGENCY,
+            section=TDSSection.SEC_194Q,
+            deductee_type=TDSDeducteeType.COMPANY,
+            invoice_taxable_inr=Decimal("1200000.00"),
+            fy_cumulative_spend_inr=Decimal("4500000.00"),
+            invoice_date=date(2026, 12, 14),
+        )
+    )
+    s195 = check_meta_ads_and_tds(
+        TDSCheckRequest(
+            entity_type=EntityType.PRIVATE_LIMITED,
+            vendor_kind=MetaTDSVendorKind.META_IRELAND,
+            vendor_name="Meta Platforms Ireland Limited",
+            usd_amount=Decimal("1200.00"),
+            fx_rate=Decimal("85.00"),
+        )
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = WorkspaceStore(Path(tmp) / "accept_a6.db")
+        catchup_total = ZERO
+        catchup_deposit_due = None
+        for idx, (amt, inv_date) in enumerate(
+            (
+                (Decimal("25000.00"), date(2026, 4, 5)),
+                (Decimal("25000.00"), date(2026, 6, 5)),
+                (Decimal("28000.00"), date(2026, 9, 5)),
+                (Decimal("27000.00"), date(2027, 3, 20)),
+            ),
+            start=1,
+        ):
+            _, res = store.record_tds_entry(
+                TDSRegisterCreateRequest(
+                    section=TDSSection.SEC_194C,
+                    vendor_name="Packaging Co",
+                    vendor_pan="AABCP1234C",
+                    deductee_type=TDSDeducteeType.COMPANY,
+                    invoice_no=f"A6-C-{idx}",
+                    invoice_date=inv_date,
+                    invoice_taxable_inr=amt,
+                )
+            )
+            if idx == 4:
+                catchup_total = res.total_tds_payable
+                catchup_deposit_due = res.tds_deposit_due_date
+        vendor_total = store.get_tds_vendor_fy_total(
+            vendor_name="Packaging Co",
+            vendor_pan="AABCP1234C",
+            section=TDSSection.SEC_194C,
+            financial_year="2026-27",
+        )
+        _, res195 = store.record_tds_entry(
+            TDSRegisterCreateRequest(
+                section=TDSSection.SEC_195,
+                vendor_name="Foreign SaaS Ltd",
+                deductee_type=TDSDeducteeType.FOREIGN_NON_RESIDENT,
+                invoice_no="A6-FS-1",
+                invoice_date=date(2027, 3, 10),
+                invoice_taxable_inr=Decimal("100000.00"),
+                sec_195_treaty_rate=Decimal("0.10"),
+                dtaa_country="Ireland",
+                has_trc_and_form10f=True,
+            )
+        )
+        store.record_tds_entry(
+            TDSRegisterCreateRequest(
+                section=TDSSection.SEC_194H,
+                vendor_name='=HYPERLINK("http://evil.com","click")',
+                vendor_pan="AABCE1234F",
+                deductee_type=TDSDeducteeType.COMPANY,
+                invoice_no="A6-BAD-1",
+                invoice_date=date(2026, 12, 16),
+                invoice_taxable_inr=Decimal("60000.00"),
+            )
+        )
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            headers = {CSRF_HEADER_NAME: get_csrf_token()}
+            r_26q = client.get(
+                "/api/v1/tds/export/form-26q",
+                params={"financial_year": "2026-27", "format": "csv"},
+            )
+            r_281 = client.get(
+                "/api/v1/tds/export/challan-281",
+                params={"financial_year": "2026-27", "format": "csv"},
+            )
+            r_27q = client.get(
+                "/api/v1/tds/export/form-26q",
+                params={"financial_year": "2026-27", "format": "27q_csv"},
+            )
+            r_entries = client.get(
+                "/api/v1/tds/register/entries",
+                params={"financial_year": "2026-27"},
+                headers=headers,
+            )
+        finally:
+            set_workspace_store(None)
+
+    csv_26q = r_26q.text
+    csv_281 = r_281.text
+    csv_27q = r_27q.text
+    checks_ok = (
+        s194c.tds_amount == Decimal("3000.00")
+        and s194c.tds_deposit_due_date == date(2027, 4, 30)
+        and s194c.form_26q_due_date == date(2027, 5, 31)
+        and s194o.tds_amount == Decimal("200.00")
+        and s194h.tds_amount == Decimal("600.00")
+        and s194j.tds_amount == Decimal("1200.00")
+        and s194i.tds_amount == Decimal("1500.00")
+        and s194i.prior_spend_catchup_tds == Decimal("4500.00")
+        and s194q.taxable_base_for_tds == Decimal("700000.00")
+        and s194q.tds_amount == Decimal("700.00")
+        and s195.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and s195.sec_195_dtaa_review_required
+        and s195.rcm_igst_18 == Decimal("18360.00")
+        and catchup_total == Decimal("2100.00")
+        and catchup_deposit_due == date(2027, 4, 30)
+        and vendor_total is not None
+        and vendor_total.cumulative_taxable_inr == Decimal("105000.00")
+        and vendor_total.cumulative_tds_deducted_inr == Decimal("2100.00")
+        and res195.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and res195.total_tds_payable == Decimal("10000.00")
+        and res195.tds_deposit_due_date == date(2027, 4, 30)
+        and r_entries.status_code == 200
+        and r_entries.json().get("count") == 6
+        and r_26q.status_code == 200
+        and "financial_year,quarter,form_26q_due_date" in csv_26q
+        and "'=HYPERLINK" in csv_26q
+        and "Foreign SaaS Ltd" not in csv_26q
+        and not any(line.startswith(("=", "+", "-", "@")) for line in csv_26q.splitlines())
+        and r_281.status_code == 200
+        and "2027-04-30" in csv_281
+        and "2100.00" in csv_281
+        and "0020" in csv_281
+        and not any(line.startswith(("=", "+", "-", "@")) for line in csv_281.splitlines())
+        and r_27q.status_code == 200
+        and "Foreign SaaS Ltd" in csv_27q
+    )
+    return ScenarioOutcome(
+        feature_id="F03",
+        scenario_id="F03-A6",
+        title="Full Indian D2C TDS Register (194C/O/H/J/I/Q/195), SQLite FY Catch-Up & Formula-Safe Form 26Q Export",
+        passed=checks_ok,
+        safe_end_state="needs_review" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "tds_194c_march_due": str(s194c.tds_deposit_due_date),
+            "tds_194o": str(s194o.tds_amount),
+            "tds_194h": str(s194h.tds_amount),
+            "tds_194j": str(s194j.tds_amount),
+            "tds_194i_total": str(s194i.total_tds_payable),
+            "tds_194q_excess_base": str(s194q.taxable_base_for_tds),
+            "tds_195_rcm_igst": str(s195.rcm_igst_18),
+            "sqlite_catchup_total": str(catchup_total),
+        },
+        alerts=s195.warnings,
+        detail=(
+            "Verified all 7 TDS sections, SQLite-driven 4-bill FY catch-up (Rs 2,100) with "
+            "March Apr-30 deposit, Sec 195 needs_review + DTAA/Form 27Q review, and "
+            "formula-injection-safe Challan 281 + Form 26Q exports via FastAPI."
+        )
+        if checks_ok
+        else "F03-A6 TDS register, catch-up, Sec 195 or export assertion failed.",
     )
 
 
@@ -4676,6 +4904,7 @@ def run_feature_acceptance(
         ("F03", _scenario_f03_tds_and_inverted_duty),
         ("F03", _scenario_f03_rule46_invoice_and_ui),
         ("F03", _scenario_f03_a3a_cgst_invariant_effective_dates_and_overrides),
+        ("F03", _scenario_f03_a6_full_tds_register_and_26q_export),
         ("F04", _scenario_f04_scattered_bills_and_approval),
         ("F04", _scenario_f04_adversarial_blocks),
         ("F04", _scenario_f04_api_and_ui_roundtrip),
