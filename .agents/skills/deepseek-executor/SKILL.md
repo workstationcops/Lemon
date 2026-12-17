@@ -66,7 +66,17 @@ uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py --plan .l
   DeepSeek's prompt cache.
 
 ### Phase 3 — Adversarial Audit & Auto-Fix Loop (Neon)
-1. Inspect `git status --short` and `git diff` (focus on changed files).
+1. Inspect `git status --short` and `git diff --stat` first. Then review ONLY
+   real code diffs—skipping giant data/compiled/lock files so Neon's context
+   stays lean (< ~30%):
+
+   ```powershell
+   git diff -- . ':!src/api/static/*' ':!datasets/*.json' ':!*.lock' ':!frontend/package-lock.json'
+   ```
+
+   *(Let `checks.gate`, unit/stress tests, and `npm run build` verify JSON
+   datasets and compiled frontend bundles instead of dumping them into chat
+   context.)*
 2. Independently run `uv run python -m checks.gate` (sandboxed) and the sprint's
    stress-test / frontend build commands listed in `.lemon_loop/CURRENT_SPRINT_PLAN.md`.
    *(Note: If Step 8 `checks.feature_acceptance` fails with HTTP 403 inside the sandbox
