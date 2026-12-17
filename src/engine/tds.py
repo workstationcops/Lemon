@@ -397,7 +397,7 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         new_fy_cum = _q(request.fy_cumulative_spend_inr + inr_base)
         new_month_cum = _q(request.month_cumulative_spend_inr + inr_base)
 
-        warnings: list[str] = [
+        sec_195_warnings: list[str] = [
             "Section 195 non-resident withholding review required: verify India DTAA "
             "(Business Profits Art. 7 vs Royalty/FTS Art. 12), collect TRC + Form 10F + "
             "No-PE declaration, obtain Form 15CA/15CB (mandatory CA Form 15CB if taxable "
@@ -405,12 +405,12 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         ]
         country = request.dtaa_country.strip()
         if country:
-            warnings.append(
+            sec_195_warnings.append(
                 f"DTAA country: {country} — verify the applicable treaty article and "
                 "beneficial ownership before remitting."
             )
         if not request.has_trc_and_form10f:
-            warnings.append(
+            sec_195_warnings.append(
                 "TRC + Form 10F + No-PE declaration are NOT yet on file; obtain them "
                 "before remitting to support treaty withholding."
             )
@@ -473,7 +473,7 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             form_26q_due_date=q_due if tds_applicable else None,
             form_16a_meta_credit_note="",
             plain_english_summary=summary,
-            warnings=tuple(warnings),
+            warnings=tuple(sec_195_warnings),
             section_code="195",
             section_enum=section.value,
             challan_281_section_code="195",

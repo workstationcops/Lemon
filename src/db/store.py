@@ -17,7 +17,8 @@ from __future__ import annotations
 import sqlite3
 import threading
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -78,15 +79,15 @@ class WorkspaceStore:
         self._db.schema_version = value
 
     @property
-    def last_migration_snapshot(self) -> str:
+    def last_migration_snapshot(self) -> Path | None:
         return self._db.last_migration_snapshot
 
     @last_migration_snapshot.setter
-    def last_migration_snapshot(self, value: str) -> None:
+    def last_migration_snapshot(self, value: Path | None) -> None:
         self._db.last_migration_snapshot = value
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
         return self._db._connect()
-    def _write_tx(self) -> Iterator[sqlite3.Connection]:
+    def _write_tx(self) -> AbstractContextManager[sqlite3.Connection]:
         return self._db._write_tx()
     def _next_seq(self, conn: sqlite3.Connection, table: str, col: str, *, company_id: str | None=None) -> int:
         return self._db._next_seq(conn, table, col, company_id=company_id)

@@ -12,7 +12,7 @@ import csv
 import hashlib
 import json
 import re
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
 import zipfile
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal

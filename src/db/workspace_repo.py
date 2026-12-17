@@ -574,22 +574,25 @@ class WorkspaceRepository:
 
 
     def _collect_db_counts(self, conn: sqlite3.Connection) -> dict[str, int]:
+        count_queries: dict[str, str] = {
+            "companies": "SELECT COUNT(*) FROM companies",
+            "company_gstins": "SELECT COUNT(*) FROM company_gstins",
+            "purchase_bills": "SELECT COUNT(*) FROM purchase_bills",
+            "sales_recon_runs": "SELECT COUNT(*) FROM sales_recon_runs",
+            "gstr2b_recon_runs": "SELECT COUNT(*) FROM gstr2b_recon_runs",
+            "bill_documents": "SELECT COUNT(*) FROM bill_documents",
+            "audit_events": "SELECT COUNT(*) FROM audit_events",
+            "sku_hsn_overrides": "SELECT COUNT(*) FROM sku_hsn_overrides",
+            "credit_note_sequences": "SELECT COUNT(*) FROM credit_note_sequences",
+            "electronic_credit_ledger_opening": (
+                "SELECT COUNT(*) FROM electronic_credit_ledger_opening"
+            ),
+            "tds_register_entries": "SELECT COUNT(*) FROM tds_register_entries",
+            "tds_vendor_fy_totals": "SELECT COUNT(*) FROM tds_vendor_fy_totals",
+        }
         counts: dict[str, int] = {}
-        for table in (
-            "companies",
-            "company_gstins",
-            "purchase_bills",
-            "sales_recon_runs",
-            "gstr2b_recon_runs",
-            "bill_documents",
-            "audit_events",
-            "sku_hsn_overrides",
-            "credit_note_sequences",
-            "electronic_credit_ledger_opening",
-            "tds_register_entries",
-            "tds_vendor_fy_totals",
-        ):
-            row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+        for table, sql in count_queries.items():
+            row = conn.execute(sql).fetchone()
             counts[table] = int(row[0]) if row is not None else 0
         return counts
 

@@ -181,7 +181,11 @@ def build_gstn_gstr3b_payload(
 ) -> dict[str, Any]:
     """Build the official GSTN GSTR-3B JSON payload with exact per-head Decimal math."""
     if inter_sup is None:
-        inter = {"unreg_details": [], "comp_details": [], "uin_details": []}
+        inter: dict[str, list[Any]] = {
+            "unreg_details": [],
+            "comp_details": [],
+            "uin_details": [],
+        }
     else:
         inter = {
             "unreg_details": list(inter_sup.get("unreg_details", [])),

@@ -12,6 +12,7 @@ from __future__ import annotations
 import atexit
 import importlib.util
 import ipaddress
+import logging
 import os
 import queue
 import re
@@ -30,6 +31,8 @@ from src.schema import (
     BrowserRuntimeCapabilities,
     BrowserSessionState,
 )
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_PORTAL_HOSTS = frozenset(
     {
@@ -237,8 +240,8 @@ def _capture_snapshot_from_page(page: Any) -> BrowserPageSnapshot:
             if page.locator("input[type='password']").count() > 0:
                 detected_gate = True
                 detected_reason = "Password input detected on page — founder signs in directly."
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Password input probe skipped: %s", type(exc).__name__)
 
     safe_links: list[str] = []
     try:
@@ -254,8 +257,8 @@ def _capture_snapshot_from_page(page: Any) -> BrowserPageSnapshot:
                 safe_links.append(clean)
                 if len(safe_links) >= 12:
                     break
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Safe link capture skipped: %s", type(exc).__name__)
 
     return BrowserPageSnapshot(
         url=url,
@@ -334,7 +337,10 @@ class _PlaywrightSessionWorker:
                                 filled.add(field.field_key)
                                 matched = True
                                 break
-                            except Exception:
+                            except Exception as exc:
+                                logger.debug(
+                                    "Prefill selector attempt failed: %s", type(exc).__name__
+                                )
                                 continue
                         if not matched:
                             notes.append(f"Use Copy button for '{field.label}'.")
@@ -360,14 +366,19 @@ class _PlaywrightSessionWorker:
                                     loc.click(timeout=3000)
                                     clicked = True
                                     break
-                            except Exception:
+                            except Exception as exc:
+                                logger.debug(
+                                    "Action role click attempt failed: %s", type(exc).__name__
+                                )
                                 continue
                         if not clicked:
                             page.get_by_text(str(target), exact=False).first.click(timeout=3000)
                         try:
                             page.wait_for_load_state("domcontentloaded", timeout=5000)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug(
+                                "Post-click load wait skipped: %s", type(exc).__name__
+                            )
                         snap = _capture_snapshot_from_page(page)
                         reply_q.put((True, snap, f"Clicked '{target}' in live browser."))
                     elif act_type == "fill_label":
@@ -399,13 +410,13 @@ class _PlaywrightSessionWorker:
             try:
                 if browser is not None:
                     browser.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Browser close cleanup skipped: %s", type(exc).__name__)
             try:
                 if pw is not None:
                     pw.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Playwright stop cleanup skipped: %s", type(exc).__name__)
 
     def wait_ready(self, timeout_s: float = 30.0) -> tuple[bool, str]:
         reply_q: queue.Queue[Any] = queue.Queue()

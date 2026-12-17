@@ -387,11 +387,11 @@ class TestA2PackagingAndCLI(unittest.TestCase):
         self.assertEqual(cli.validate_bind_host("127.0.0.1"), "127.0.0.1")
         self.assertEqual(cli.validate_bind_host("localhost"), "localhost")
         with self.assertRaises(ValueError):
-            cli.validate_bind_host("0.0.0.0")
+            cli.validate_bind_host("0.0.0.0")  # noqa: S104  # testing wildcard bind rejection
         with self.assertRaises(ValueError):
             cli.validate_bind_host("192.168.1.50")
 
-        self.assertEqual(cli.main(["--host", "0.0.0.0", "--no-browser"]), 2)
+        self.assertEqual(cli.main(["--host", "0.0.0.0", "--no-browser"]), 2)  # noqa: S104  # testing wildcard bind rejection
 
         with patch("src.cli.uvicorn.run") as mock_run:
             rc = cli.main(["--no-browser", "--port", "8765"])

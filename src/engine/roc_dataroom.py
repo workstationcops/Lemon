@@ -876,10 +876,11 @@ def evaluate_dir3_kyc(req: Dir3KycRequest) -> Dir3KycResult:
             )
             continue
 
+        changed_date = d.contact_or_address_changed_date
         next_tri_due = date(d.last_kyc_fy_end_year + 3, 6, 30)
         ev_due = (
-            d.contact_or_address_changed_date + timedelta(days=30)
-            if (d.contact_or_address_changed_date is not None and not d.event_update_filed)
+            changed_date + timedelta(days=30)
+            if (changed_date is not None and not d.event_update_filed)
             else None
         )
 
@@ -904,14 +905,14 @@ def evaluate_dir3_kyc(req: Dir3KycRequest) -> Dir3KycResult:
                 )
             )
             note = msg
-        elif ev_due is not None and req.as_of_date > ev_due:
+        elif ev_due is not None and changed_date is not None and req.as_of_date > ev_due:
             st = ROCFormStatus.OVERDUE
             fee = DIN_REACTIVATION_FEE
             overdue_cnt += 1
             ov_days = (req.as_of_date - ev_due).days
             msg = (
                 f"DIN {din_clean} ({d.director_name}): Mobile/Email/Address changed on "
-                f"{d.contact_or_address_changed_date.isoformat()} — missed the 30-day G.S.R. 943(E) "
+                f"{changed_date.isoformat()} — missed the 30-day G.S.R. 943(E) "
                 f"DIR-3 KYC Web event cutoff ({ev_due.isoformat()}) by {ov_days} days! Risks Rs 5,000 deactivation fee."
             )
             warnings.append(msg)

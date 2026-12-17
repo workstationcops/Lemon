@@ -1533,22 +1533,18 @@ def validate_nic_einvoice_v1_1_payload(payload: dict[str, Any]) -> list[str]:
                 if fval is not None and fval < ZERO:
                     errors.append(f"{path}.{fname} must be >= 0.")
 
-            if None not in (
-                qty,
-                unit_price,
-                tot_amt,
-                discount,
-                ass_amt,
-                igst_amt,
-                cgst_amt,
-                sgst_amt,
-                ces_amt,
-                tot_item_val,
+            if (
+                qty is not None
+                and unit_price is not None
+                and tot_amt is not None
+                and discount is not None
+                and ass_amt is not None
+                and igst_amt is not None
+                and cgst_amt is not None
+                and sgst_amt is not None
+                and ces_amt is not None
+                and tot_item_val is not None
             ):
-                assert qty is not None and unit_price is not None
-                assert tot_amt is not None and discount is not None and ass_amt is not None
-                assert igst_amt is not None and cgst_amt is not None and sgst_amt is not None
-                assert ces_amt is not None and tot_item_val is not None
                 if abs(tot_amt - (unit_price * qty)) > ONE:
                     errors.append(
                         f"{path}: UnitPrice * Qty must match TotAmt within Rs 1.00."
@@ -1594,18 +1590,15 @@ def validate_nic_einvoice_v1_1_payload(payload: dict[str, Any]) -> list[str]:
             if fval is not None and fval < ZERO:
                 errors.append(f"ValDtls.{fname} must be >= 0.")
 
-        if None not in (
-            ass_val,
-            cgst_val,
-            sgst_val,
-            igst_val,
-            ces_val,
-            discount_val,
-            tot_inv_val,
+        if (
+            ass_val is not None
+            and cgst_val is not None
+            and sgst_val is not None
+            and igst_val is not None
+            and ces_val is not None
+            and discount_val is not None
+            and tot_inv_val is not None
         ):
-            assert ass_val is not None and cgst_val is not None and sgst_val is not None
-            assert igst_val is not None and ces_val is not None and discount_val is not None
-            assert tot_inv_val is not None
             if tot_inv_val != ass_val + cgst_val + sgst_val + igst_val + ces_val:
                 errors.append(
                     "ValDtls.TotInvVal must equal AssVal + CgstVal + SgstVal + IgstVal + CesVal."

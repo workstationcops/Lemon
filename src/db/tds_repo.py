@@ -460,26 +460,30 @@ class TDSRepository:
         section_norm = normalize_tds_section_code(section_code)
         with self._db._connect() as conn:
             cid = self._db._resolve_company_id(conn, company_id)
-            clauses = ["company_id = ?"]
-            params: list[Any] = [cid]
-            if fy_norm:
-                clauses.append("financial_year = ?")
-                params.append(fy_norm)
-            if quarter_norm:
-                clauses.append("quarter = ?")
-                params.append(quarter_norm)
-            if section_norm:
-                clauses.append("section_code = ?")
-                params.append(section_norm)
-            if return_period.strip():
-                clauses.append("return_period = ?")
-                params.append(normalize_return_period(return_period))
-            sql = (
-                "SELECT * FROM tds_register_entries WHERE "
-                + " AND ".join(clauses)
-                + " ORDER BY invoice_date ASC, created_at ASC, entry_id ASC"
+            period_norm = (
+                normalize_return_period(return_period) if return_period.strip() else ""
             )
-            rows = conn.execute(sql, tuple(params)).fetchall()
+            sql = (
+                "SELECT * FROM tds_register_entries "
+                "WHERE company_id = ? "
+                "AND (? = '' OR financial_year = ?) "
+                "AND (? = '' OR quarter = ?) "
+                "AND (? = '' OR section_code = ?) "
+                "AND (? = '' OR return_period = ?) "
+                "ORDER BY invoice_date ASC, created_at ASC, entry_id ASC"
+            )
+            params: tuple[Any, ...] = (
+                cid,
+                fy_norm,
+                fy_norm,
+                quarter_norm,
+                quarter_norm,
+                section_norm,
+                section_norm,
+                period_norm,
+                period_norm,
+            )
+            rows = conn.execute(sql, params).fetchall()
             return [_row_to_tds_entry_record(row) for row in rows]
 
 

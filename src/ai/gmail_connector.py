@@ -111,7 +111,7 @@ def _validate_safe_attachment_url(url: str) -> str:
         or ip_obj.is_reserved
     ):
         raise ValueError(f"Blocked private/internal attachment URL host '{host}'.")
-    if host in {"localhost", "127.0.0.1", "0.0.0.0"} or not any(
+    if host in {"localhost", "127.0.0.1", "0.0.0.0"} or not any(  # noqa: S104  # SSRF blocklist, not binding
         host.endswith(suffix) for suffix in ALLOWED_ATTACHMENT_DOWNLOAD_SUFFIXES
     ):
         raise ValueError(

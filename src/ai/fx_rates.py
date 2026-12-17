@@ -8,11 +8,14 @@ Section 13(3) CGST Act and Rule 34(2) CGST Rules, using exact Decimal arithmetic
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 PAISE = Decimal("0.01")
 MIN_VALID_USD_INR = Decimal("10.00")
@@ -108,8 +111,8 @@ def lookup_usd_inr_rate(
                     if transport is None:
                         _FX_CACHE[target] = quote
                     return quote
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Primary FX provider lookup failed: %s", type(exc).__name__)
 
         # Secondary fallback: jsDelivr daily currency reference feed
         try:
@@ -133,8 +136,8 @@ def lookup_usd_inr_rate(
                     if transport is None:
                         _FX_CACHE[target] = quote2
                     return quote2
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Secondary FX provider lookup failed: %s", type(exc).__name__)
 
     return FxRateQuote(
         rate=DEFAULT_OFFLINE_USD_INR,

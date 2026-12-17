@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lemon.local/schemas/nic_einvoice_v1_1.schema.json",
+  "title": "NIC IRP E-Invoice Schema v1.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "Version",
+    "TranDtls",
+    "DocDtls",
+    "SellerDtls",
+    "BuyerDtls",
+    "ItemList",
+    "ValDtls"
+  ],
+  "properties": {
+    "Version": {
+      "type": "string",
+      "const": "1.1"
+    },
+    "TranDtls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["TaxSch", "SupTyp", "RegRev"],
+      "properties": {
+        "TaxSch": {
+          "type": "string",
+          "const": "GST"
+        },
+        "SupTyp": {
+          "enum": ["B2B", "SEZWP", "SEZWOP", "EXPWP", "EXPWOP", "DEXP"]
+        },
+        "RegRev": {
+          "enum": ["Y", "N"]
+        },
+        "IgstOnIntra": {
+          "enum": ["Y", "N"]
+        }
+      }
+    },
+    "DocDtls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["Typ", "No", "Dt"],
+      "properties": {
+        "Typ": {
+          "enum": ["INV", "CRN", "DBN"]
+        },
+        "No": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Za-z1-9][A-Za-z0-9/-]*$"
+        },
+        "Dt": {
+          "type": "string",
+          "pattern": "^(0[1-9]|[12][0-9]|3[01])/(0[1-9]|1[0-2])/[0-9]{4}$"
+        }
+      }
+    },
+    "SellerDtls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["Gstin", "LglNm", "Addr1", "Loc", "Pin", "Stcd"],
+      "properties": {
+        "Gstin": {
+          "$ref": "#/$defs/gstin"
+        },
+        "LglNm": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "TrdNm": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "Addr1": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "Addr2": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "Loc": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "Pin": {
+          "type": "integer",
+          "minimum": 100000,
+          "maximum": 999999
+        },
+        "Stcd": {
+          "type": "string",
+          "pattern": "^[0-9]{2}$"
+        }
+      }
+    },
+    "BuyerDtls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["Gstin", "LglNm", "Pos", "Addr1", "Loc", "Pin", "Stcd"],
+      "properties": {
+        "Gstin": {
+          "type": "string",
+          "pattern": "^(?:URP|[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])$"
+        },
+        "LglNm": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "TrdNm": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "Pos": {
+          "type": "string",
+          "pattern": "^[0-9]{2}$"
+        },
+        "Addr1": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "Addr2": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "Loc": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        },
+        "Pin": {
+          "type": "integer",
+          "minimum": 100000,
+          "maximum": 999999
+        },
+        "Stcd": {
+          "type": "string",
+          "pattern": "^[0-9]{2}$"
+        }
+      }
+    },
+    "ItemList": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "SlNo",
+          "PrdDesc",
+          "IsServc",
+          "HsnCd",
+          "Qty",
+          "Unit",
+          "UnitPrice",
+          "TotAmt",
+          "Discount",
+          "AssAmt",
+          "GstRt",
+          "IgstAmt",
+          "CgstAmt",
+          "SgstAmt",
+          "CesRt",
+          "CesAmt",
+          "TotItemVal"
+        ],
+        "properties": {
+          "SlNo": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "integer",
+                "minimum": 1
+              }
+            ]
+          },
+          "PrdDesc": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "IsServc": {
+            "enum": ["Y", "N"]
+          },
+          "HsnCd": {
+            "type": "string",
+            "pattern": "^(?:[0-9]{6}|[0-9]{8})$"
+          },
+          "Qty": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "Unit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "UnitPrice": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "TotAmt": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "Discount": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "AssAmt": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "GstRt": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "IgstAmt": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "CgstAmt": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "SgstAmt": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "CesRt": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "CesAmt": {
+            "$ref": "#/$defs/non_negative_number"
+          },
+          "TotItemVal": {
+            "$ref": "#/$defs/non_negative_number"
+          }
+        }
+      }
+    },
+    "ValDtls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "AssVal",
+        "CgstVal",
+        "SgstVal",
+        "IgstVal",
+        "CesVal",
+        "Discount",
+        "TotInvVal"
+      ],
+      "properties": {
+        "AssVal": {
+          "$ref": "#/$defs/non_negative_number"
+        },
+        "CgstVal": {
+          "$ref": "#/$defs/non_negative_number"
+        },
+        "SgstVal": {
+          "$ref": "#/$defs/non_negative_number"
+        },
+        "IgstVal": {
+          "$ref": "#/$defs/non_negative_number"
+        },
+        "CesVal": {
+          "$ref": "#/$defs/non_negative_number"
+        },
+        "Discount": {
+          "$ref": "#/$defs/non_negative_number"
+        },
+        "TotInvVal": {
+          "$ref": "#/$defs/non_negative_number"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "gstin": {
+      "type": "string",
+      "pattern": "^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
+    },
+    "non_negative_number": {
+      "type": "number",
+      "minimum": 0
+    }
+  }
+}

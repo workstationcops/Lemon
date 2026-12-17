@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import importlib
 import io
 from pathlib import Path
 
 import pdfplumber
 
+_PDF_PASSWORD_INCORRECT: type[Exception]
 try:
-    from pdfminer.pdfdocument import PDFPasswordIncorrect
-except ImportError:  # pragma: no cover - fallback if pdfminer internals differ
-    class PDFPasswordIncorrect(Exception):
+    _pdfdocument = importlib.import_module("pdfminer.pdfdocument")
+    _PDF_PASSWORD_INCORRECT = _pdfdocument.PDFPasswordIncorrect
+except (ImportError, AttributeError):  # pragma: no cover - fallback if pdfminer internals differ
+    class _FallbackPDFPasswordIncorrect(Exception):
         pass
+
+    _PDF_PASSWORD_INCORRECT = _FallbackPDFPasswordIncorrect
 
 from src.schema import PurchaseBillSource
 
@@ -63,7 +68,7 @@ def inspect_pdf_bytes(pdf_bytes: bytes) -> tuple[str, int, bool]:
                 if txt.strip():
                     chunks.append(txt.strip())
         return "\n".join(chunks).strip(), page_count, False
-    except PDFPasswordIncorrect:
+    except _PDF_PASSWORD_INCORRECT:
         return "", 0, True
     except Exception as exc:
         err_l = str(exc).lower()

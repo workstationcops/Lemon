@@ -6,7 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
 from datetime import date
 from decimal import Decimal
 from pathlib import Path

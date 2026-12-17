@@ -6,7 +6,7 @@ import json
 import re
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
 from decimal import Decimal
 from pathlib import Path
 

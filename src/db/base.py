@@ -110,14 +110,28 @@ class DatabaseCore:
         *,
         company_id: str | None = None,
     ) -> int:
-        # Table and column names are internal constants only.
-        if company_id is not None:
-            row = conn.execute(
-                f"SELECT COALESCE(MAX({col}), 0) AS m FROM {table} WHERE company_id = ?",
-                (company_id,),
-            ).fetchone()
+        pair = (table, col)
+        if pair == ("purchase_bills", "sort_order"):
+            scoped_sql = (
+                "SELECT COALESCE(MAX(sort_order), 0) AS m FROM purchase_bills WHERE company_id = ?"
+            )
+            unscoped_sql = "SELECT COALESCE(MAX(sort_order), 0) AS m FROM purchase_bills"
+        elif pair == ("chat_messages", "seq_order"):
+            scoped_sql = (
+                "SELECT COALESCE(MAX(seq_order), 0) AS m FROM chat_messages WHERE company_id = ?"
+            )
+            unscoped_sql = "SELECT COALESCE(MAX(seq_order), 0) AS m FROM chat_messages"
+        elif pair == ("audit_events", "seq_order"):
+            scoped_sql = (
+                "SELECT COALESCE(MAX(seq_order), 0) AS m FROM audit_events WHERE company_id = ?"
+            )
+            unscoped_sql = "SELECT COALESCE(MAX(seq_order), 0) AS m FROM audit_events"
         else:
-            row = conn.execute(f"SELECT COALESCE(MAX({col}), 0) AS m FROM {table}").fetchone()
+            raise ValueError(f"Unsupported sequence target: {table}.{col}")
+        if company_id is not None:
+            row = conn.execute(scoped_sql, (company_id,)).fetchone()
+        else:
+            row = conn.execute(unscoped_sql).fetchone()
         return int(row["m"]) + 1 if row is not None else 1
 
 

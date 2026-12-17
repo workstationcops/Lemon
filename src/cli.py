@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import socket
 import sys
@@ -12,6 +13,8 @@ import webbrowser
 from collections.abc import Sequence
 
 import uvicorn
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -64,8 +67,8 @@ def _open_browser_when_ready(host: str, port: int, url: str, timeout_s: float = 
             time.sleep(0.15)
     try:
         webbrowser.open(url)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Could not auto-open browser: %s", type(exc).__name__)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

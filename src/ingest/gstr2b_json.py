@@ -740,7 +740,11 @@ def parse_gstr2b_json(raw_json: str) -> GSTR2BDocument:
     if not isinstance(parsed_raw, dict):
         return GSTR2BDocument(parse_errors=("GSTR-2B JSON root must be a JSON object.",))
 
-    root = parsed_raw.get("data") if isinstance(parsed_raw.get("data"), dict) else parsed_raw
+    raw_data = parsed_raw.get("data")
+    if isinstance(raw_data, dict):
+        root: dict[str, Any] = raw_data
+    else:
+        root = parsed_raw
     errors: list[str] = []
 
     recipient_gstin = str(root.get("gstin") or "").strip().upper()

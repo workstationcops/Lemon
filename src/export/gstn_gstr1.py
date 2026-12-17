@@ -609,9 +609,9 @@ def build_gstn_gstr1_payload(
                     taxable=taxable,
                     inter_override=True,
                 )
-                inv_key = (line.doc_no.strip(), doc_date_str, pos)
+                b2cl_inv_key = (line.doc_no.strip(), doc_date_str, pos)
                 pos_bucket = b2cl_map.setdefault(pos, {})
-                inv_rec = pos_bucket.get(inv_key)
+                inv_rec = pos_bucket.get(b2cl_inv_key)
                 if inv_rec is None:
                     inv_rec = {
                         "inum": line.doc_no.strip(),
@@ -619,7 +619,7 @@ def build_gstn_gstr1_payload(
                         "val": inv_val,
                         "itms": [],
                     }
-                    pos_bucket[inv_key] = inv_rec
+                    pos_bucket[b2cl_inv_key] = inv_rec
                 else:
                     inv_rec["val"] = _q(inv_rec["val"] + inv_val)
                 inv_rec["itms"].append(

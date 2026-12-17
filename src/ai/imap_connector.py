@@ -12,6 +12,7 @@ import email
 import hashlib
 import imaplib
 import ipaddress
+import logging
 import re
 import ssl
 from collections.abc import Callable
@@ -34,6 +35,8 @@ from src.schema import (
     IMAPTestResponse,
     SafeEndState,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_IMAP_HOST = "imap.gmail.com"
 DEFAULT_IMAP_PORT = 993
@@ -401,8 +404,8 @@ class LocalIMAPClient:
             if conn is not None:
                 try:
                     conn.logout()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("IMAP logout cleanup skipped: %s", type(exc).__name__)
 
     def build_search_label(self, days_back: int = 30, custom_query: str = "") -> str:
         safe_days = max(1, min(int(days_back), 365))
@@ -605,8 +608,8 @@ class LocalIMAPClient:
             if conn is not None:
                 try:
                     conn.logout()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("IMAP logout cleanup skipped: %s", type(exc).__name__)
 
         return (
             "live_imap",

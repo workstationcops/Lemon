@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+EXACT_FORBIDDEN_MODULES = {"urllib"}
 CLIENT_MODULES = {
     "openai",
     "anthropic",
@@ -16,7 +17,24 @@ CLIENT_MODULES = {
     "httpx",
     "requests",
     "imaplib",
+    "playwright",
+    "urllib.request",
+    "urllib.error",
+    "urllib.response",
+    "urllib.robotparser",
+    "urllib3",
+    "http.client",
+    "aiohttp",
 }
+
+
+def _is_forbidden_client_import(name: str) -> bool:
+    if name in EXACT_FORBIDDEN_MODULES:
+        return True
+    for mod in CLIENT_MODULES:
+        if name == mod or name.startswith(f"{mod}."):
+            return True
+    return False
 
 
 def _extract_imports(path: Path) -> list[tuple[str, int]]:
@@ -35,7 +53,7 @@ def _extract_imports(path: Path) -> list[tuple[str, int]]:
                 else:
                     for alias in node.names:
                         found.append((f"{prefix}{alias.name}", node.lineno))
-            elif module in {"src", "google"}:
+            elif module in {"src", "google", "urllib", "http"}:
                 for alias in node.names:
                     found.append((f"{module}.{alias.name}", node.lineno))
             elif module:
@@ -70,6 +88,7 @@ def find_ai_boundary_violations(src_root: Path) -> list[str]:
     db_dir = src_root / "db"
     schemas_dir = src_root / "schemas"
     schema_file = src_root / "schema.py"
+    ingest_dir = src_root / "ingest"
 
     for path in sorted(src_root.rglob("*.py")):
         rel = path.relative_to(src_root).as_posix()
@@ -82,16 +101,16 @@ def find_ai_boundary_violations(src_root: Path) -> list[str]:
             or path.parent == schemas_dir
             or path == schema_file
         )
+        in_ingest = ingest_dir in path.parents or path.parent == ingest_dir
 
         for name, lineno in _extract_imports(path):
-            top = name.split(".", 1)[0]
-            if not in_ai and (name in CLIENT_MODULES or top in CLIENT_MODULES):
+            if not in_ai and _is_forbidden_client_import(name):
                 violations.append(
                     f"{rel}:{lineno}: HTTP/LLM client import '{name}' is only allowed in src/ai/"
                 )
-            if (in_engine or in_export or in_db or in_schemas) and _is_ai_import(name):
+            if (in_engine or in_export or in_db or in_schemas or in_ingest) and _is_ai_import(name):
                 violations.append(
-                    f"{rel}:{lineno}: AI import '{name}' is forbidden in engine/export/db/schemas"
+                    f"{rel}:{lineno}: AI import '{name}' is forbidden in engine/export/db/schemas/ingest"
                 )
             if in_ai and _is_engine_import(name):
                 violations.append(

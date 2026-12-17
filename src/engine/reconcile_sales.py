@@ -30,6 +30,7 @@ from src.ingest.shopify_csv import INDIAN_STATE_CODES
 from src.schema import (
     CreditNote,
     GSPOutwardSupplyLine,
+    HSNEntry,
     PaymentMode,
     Posting,
     RazorpaySettlement,
@@ -170,7 +171,7 @@ def _resolve_line_hsn_rate_source(
     line: ShopifyOrderLine,
     order: ShopifyOrder,
     sku_overrides: dict[str, SKUHsnOverrideRecord] | None,
-) -> tuple[object | None, Decimal | None, str]:
+) -> tuple[HSNEntry | None, Decimal | None, str]:
     """Return (HSNEntry | None, custom_rate | None, hsn_code_display)."""
     sku_norm = line.sku.strip().upper()
     if sku_norm and sku_overrides:
@@ -501,29 +502,29 @@ def reconcile_d2c_sales(
     seen_awbs: dict[str, str] = {}
     seen_sr_utrs: set[str] = set()
     sr_utr_dates: dict[str, date] = {}
-    for ship in shipments:
-        key = _norm_id(ship.order_id)
-        if ship.date_parse_errors:
+    for sr_ship in shipments:
+        key = _norm_id(sr_ship.order_id)
+        if sr_ship.date_parse_errors:
             exceptions.append(
                 ReconciliationException(
                     source="shiprocket",
                     code="INVALID_ORDER_DATE",
                     severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                     bucket=TriageBucket.A,
-                    amount_diff=ship.order_amount,
+                    amount_diff=sr_ship.order_amount,
                     narration=(
-                        f"Shiprocket shipment {ship.awb or ship.order_id} has malformed date "
-                        f"value(s) ({'; '.join(ship.date_parse_errors)}). Fix the courier "
+                        f"Shiprocket shipment {sr_ship.awb or sr_ship.order_id} has malformed date "
+                        f"value(s) ({'; '.join(sr_ship.date_parse_errors)}). Fix the courier "
                         "export before posting GST or COD entries."
                     ),
                     metadata={
-                        "order_id": ship.order_id,
-                        "awb": ship.awb,
-                        "date_parse_errors": list(ship.date_parse_errors),
+                        "order_id": sr_ship.order_id,
+                        "awb": sr_ship.awb,
+                        "date_parse_errors": list(sr_ship.date_parse_errors),
                     },
                 )
             )
-        awb_key = ship.awb.strip().upper()
+        awb_key = sr_ship.awb.strip().upper()
         if awb_key:
             prev_order = seen_awbs.get(awb_key)
             if prev_order is not None and prev_order != key:
@@ -533,39 +534,39 @@ def reconcile_d2c_sales(
                         code="DUPLICATE_SHIPROCKET_AWB",
                         severity=SafeEndState.NEEDS_REVIEW,
                         bucket=TriageBucket.C,
-                        amount_diff=ship.order_amount,
+                        amount_diff=sr_ship.order_amount,
                         narration=(
-                            f"Courier tracking number (AWB) {ship.awb} appears on two different "
-                            f"orders ({prev_order} and {ship.order_id}). Check your Shiprocket export."
+                            f"Courier tracking number (AWB) {sr_ship.awb} appears on two different "
+                            f"orders ({prev_order} and {sr_ship.order_id}). Check your Shiprocket export."
                         ),
-                        metadata={"awb": ship.awb, "order_id": ship.order_id},
+                        metadata={"awb": sr_ship.awb, "order_id": sr_ship.order_id},
                     )
                 )
             else:
                 seen_awbs[awb_key] = key
 
-        if ship.remittance_utr:
-            utr_norm = ship.remittance_utr.strip().upper()
+        if sr_ship.remittance_utr:
+            utr_norm = sr_ship.remittance_utr.strip().upper()
             seen_sr_utrs.add(utr_norm)
-            if ship.remittance_date:
+            if sr_ship.remittance_date:
                 prev_dt = sr_utr_dates.get(utr_norm)
-                if prev_dt is not None and prev_dt != ship.remittance_date:
+                if prev_dt is not None and prev_dt != sr_ship.remittance_date:
                     exceptions.append(
                         ReconciliationException(
                             source="shiprocket",
                             code="UTR_DATE_MISMATCH",
                             severity=SafeEndState.NEEDS_REVIEW,
                             bucket=TriageBucket.C,
-                            amount_diff=ship.cod_remitted_amount,
+                            amount_diff=sr_ship.cod_remitted_amount,
                             narration=(
-                                f"Shiprocket bank UTR {ship.remittance_utr} shows two different payout "
-                                f"dates ({prev_dt} vs {ship.remittance_date}). Verify bank statement."
+                                f"Shiprocket bank UTR {sr_ship.remittance_utr} shows two different payout "
+                                f"dates ({prev_dt} vs {sr_ship.remittance_date}). Verify bank statement."
                             ),
-                            metadata={"utr": ship.remittance_utr, "order_id": ship.order_id},
+                            metadata={"utr": sr_ship.remittance_utr, "order_id": sr_ship.order_id},
                         )
                     )
                 else:
-                    sr_utr_dates[utr_norm] = ship.remittance_date
+                    sr_utr_dates[utr_norm] = sr_ship.remittance_date
 
         if key in shipment_by_order:
             exceptions.append(
@@ -574,16 +575,16 @@ def reconcile_d2c_sales(
                     code="DUPLICATE_SHIPROCKET_ORDER",
                     severity=SafeEndState.NEEDS_REVIEW,
                     bucket=TriageBucket.C,
-                    amount_diff=ship.order_amount,
+                    amount_diff=sr_ship.order_amount,
                     narration=(
-                        f"Multiple Shiprocket shipments found for order {ship.order_id} "
-                        f"(AWB {ship.awb}). Review for split shipment or duplicate courier label."
+                        f"Multiple Shiprocket shipments found for order {sr_ship.order_id} "
+                        f"(AWB {sr_ship.awb}). Review for split shipment or duplicate courier label."
                     ),
-                    metadata={"order_id": ship.order_id, "awb": ship.awb},
+                    metadata={"order_id": sr_ship.order_id, "awb": sr_ship.awb},
                 )
             )
             continue
-        shipment_by_order[key] = ship
+        shipment_by_order[key] = sr_ship
 
     # Index Razorpay settlements with duplicate entity_id & UTR integrity guards.
     settlements_by_order: dict[str, list[RazorpaySettlement]] = {}

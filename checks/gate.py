@@ -1,4 +1,4 @@
-"""Unified quality gate executing lint, AST sensors, handoff invariants, tests, evals, and judge."""
+"""Unified quality gate executing lint, type checks, sensors, schemas, builds, fuzz, tests and evals."""
 
 from __future__ import annotations
 
@@ -11,13 +11,55 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> int:
     steps: list[tuple[str, list[str]]] = [
-        ("ruff lint", [sys.executable, "-m", "ruff", "check", "src", "checks", "tests"]),
+        (
+            "ruff lint & security (E9/F/B/S)",
+            [sys.executable, "-m", "ruff", "check", "src", "checks", "tests"],
+        ),
+        (
+            "static type check (mypy)",
+            [
+                sys.executable,
+                "-m",
+                "mypy",
+                "src/schema.py",
+                "src/schemas",
+                "src/engine",
+                "src/export",
+                "src/ingest",
+                "src/db",
+                "src/api",
+            ],
+        ),
         ("ai boundary sensor", [sys.executable, "-m", "checks.lint_ai_boundary"]),
         ("decimal money sensor", [sys.executable, "-m", "checks.lint_decimal_money"]),
         ("secret hygiene sensor", [sys.executable, "-m", "checks.lint_secret_hygiene"]),
-        ("handoff state & invariants", [sys.executable, "-m", "checks.validate_handoff_state"]),
         (
-            "unit tests",
+            "handoff state & invariants",
+            [sys.executable, "-m", "checks.validate_handoff_state"],
+        ),
+        (
+            "official GSTN/NIC JSON schemas",
+            [sys.executable, "-m", "checks.validate_gstn_nic_schemas"],
+        ),
+        (
+            "frontend tsc & vite build",
+            [sys.executable, "-m", "checks.check_frontend_build"],
+        ),
+        (
+            "hypothesis property tests (GST & ledger)",
+            [sys.executable, "-m", "unittest", "tests/test_property_gst_ledger.py"],
+        ),
+        (
+            "adversarial regression suite (29 checks)",
+            [
+                sys.executable,
+                "-m",
+                "unittest",
+                "tests/test_adversarial_regression_suite.py",
+            ],
+        ),
+        (
+            "full unit test suite",
             [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
         ),
         (
@@ -35,7 +77,7 @@ def main() -> int:
 
     for label, cmd in steps:
         print(f"\n=== [{label}] ===")
-        proc = subprocess.run(cmd, cwd=ROOT)
+        proc = subprocess.run(cmd, cwd=ROOT)  # noqa: S603  # trusted static gate commands
         passed = proc.returncode == 0
         results.append((label, passed, proc.returncode))
         if not passed:
@@ -44,7 +86,7 @@ def main() -> int:
     print("\n=== QUALITY GATE SUMMARY ===")
     for label, passed, rc in results:
         status = "PASS" if passed else f"FAIL (rc={rc})"
-        print(f"  {label:<40} {status}")
+        print(f"  {label:<45} {status}")
 
     return 0 if overall_ok else 1
 

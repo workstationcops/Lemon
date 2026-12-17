@@ -196,12 +196,12 @@ def parse_decimal(raw: str | None, default: Decimal = ZERO) -> Decimal:
 
 
 def _parse_tz_token(tz_token: str) -> tzinfo:
-    token = tz_token.strip().upper()
-    if token in {"Z", "UTC", "GMT"}:
+    tz_text = tz_token.strip().upper()
+    if tz_text in {"Z", "UTC", "GMT"}:
         return timezone.utc
-    if token == "IST":
+    if tz_text == "IST":
         return IST_TZ
-    match = re.fullmatch(r"([+-])(\d{2}):?(\d{2})", token)
+    match = re.fullmatch(r"([+-])(\d{2}):?(\d{2})", tz_text)
     if not match:
         raise ValueError(f"Unsupported timezone offset: {tz_token!r}")
     sign = 1 if match.group(1) == "+" else -1
@@ -386,7 +386,8 @@ def parse_shopify_orders(
         if is_continuation_row:
             if line_obj is not None:
                 lines_list = last_entry_by_key[key]["lines"]
-                assert isinstance(lines_list, list)
+                if not isinstance(lines_list, list):
+                    raise TypeError("Shopify order entry 'lines' must be a list.")
                 lines_list.append(line_obj)
             continue
 
@@ -480,7 +481,8 @@ def parse_shopify_orders(
     orders: list[ShopifyOrder] = []
     for entry in entries:
         lines_list = entry["lines"]
-        assert isinstance(lines_list, list)
+        if not isinstance(lines_list, list):
+            raise TypeError("Shopify order entry 'lines' must be a list.")
         orders.append(
             ShopifyOrder(
                 order_id=str(entry["order_id"]),

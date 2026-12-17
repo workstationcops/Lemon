@@ -9,7 +9,7 @@
     },
     {
       "name": "exact_decimal_zero_float_money_paths",
-      "description": "No float() or float literals in money/tax paths (src/engine, src/export, src/schema.py).",
+      "description": "No float() or float literals in money/tax paths (src/engine, src/export, src/db, src/schemas, src/schema.py, src/ingest, src/api).",
       "command": ["{python}", "-m", "checks.lint_decimal_money"]
     },
     {

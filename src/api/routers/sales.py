@@ -538,7 +538,7 @@ def multichannel_import_csv_endpoint(
                 )
         else:
             sales = parse_flipkart_sales_csv(payload.tax_report_csv)
-            settlement = (
+            fk_settlement = (
                 parse_flipkart_settlement_csv(payload.settlement_csv)
                 if payload.settlement_csv.strip()
                 else None
@@ -546,12 +546,12 @@ def multichannel_import_csv_endpoint(
             parse_exceptions.extend(sales.exceptions)
             warnings.extend(sales.warnings)
             rows_parsed = len(sales.rows)
-            if settlement is not None:
-                parse_exceptions.extend(settlement.exceptions)
-                warnings.extend(settlement.warnings)
+            if fk_settlement is not None:
+                parse_exceptions.extend(fk_settlement.exceptions)
+                warnings.extend(fk_settlement.warnings)
             lines, bridge_exceptions = build_flipkart_multichannel_lines(
                 sales,
-                settlement,
+                fk_settlement,
                 default_dispatch_state=payload.default_dispatch_state,
             )
             parse_exceptions.extend(bridge_exceptions)
@@ -582,21 +582,21 @@ def multichannel_import_csv_endpoint(
                 "has_settlement_columns": sales.has_settlement_columns,
                 "tax_report_safe_end_state": sales.safe_end_state.value,
             }
-            if settlement is not None:
+            if fk_settlement is not None:
                 parse_summary.update(
                     {
-                        "settlement_rows_parsed": len(settlement.rows),
-                        "settlement_safe_end_state": settlement.safe_end_state.value,
+                        "settlement_rows_parsed": len(fk_settlement.rows),
+                        "settlement_safe_end_state": fk_settlement.safe_end_state.value,
                         "settlement_total_marketplace_fee": str(
-                            settlement.total_marketplace_fee
+                            fk_settlement.total_marketplace_fee
                         ),
                         "settlement_total_marketplace_fee_gst": str(
-                            settlement.total_marketplace_fee_gst
+                            fk_settlement.total_marketplace_fee_gst
                         ),
-                        "settlement_total_tcs": str(settlement.total_tcs),
-                        "settlement_total_tds_194o": str(settlement.total_tds_194o),
+                        "settlement_total_tcs": str(fk_settlement.total_tcs),
+                        "settlement_total_tds_194o": str(fk_settlement.total_tds_194o),
                         "settlement_total_bank_settlement": str(
-                            settlement.total_bank_settlement
+                            fk_settlement.total_bank_settlement
                         ),
                     }
                 )

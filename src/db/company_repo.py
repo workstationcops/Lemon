@@ -208,7 +208,8 @@ class CompanyRepository:
                 "SELECT * FROM companies WHERE company_id = ?",
                 (cid,),
             ).fetchone()
-            assert row is not None
+            if row is None:
+                raise RuntimeError(f"Created company row '{cid}' was not found.")
             return self._db._row_to_company_record(row, active_company_id=active_id)
 
 

@@ -133,6 +133,7 @@ def evaluate_rule26_auth_routing(
 ) -> tuple[Rule26AuthRoutingResult, list[ReconciliationException]]:
     """Enforce CGST Rule 26(1) DSC vs EVC signing rules + Rule 67A Nil return exception."""
     exceptions: list[ReconciliationException] = []
+    allowed: tuple[GSPAuthMode, ...]
 
     if entity_type in DSC_MANDATORY_ENTITIES and not is_nil_return:
         allowed = (GSPAuthMode.DSC_CLASS3,)

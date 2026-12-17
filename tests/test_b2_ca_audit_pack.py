@@ -10,7 +10,7 @@ import json
 import re
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
 import zipfile
 from datetime import date
 from decimal import Decimal

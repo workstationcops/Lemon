@@ -16,7 +16,7 @@ import re
 import sys
 import tempfile
 import tomllib
-import xml.etree.ElementTree as ET
+from defusedxml import ElementTree as ET
 import zipfile
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -2130,7 +2130,7 @@ def _scenario_f04_a2_security_bill_hardening_and_packaging() -> ScenarioOutcome:
     ]
     cli_blocks_wild = False
     try:
-        validate_bind_host("0.0.0.0")
+        validate_bind_host("0.0.0.0")  # noqa: S104  # testing wildcard bind rejection
     except ValueError:
         cli_blocks_wild = True
 
@@ -2295,7 +2295,7 @@ def _scenario_f04_c1b_routers_ui_cleanup_and_local_imap() -> ScenarioOutcome:
         and len(ui_leaks) == 0
     )
 
-    mail_password = "c1bacceptpass16x"
+    mail_password = "c1bacceptpass16x"  # noqa: S105  # synthetic test fixture
 
     def _mime(sender: str, subject: str, filename: str, mime_type: str, body: bytes) -> bytes:
         msg = _email.message.EmailMessage(policy=_email_policy_default)
@@ -6090,6 +6090,107 @@ def _scenario_founder_os_ux() -> ScenarioOutcome:
     )
 
 
+def _scenario_c2_strict_gate() -> ScenarioOutcome:
+    """Verify expanded AST sensors and official GSTN/NIC schema gate end-to-end."""
+    from checks.lint_ai_boundary import find_ai_boundary_violations
+    from checks.lint_decimal_money import find_decimal_money_violations
+    from checks.validate_gstn_nic_schemas import validate_all_gstn_nic_schemas
+
+    repo_ai_clean = find_ai_boundary_violations(ROOT / "src") == []
+    repo_money_clean = find_decimal_money_violations(ROOT) == []
+
+    ingest_float_caught = False
+    api_float_caught = False
+    urllib_caught = False
+    playwright_caught = False
+    urllib_parse_allowed = False
+    ai_playwright_allowed = False
+    schema_gate_ok = False
+    try:
+        schema_errors = validate_all_gstn_nic_schemas()
+        schema_gate_ok = schema_errors == []
+    except Exception:
+        schema_gate_ok = False
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        (tmp_root / "src" / "ingest").mkdir(parents=True)
+        (tmp_root / "src" / "api" / "routers").mkdir(parents=True)
+        (tmp_root / "src" / "api" / "ok_api.py").write_text(
+            "from urllib.parse import urlparse, quote\n", encoding="utf-8"
+        )
+        (tmp_root / "src" / "ingest" / "bad_ingest.py").write_text(
+            "qty = float('1.0')\n", encoding="utf-8"
+        )
+        (tmp_root / "src" / "api" / "routers" / "bad_api.py").write_text(
+            "timeout = 15.0\n", encoding="utf-8"
+        )
+        money_violations = find_decimal_money_violations(tmp_root)
+        ingest_float_caught = any("bad_ingest.py" in v for v in money_violations)
+        api_float_caught = any("bad_api.py" in v for v in money_violations)
+
+        tmp_src = tmp_root / "sensor_src"
+        (tmp_src / "engine").mkdir(parents=True)
+        (tmp_src / "api").mkdir(parents=True)
+        (tmp_src / "ai").mkdir(parents=True)
+        (tmp_src / "engine" / "bad_net.py").write_text(
+            "from urllib.request import urlopen\n", encoding="utf-8"
+        )
+        (tmp_src / "api" / "bad_browser.py").write_text(
+            "import playwright\n", encoding="utf-8"
+        )
+        (tmp_src / "api" / "ok_parse.py").write_text(
+            "from urllib.parse import urlparse\n", encoding="utf-8"
+        )
+        (tmp_src / "ai" / "ok_browser.py").write_text(
+            "from playwright.sync_api import sync_playwright\n", encoding="utf-8"
+        )
+        ai_violations = find_ai_boundary_violations(tmp_src)
+        urllib_caught = any("bad_net.py" in v and "urllib.request" in v for v in ai_violations)
+        playwright_caught = any("bad_browser.py" in v and "playwright" in v for v in ai_violations)
+        urllib_parse_allowed = not any("ok_parse.py" in v for v in ai_violations)
+        ai_playwright_allowed = not any("ok_browser.py" in v for v in ai_violations)
+
+    checks_ok = (
+        repo_ai_clean
+        and repo_money_clean
+        and ingest_float_caught
+        and api_float_caught
+        and urllib_caught
+        and playwright_caught
+        and urllib_parse_allowed
+        and ai_playwright_allowed
+        and schema_gate_ok
+    )
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="C2-STRICT-GATE",
+        title="Strict CI Quality Gate: AST Sensors, Security Lint, Mypy, Frontend Build, JSON Schemas & Fuzz",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics={
+            "repo_ai_clean": str(repo_ai_clean),
+            "repo_money_clean": str(repo_money_clean),
+            "ingest_float_caught": str(ingest_float_caught),
+            "api_float_caught": str(api_float_caught),
+            "urllib_caught": str(urllib_caught),
+            "playwright_caught": str(playwright_caught),
+            "urllib_parse_allowed": str(urllib_parse_allowed),
+            "ai_playwright_allowed": str(ai_playwright_allowed),
+            "schema_gate_ok": str(schema_gate_ok),
+        },
+        alerts=(),
+        detail=(
+            "Verified expanded decimal/AI-boundary AST sensors (src/ingest, src/api, urllib.request, "
+            "playwright allowed only in src/ai), plus official GSTN/NIC Draft 2020-12 schema "
+            "positives and negative mutations."
+            if checks_ok
+            else "Sprint C2 strict gate acceptance check failed."
+        ),
+    )
+
+
 def run_feature_acceptance(
     gateway: AIGateway | None = None,
     write_report: bool = True,
@@ -6159,6 +6260,7 @@ def run_feature_acceptance(
         ("F13", _scenario_f13_api_audit_and_ui),
         ("F13", _scenario_f13_b2_complete_ca_audit_pack_zip),
         ("F13", _scenario_f13_b3_frontend_reliability_switcher_backup),
+        ("F13", _scenario_c2_strict_gate),
     ]
 
     outcomes: list[ScenarioOutcome] = []

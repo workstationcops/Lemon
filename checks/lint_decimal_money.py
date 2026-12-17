@@ -16,6 +16,8 @@ def _money_paths(root: Path) -> list[Path]:
         root / "src" / "export",
         root / "src" / "db",
         root / "src" / "schemas",
+        root / "src" / "ingest",
+        root / "src" / "api",
     ):
         if folder.exists():
             files.extend(sorted(folder.rglob("*.py")))

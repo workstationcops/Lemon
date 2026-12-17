@@ -1,0 +1,339 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lemon.local/schemas/gstn_gstr3b.schema.json",
+  "title": "GSTN GSTR-3B Official JSON Schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "gstin",
+    "ret_period",
+    "sup_details",
+    "inter_sup",
+    "itc_elg",
+    "inward_sup",
+    "intr_ltfee",
+    "tx_pmt"
+  ],
+  "properties": {
+    "gstin": {
+      "$ref": "#/$defs/gstin"
+    },
+    "ret_period": {
+      "type": "string",
+      "pattern": "^(0[1-9]|1[0-2])20[1-9][0-9]$"
+    },
+    "sup_details": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "osup_det",
+        "osup_zero",
+        "osup_nil_exmp",
+        "isup_rev",
+        "osup_nongst"
+      ],
+      "properties": {
+        "osup_det": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["txval", "iamt", "camt", "samt", "csamt"],
+          "properties": {
+            "txval": {"$ref": "#/$defs/non_negative_number"},
+            "iamt": {"$ref": "#/$defs/non_negative_number"},
+            "camt": {"$ref": "#/$defs/non_negative_number"},
+            "samt": {"$ref": "#/$defs/non_negative_number"},
+            "csamt": {"$ref": "#/$defs/non_negative_number"}
+          }
+        },
+        "osup_zero": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["txval", "iamt", "csamt"],
+          "properties": {
+            "txval": {"$ref": "#/$defs/non_negative_number"},
+            "iamt": {"$ref": "#/$defs/non_negative_number"},
+            "csamt": {"$ref": "#/$defs/non_negative_number"}
+          }
+        },
+        "osup_nil_exmp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["txval"],
+          "properties": {
+            "txval": {"$ref": "#/$defs/non_negative_number"}
+          }
+        },
+        "isup_rev": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["txval", "iamt", "camt", "samt", "csamt"],
+          "properties": {
+            "txval": {"$ref": "#/$defs/non_negative_number"},
+            "iamt": {"$ref": "#/$defs/non_negative_number"},
+            "camt": {"$ref": "#/$defs/non_negative_number"},
+            "samt": {"$ref": "#/$defs/non_negative_number"},
+            "csamt": {"$ref": "#/$defs/non_negative_number"}
+          }
+        },
+        "osup_nongst": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["txval"],
+          "properties": {
+            "txval": {"$ref": "#/$defs/non_negative_number"}
+          }
+        }
+      }
+    },
+    "inter_sup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unreg_details", "comp_details", "uin_details"],
+      "properties": {
+        "unreg_details": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/inter_detail"}
+        },
+        "comp_details": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/inter_detail"}
+        },
+        "uin_details": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/inter_detail"}
+        }
+      }
+    },
+    "itc_elg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itc_avl", "itc_rev", "itc_net", "itc_inelg"],
+      "properties": {
+        "itc_avl": {
+          "type": "array",
+          "minItems": 5,
+          "items": {"$ref": "#/$defs/itc_avl_row"}
+        },
+        "itc_rev": {
+          "type": "array",
+          "minItems": 2,
+          "items": {"$ref": "#/$defs/itc_rev_row"}
+        },
+        "itc_net": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["iamt", "camt", "samt", "csamt"],
+          "properties": {
+            "iamt": {"type": "number"},
+            "camt": {"type": "number"},
+            "samt": {"type": "number"},
+            "csamt": {"type": "number"}
+          }
+        },
+        "itc_inelg": {
+          "type": "array",
+          "minItems": 2,
+          "items": {"$ref": "#/$defs/itc_inelg_row"}
+        }
+      }
+    },
+    "inward_sup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["isup_details"],
+      "properties": {
+        "isup_details": {
+          "type": "array",
+          "minItems": 2,
+          "items": {"$ref": "#/$defs/inward_row"}
+        }
+      }
+    },
+    "intr_ltfee": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intr_details", "ltfee_details"],
+      "properties": {
+        "intr_details": {"$ref": "#/$defs/four_heads"},
+        "ltfee_details": {"$ref": "#/$defs/four_heads"}
+      }
+    },
+    "tx_pmt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tx_py", "pdcash", "pditc"],
+      "properties": {
+        "tx_py": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["other_than_rcm", "rcm", "total"],
+          "properties": {
+            "other_than_rcm": {"$ref": "#/$defs/tax_breakup"},
+            "rcm": {"$ref": "#/$defs/tax_breakup"},
+            "total": {"$ref": "#/$defs/tax_breakup"}
+          }
+        },
+        "pdcash": {
+          "type": "array",
+          "minItems": 4,
+          "items": {"$ref": "#/$defs/pdcash_row"}
+        },
+        "pditc": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "i_pdi",
+            "i_pdc",
+            "i_pds",
+            "c_pdi",
+            "c_pdc",
+            "s_pdi",
+            "s_pds"
+          ],
+          "properties": {
+            "i_pdi": {"$ref": "#/$defs/non_negative_number"},
+            "i_pdc": {"$ref": "#/$defs/non_negative_number"},
+            "i_pds": {"$ref": "#/$defs/non_negative_number"},
+            "c_pdi": {"$ref": "#/$defs/non_negative_number"},
+            "c_pdc": {"$ref": "#/$defs/non_negative_number"},
+            "s_pdi": {"$ref": "#/$defs/non_negative_number"},
+            "s_pds": {"$ref": "#/$defs/non_negative_number"}
+          }
+        },
+        "credit_ledger_summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["opening", "closing"],
+          "properties": {
+            "opening": {"$ref": "#/$defs/credit_balance"},
+            "closing": {"$ref": "#/$defs/credit_balance"}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "gstin": {
+      "type": "string",
+      "pattern": "^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
+    },
+    "non_negative_number": {
+      "type": "number",
+      "minimum": 0
+    },
+    "inter_detail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pos", "txval", "iamt"],
+      "properties": {
+        "pos": {
+          "type": "string",
+          "pattern": "^[0-9]{2}$"
+        },
+        "txval": {"$ref": "#/$defs/non_negative_number"},
+        "iamt": {"$ref": "#/$defs/non_negative_number"}
+      }
+    },
+    "itc_avl_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ty", "iamt", "camt", "samt", "csamt"],
+      "properties": {
+        "ty": {
+          "enum": ["IMPG", "IMPS", "ISRC", "ISD", "OTH"]
+        },
+        "iamt": {"$ref": "#/$defs/non_negative_number"},
+        "camt": {"$ref": "#/$defs/non_negative_number"},
+        "samt": {"$ref": "#/$defs/non_negative_number"},
+        "csamt": {"$ref": "#/$defs/non_negative_number"}
+      }
+    },
+    "itc_rev_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ty", "iamt", "camt", "samt", "csamt"],
+      "properties": {
+        "ty": {
+          "enum": ["RUL", "OTH"]
+        },
+        "iamt": {"$ref": "#/$defs/non_negative_number"},
+        "camt": {"$ref": "#/$defs/non_negative_number"},
+        "samt": {"$ref": "#/$defs/non_negative_number"},
+        "csamt": {"$ref": "#/$defs/non_negative_number"}
+      }
+    },
+    "itc_inelg_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ty", "iamt", "camt", "samt", "csamt"],
+      "properties": {
+        "ty": {
+          "enum": ["RUL", "OTH"]
+        },
+        "iamt": {"$ref": "#/$defs/non_negative_number"},
+        "camt": {"$ref": "#/$defs/non_negative_number"},
+        "samt": {"$ref": "#/$defs/non_negative_number"},
+        "csamt": {"$ref": "#/$defs/non_negative_number"}
+      }
+    },
+    "inward_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ty", "inter", "intra"],
+      "properties": {
+        "ty": {
+          "enum": ["GST", "NONGST"]
+        },
+        "inter": {"$ref": "#/$defs/non_negative_number"},
+        "intra": {"$ref": "#/$defs/non_negative_number"}
+      }
+    },
+    "four_heads": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["camt", "samt", "iamt", "csamt"],
+      "properties": {
+        "camt": {"$ref": "#/$defs/non_negative_number"},
+        "samt": {"$ref": "#/$defs/non_negative_number"},
+        "iamt": {"$ref": "#/$defs/non_negative_number"},
+        "csamt": {"$ref": "#/$defs/non_negative_number"}
+      }
+    },
+    "tax_breakup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["igst", "cgst", "sgst", "cess"],
+      "properties": {
+        "igst": {"$ref": "#/$defs/non_negative_number"},
+        "cgst": {"$ref": "#/$defs/non_negative_number"},
+        "sgst": {"$ref": "#/$defs/non_negative_number"},
+        "cess": {"$ref": "#/$defs/non_negative_number"}
+      }
+    },
+    "pdcash_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ty", "intr", "fee", "pen", "oth", "tot"],
+      "properties": {
+        "ty": {
+          "enum": ["IGST", "CGST", "SGST", "CESS"]
+        },
+        "intr": {"$ref": "#/$defs/non_negative_number"},
+        "fee": {"$ref": "#/$defs/non_negative_number"},
+        "pen": {"$ref": "#/$defs/non_negative_number"},
+        "oth": {"$ref": "#/$defs/non_negative_number"},
+        "tot": {"$ref": "#/$defs/non_negative_number"}
+      }
+    },
+    "credit_balance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["igst", "cgst", "sgst"],
+      "properties": {
+        "igst": {"$ref": "#/$defs/non_negative_number"},
+        "cgst": {"$ref": "#/$defs/non_negative_number"},
+        "sgst": {"$ref": "#/$defs/non_negative_number"}
+      }
+    }
+  }
+}

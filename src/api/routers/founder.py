@@ -879,7 +879,7 @@ def founder_assist_stream_endpoint(payload: FounderAssistRequest):
     def _iter_sse():
         while True:
             try:
-                item = event_queue.get(timeout=15.0)
+                item = event_queue.get(timeout=15)
             except queue.Empty:
                 yield ": keepalive\n\n"
                 continue

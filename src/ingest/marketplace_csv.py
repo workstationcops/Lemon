@@ -142,9 +142,9 @@ def _map_headers(keys: list[str], alias_groups: dict[str, frozenset[str]]) -> di
     for idx, key in enumerate(keys):
         if not key:
             continue
-        field = lookup.get(key)
-        if field is not None and field not in mapping:
-            mapping[field] = idx
+        matched_field = lookup.get(key)
+        if matched_field is not None and matched_field not in mapping:
+            mapping[matched_field] = idx
     return mapping
 
 
@@ -422,7 +422,8 @@ def parse_amazon_mtr_csv(
     source = "amazon_mtr_parser"
     text = _prepare_csv_text(csv_text)
     _, header_idx, rows, _, raw_mapping = _locate_header(text, _amazon_mtr_header)
-    assert isinstance(raw_mapping, dict)
+    if not isinstance(raw_mapping, dict):
+        raise TypeError("Amazon MTR header mapping must be a dict.")
     idx: dict[str, int] = raw_mapping
 
     exceptions: list[ReconciliationException] = []
@@ -1405,9 +1406,12 @@ def parse_amazon_settlement_csv(csv_text: str) -> AmazonSettlementParseResult:
     """Parse Amazon settlement V2 Flat File (TSV/CSV) or Date Range unified wide CSV."""
     text = _prepare_csv_text(csv_text)
     _, header_idx, rows, _, info = _locate_header(text, _amazon_settlement_header)
-    assert isinstance(info, dict)
+    if not isinstance(info, dict):
+        raise TypeError("Amazon settlement header metadata must be a dict.")
     fmt = info.get("format")
     mapping = info.get("map")
+    if not isinstance(mapping, dict):
+        raise TypeError("Amazon settlement header mapping must be a dict.")
     if fmt == "date_range_wide":
         return _parse_amazon_settlement_wide(rows, header_idx, mapping)
     return _parse_amazon_settlement_v2(rows, header_idx, mapping)
@@ -1489,7 +1493,8 @@ def parse_flipkart_sales_csv(csv_text: str) -> FlipkartSalesParseResult:
     source = "flipkart_sales_parser"
     text = _prepare_csv_text(csv_text)
     _, header_idx, rows, _, raw_mapping = _locate_header(text, _flipkart_sales_header)
-    assert isinstance(raw_mapping, dict)
+    if not isinstance(raw_mapping, dict):
+        raise TypeError("Flipkart sales header mapping must be a dict.")
     idx: dict[str, int] = raw_mapping
 
     settlement_column_fields = (
@@ -1914,7 +1919,8 @@ def parse_flipkart_settlement_csv(csv_text: str) -> FlipkartSettlementParseResul
     _, header_idx, rows, _, raw_mapping = _locate_header(
         text, _flipkart_settlement_header
     )
-    assert isinstance(raw_mapping, dict)
+    if not isinstance(raw_mapping, dict):
+        raise TypeError("Flipkart settlement header mapping must be a dict.")
     idx: dict[str, int] = raw_mapping
 
     exceptions: list[ReconciliationException] = []
@@ -2240,13 +2246,13 @@ def build_amazon_multichannel_lines(
                 account_level_total += srow.amount
                 account_level_count += 1
                 continue
-            bucket_key = order_index.get(order_key)
-            if bucket_key is None:
+            lookup_bucket = order_index.get(order_key)
+            if lookup_bucket is None:
                 unmatched_by_order[order_key] = (
                     unmatched_by_order.get(order_key, ZERO) + abs(srow.amount)
                 )
                 continue
-            b = buckets[bucket_key]
+            b = buckets[lookup_bucket]
             category = srow.category
             if category == "commission_fee":
                 b["set_fee"] -= srow.amount
@@ -2433,20 +2439,20 @@ def build_flipkart_multichannel_lines(
                 account_level_count += 1
                 continue
             srow_item_key = normalize_order_id(srow.order_item_id)
-            bucket_key = (
+            lookup_bucket = (
                 order_item_index.get((order_key, srow_item_key))
                 if srow_item_key
                 else None
             )
-            if bucket_key is None:
-                bucket_key = order_index.get(order_key)
-            if bucket_key is None:
+            if lookup_bucket is None:
+                lookup_bucket = order_index.get(order_key)
+            if lookup_bucket is None:
                 unmatched_by_order[order_key] = (
                     unmatched_by_order.get(order_key, ZERO)
                     + abs(srow.bank_settlement_value)
                 )
                 continue
-            b = buckets[bucket_key]
+            b = buckets[lookup_bucket]
             b["set_fee"] += srow.marketplace_fee
             b["set_fee_gst"] += srow.marketplace_fee_gst
             b["set_tcs"] += srow.tcs_total

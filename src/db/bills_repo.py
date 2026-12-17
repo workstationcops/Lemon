@@ -313,7 +313,8 @@ class BillsRepository:
                 "SELECT result_json FROM purchase_bills WHERE bill_id = ?",
                 (bill_id,),
             ).fetchone()
-            assert row is not None
+            if row is None:
+                raise RuntimeError(f"Saved purchase bill row '{bill_id}' was not found.")
             result = PurchaseBillResult.model_validate_json(str(row["result_json"]))
             self._db._insert_audit(
                 conn,
@@ -485,7 +486,8 @@ class BillsRepository:
                 "SELECT result_json FROM purchase_bills WHERE bill_id = ?",
                 (target_id,),
             ).fetchone()
-            assert res_row is not None
+            if res_row is None:
+                raise RuntimeError(f"Updated purchase bill row '{target_id}' was not found.")
             result = PurchaseBillResult.model_validate_json(str(res_row["result_json"]))
             action = (
                 "bill_approved"
@@ -851,18 +853,18 @@ class BillsRepository:
                     removed_ids.append(bid)
 
             if removed_ids:
-                placeholders = ",".join("?" for _ in removed_ids)
-                conn.execute(
-                    f"DELETE FROM purchase_bills WHERE company_id = ? AND bill_id IN ({placeholders})",
-                    [cid, *removed_ids],
+                id_pairs = [(cid, bid) for bid in removed_ids]
+                conn.executemany(
+                    "DELETE FROM purchase_bills WHERE company_id = ? AND bill_id = ?",
+                    id_pairs,
                 )
-                conn.execute(
-                    f"DELETE FROM gmail_synced_attachments WHERE company_id = ? AND bill_id IN ({placeholders})",
-                    [cid, *removed_ids],
+                conn.executemany(
+                    "DELETE FROM gmail_synced_attachments WHERE company_id = ? AND bill_id = ?",
+                    id_pairs,
                 )
-                conn.execute(
-                    f"DELETE FROM bill_documents WHERE company_id = ? AND bill_id IN ({placeholders})",
-                    [cid, *removed_ids],
+                conn.executemany(
+                    "DELETE FROM bill_documents WHERE company_id = ? AND bill_id = ?",
+                    id_pairs,
                 )
                 profile = self._db._read_brand_profile(conn, company_id=cid)
                 drafts = self.reconcile_and_sync_bills(

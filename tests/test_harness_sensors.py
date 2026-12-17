@@ -51,6 +51,47 @@ class TestHarnessSensors(unittest.TestCase):
             violations = find_ai_boundary_violations(src_root)
             self.assertEqual(len(violations), 8)
 
+    def test_ai_boundary_sensor_catches_network_and_browser_clients(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src_root = Path(tmp) / "src"
+            (src_root / "engine").mkdir(parents=True)
+            (src_root / "api").mkdir(parents=True)
+            (src_root / "ai").mkdir(parents=True)
+            (src_root / "ingest").mkdir(parents=True)
+            (src_root / "engine" / "bad_net.py").write_text(
+                "import urllib\n"
+                "import urllib.request\n"
+                "from urllib.request import urlopen\n"
+                "from urllib import request\n"
+                "import urllib3\n"
+                "import playwright\n"
+                "from playwright.sync_api import sync_playwright\n"
+                "from http import client\n"
+                "import aiohttp\n",
+                encoding="utf-8",
+            )
+            (src_root / "api" / "bad_api.py").write_text(
+                "from urllib.parse import urlparse, quote\n"
+                "import urllib.parse\n",
+                encoding="utf-8",
+            )
+            (src_root / "ai" / "ok_ai.py").write_text(
+                "from playwright.sync_api import sync_playwright\n"
+                "from urllib.request import urlopen\n",
+                encoding="utf-8",
+            )
+            (src_root / "ingest" / "bad_ingest.py").write_text(
+                "from src.ai import bill_extractor\n", encoding="utf-8"
+            )
+            violations = find_ai_boundary_violations(src_root)
+            forbidden_lines = [v for v in violations if "bad_net.py" in v]
+            self.assertEqual(len(forbidden_lines), 9)
+            self.assertEqual([v for v in violations if "bad_api.py" in v], [])
+            self.assertEqual([v for v in violations if "ok_ai.py" in v], [])
+            ingest_violations = [v for v in violations if "bad_ingest.py" in v]
+            self.assertEqual(len(ingest_violations), 1)
+            self.assertIn("forbidden in engine/export/db/schemas/ingest", ingest_violations[0])
+
     def test_decimal_money_sensor_catches_synthetic_floats(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -58,6 +99,8 @@ class TestHarnessSensors(unittest.TestCase):
             (root / "src" / "db").mkdir(parents=True)
             (root / "src" / "schemas").mkdir(parents=True)
             (root / "src" / "db" / "repos").mkdir(parents=True)
+            (root / "src" / "ingest").mkdir(parents=True)
+            (root / "src" / "api" / "routers").mkdir(parents=True)
             (root / "src" / "engine" / "bad_math.py").write_text(
                 "x = float('1.5')\ny = 0.18\n", encoding="utf-8"
             )
@@ -73,8 +116,14 @@ class TestHarnessSensors(unittest.TestCase):
             (root / "src" / "db" / "repos" / "bad_nested.py").write_text(
                 "ratio = float('1.0')\n", encoding="utf-8"
             )
+            (root / "src" / "ingest" / "bad_ingest.py").write_text(
+                "qty = float('1.0')\n", encoding="utf-8"
+            )
+            (root / "src" / "api" / "routers" / "bad_api.py").write_text(
+                "timeout = 15.0\n", encoding="utf-8"
+            )
             violations = find_decimal_money_violations(root)
-            self.assertEqual(len(violations), 7)
+            self.assertEqual(len(violations), 9)
 
     def test_evals_pass_pow_3_zero_regressions(self) -> None:
         root = Path(__file__).resolve().parents[1]

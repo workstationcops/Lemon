@@ -590,7 +590,10 @@ def _evaluate_variant_gst_context(
                 and lookup_hsn(raw_hsn) is not None
             ):
                 upgraded = lookup_hsn(raw_hsn)
-                assert upgraded is not None
+                if upgraded is None:
+                    raise RuntimeError(
+                        f"HSN '{raw_hsn}' catalog entry unexpectedly missing during upgrade."
+                    )
                 proposed_hsn = upgraded.code
                 entry = upgraded
             else:
@@ -944,7 +947,8 @@ def _build_product_level_cards(
     distinct_targets = {(ctx[3], ctx[4]) for ctx in resolved}
     distinct_hsns = {ctx[2] for ctx in resolved}
     first_snap, first_entry, first_hsn, first_rate, first_target = resolved[0]
-    assert first_entry is not None and first_rate is not None and first_target is not None
+    if first_entry is None or first_rate is None or first_target is None:
+        raise RuntimeError("Resolved Shopify variant entry was incomplete.")
 
     # Multi-variant product with variants in DIFFERENT GST slabs (e.g., 5% S & 18% XL): hold product-level writes!
     if len(distinct_targets) > 1 or len(distinct_hsns) > 1:
