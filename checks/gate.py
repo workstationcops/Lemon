@@ -81,6 +81,17 @@ def main() -> int:
             ],
         ),
         (
+            "bill tax classifier golden evals (offline k=3)",
+            [
+                sys.executable,
+                "-m",
+                "checks.evals.suites.bill_tax_classifier_eval",
+                "--offline",
+                "--k",
+                "3",
+            ],
+        ),
+        (
             "feature acceptance & LLM judge",
             [sys.executable, "-m", "checks.feature_acceptance"],
         ),

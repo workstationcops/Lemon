@@ -753,6 +753,20 @@ def verify_and_book_purchase_bill(
             bill_id=bill_id,
         )
 
+    if draft.tax_classifier_needs_review and not draft.founder_approved:
+        _add_ex(
+            exceptions,
+            code="TAX_CLASSIFICATION_NEEDS_REVIEW",
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=tax_total,
+            narration=(
+                draft.tax_classifier_reason
+                or "Expense category or tax treatment needs CA/founder confirmation before claiming ITC."
+            ),
+            bill_id=bill_id,
+        )
+
     # Effective GST slab sanity check on non-RCM taxed bills
     if not is_rcm and taxable_value > ZERO and tax_total > ZERO and not draft.founder_approved:
         eff_pct = (tax_total * HUNDRED) / taxable_value

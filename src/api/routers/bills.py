@@ -14,6 +14,10 @@ from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 
 
+from src.ai.bill_decisions import (
+    apply_tax_classification_to_draft,
+    classify_draft_tax_with_decisions,
+)
 from src.ai.bill_extractor import extract_and_screen_purchase_bill, extract_purchase_bill
 from src.ai.fx_rates import lookup_usd_inr_rate
 from src.ai.gateway import AIGateway
@@ -64,6 +68,53 @@ from src.schema import (
 )
 
 router = APIRouter()
+FOUR_DP = Decimal("0.0001")
+ZERO = Decimal("0.00")
+
+
+def _draft_has_classification_content(draft: PurchaseBillDraft) -> bool:
+    return bool(
+        draft.vendor_name.strip()
+        or draft.description.strip()
+        or draft.hsn_or_sac.strip()
+        or draft.total_amount > ZERO
+        or draft.usd_amount > ZERO
+    )
+
+
+def _classify_draft_before_booking(
+    draft: PurchaseBillDraft,
+    *,
+    raw_text: str = "",
+    brand_gstin: str = "",
+    gateway: AIGateway | None = None,
+) -> PurchaseBillDraft:
+    """Run BILL_TAX_CLASSIFIER only when the extractor has not populated a bucket hint yet."""
+    if draft.founder_approved or draft.expense_bucket_hint:
+        return draft
+    if not _draft_has_classification_content(draft):
+        return draft
+    gw = gateway if gateway is not None else AIGateway()
+    clf = classify_draft_tax_with_decisions(
+        draft,
+        raw_text=raw_text or draft.raw_excerpt,
+        brand_gstin=brand_gstin,
+        gateway=gw,
+    )
+    updated = apply_tax_classification_to_draft(
+        draft, clf, offline_mode=gw.offline_mode
+    )
+    if clf.used_decisions:
+        cost = clf.inr_cost.quantize(FOUR_DP, rounding=ROUND_HALF_UP)
+        if cost > ZERO:
+            updated = updated.model_copy(
+                update={
+                    "ai_cost_inr": (updated.ai_cost_inr + cost).quantize(
+                        FOUR_DP, rounding=ROUND_HALF_UP
+                    )
+                }
+            )
+    return updated
 
 
 def _bill_upload_error(message: str) -> JSONResponse:
@@ -84,13 +135,17 @@ def purchase_bill_samples_endpoint() -> dict[str, Any]:
     brand_gstin = "27AABCL1234C1Z4"
     gateway = AIGateway(offline_mode=True)
     drafts = [
-        extract_purchase_bill(
+        _classify_draft_before_booking(
+            extract_purchase_bill(
+                raw_text=item["raw_text"],
+                filename=item["filename"],
+                source=PurchaseBillSource(item["source"]),
+                bill_id=item["bill_id"],
+                brand_gstin=brand_gstin,
+                gateway=gateway,
+            ),
             raw_text=item["raw_text"],
-            filename=item["filename"],
-            source=PurchaseBillSource(item["source"]),
-            bill_id=item["bill_id"],
             brand_gstin=brand_gstin,
-            gateway=gateway,
         )
         for item in load_sample_purchase_bill_texts()
     ]
@@ -148,6 +203,11 @@ def extract_purchase_bill_endpoint(payload: PurchaseBillExtractRequest) -> JSONR
         mime_type=mime_type,
         filename=payload.filename,
         source=source,
+        brand_gstin=payload.brand_gstin,
+    )
+    draft = _classify_draft_before_booking(
+        draft,
+        raw_text=raw_text,
         brand_gstin=payload.brand_gstin,
     )
     result = verify_and_book_purchase_bill(
@@ -232,6 +292,12 @@ async def upload_purchase_bill_endpoint(
             decision.skip_reason or "This document is not a valid GST purchase invoice for your company."
         )
 
+    draft = _classify_draft_before_booking(
+        draft,
+        raw_text=raw_text,
+        brand_gstin=resolved_brand_gstin,
+    )
+
     if save_to_workspace and store is not None:
         result, _ = store.save_purchase_bill(draft, booking_date=date.today(), actor="founder")
         store.save_bill_document(
@@ -263,8 +329,13 @@ async def upload_purchase_bill_endpoint(
 
 @router.post("/api/v1/bills/verify")
 def verify_purchase_bill_endpoint(payload: PurchaseBillVerifyRequest) -> JSONResponse:
-    result = verify_and_book_purchase_bill(
+    draft = _classify_draft_before_booking(
         payload.draft,
+        raw_text=payload.draft.raw_excerpt,
+        brand_gstin=payload.brand_gstin,
+    )
+    result = verify_and_book_purchase_bill(
+        draft,
         brand_state=payload.brand_state,
         brand_gstin=payload.brand_gstin,
         booking_date=payload.booking_date,
@@ -274,8 +345,16 @@ def verify_purchase_bill_endpoint(payload: PurchaseBillVerifyRequest) -> JSONRes
 
 @router.post("/api/v1/bills/batch")
 def verify_purchase_bill_batch_endpoint(payload: PurchaseBillBatchRequest) -> JSONResponse:
+    classified_bills = [
+        _classify_draft_before_booking(
+            draft,
+            raw_text=draft.raw_excerpt,
+            brand_gstin=payload.brand_gstin,
+        )
+        for draft in payload.bills
+    ]
     batch = reconcile_purchase_bill_batch(
-        payload.bills,
+        classified_bills,
         brand_state=payload.brand_state,
         brand_gstin=payload.brand_gstin,
         booking_date=payload.booking_date,
@@ -1026,6 +1105,12 @@ def _run_gmail_sync(
             )
             continue
 
+        draft = _classify_draft_before_booking(
+            draft,
+            raw_text=raw_text,
+            brand_gstin=brand_gstin,
+            gateway=gw,
+        )
         result = verify_and_book_purchase_bill(
             draft,
             brand_state=brand_state,

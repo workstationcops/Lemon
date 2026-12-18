@@ -16,6 +16,8 @@ from typing import Any
 
 from src.ai.bill_decisions import (
     BillGatekeeperDecision,
+    apply_tax_classification_to_draft,
+    classify_draft_tax_with_decisions,
     screen_bill_document_with_decisions,
 )
 from src.ai.gateway import AIGateway
@@ -1086,6 +1088,12 @@ def _extract_purchase_bill_core(
                     "raw_excerpt": (
                         f"PROMPT_INJECTION_SUSPECTED: {quarantined.raw_excerpt}"
                     )[:280],
+                    "expense_bucket_hint": "manual_ca_review",
+                    "tax_classifier_needs_review": True,
+                    "tax_classifier_reason": (
+                        "Prompt-injection instructions detected inside untrusted bill "
+                        "evidence; held safely for human review."
+                    ),
                 }
             )
         else:
@@ -1101,6 +1109,12 @@ def _extract_purchase_bill_core(
                 ),
                 ai_cost_inr=gate_cost,
                 raw_excerpt=f"PROMPT_INJECTION_SUSPECTED: {gate.reason}"[:280],
+                expense_bucket_hint="manual_ca_review",
+                tax_classifier_needs_review=True,
+                tax_classifier_reason=(
+                    "Prompt-injection instructions detected inside untrusted bill "
+                    "evidence; held safely for human review."
+                ),
             )
         decision = _gate_screening_decision(
             gate,
@@ -1164,6 +1178,36 @@ def _extract_purchase_bill_core(
         draft_obj: PurchaseBillDraft,
         decision_obj: BillScreeningDecision,
     ) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
+        if (
+            decision_obj.is_relevant_gst_invoice
+            and not draft_obj.founder_approved
+            and not draft_obj.expense_bucket_hint
+            and (
+                draft_obj.vendor_name.strip()
+                or draft_obj.description.strip()
+                or draft_obj.hsn_or_sac.strip()
+                or draft_obj.total_amount > ZERO
+                or draft_obj.usd_amount > ZERO
+            )
+        ):
+            clf = classify_draft_tax_with_decisions(
+                draft_obj,
+                raw_text=clean_text or draft_obj.raw_excerpt,
+                brand_gstin=brand_gstin,
+                gateway=gw,
+            )
+            draft_obj = apply_tax_classification_to_draft(
+                draft_obj, clf, offline_mode=gw.offline_mode
+            )
+            if clf.used_decisions:
+                clf_cost = clf.inr_cost.quantize(FOUR_DP, rounding=ROUND_HALF_UP)
+                draft_obj = draft_obj.model_copy(
+                    update={
+                        "ai_cost_inr": (
+                            draft_obj.ai_cost_inr + clf_cost
+                        ).quantize(FOUR_DP, rounding=ROUND_HALF_UP)
+                    }
+                )
         if gate.used_decisions:
             gate_cost = gate.inr_cost.quantize(FOUR_DP, rounding=ROUND_HALF_UP)
             updates: dict[str, Any] = {

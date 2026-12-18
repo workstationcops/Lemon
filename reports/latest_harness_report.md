@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.4810`
-- **Summary:** All 62 feature acceptance test scenarios successfully passed. The accounting books remain perfectly balanced (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected, and founder alert messages are crystal clear, actionable, and presented in plain English.
+- **Judge Cost:** `Rs 0.5089`
+- **Summary:** All 63 feature acceptance test scenarios passed successfully across all modules (F01 to F13 and decisions gates). The books stay perfectly balanced (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected based on contextual integrity, and founder alert messages are exceptionally clear, actionable, and formatted in plain English with exact Rupee amounts and statutory citations.
 
 ## Scenarios Checked
 
@@ -103,9 +103,12 @@
 - **Numbers Verified:** `initial_goods_itc=4000.00, cleared_goods_itc=4600.00, cleared_services_itc=8426.70, blocked_sec17_5_itc=210.00, rcm_igst=596.70`
 - **Alerts Verified:**
   - Foreign USD bill (Shopify International Limited): confirm FX rate Rs 85.00/USD so Lemon can pay Rs 596.70 18% Reverse Charge IGST in Table 3.1(d) and claim Rs 596.70 back in Table 4(A)(3).
+  - Foreign SaaS/ad supplier with no valid Indian GSTIN and non-INR currency — 18% Reverse Charge IGST review required.
   - Food/hospitality/personal expense (Spice Garden Restaurant & Cafe): Rs 210.00 GST is BLOCKED under Section 17(5). Lemon will book the expense cleanly without falsely claiming this GST credit — approve to confirm.
+  - Blocked restaurant/hospitality SAC code detected — GST input credit is blocked under Section 17(5); held for founder review.
   - Invoice number 'SGP/2627/08?9' is smudged or missing. Fix the exact invoice number so GSTR-2B matching works cleanly.
   - Scan confidence is 45.00% (below Lemon's 90% auto-book threshold). Verify the numbers against the original photo and click Approve.
+  - Prompt-injection instructions detected inside untrusted bill evidence; held safely for human review.
 
 ### [PASS] F04-S2 — F04 Non-Bypassable Hard Blocks, Other-State CGST Block & Duplicate Prevention
 - **Feature:** `F04` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
@@ -370,7 +373,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=069fb821a1f8eca7`
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=58b04234b9b298cb`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -397,9 +400,14 @@
 - **Detail:** Verified Rs 0 deterministic wrong-GSTIN/unsupported-binary rejection, mocked Decisions multimodal PDF acceptance, proforma skip, blurry scan quarantine, prompt-injection quarantine, and 20-case golden offline eval at Rs 0 (k=3).
 - **Numbers Verified:** `fast_path_ok=True, decisions_ok=True, golden_ok=True, golden_cases=20, golden_calls=57, golden_inr=0, mocked_http_calls=4`
 
+### [PASS] D3-BILL-TAX-CLASSIFIER — Bill Expense, Sec 17(5) & Foreign RCM Classifier: Fast-Paths, Calibrated Gates & Golden Evals
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified Rs 0 HSN/domestic fast-paths, disguised Sec 17(5), unknown foreign SaaS RCM, ambiguous manual quarantine, adversarial injection quarantine, deterministic hard locks, and 22-case golden offline eval at Rs 0 (k=3).
+- **Numbers Verified:** `fast_path_ok=True, gates_ok=True, locks_ok=True, golden_ok=True, golden_cases=22, golden_calls=57, golden_inr=0, sec_17_5_recall=1`
+
 ## Judge Findings
 
-- All 62 scenarios across features F01 through F13 and supplementary gates passed successfully.
-- Trial balances and ledgers maintain exact equality between total debits and credits across all tests.
-- Safe end-states are correctly assigned and enforced according to data quality and compliance requirements.
-- Founder alerts provide precise, actionable guidance in plain English without ambiguous technical jargon.
+- Every scenario across F01 through F13 reported 'passed': true.
+- Trial balances and accounting entries maintain strict equality between Debits and Credits (Dr == Cr) across all test runs.
+- Safe end-states are correctly triggered (e.g., hard_integrity_block on adversarial items/broken math, needs_review on tax variances or incomplete metadata, and auto_verified on clean syncs).
+- Founder alerts contain precise actionable insights, referencing exact statutory sections (CGST Sec 76, Sec 17(5), Sec 194C, Rule 36(4), etc.) and clear next steps without technical jargon.

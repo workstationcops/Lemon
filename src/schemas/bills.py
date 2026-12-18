@@ -78,6 +78,9 @@ class PurchaseBillDraft(BaseModel):
     )
     raw_excerpt: str = ""
     founder_approved: bool = False
+    expense_bucket_hint: str = ""
+    tax_classifier_needs_review: bool = False
+    tax_classifier_reason: str = ""
 
 
 class PurchaseBillExtractRequest(BaseModel):
