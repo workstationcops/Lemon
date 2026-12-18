@@ -10,6 +10,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 
+from src.ai.hsn_decisions import attach_shopify_hsn_suggestions
 from src.ai.shopify_graphql import ShopifyGraphQLClient
 from src.engine.gst import (
     check_inverted_duty_trapped_itc,
@@ -31,6 +32,7 @@ from src.engine.shopify_sync import (
     POLICY_1_2_1_NOTICE,
     audit_shopify_catalog,
     load_sample_shopify_catalog_json,
+    parse_shopify_catalog_json,
     validate_approved_diffs,
 )
 from src.ingest.marketplace_csv import (
@@ -63,6 +65,7 @@ from src.schema import (
     ShopifyApplyDiffsRequest,
     ShopifyApplyDiffsResult,
     ShopifyAuditRequest,
+    ShopifyVariantSnapshot,
     TriageBucket,
 )
 
@@ -267,6 +270,18 @@ def shopify_sample_catalog_endpoint() -> dict[str, Any]:
 def shopify_audit_endpoint(payload: ShopifyAuditRequest) -> JSONResponse:
     """Audit Shopify 2026-07+ products for GST 2.0 slabs, Table 12 HSN, and Coupon Cliffs."""
     res = audit_shopify_catalog(payload)
+    snapshots: list[ShopifyVariantSnapshot] = []
+    if payload.catalog_json.strip():
+        snapshots, _, _ = parse_shopify_catalog_json(
+            payload.catalog_json,
+            explicit_registry=payload.collection_registry,
+        )
+    sku_overrides = get_workspace_store().get_sku_hsn_override_map()
+    res = attach_shopify_hsn_suggestions(
+        res,
+        snapshots,
+        sku_hsn_overrides=sku_overrides,
+    )
     return _safe_response(res)
 
 

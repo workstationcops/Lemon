@@ -4,10 +4,11 @@ All monetary values, tax rates, and quantities use exact Decimal precision.
 Floats are strictly forbidden in this module.
 """
 
-from decimal import Decimal
+import re
+from decimal import Decimal, InvalidOperation
 from enum import Enum
-from typing import Any
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Any, Literal
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.schemas.common import MAX_SAFE_MONEY, SafeEndState
 from src.schemas.gst import ReconciliationException
@@ -16,6 +17,7 @@ __all__ = [
     "ShopifyTaxMode",
     "ShopifySyncActionType",
     "ShopifyVariantSnapshot",
+    "ShopifyHSNSuggestion",
     "ShopifyComplianceDiffCard",
     "ShopifyAuditRequest",
     "ShopifyAuditResult",
@@ -23,6 +25,19 @@ __all__ = [
     "ShopifyApplyDiffsRequest",
     "ShopifyApplyDiffsResult",
 ]
+
+_ALLOWED_HSN_RATE_PCTS = frozenset(
+    {
+        Decimal("0.00"),
+        Decimal("3.00"),
+        Decimal("5.00"),
+        Decimal("12.00"),
+        Decimal("18.00"),
+        Decimal("28.00"),
+        Decimal("40.00"),
+    }
+)
+_HSN_CODE_RE = re.compile(r"^[0-9]{6}([0-9]{2})?$")
 
 
 class ShopifyTaxMode(str, Enum):
@@ -57,6 +72,65 @@ class ShopifyVariantSnapshot(BaseModel):
     current_collections: tuple[str, ...] = ()
     current_collection_ids: dict[str, str] = Field(default_factory=dict)
     current_metafields: dict[str, str] = Field(default_factory=dict)
+
+
+class ShopifyHSNSuggestion(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    sku: str = Field(..., min_length=1)
+    title: str = Field(..., min_length=1)
+    current_hsn: str = ""
+    suggested_hsn: str = Field(..., min_length=1)
+    hsn_description: str = ""
+    gst_rate_pct: Decimal | None = None
+    confidence: Decimal = Field(default=Decimal("0.0000"), ge=Decimal("0"), le=Decimal("1"))
+    margin: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("1"))
+    needs_founder_confirmation: Literal[True] = True
+    can_confirm_override: bool = False
+    plain_english_explanation: str = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_hsn_suggestion_invariants(self) -> "ShopifyHSNSuggestion":
+        if not isinstance(self.confidence, Decimal) or not self.confidence.is_finite():
+            raise ValueError("confidence must be a finite Decimal.")
+        if self.confidence < Decimal("0") or self.confidence > Decimal("1"):
+            raise ValueError("confidence must be between 0 and 1.")
+        if self.margin is not None:
+            if not isinstance(self.margin, Decimal) or not self.margin.is_finite():
+                raise ValueError("margin must be a finite Decimal when provided.")
+            if self.margin < Decimal("0") or self.margin > Decimal("1"):
+                raise ValueError("margin must be between 0 and 1.")
+
+        if self.suggested_hsn == "needs_ca_hsn_review":
+            if self.gst_rate_pct is not None:
+                raise ValueError(
+                    "needs_ca_hsn_review suggestions must have gst_rate_pct == None."
+                )
+            if self.can_confirm_override is not False:
+                raise ValueError(
+                    "needs_ca_hsn_review suggestions cannot confirm overrides."
+                )
+            return self
+
+        if not _HSN_CODE_RE.fullmatch(self.suggested_hsn):
+            raise ValueError(
+                "suggested_hsn must be needs_ca_hsn_review or an ASCII 6/8 digit HSN code."
+            )
+        if self.gst_rate_pct is None:
+            raise ValueError("Matched HSN suggestions must include gst_rate_pct.")
+        if not isinstance(self.gst_rate_pct, Decimal) or not self.gst_rate_pct.is_finite():
+            raise ValueError("gst_rate_pct must be a finite Decimal.")
+        try:
+            quantized = self.gst_rate_pct.quantize(Decimal("0.01"))
+        except InvalidOperation as exc:
+            raise ValueError("gst_rate_pct is not a valid Decimal rate.") from exc
+        if quantized not in _ALLOWED_HSN_RATE_PCTS:
+            raise ValueError(
+                f"gst_rate_pct {self.gst_rate_pct} is not an allowed GST 2.0 rate."
+            )
+        if self.can_confirm_override is not True:
+            raise ValueError("Matched HSN suggestions must set can_confirm_override=True.")
+        return self
 
 
 class ShopifyComplianceDiffCard(BaseModel):
@@ -119,6 +193,7 @@ class ShopifyAuditResult(BaseModel):
     blocked_count: int = 0
     total_monthly_coupon_cliff_leak: Decimal = Field(default=Decimal("0.00"))
     diffs: tuple[ShopifyComplianceDiffCard, ...] = ()
+    hsn_suggestions: tuple[ShopifyHSNSuggestion, ...] = ()
     clean_skus: tuple[str, ...] = ()
     managed_mode_guide_steps: tuple[str, ...] = ()
     policy_1_2_1_notice: str = ""

@@ -7451,6 +7451,291 @@ def _scenario_d4_bank_triage() -> ScenarioOutcome:
     )
 
 
+def _scenario_d5_hsn_matcher() -> ScenarioOutcome:
+    """Verify Shopify audit -> HSN matcher suggestion -> founder override -> Rs 0 fast-path flow."""
+    import httpx
+
+    from src.ai.hsn_decisions import NEEDS_CA_HSN_REVIEW
+    from src.schema import ShopifyAuditRequest
+
+    checks_ok = False
+    metrics: dict[str, Any] = {}
+    try:
+        catalog = json.dumps(
+            {
+                "products": {
+                    "edges": [
+                        {
+                            "node": {
+                                "id": "gid://shopify/Product/9901",
+                                "title": "100% Cotton Crewneck Knitted T-Shirt",
+                                "productType": "Apparel",
+                                "collections": {"edges": []},
+                                "metafields": {"edges": []},
+                                "variants": {
+                                    "edges": [
+                                        {
+                                            "node": {
+                                                "id": "gid://shopify/ProductVariant/9902",
+                                                "sku": "SKU-D5-TSHIRT",
+                                                "price": "899.00",
+                                                "planned_discount_pct": "0.00",
+                                                "monthly_units": 50,
+                                                "inventoryItem": {
+                                                    "id": "gid://shopify/InventoryItem/9903",
+                                                    "harmonizedSystemCode": "",
+                                                },
+                                            }
+                                        }
+                                    ]
+                                },
+                            }
+                        },
+                        {
+                            "node": {
+                                "id": "gid://shopify/Product/9911",
+                                "title": "Verified Everyday Cotton Tee",
+                                "productType": "Apparel",
+                                "collections": {"edges": []},
+                                "metafields": {"edges": []},
+                                "variants": {
+                                    "edges": [
+                                        {
+                                            "node": {
+                                                "id": "gid://shopify/ProductVariant/9912",
+                                                "sku": "SKU-D5-VALID",
+                                                "price": "899.00",
+                                                "planned_discount_pct": "0.00",
+                                                "monthly_units": 50,
+                                                "inventoryItem": {
+                                                    "id": "gid://shopify/InventoryItem/9913",
+                                                    "harmonizedSystemCode": "610910",
+                                                },
+                                            }
+                                        }
+                                    ]
+                                },
+                            }
+                        },
+                    ]
+                }
+            }
+        )
+        audit_request = ShopifyAuditRequest(catalog_json=catalog)
+        deterministic = audit_shopify_catalog(audit_request)
+        det_json = deterministic.model_dump(mode="json")
+        preserved_keys = (
+            "safe_end_state",
+            "shop_domain",
+            "api_version",
+            "tax_mode",
+            "products_scanned",
+            "clean_skus_count",
+            "executable_diffs_count",
+            "advisory_or_hold_count",
+            "blocked_count",
+            "total_monthly_coupon_cliff_leak",
+            "diffs",
+            "clean_skus",
+            "exceptions",
+            "warnings",
+            "plain_english_summary",
+        )
+
+        def _preserved(result_json: dict[str, Any]) -> bool:
+            return all(result_json[key] == det_json[key] for key in preserved_keys)
+
+        def _extract_result(response_obj: Any) -> dict[str, Any]:
+            body = response_obj.json()
+            if response_obj.status_code == 200:
+                return body
+            return body.get("result", {})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_patch = patch.dict(
+                os.environ,
+                {
+                    "GEMINI_API_KEY": "",
+                    "GOOGLE_API_KEY": "",
+                    "LEMON_OFFLINE_MODE": "1",
+                    "HSN_MATCHER_DECISIONS_BUDGET_INR": "",
+                },
+            )
+            env_patch.start()
+            store = WorkspaceStore(Path(tmp) / "d5_hsn_accept.db")
+            set_workspace_store(store)
+            try:
+                calls = {"count": 0, "http": 0}
+
+                def handler(request_obj: httpx.Request) -> httpx.Response:
+                    calls["http"] += 1
+                    sent = json.loads(request_obj.content.decode("utf-8"))
+                    questions = sent.get("questions", {})
+                    answers: dict[str, Any] = {}
+                    for q_id, question in questions.items():
+                        criteria_keys = list(question.get("criteria", {}).keys())
+                        if "610910" not in criteria_keys:
+                            return httpx.Response(
+                                400, text="610910 missing from criteria"
+                            )
+                        if NEEDS_CA_HSN_REVIEW not in criteria_keys:
+                            return httpx.Response(
+                                400, text="needs_ca_hsn_review missing from criteria"
+                            )
+                        full = {key: "0" for key in criteria_keys}
+                        full["610910"] = "0.94"
+                        full[NEEDS_CA_HSN_REVIEW] = "0.06"
+                        answers[q_id] = {
+                            "type": "choice",
+                            "probabilities": full,
+                            "choice": "610910",
+                            "confidence": "0.94",
+                        }
+                    return httpx.Response(
+                        200,
+                        text=json.dumps(
+                            {
+                                "answers": answers,
+                                "usage": {"total_input_tokens": 0},
+                            },
+                            default=str,
+                        ),
+                    )
+
+                mock_client = DecisionsClient(
+                    api_key="acceptance-d5-key",
+                    offline_mode=False,
+                    env_path=Path(tmp) / ".env.missing",
+                    cache_dir=Path(tmp) / "mock_cache",
+                    ledger_path=Path(tmp) / "mock_ledger.jsonl",
+                    transport=httpx.MockTransport(handler),
+                    sleep_fn=lambda _s: None,
+                )
+                with (
+                    patch(
+                        "src.api.routers.sales.ShopifyGraphQLClient",
+                        side_effect=AssertionError(
+                            "Shopify audit must never call live Shopify GraphQL"
+                        ),
+                    ),
+                    patch(
+                        "src.ai.hsn_decisions.DecisionsClient",
+                        return_value=mock_client,
+                    ),
+                ):
+                    calls["count"] += 1
+                    response = TestClient(app).post(
+                        "/api/v1/shopify/audit",
+                        json=audit_request.model_dump(mode="json"),
+                    )
+                result = _extract_result(response)
+                suggestions = result.get("hsn_suggestions", [])
+                preserved_first = _preserved(result)
+                first_ok = (
+                    response.status_code in (200, 422)
+                    and preserved_first
+                    and calls["http"] == 1
+                    and len(suggestions) == 1
+                    and suggestions[0].get("sku") == "SKU-D5-TSHIRT"
+                    and suggestions[0].get("suggested_hsn") == "610910"
+                    and suggestions[0].get("gst_rate_pct") == "5.00"
+                    and suggestions[0].get("needs_founder_confirmation") is True
+                    and suggestions[0].get("can_confirm_override") is True
+                    and "Nothing is pushed to Shopify"
+                    in suggestions[0].get("plain_english_explanation", "")
+                    and store.list_sku_hsn_overrides() == []
+                )
+
+                r_override = TestClient(app).post(
+                    "/api/v1/hsn/overrides",
+                    json={
+                        "sku": "SKU-D5-TSHIRT",
+                        "hsn_code": "610910",
+                        "description": "Cotton T-shirts, singlets and vests (knitted)",
+                    },
+                )
+                override_ok = (
+                    r_override.status_code == 200
+                    and r_override.json().get("status") == "saved"
+                    and store.get_sku_hsn_override("SKU-D5-TSHIRT") is not None
+                    and store.get_sku_hsn_override("SKU-D5-TSHIRT").hsn_code
+                    == "610910"
+                )
+
+                with (
+                    patch(
+                        "src.api.routers.sales.ShopifyGraphQLClient",
+                        side_effect=AssertionError(
+                            "Shopify audit must never call live Shopify GraphQL"
+                        ),
+                    ),
+                    patch(
+                        "src.ai.hsn_decisions.DecisionsClient",
+                        side_effect=AssertionError(
+                            "DecisionsClient must not be constructed on Rs 0 fast path"
+                        ),
+                    ),
+                ):
+                    r_second = TestClient(app).post(
+                        "/api/v1/shopify/audit",
+                        json=audit_request.model_dump(mode="json"),
+                    )
+                second_result = _extract_result(r_second)
+                second_ok = (
+                    r_second.status_code in (200, 422)
+                    and _preserved(second_result)
+                    and second_result.get("hsn_suggestions") == []
+                )
+                checks_ok = first_ok and override_ok and second_ok
+                metrics = {
+                    "first_audit_http": response.status_code,
+                    "second_audit_http": r_second.status_code,
+                    "mocked_http_calls": calls["http"],
+                    "suggestions_before_override": len(suggestions),
+                    "suggestions_after_override": len(
+                        second_result.get("hsn_suggestions", [])
+                    ),
+                    "suggested_hsn": str(
+                        suggestions[0].get("suggested_hsn") if suggestions else ""
+                    ),
+                    "suggested_gst_rate_pct": str(
+                        suggestions[0].get("gst_rate_pct") if suggestions else ""
+                    ),
+                    "override_saved": bool(override_ok),
+                    "deterministic_fields_preserved": bool(
+                        preserved_first and _preserved(second_result)
+                    ),
+                }
+            finally:
+                env_patch.stop()
+                set_workspace_store(None)
+    except Exception as exc:
+        checks_ok = False
+        metrics = {"error": f"{type(exc).__name__}: {exc}"}
+
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="D5-HSN-MATCHER",
+        title=(
+            "Shopify & Catalog GST 2.0 HSN Matcher: Batched Suggestions, "
+            "1-Click Founder Override & Rs 0 Fast-Path Re-Audit"
+        ),
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics=metrics,
+        alerts=(),
+        detail=(
+            "Verified Shopify audit attaches a calibrated 610910 (5% GST) HSN suggestion "
+            "without mutating diffs/safe_end_state/Shopify/SQLite, founder confirmation via "
+            "POST /api/v1/hsn/overrides persists the SKU override, and the next audit skips "
+            "Decisions completely at Rs 0 through the deterministic fast path."
+            if checks_ok
+            else "Sprint D5 HSN matcher acceptance check failed."
+        ),
+    )
+
+
 def run_feature_acceptance(
     gateway: AIGateway | None = None,
     write_report: bool = True,
@@ -7526,6 +7811,7 @@ def run_feature_acceptance(
         ("F13", _scenario_d2_bill_gatekeeper),
         ("F13", _scenario_d3_bill_tax_classifier),
         ("F13", _scenario_d4_bank_triage),
+        ("F13", _scenario_d5_hsn_matcher),
     ]
 
     outcomes: list[ScenarioOutcome] = []

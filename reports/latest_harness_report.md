@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.5053`
-- **Summary:** All 64 scenarios across features F01 through F13 passed successfully. The books remain perfectly balanced (Dr == Cr), safe end-states are strictly enforced, and founder alerts are clear, actionable, and presented in plain English.
+- **Judge Cost:** `Rs 0.5143`
+- **Summary:** All 65 feature acceptance test scenarios successfully passed. The accounting books remain perfectly balanced (Dr == Cr) across all operations, safe end-states are strictly maintained, and founder alert messages across all modules are clear, actionable, and written in plain English.
 
 ## Scenarios Checked
 
@@ -373,7 +373,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=bd72b1537d477b4e`
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=42c145d5929b02fc`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -410,9 +410,14 @@
 - **Detail:** Verified HDFC CSV reconciliation with 2 Rs 0 matched rows and 3 unmatched suspense rows: single batched Decisions call, bank-charge 18% GST parked in Unverified ITC pending GSTR-2B, ambiguous/adversarial quarantine to manual_review, auto_post_allowed always False, zero narration echo, and 100% deterministic balance/trial-balance preservation.
 - **Numbers Verified:** `deterministic_ok=True, offline_ok=True, mocked_decisions_ok=True, router_ok=True, eligible_rows=3, matched_rows=2, mocked_calls=1, closing_balance=132964.00, unmatched_suspense_inr=16918.00`
 
+### [PASS] D5-HSN-MATCHER — Shopify & Catalog GST 2.0 HSN Matcher: Batched Suggestions, 1-Click Founder Override & Rs 0 Fast-Path Re-Audit
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified Shopify audit attaches a calibrated 610910 (5% GST) HSN suggestion without mutating diffs/safe_end_state/Shopify/SQLite, founder confirmation via POST /api/v1/hsn/overrides persists the SKU override, and the next audit skips Decisions completely at Rs 0 through the deterministic fast path.
+- **Numbers Verified:** `first_audit_http=422, second_audit_http=422, mocked_http_calls=1, suggestions_before_override=1, suggestions_after_override=0, suggested_hsn=610910, suggested_gst_rate_pct=5.00, override_saved=True, deterministic_fields_preserved=True`
+
 ## Judge Findings
 
-- All 64 scenarios and passing features (F01-F13) reported positive test outcomes with zero failures.
-- Accounting integrity is maintained throughout: Debits equal Credits across all trial balances, clearing accounts clear cleanly to zero, and opening/closing balances reconcile.
-- Safe end-states (auto_verified, needs_review, hard_integrity_block) are correctly assigned and respected based on transactional thresholds and validation flags.
-- Founder alerts and notifications provide crystal-clear, plain-English guidance without technical jargon, detailing actionable steps for tax compliance, discrepancies, and statutory deadlines.
+- All 13 core and advanced features (F01 to F13) verified with 100% passing test scenarios.
+- Double-entry bookkeeping integrity (Dr == Cr) holds across all workflows, SQLite state transitions, and generated CA audit packs.
+- Safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly enforced by the backend APIs and state machines.
+- Founder alerts and notifications provide explicit, actionable instructions (e.g., specific tax rate variances, Section 17(5) ITC blocks, and ROC compliance deadlines).
