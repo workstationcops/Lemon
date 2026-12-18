@@ -1,0 +1,29 @@
+{
+  "loop_dir": ".lemon_loop",
+  "fast_checks": [
+    "uv run ruff check src checks tests",
+    "uv run python -m checks.lint_ai_boundary",
+    "uv run python -m checks.lint_decimal_money",
+    "uv run python -m checks.lint_secret_hygiene"
+  ],
+  "targeted_test_cmd": "uv run python -m unittest {test_files}",
+  "full_gate_cmd": "uv run python -m checks.gate",
+  "diff_excludes": [
+    "src/api/static/*",
+    "datasets/*.json",
+    "*.lock",
+    "frontend/package-lock.json",
+    "reports/latest_harness_report.md"
+  ],
+  "project_invariants": [
+    "Exact Decimal money math ONLY: zero float() calls or float literals anywhere in src/schema.py, src/schemas/, src/engine/, src/export/, src/db/, src/ingest/, or src/api/.",
+    "Strict Neuro-Symbolic separation: httpx/google.genai/urllib/playwright live ONLY in src/ai/; zero src.ai imports in src/engine/, src/export/, or src/db/; zero src.engine imports in src/ai/.",
+    "Three safe end-states ONLY: auto_verified, needs_review, hard_integrity_block (never silent wrong tax/ledger totals or auto-posted AI suggestions).",
+    "Calm 4-destination Astryx Neutral UI: zero F01-F13 developer jargon on primary UI surfaces."
+  ],
+  "default_forbidden_paths": [
+    ".env",
+    "datasets/sample_d2c_month/*",
+    "datasets/sample_gsp_filing/*"
+  ]
+}

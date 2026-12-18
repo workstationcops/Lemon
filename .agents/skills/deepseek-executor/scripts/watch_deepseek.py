@@ -1,8 +1,8 @@
-"""Live terminal watcher for OpenCode Go (DeepSeek V4.1 Flash) runs in Lemon.
+"""Cross-platform live watcher for DeepSeek Executor v2 runs (macOS / Windows / Linux).
 
-Tails `.lemon_loop/last_run.jsonl` in real time and prints clean, plain-English
-progress (files read/edited, commands run, DeepSeek replies, and token counts)
-with ZERO extra tokens burned in Antigravity Neon.
+Auto-detects `.lemon_loop/last_run.jsonl` or `.executor_loop/last_run.jsonl` and
+streams files read/edited, shell commands, auto-repair rounds, and token usage
+in real time at ZERO Neon tokens.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 
 def _short_path(raw: str, repo_root: Path) -> str:
@@ -20,16 +21,17 @@ def _short_path(raw: str, repo_root: Path) -> str:
     if not text:
         return ""
     try:
-        rel = Path(text).resolve().relative_to(repo_root.resolve())
-        return rel.as_posix()
+        return Path(text).resolve().relative_to(repo_root.resolve()).as_posix()
     except Exception:
         return text
 
 
-def _format_tool_use(part: dict[str, object], repo_root: Path) -> str:
+def _format_tool_use(part: dict[str, Any], repo_root: Path) -> str:
     tool = str(part.get("tool") or "tool").upper()
-    state = part.get("state") if isinstance(part.get("state"), dict) else {}
-    inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+    raw_state = part.get("state")
+    state: dict[str, Any] = raw_state if isinstance(raw_state, dict) else {}
+    raw_inp = state.get("input")
+    inp: dict[str, Any] = raw_inp if isinstance(raw_inp, dict) else {}
     status = str(state.get("status") or "")
 
     detail = ""
@@ -54,7 +56,7 @@ def _format_tool_use(part: dict[str, object], repo_root: Path) -> str:
     return f"  [{tool:<6}] {detail}{status_tag}"
 
 
-def _format_event(raw_line: str, repo_root: Path, state: dict[str, object]) -> list[str]:
+def _format_event(raw_line: str, repo_root: Path, state: dict[str, Any]) -> list[str]:
     line = raw_line.strip()
     if not line or not line.startswith("{"):
         return []
@@ -91,35 +93,54 @@ def _format_event(raw_line: str, repo_root: Path, state: dict[str, object]) -> l
         if isinstance(txt, str) and txt.strip():
             preview = txt.strip()
             if len(preview) > 500:
-                preview = preview[:500] + "\n  ... [trimmed for readability]"
+                preview = preview[:500] + "\n  ... [trimmed]"
             out.append(f"[{ts}] DeepSeek:\n  " + preview.replace("\n", "\n  "))
     elif etype == "error":
         err = event.get("error") or part.get("error") or line
         out.append(f"[{ts}] [ERROR] {str(err)[:300]}")
     elif etype == "step_finish":
         reason = str(part.get("reason") or "")
-        tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+        raw_tokens = part.get("tokens")
+        tokens: dict[str, Any] = raw_tokens if isinstance(raw_tokens, dict) else {}
         t_in = int(tokens.get("input", 0) or 0)
         t_out = int(tokens.get("output", 0) or 0)
-        cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+        t_reason = int(tokens.get("reasoning", 0) or 0)
+        raw_cache = tokens.get("cache")
+        cache: dict[str, Any] = raw_cache if isinstance(raw_cache, dict) else {}
         t_cache = int(cache.get("read", 0) or 0)
         out.append(
-            f"[{ts}] Step finished ({reason}) | in={t_in:,} cache={t_cache:,} out={t_out:,}"
+            f"[{ts}] Step done ({reason}) | in={t_in:,} cache={t_cache:,} out={t_out:,} reason={t_reason:,}"
         )
 
     return out
 
 
+def resolve_default_log(repo_root: Path) -> Path:
+    cfg_path = repo_root / ".agents" / "executor.json"
+    if cfg_path.is_file():
+        try:
+            loop_dir = str(json.loads(cfg_path.read_text(encoding="utf-8")).get("loop_dir") or "")
+            if loop_dir:
+                return repo_root / loop_dir / "last_run.jsonl"
+        except (OSError, json.JSONDecodeError):
+            pass
+    for candidate in (".lemon_loop/last_run.jsonl", ".executor_loop/last_run.jsonl"):
+        p = repo_root / candidate
+        if p.parent.is_dir():
+            return p
+    return repo_root / ".executor_loop" / "last_run.jsonl"
+
+
 def watch(log_path: Path, repo_root: Path, once: bool = False) -> int:
     print("============================================================")
-    print("  Lemon — Live DeepSeek V4.1 Flash Watcher (0 Neon tokens)  ")
+    print("  DeepSeek Executor v2 — Live Watcher (0 Neon tokens)       ")
     print(f"  Watching: {log_path}")
     print("  Press Ctrl+C to close.")
     print("============================================================")
     sys.stdout.flush()
 
     offset = 0
-    state: dict[str, object] = {"session_id": "", "step": 0}
+    state: dict[str, Any] = {"session_id": "", "step": 0}
     waiting_printed = False
 
     while True:
@@ -136,7 +157,6 @@ def watch(log_path: Path, repo_root: Path, once: bool = False) -> int:
         waiting_printed = False
         size = log_path.stat().st_size
         if size < offset:
-            # New sprint run started and truncated last_run.jsonl
             offset = 0
             state = {"session_id": "", "step": 0}
             print("\n--- New DeepSeek V4.1 Flash run detected ---")
@@ -158,21 +178,14 @@ def watch(log_path: Path, repo_root: Path, once: bool = False) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Live tailer for Lemon DeepSeek V4.1 Flash runs.")
-    parser.add_argument(
-        "--log",
-        default=".lemon_loop/last_run.jsonl",
-        help="Path to JSONL log file (default: .lemon_loop/last_run.jsonl).",
-    )
-    parser.add_argument(
-        "--once",
-        action="store_true",
-        help="Print current log contents and exit (for testing).",
-    )
+    parser = argparse.ArgumentParser(description="Live tailer for DeepSeek Executor v2 runs.")
+    parser.add_argument("--log", default="", help="Optional path to last_run.jsonl.")
+    parser.add_argument("--once", action="store_true", help="Print current log and exit.")
     args = parser.parse_args()
     repo_root = Path.cwd()
+    log_path = (repo_root / args.log) if args.log else resolve_default_log(repo_root)
     try:
-        return watch(repo_root / args.log, repo_root, once=args.once)
+        return watch(log_path, repo_root, once=args.once)
     except KeyboardInterrupt:
         print("\nWatcher closed.")
         return 0

@@ -1,113 +1,105 @@
 ---
 name: deepseek-executor
 description: >-
-  Use when executing Lemon sprint or coding tasks via the automated Option A
-  two-model loop: Gemini 4 Neon (AGY) plans and adversarially audits while
-  OpenCode Go DeepSeek V4.1 Flash (`opencode-go/deepseek-v4.1-flash`) executes
-  file edits, tests, and fixes. Trigger when the user mentions DeepSeek,
-  OpenCode, Option A loop, or asks to run a Lemon audit sprint with DeepSeek.
+  Pro two-model engineering workflow (v2): Gemini 4 Neon (AGY) plans and
+  adversarially audits while paid OpenCode Go DeepSeek V4.1 Flash
+  (`opencode-go/deepseek-v4.1-flash#max` / `-fast#max`) executes edits, TDD
+  tests, and self-repair loops. Works cross-platform (macOS/Windows/Linux) on
+  any repository, with built-in Tier-1 auto-repair, cheat/scope red-flag
+  detection, stall watchdog, git checkpoint/rollback, institutional gotchas
+  memory, and isolated git worktree parallel execution. Trigger whenever the
+  user mentions DeepSeek, OpenCode, Option A loop, two-model executor, or asks
+  to delegate coding/sprint execution to DeepSeek.
 ---
 
-# DeepSeek V4.1 Flash (OpenCode Go) Executor Loop
+# DeepSeek Executor v2 — Pro Two-Model Engineering Engine
 
-This workflow keeps **Gemini 4 Neon** focused on planning, statutory GST/accounting
-judgment, and adversarial diff review (burning only 2-3 turns of Google AI Ultra 5x
-quota per sprint) while delegating all multi-step code edits and test loops to
-**DeepSeek V4.1 Flash on the paid OpenCode Go plan** (`opencode-go/deepseek-v4.1-flash`).
+**Division of labor (maximum accuracy, ~80–90% Gemini quota savings):**
+- **Planner & Adversarial Auditor (Gemini 4 Neon / AGY):** Reads only targeted context, writes a surgical TDD blueprint with exact Read Manifest & scope boundaries, and audits an **already-green** Audit Dossier + lean code diff (typically **2 Neon turns per sprint**).
+- **Executor & Self-Repair Builder (Paid OpenCode Go DeepSeek V4.1 Flash):** Runs inside [run_deepseek.py](./scripts/run_deepseek.py) with built-in Tier-1 fast checks, automatic self-repair (0 Neon tokens), idle-stall watchdog, cheat/regression scanning, and git checkpointing.
+
+---
 
 ## Non-Negotiable Rules
 
-1. **Paid OpenCode Go Model ONLY**: Always use `opencode-go/deepseek-v4.1-flash`
-   (1214 on the Go plan). **Never** use any `-free` model. The wrapper script
-   enforces this automatically.
-2. **Preserve Repo Harness 100%**: Every sprint MUST pass `uv run python -m checks.gate`
-   (ruff, AST AI-boundary sensor, AST zero-float Decimal sensor, secret hygiene,
-   handoff validator, unit tests, 56+ golden evals, feature acceptance + LLM QA
-   judge) PLUS the sprint's stress tests before committing.
-3. **Protect Neon's Context Window**: Always invoke DeepSeek through
-   [run_deepseek.py](./scripts/run_deepseek.py) (never stream raw OpenCode output
-   directly to stdout). Raw logs are stored in `.lemon_loop/last_run.jsonl`
-   (gitignored) and only a concise JSON summary is printed.
-4. **Max 3 Fix Rounds**: If DeepSeek still has blockers after 3 fix rounds, stop
-   and either resolve the final subtle edge case directly or report clearly to
-   the user.
+1. **Paid OpenCode Go Models ONLY (Never Free Tier):**
+   `run_deepseek.py` hard-blocks any `-free` model and enforces three profiles:
+   - `--profile deep` *(default)* → `opencode-go/deepseek-v4.1-flash#max` (complex math, tax/compliance, security, subtle bugs, architecture)
+   - `--profile fast` → `opencode-go/deepseek-v4.1-flash-fast#max` (2–3x faster decode at `#max` reasoning for big multi-file refactors, boilerplate, UI wiring, parsers)
+   - `--profile balanced` → `opencode-go/deepseek-v4.1-flash` (routine small edits when stretching OpenCode Go quota)
+2. **Always Invoke via `run_deepseek.py`:** Never run raw `opencode` directly into AGY stdout. Raw JSONL streams live to `<loop_dir>/last_run.jsonl` (watchable live via [watch_deepseek.py](./scripts/watch_deepseek.py) at 0 Neon tokens), and only a compact JSON summary + `<loop_dir>/AUDIT_DOSSIER.md` enters Neon's context.
+3. **Zero Silent Shortcuts:** Every run scans `git diff` for newly added `# noqa`, `# type: ignore`, `@unittest.skip`, weakened/deleted test assertions, forbidden-path edits, and `float(` in money paths. Blocking red flags automatically trigger DeepSeek self-repair before Neon wakes up.
+4. **Repo-Agnostic & Cross-Platform:** Works on macOS, Windows, and Linux. Reads `.agents/executor.json` if present (otherwise auto-detects Python/`uv`, Node/`npm`, Go, or Rust and auto-ignores `.executor_loop/` via `.git/info/exclude`).
+5. **Max 3 Neon Fix Rounds:** After the wrapper's built-in `--auto-repair` (2 free rounds inside DeepSeek), Neon allows at most 3 audit fix rounds. If still blocked, either fix the final subtle edge case directly or roll back cleanly (`--rollback`) and report clearly.
 
 ---
 
-## Step-by-Step Loop Procedure
+## Step-by-Step Pro Loop
 
-### Phase 1 — Plan (Neon, Read-Only)
-1. Read ONLY the requested sprint section(s) of the audit/spec plus the last 40
-   lines of `progress.txt` and only the source files needed to plan cleanly.
-2. Write a complete, exact execution blueprint to `.lemon_loop/CURRENT_SPRINT_PLAN.md`
-   containing:
-   - Exact findings/IDs in scope and explicit out-of-scope boundaries.
-   - Exact files to create/modify and exact function/schema signatures.
-   - Non-negotiable Lemon invariants (`Decimal` string literals only, zero floats
-     in money paths, zero AI/HTTP imports outside `src/ai/`, PowerShell 5.1 syntax).
-   - Edge cases and Indian GST/TDS/accounting rules to enforce.
-   - Exact unit + acceptance tests to add (`tests/` and `checks/feature_acceptance.py`).
-   - Exact verification commands (`uv run python -m checks.gate`, frontend build
-     if UI touched, and exact stress tests from `stress_test_lemon.py`).
-   - Exact `git commit` message to use once audited and green.
+### Phase 1 — Surgical Plan (Neon, Read-Only)
+1. Read ONLY the task spec / audit findings, the last 40 lines of `progress.txt` (if present), and the exact files needed to design cleanly.
+2. Write `<loop_dir>/CURRENT_SPRINT_PLAN.md` (`.lemon_loop/CURRENT_SPRINT_PLAN.md` in Lemon, `.executor_loop/CURRENT_SPRINT_PLAN.md` elsewhere) following [plan_template.md](./references/plan_template.md):
+   - **`executor-config` JSON block** with `profile` (`deep`/`fast`/`balanced`), `allowed_paths`, `forbidden_paths`, `fast_checks`, `full_gate`, and `max_files_changed`.
+   - **Exact Read Manifest:** File paths + line numbers + existing helper/schema signatures to reuse (eliminates blind repo grepping).
+   - **Red → Green TDD Table:** Exact `(input → expected output)` + adversarial/boundary cases DeepSeek must write as failing tests *first*.
+   - **Exact Verification & Commit Message** once audited and green.
 
-### Phase 2 — Execute (DeepSeek V4.1 Flash via OpenCode Go)
-Run the wrapper script with `BypassSandbox: true` (required because OpenCode
-needs network access to the OpenCode Go API and writes to
-`%USERPROFILE%\.local\share\opencode`):
+### Phase 2 — Execute + Self-Repair (DeepSeek V4.1 Flash)
+Run `run_deepseek.py` (using the script path inside this skill directory; on sandboxed environments requiring network for OpenCode Go, enable unsandboxed execution):
 
-```powershell
-uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py --plan .lemon_loop/CURRENT_SPRINT_PLAN.md
+```bash
+uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py \
+  --plan .lemon_loop/CURRENT_SPRINT_PLAN.md \
+  --profile deep \
+  --auto-repair 2 \
+  --run-full-gate
 ```
 
-- Wait for it to finish cleanly (`WaitMsBeforeAsync: 500`, `NotificationTimeoutSeconds: 600`
-  so the system notifies you automatically when done—do not poll in a loop).
-- Note the returned `session_id` from the JSON output so any fix round reuses
-  DeepSeek's prompt cache.
+*(On non-`uv` repos, use `python3` / `python` with the global or local skill script path; on Windows PowerShell use `;` instead of `&&`.)*
 
-### Phase 3 — Adversarial Audit & Auto-Fix Loop (Neon)
-1. Inspect `git status --short` and `git diff --stat` first. Then review ONLY
-   real code diffs—skipping giant data/compiled/lock files so Neon's context
-   stays lean (< ~30%):
+- Set `WaitMsBeforeAsync: 500`, `NotificationTimeoutSeconds: 600` (let the system notify you automatically—never poll in a loop).
+- The wrapper automatically:
+  1. Captures a lightweight git checkpoint (`checkpoint.json`) for instant `--rollback`.
+  2. Injects project invariants + `gotchas.md` institutional memory into DeepSeek's prompt.
+  3. Streams output live with an idle-stall watchdog (240s) + automatic transient retry (resuming `--session`).
+  4. Runs **Tier 1 fast checks + targeted changed tests + Cheat/Scope Detector**, automatically looping DeepSeek on the **same cached session** (up to `--auto-repair 2`) if anything fails—at **0 Neon tokens**.
+  5. Runs the **full gate once** (`--run-full-gate`) after Tier 1 is green and writes `<loop_dir>/AUDIT_DOSSIER.md`.
 
-   ```powershell
+### Phase 3 — Adversarial Audit (Neon — Lean Context)
+1. Read `<loop_dir>/AUDIT_DOSSIER.md` first (checks scorecard, `red_flags`, changed symbols, and code-only diff stat).
+2. Review ONLY real code diffs (skipping static bundles, giant JSON datasets, and lockfiles):
+   ```bash
    git diff -- . ':!src/api/static/*' ':!datasets/*.json' ':!*.lock' ':!frontend/package-lock.json'
    ```
-
-   *(Let `checks.gate`, unit/stress tests, and `npm run build` verify JSON
-   datasets and compiled frontend bundles instead of dumping them into chat
-   context.)*
-2. Independently run `uv run python -m checks.gate` (sandboxed) and the sprint's
-   stress-test / frontend build commands listed in `.lemon_loop/CURRENT_SPRINT_PLAN.md`.
-   *(Note: If Step 8 `checks.feature_acceptance` fails with HTTP 403 inside the sandbox
-   because its live Gemini judge requires network access, re-run only
-   `uv run python -m checks.feature_acceptance` with `BypassSandbox: true`.)*
-3. Audit adversarially against:
-   - Exact `Decimal` math (zero floats, `CGST == SGST`, `Dr == Cr`).
-   - Neuro-symbolic AI isolation (`src/ai/` only).
-   - Indian statutory edge cases & silent-failure traps.
-   - Real acceptance test strength (no tautological/weak assertions).
-4. **If ANY issue is found (rounds 1 to 3):**
-   - Write concrete, file-and-line fix instructions to `.lemon_loop/FIX_LIST.md`.
-   - Re-run DeepSeek on the SAME OpenCode session (`BypassSandbox: true`):
-
-     ```powershell
-     uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py --plan .lemon_loop/FIX_LIST.md --fix --session <session_id>
+3. Independently verify the final gate / sprint stress tests / live evals if not already verified cleanly by Tier 2 (if a live network judge or live Gemini Decision eval requires network access outside sandbox, run that step unsandboxed).
+4. Audit adversarially for:
+   - Domain correctness, edge cases, silent-failure traps, and concurrency/security holes.
+   - Real test strength (no tautological assertions; verify every red flag is 0).
+5. **If ANY audit issue remains (rounds 1–3):**
+   - Write concrete, file-and-line fix instructions to `<loop_dir>/FIX_LIST.md`.
+   - Re-run DeepSeek on the **SAME cached `session_id`**:
+     ```bash
+     uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py \
+       --plan .lemon_loop/FIX_LIST.md --fix --session <session_id> --auto-repair 2
      ```
+   - **If edits ever get messy or broken beyond a quick fix:** run `--rollback` to cleanly restore the pre-run checkpoint without losing pre-existing work!
 
-   - Repeat Phase 3 verification until 100% green.
-
-### Phase 4 — Clean Commit & Plain-English Handoff
-Once `uv run python -m checks.gate` and all sprint stress tests pass **100% green**
-with zero audit blockers:
-1. Delete `.lemon_loop/CURRENT_SPRINT_PLAN.md` and `.lemon_loop/FIX_LIST.md`
-   (the `.lemon_loop/` directory is gitignored).
-2. Confirm `progress.txt` has a clean 5-bullet sprint summary.
-3. Run:
-   ```powershell
-   git add -A; git commit -m "<exact commit message from plan>"
+### Phase 4 — Institutional Memory, Clean Commit & Plain-English Handoff
+Once every check and red-flag scan is **100% green**:
+1. **Capture repeatable lessons:** If Neon caught a subtle, repeatable bug during audit, record it in 1 line so DeepSeek never repeats it:
+   ```bash
+   uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py \
+     --add-gotcha "<concise 1-line engineering rule>"
    ```
-4. Reply to the user in **plain English** with:
-   - What was fixed (3-5 short bullets, zero jargon),
-   - Verification status (`checks.gate` + stress test pass count), and
-   - **"SAFE TO START NEXT CHAT"**.
+2. Clean up temporary plan/fix files inside `<loop_dir>/` (`CURRENT_SPRINT_PLAN.md`, `FIX_LIST.md`, `AUTO_REPAIR.md`).
+3. Confirm `progress.txt` (if used by the repo) has a concise 5-bullet summary.
+4. Commit cleanly using the exact commit message from the plan.
+5. Reply to the user in **plain English** with: what changed (3–5 short bullets, zero jargon), verification status, and **"SAFE TO START NEXT CHAT"**.
+
+---
+
+## Optional: Safe Parallel Fan-Out (`--worktree`)
+When a large task splits cleanly into **2–3 truly independent slices with zero overlapping files** (e.g., separate parsers, separate eval suites, or independent UI tabs):
+1. Write `<loop_dir>/PLAN_<slice>.md` for each slice with non-overlapping `allowed_paths`.
+2. Launch each slice in parallel with `--worktree <slice>` (runs in isolated `<loop_dir>/worktrees/<slice>` on branch `executor/<slice>`).
+3. Inspect each slice's `AUDIT_DOSSIER.md` and diff, merge sequentially (`git merge --no-ff executor/<slice>`), run the full gate once on the merged tree, and clean up via `--cleanup-worktree <slice>`.
