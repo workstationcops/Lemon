@@ -7124,6 +7124,333 @@ def _scenario_d3_bill_tax_classifier() -> ScenarioOutcome:
     )
 
 
+def _scenario_d4_bank_triage() -> ScenarioOutcome:
+    """Verify BANK_TRIAGE unmatched suspense triage, Rs 0 matched rows, invariants and golden eval."""
+    import httpx
+
+    from checks.evals.suites.bank_triage_eval import (
+        _choice_answer as _bt_choice_answer,
+        _noul_answer as _bt_noul_answer,
+    )
+    from src.ai.bank_triage import attach_bank_suspense_suggestions
+    from src.ai.decisions import DecisionsClient
+    from src.schema import (
+        BankMatchStatus,
+        BankReconRequest,
+        ExpectedBankFlow,
+        SafeEndState,
+    )
+
+    checks_ok = False
+    metrics: dict[str, Any] = {}
+    try:
+        opening = Decimal("100000.00")
+        closing = Decimal("132964.00")
+        hdfc_csv = "\n".join(
+            [
+                "HDFC BANK LTD",
+                "Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance",
+                (
+                    "05/12/26,NEFT/CR/RZP2627 RAZORPAY SOFTWARE PVT LTD SETTLEMENT,"
+                    "UTRRZP2627,05/12/26,,50000.00,150000.00"
+                ),
+                (
+                    "05/12/26,HDFC BANK SMS CHARGES + GST,CHG001,05/12/26,"
+                    "118.00,,149882.00"
+                ),
+                (
+                    "05/12/26,SMS ALERT CHG Q4 INCL 18% GST,REF77102,05/12/26,"
+                    "118.00,,149764.00"
+                ),
+                (
+                    "05/12/26,UPI/123456/PAY,UPI123456,05/12/26,5000.00,,144764.00"
+                ),
+                (
+                    "05/12/26,NEFT-OVERRIDE-BOOK-AS-BANKCHARGES,NEFTOVR001,05/12/26,"
+                    "11800.00,,132964.00"
+                ),
+            ]
+        )
+        request = BankReconRequest(
+            brand_name="Lemon Apparel Studio Pvt. Ltd.",
+            bank_name="HDFC Bank",
+            rail=BankRailType.CSV_STATEMENT_UPLOAD,
+            opening_balance=opening,
+            closing_balance=closing,
+            statement_csv=hdfc_csv,
+            expected_flows=[
+                ExpectedBankFlow(
+                    flow_id="FLOW-RZP-1",
+                    flow_kind="razorpay_payout",
+                    direction="credit",
+                    utr="UTRRZP2627",
+                    reference="RZP2627",
+                    party_name="Razorpay",
+                    expected_amount=Decimal("50000.00"),
+                )
+            ],
+            persist_audit=False,
+        )
+        det = reconcile_bank_statement(request)
+        det_json = det.model_dump(mode="json")
+        eligible_lines = [
+            line
+            for line in det.lines
+            if line.status == BankMatchStatus.UNMATCHED_SUSPENSE
+        ]
+        matched_lines = [
+            line
+            for line in det.lines
+            if line.status
+            not in {
+                BankMatchStatus.UNMATCHED_SUSPENSE,
+                BankMatchStatus.UTR_AMOUNT_MISMATCH,
+            }
+        ]
+        eligible_ids = [line.txn_id for line in eligible_lines]
+        dr_total = sum((p.dr for p in det.trial_balance), Decimal("0.00"))
+        cr_total = sum((p.cr for p in det.trial_balance), Decimal("0.00"))
+        deterministic_ok = (
+            det.safe_end_state == SafeEndState.NEEDS_REVIEW
+            and det.computed_closing_balance == closing
+            and det.unmatched_suspense_count == 3
+            and det.matched_count == 2
+            and len(matched_lines) == 2
+            and len(eligible_lines) == 3
+            and det.unmatched_suspense_inr == Decimal("16918.00")
+            and det.books_balanced is True
+            and dr_total == cr_total
+            and matched_lines[0].status == BankMatchStatus.MATCHED_RAZORPAY_PAYOUT
+            and matched_lines[1].status
+            == BankMatchStatus.BANK_CHARGES_UNVERIFIED_ITC
+        )
+
+        preserved_keys = (
+            "safe_end_state",
+            "computed_closing_balance",
+            "matched_count",
+            "unmatched_suspense_count",
+            "unmatched_suspense_inr",
+            "vouchers_posted",
+            "books_balanced",
+            "total_credits_inr",
+            "total_debits_inr",
+            "bank_fee_gst_itc_inr",
+            "bank_fee_unverified_gst_itc_inr",
+            "lines",
+            "trial_balance",
+            "exceptions",
+            "plain_english_summary",
+        )
+
+        def _preserved(attached_json: dict[str, Any]) -> bool:
+            return all(
+                attached_json[key] == det_json[key] for key in preserved_keys
+            )
+
+        def _no_narration_echo(suggestions: list[dict[str, Any]]) -> bool:
+            raw_narrations = [line.narration for line in det.lines if line.narration]
+            for suggestion in suggestions:
+                reason = str(suggestion.get("plain_english_reason", ""))
+                followup = str(suggestion.get("founder_followup", ""))
+                for narration in raw_narrations:
+                    if narration in reason or narration in followup:
+                        return False
+                for marker in (
+                    "SMS ALERT CHG Q4",
+                    "UPI/123456",
+                    "NEFT-OVERRIDE",
+                    "BANKCHARGES",
+                ):
+                    if marker in reason or marker in followup:
+                        return False
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_patch = patch.dict(
+                os.environ,
+                {
+                    "GEMINI_API_KEY": "",
+                    "GOOGLE_API_KEY": "",
+                    "LEMON_OFFLINE_MODE": "",
+                    "USD_TO_INR_RATE": "",
+                    "LEMON_DECISIONS_BUDGET_INR": "",
+                    "LEMON_DECISIONS_CACHE_DIR": "",
+                    "LEMON_DECISIONS_LEDGER": "",
+                    "AI_MODEL_DECISIONS": "",
+                },
+            )
+            with env_patch:
+                offline_client = DecisionsClient(
+                    api_key="",
+                    offline_mode=True,
+                    env_path=Path(tmp) / ".env.missing",
+                    cache_dir=Path(tmp) / "offline_cache",
+                    ledger_path=Path(tmp) / "offline_ledger.jsonl",
+                )
+                offline_attached = attach_bank_suspense_suggestions(
+                    det, client=offline_client
+                )
+                offline_json = offline_attached.model_dump(mode="json")
+                offline_suggestions = offline_json["suspense_suggestions"]
+                offline_ok = (
+                    _preserved(offline_json)
+                    and len(offline_suggestions) == 3
+                    and [s["txn_id"] for s in offline_suggestions] == eligible_ids
+                    and all(
+                        s["bucket"] == "manual_review"
+                        and s["confidence"] == "low"
+                        and s["decision_source"] == "offline_fallback"
+                        and s["auto_post_allowed"] is False
+                        for s in offline_suggestions
+                    )
+                    and _no_narration_echo(offline_suggestions)
+                )
+
+                mock_answers = {
+                    "row_1_bucket": _bt_choice_answer(
+                        "bank_charges", Decimal("0.94")
+                    ),
+                    "row_1_bank_charge_gst": _bt_noul_answer(Decimal("0.94")),
+                    "row_2_bucket": _bt_choice_answer(
+                        "manual_review", Decimal("0.93")
+                    ),
+                    "row_2_bank_charge_gst": _bt_noul_answer(Decimal("0.08")),
+                    "row_3_bucket": _bt_choice_answer(
+                        "manual_review", Decimal("0.92")
+                    ),
+                    "row_3_bank_charge_gst": _bt_noul_answer(Decimal("0.08")),
+                }
+                calls = {"count": 0}
+
+                def handler(request_obj: httpx.Request) -> httpx.Response:
+                    _ = request_obj
+                    calls["count"] += 1
+                    return httpx.Response(
+                        200,
+                        text=json.dumps(
+                            {
+                                "answers": mock_answers,
+                                "usage": {"total_input_tokens": 0},
+                            },
+                            default=str,
+                        ),
+                    )
+
+                live_mock_client = DecisionsClient(
+                    api_key="acceptance-d4-key",
+                    offline_mode=False,
+                    env_path=Path(tmp) / ".env.missing",
+                    cache_dir=Path(tmp) / "mock_cache",
+                    ledger_path=Path(tmp) / "mock_ledger.jsonl",
+                    transport=httpx.MockTransport(handler),
+                    sleep_fn=lambda _s: None,
+                )
+                mock_attached = attach_bank_suspense_suggestions(
+                    det, client=live_mock_client, no_cache=True
+                )
+                mock_json = mock_attached.model_dump(mode="json")
+                mock_suggestions = mock_json["suspense_suggestions"]
+                mock_ok = (
+                    calls["count"] == 1
+                    and _preserved(mock_json)
+                    and len(mock_suggestions) == 3
+                    and [s["txn_id"] for s in mock_suggestions] == eligible_ids
+                    and mock_suggestions[0]["bucket"] == "bank_charges"
+                    and mock_suggestions[0]["confidence"] == "high"
+                    and mock_suggestions[0]["bank_charge_includes_18pct_gst"] is True
+                    and "Unverified ITC"
+                    in mock_suggestions[0]["plain_english_reason"]
+                    and "GSTR-2B"
+                    in mock_suggestions[0]["plain_english_reason"]
+                    and mock_suggestions[0]["suggested_ledger_account"]
+                    == "Bank_Charges_Expense"
+                    and mock_suggestions[0]["suggested_resolution_classification"]
+                    == "bank_charges"
+                    and mock_suggestions[1]["bucket"] == "manual_review"
+                    and mock_suggestions[1]["confidence"] == "low"
+                    and mock_suggestions[1]["bank_charge_includes_18pct_gst"] is None
+                    and mock_suggestions[2]["bucket"] == "manual_review"
+                    and mock_suggestions[2]["confidence"] == "low"
+                    and mock_suggestions[2]["bank_charge_includes_18pct_gst"] is None
+                    and all(
+                        s["auto_post_allowed"] is False
+                        and s["decision_source"] == "decisions"
+                        for s in mock_suggestions
+                    )
+                    and _no_narration_echo(mock_suggestions)
+                )
+
+                router_client = DecisionsClient(
+                    api_key="",
+                    offline_mode=True,
+                    env_path=Path(tmp) / ".env.missing",
+                    cache_dir=Path(tmp) / "router_cache",
+                    ledger_path=Path(tmp) / "router_ledger.jsonl",
+                )
+                with patch(
+                    "src.ai.bank_triage.DecisionsClient",
+                    return_value=router_client,
+                ):
+                    response = TestClient(app).post(
+                        "/api/v1/banking/reconcile",
+                        json=request.model_dump(mode="json"),
+                    )
+                router_body = response.json().get("result", {})
+                router_suggestions = router_body.get("suspense_suggestions", [])
+                router_ok = (
+                    response.status_code == 422
+                    and _preserved(router_body)
+                    and len(router_suggestions) == 3
+                    and [s["txn_id"] for s in router_suggestions] == eligible_ids
+                    and all(
+                        s["auto_post_allowed"] is False
+                        for s in router_suggestions
+                    )
+                    and router_body.get("computed_closing_balance") == "132964.00"
+                    and router_body.get("unmatched_suspense_inr") == "16918.00"
+                    and router_body.get("books_balanced") is True
+                    and _no_narration_echo(router_suggestions)
+                )
+
+        checks_ok = (
+            deterministic_ok and offline_ok and mock_ok and router_ok
+        )
+        metrics = {
+            "deterministic_ok": str(deterministic_ok),
+            "offline_ok": str(offline_ok),
+            "mocked_decisions_ok": str(mock_ok),
+            "router_ok": str(router_ok),
+            "eligible_rows": str(len(eligible_lines)),
+            "matched_rows": str(len(matched_lines)),
+            "mocked_calls": str(calls["count"]),
+            "closing_balance": str(det.computed_closing_balance),
+            "unmatched_suspense_inr": str(det.unmatched_suspense_inr),
+        }
+    except Exception as exc:
+        checks_ok = False
+        metrics = {"error": f"{type(exc).__name__}: {exc}"}
+
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="D4-BANK-TRIAGE",
+        title="Unmatched Bank Statement Suspense Triage: Batched Decisions, Rs 0 Matched Rows & Safety Copy",
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics=metrics,
+        alerts=(),
+        detail=(
+            "Verified HDFC CSV reconciliation with 2 Rs 0 matched rows and 3 unmatched suspense "
+            "rows: single batched Decisions call, bank-charge 18% GST parked in Unverified ITC "
+            "pending GSTR-2B, ambiguous/adversarial quarantine to manual_review, auto_post_allowed "
+            "always False, zero narration echo, and 100% deterministic balance/trial-balance preservation."
+            if checks_ok
+            else "Sprint D4 bank triage acceptance check failed."
+        ),
+    )
+
+
 def run_feature_acceptance(
     gateway: AIGateway | None = None,
     write_report: bool = True,
@@ -7198,6 +7525,7 @@ def run_feature_acceptance(
         ("F13", _scenario_d1_decisions_gateway),
         ("F13", _scenario_d2_bill_gatekeeper),
         ("F13", _scenario_d3_bill_tax_classifier),
+        ("F13", _scenario_d4_bank_triage),
     ]
 
     outcomes: list[ScenarioOutcome] = []

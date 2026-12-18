@@ -7,7 +7,8 @@ Floats are strictly forbidden in this module.
 from datetime import date
 from decimal import Decimal
 from enum import Enum
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.schemas.common import EntityType, MAX_SAFE_MONEY, SafeEndState
 from src.schemas.gst import Posting, ReconciliationException
@@ -15,6 +16,8 @@ from src.schemas.gst import Posting, ReconciliationException
 __all__ = [
     "BankRailType",
     "BankMatchStatus",
+    "BankSuspenseBucket",
+    "BankSuspenseSuggestion",
     "BillingSurface",
     "BillingRail",
     "PlanTier",
@@ -53,6 +56,16 @@ class BankMatchStatus(str, Enum):
     CLASSIFIED_VENDOR_PAYMENT = "classified_vendor_payment"
     UTR_AMOUNT_MISMATCH = "utr_amount_mismatch"
     UNMATCHED_SUSPENSE = "unmatched_suspense"
+
+
+class BankSuspenseBucket(str, Enum):
+    BANK_CHARGES = "bank_charges"
+    OWNER_DRAWINGS = "owner_drawings"
+    VENDOR_PAYMENT = "vendor_payment"
+    TAX_CHALLAN = "tax_challan"
+    COD_OR_GATEWAY_SETTLEMENT = "cod_or_gateway_settlement"
+    CASH_WITHDRAWAL = "cash_withdrawal"
+    MANUAL_REVIEW = "manual_review"
 
 
 class BillingSurface(str, Enum):
@@ -172,6 +185,58 @@ class BankMatchLine(BaseModel):
     plain_english_note: str = ""
 
 
+class BankSuspenseSuggestion(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    txn_id: str
+    direction: Literal["debit", "credit"]
+    amount_inr: Decimal
+    bucket: Literal[
+        "bank_charges",
+        "owner_drawings",
+        "vendor_payment",
+        "tax_challan",
+        "cod_or_gateway_settlement",
+        "cash_withdrawal",
+        "manual_review",
+    ]
+    confidence: Literal["high", "low"]
+    winning_probability: Decimal | None = None
+    runner_up_probability: Decimal | None = None
+    margin: Decimal | None = None
+    bank_charge_includes_18pct_gst: bool | None = None
+    suggested_ledger_account: str
+    suggested_resolution_classification: Literal[
+        "owner_drawings", "vendor_payment", "bank_charges"
+    ] | None = None
+    plain_english_reason: str
+    founder_followup: str
+    auto_post_allowed: Literal[False] = False
+    decision_source: Literal[
+        "decisions",
+        "offline_fallback",
+        "gateway_unavailable",
+        "deterministic_mismatch_guard",
+    ] = "offline_fallback"
+    gateway_unavailable: bool = False
+
+    @model_validator(mode="after")
+    def _validate_suggestion_invariants(self) -> "BankSuspenseSuggestion":
+        if (
+            self.bucket != "bank_charges"
+            and self.bank_charge_includes_18pct_gst is not None
+        ):
+            raise ValueError(
+                "bank_charge_includes_18pct_gst is only permitted when "
+                "bucket == 'bank_charges'."
+            )
+        if self.bucket == "manual_review" and self.confidence != "low":
+            raise ValueError(
+                "manual_review suggestions must have confidence == 'low'."
+            )
+        return self
+
+
 class BankReconResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -201,6 +266,7 @@ class BankReconResult(BaseModel):
     trial_balance: tuple[Posting, ...] = ()
     warnings: tuple[str, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
+    suspense_suggestions: tuple[BankSuspenseSuggestion, ...] = ()
     plain_english_summary: str = ""
 
 

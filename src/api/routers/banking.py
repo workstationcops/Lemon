@@ -9,6 +9,7 @@ from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 
 
+from src.ai.bank_triage import attach_bank_suspense_suggestions
 from src.ai.banking_feed import BankingFeedClient
 from src.engine.bank_recon import reconcile_bank_statement
 from src.engine.gstp_pod import check_policy_1_2_1_isolation, evaluate_gstp_pod
@@ -73,6 +74,7 @@ def banking_reconcile_endpoint(payload: BankReconRequest) -> JSONResponse:
         )
 
     res = reconcile_bank_statement(payload)
+    res = attach_bank_suspense_suggestions(res)
     if payload.persist_audit and res.safe_end_state == SafeEndState.AUTO_VERIFIED:
         get_workspace_store().record_audit_event(
             entity_type="bank_recon",
@@ -133,7 +135,9 @@ async def banking_upload_csv_endpoint(
         statement_csv=csv_text,
         persist_audit=False,
     )
-    return _safe_response(reconcile_bank_statement(req))
+    res = reconcile_bank_statement(req)
+    res = attach_bank_suspense_suggestions(res)
+    return _safe_response(res)
 
 
 @router.post("/api/v1/pod/evaluate", include_in_schema=False, deprecated=True, tags=["internal-ops"])

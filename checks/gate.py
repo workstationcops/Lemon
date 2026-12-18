@@ -92,6 +92,17 @@ def main() -> int:
             ],
         ),
         (
+            "bank triage golden evals (offline k=3)",
+            [
+                sys.executable,
+                "-m",
+                "checks.evals.suites.bank_triage_eval",
+                "--offline",
+                "--k",
+                "3",
+            ],
+        ),
+        (
             "feature acceptance & LLM judge",
             [sys.executable, "-m", "checks.feature_acceptance"],
         ),

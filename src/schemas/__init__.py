@@ -179,6 +179,8 @@ from src.schemas.compliance import (
 from src.schemas.banking import (
     BankRailType,
     BankMatchStatus,
+    BankSuspenseBucket,
+    BankSuspenseSuggestion,
     BillingSurface,
     BillingRail,
     PlanTier,
@@ -441,6 +443,8 @@ __all__ = [
     "ComplianceOverviewResult",
     "BankRailType",
     "BankMatchStatus",
+    "BankSuspenseBucket",
+    "BankSuspenseSuggestion",
     "BillingSurface",
     "BillingRail",
     "PlanTier",

@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.5089`
-- **Summary:** All 63 feature acceptance test scenarios passed successfully across all modules (F01 to F13 and decisions gates). The books stay perfectly balanced (Dr == Cr), safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly respected based on contextual integrity, and founder alert messages are exceptionally clear, actionable, and formatted in plain English with exact Rupee amounts and statutory citations.
+- **Judge Cost:** `Rs 0.5053`
+- **Summary:** All 64 scenarios across features F01 through F13 passed successfully. The books remain perfectly balanced (Dr == Cr), safe end-states are strictly enforced, and founder alerts are clear, actionable, and presented in plain English.
 
 ## Scenarios Checked
 
@@ -373,7 +373,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=58b04234b9b298cb`
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=bd72b1537d477b4e`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -405,9 +405,14 @@
 - **Detail:** Verified Rs 0 HSN/domestic fast-paths, disguised Sec 17(5), unknown foreign SaaS RCM, ambiguous manual quarantine, adversarial injection quarantine, deterministic hard locks, and 22-case golden offline eval at Rs 0 (k=3).
 - **Numbers Verified:** `fast_path_ok=True, gates_ok=True, locks_ok=True, golden_ok=True, golden_cases=22, golden_calls=57, golden_inr=0, sec_17_5_recall=1`
 
+### [PASS] D4-BANK-TRIAGE — Unmatched Bank Statement Suspense Triage: Batched Decisions, Rs 0 Matched Rows & Safety Copy
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified HDFC CSV reconciliation with 2 Rs 0 matched rows and 3 unmatched suspense rows: single batched Decisions call, bank-charge 18% GST parked in Unverified ITC pending GSTR-2B, ambiguous/adversarial quarantine to manual_review, auto_post_allowed always False, zero narration echo, and 100% deterministic balance/trial-balance preservation.
+- **Numbers Verified:** `deterministic_ok=True, offline_ok=True, mocked_decisions_ok=True, router_ok=True, eligible_rows=3, matched_rows=2, mocked_calls=1, closing_balance=132964.00, unmatched_suspense_inr=16918.00`
+
 ## Judge Findings
 
-- Every scenario across F01 through F13 reported 'passed': true.
-- Trial balances and accounting entries maintain strict equality between Debits and Credits (Dr == Cr) across all test runs.
-- Safe end-states are correctly triggered (e.g., hard_integrity_block on adversarial items/broken math, needs_review on tax variances or incomplete metadata, and auto_verified on clean syncs).
-- Founder alerts contain precise actionable insights, referencing exact statutory sections (CGST Sec 76, Sec 17(5), Sec 194C, Rule 36(4), etc.) and clear next steps without technical jargon.
+- All 64 scenarios and passing features (F01-F13) reported positive test outcomes with zero failures.
+- Accounting integrity is maintained throughout: Debits equal Credits across all trial balances, clearing accounts clear cleanly to zero, and opening/closing balances reconcile.
+- Safe end-states (auto_verified, needs_review, hard_integrity_block) are correctly assigned and respected based on transactional thresholds and validation flags.
+- Founder alerts and notifications provide crystal-clear, plain-English guidance without technical jargon, detailing actionable steps for tax compliance, discrepancies, and statutory deadlines.
