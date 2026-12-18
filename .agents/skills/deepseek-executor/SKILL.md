@@ -8,8 +8,8 @@ description: >-
   any repository, with built-in Tier-1 auto-repair, cheat/scope red-flag
   detection, stall watchdog, git checkpoint/rollback, institutional gotchas
   memory, and isolated git worktree parallel execution. Trigger whenever the
-  user mentions DeepSeek, OpenCode, Option A loop, two-model executor, or asks
-  to delegate coding/sprint execution to DeepSeek.
+  user mentions DeepSeek, OpenCode, two-model executor, or asks to delegate
+  coding/sprint execution to DeepSeek.
 ---
 
 # DeepSeek Executor v2 — Pro Two-Model Engineering Engine
