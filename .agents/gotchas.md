@@ -9,3 +9,5 @@ Keep this list under 25 high-signal bullets learned from real Lemon sprints and 
 - `ruff` enforces security rules (`S`) across `src/`, `checks/`, and `tests/`; resolve executables with `shutil.which` and avoid unsafe shell calls or `assert` in non-test production modules.
 - Preserve backward-compatible re-exports in `src/schema.py` and existing API paths in `src/api/routers/` whenever adding schemas or endpoints.
 - Any frontend change under `frontend/src/` MUST run `npm run build` inside `frontend/` so `src/api/static/` stays compiled and in sync.
+
+- Never force temperature=0.0 on gemini-4-* models; include usageMetadata.thoughtsTokenCount in output token billing and filter thought=True parts from candidate text.

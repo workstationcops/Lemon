@@ -11,6 +11,7 @@ Architecture rules:
 from __future__ import annotations
 
 import ipaddress
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -148,7 +149,7 @@ class BankingFeedClient:
                         code="INVALID_BANKING_PROVIDER_HOST",
                         severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                         bucket=TriageBucket.A,
-                        amount_diff="0.00",
+                        amount_diff=Decimal("0.00"),
                         narration=err,
                         metadata={"host": host},
                     )
@@ -164,7 +165,7 @@ class BankingFeedClient:
                     code="LIVE_BANKING_SYNC_DISABLED",
                     severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                     bucket=TriageBucket.A,
-                    amount_diff="0.00",
+                    amount_diff=Decimal("0.00"),
                     narration=(
                         "Live connected-banking sync is disabled. Upload your bank statement CSV "
                         "(HDFC, ICICI, SBI, Axis, Kotak, IDFC First) for exact reconciliation."
