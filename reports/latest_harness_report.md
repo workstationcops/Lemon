@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.5143`
-- **Summary:** All 65 feature acceptance test scenarios successfully passed. The accounting books remain perfectly balanced (Dr == Cr) across all operations, safe end-states are strictly maintained, and founder alert messages across all modules are clear, actionable, and written in plain English.
+- **Judge Cost:** `Rs 0.6204`
+- **Summary:** All 66 scenarios across 13 features passed with balanced books (Dr == Cr) and strict safe end-states. Founder alerts are clear, actionable, and in plain English.
 
 ## Scenarios Checked
 
@@ -373,7 +373,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=42c145d5929b02fc`
+- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=fdcd2822734ad61e`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -415,9 +415,19 @@
 - **Detail:** Verified Shopify audit attaches a calibrated 610910 (5% GST) HSN suggestion without mutating diffs/safe_end_state/Shopify/SQLite, founder confirmation via POST /api/v1/hsn/overrides persists the SKU override, and the next audit skips Decisions completely at Rs 0 through the deterministic fast path.
 - **Numbers Verified:** `first_audit_http=422, second_audit_http=422, mocked_http_calls=1, suggestions_before_override=1, suggestions_after_override=0, suggested_hsn=610910, suggested_gst_rate_pct=5.00, override_saved=True, deterministic_fields_preserved=True`
 
+### [PASS] D6-INTENT-SAFETY-GSTR2B — Founder Intent Router & Browser Safety Guard + GSTR-2B Near-Match Suggestions (Offline Mocked Decisions)
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified Block 5 founder intent routing (Hinglish GST route, ambiguous clarify, zero duplicate Decisions calls), subtle browser OTP safety block on helper and action endpoints, and Block 6 GSTR-2B near-match advisory suggestions with auto_claim_allowed=False and verified ITC totals unchanged.
+- **Numbers Verified:** `founder_gst_route_ok=True, ambiguous_clarify_ok=True, chat_zero_duplicate_ok=True, browser_ask_helper_ok=True, browser_action_block_ok=True, gstr2b_reconcile_suggestion_ok=True, gstr2b_upload_suggestion_ok=True, suggestions_attached=1, verified_itc_preserved=True, mock_http_calls=6`
+
 ## Judge Findings
 
-- All 13 core and advanced features (F01 to F13) verified with 100% passing test scenarios.
-- Double-entry bookkeeping integrity (Dr == Cr) holds across all workflows, SQLite state transitions, and generated CA audit packs.
-- Safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly enforced by the backend APIs and state machines.
-- Founder alerts and notifications provide explicit, actionable instructions (e.g., specific tax rate variances, Section 17(5) ITC blocks, and ROC compliance deadlines).
+- {'feature': 'F01', 'scenario': 'F01-S1', 'findings': ['Coupon Cliff alert quantifies Rs 267.46 over-collection risk under CGST Sec 76.', 'MRP Dead Zone alert recommends repricing to Rs 2625.00 or >= Rs 2950.01.']}
+- {'feature': 'F02', 'scenario': 'F02-S1', 'findings': ['Weight dispute and pending COD alerts include specific order IDs and amounts.']}
+- {'feature': 'F02', 'scenario': 'F02-S4', 'findings': ['Cancelled order alert specifies Rs 1050.00 open amount and refund action.', 'Partial-COD alert flags Rs 2000.00 exceeding Rs 1050.00 order total.']}
+- {'feature': 'F03', 'scenario': 'F03-S2', 'findings': ['Meta India TDS alert breaks down Rs 3000.00 deposit and Rs 1500.00 catch-up.', 'Trapped ITC alert quantifies Rs 53333.33 locked credit under Rule 89(5).']}
+- {'feature': 'F04', 'scenario': 'F04-S1', 'findings': ['Sec 17(5) alert blocks Rs 210.00 food GST credit with approval option.', 'Foreign RCM alert specifies Rs 596.70 IGST and Table 3.1(d) claim.']}
+- {'feature': 'F05', 'scenario': 'F05-S1', 'findings': ['GSTR-2B variance alert quantifies Rs 900.00 difference and safe Rs 3600.00 claim.', 'Missing invoice alert specifies Rs 600.00 ITC and Rule 36(4) dependency.']}
+- {'feature': 'F07', 'scenario': 'F07-S2', 'findings': ['Coupon Cliff alert quantifies Rs 26746.00/mo leak and Rs 2625.00 MRP fix.', 'Trademark conflict alert specifies ZARA phonetic hit and KoraVibe fee.']}
+- {'feature': 'F12', 'scenario': 'F12-S1', 'findings': ['TCS variance alert quantifies Rs 500.00 difference and 0.5% calculation.', "APOB alert flags unregistered 'HR' warehouse GSTIN requirement."]}
+- {'feature': 'F13', 'scenario': 'F13-S1', 'findings': ['ROC late fee alert breaks down Rs 4600.00 AOC-4 and Rs 1600.00 MGT-7A fees.', 'MSME-1 alert specifies Rs 185000.00 threshold and Sec 43B(h) tax risk.']}

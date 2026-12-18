@@ -10,6 +10,7 @@ from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 
 
+from src.ai.gstr2b_decisions import attach_gstr2b_near_match_suggestions
 from src.engine.gstr2b import reconcile_gstr2b
 from src.ingest.gstr2b_json import (
     MAX_GSTR2B_BYTES,
@@ -50,6 +51,7 @@ def gstr2b_sample_endpoint() -> dict[str, Any]:
         brand_gstin=brand_gstin,
         booking_date=date(2026, 12, 14),
     )
+    recon = attach_gstr2b_near_match_suggestions(recon)
     return {
         "brand_state": brand_state,
         "brand_gstin": brand_gstin,
@@ -73,6 +75,7 @@ def reconcile_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
         brand_gstin=payload.brand_gstin,
         booking_date=payload.booking_date,
     )
+    recon = attach_gstr2b_near_match_suggestions(recon)
     return _safe_response(recon)
 
 
@@ -122,4 +125,5 @@ async def upload_gstr2b_endpoint(
         brand_gstin=brand_gstin,
         booking_date=default_today_ist(),
     )
+    recon = attach_gstr2b_near_match_suggestions(recon)
     return _safe_response(recon)

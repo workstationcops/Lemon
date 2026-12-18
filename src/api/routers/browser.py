@@ -15,6 +15,7 @@ from src.ai.browser_copilot import (
     get_runtime_capabilities,
     is_safe_action_target,
 )
+from src.ai.intent_decisions import check_browser_safety
 from src.engine.browser_playbooks import (
     advance_portal_session,
     build_portal_session_plan,
@@ -337,13 +338,37 @@ def browser_session_action_endpoint(
     try:
         if act_type == "navigate":
             validate_public_web_url(payload.target)
-        elif not is_safe_action_target(payload.target):
-            raise ValueError(
-                f"Blocked unsafe action target '{payload.target}'. Lemon never clicks or fills CAPTCHA, OTP, Aadhaar, password, DSC, or payment fields."
+        else:
+            page_context = (
+                state.last_page_snapshot.text_excerpt[:400]
+                if state.last_page_snapshot
+                else ""
             )
-        ok, snap, msg = get_browser_runtime().perform_safe_action(
-            session_id, act_type, payload.target, payload.value
-        )
+            verdict = check_browser_safety(
+                action_type=act_type,
+                target=payload.target,
+                value=payload.value,
+                page_context=page_context,
+            )
+            if verdict.blocked:
+                raise ValueError(verdict.plain_english_message)
+            if not is_safe_action_target(payload.target):
+                raise ValueError(
+                    f"Blocked unsafe action target '{payload.target}'. Lemon never clicks or fills CAPTCHA, OTP, Aadhaar, password, DSC, or payment fields."
+                )
+        runtime = get_browser_runtime()
+        try:
+            ok, snap, msg = runtime.perform_safe_action(
+                session_id,
+                act_type,
+                payload.target,
+                payload.value,
+                _safety_checked=True,
+            )
+        except TypeError:
+            ok, snap, msg = runtime.perform_safe_action(
+                session_id, act_type, payload.target, payload.value
+            )
     except ValueError as exc:
         return _safe_response(
             BrowserActionResponse(

@@ -114,6 +114,28 @@ def main() -> int:
             ],
         ),
         (
+            "intent & safety golden evals (offline k=3)",
+            [
+                sys.executable,
+                "-m",
+                "checks.evals.suites.intent_safety_eval",
+                "--offline",
+                "--k",
+                "3",
+            ],
+        ),
+        (
+            "gstr2b nearmatch golden evals (offline k=3)",
+            [
+                sys.executable,
+                "-m",
+                "checks.evals.suites.gstr2b_nearmatch_eval",
+                "--offline",
+                "--k",
+                "3",
+            ],
+        ),
+        (
             "feature acceptance & LLM judge",
             [sys.executable, "-m", "checks.feature_acceptance"],
         ),

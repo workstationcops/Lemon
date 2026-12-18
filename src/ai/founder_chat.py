@@ -12,7 +12,12 @@ import re
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
+from src.ai.decisions import DecisionsClient
 from src.ai.gateway import AIGateway
+from src.ai.intent_decisions import (
+    FounderIntentRoute,
+    route_founder_intent,
+)
 from src.schema import ChatCitation, WorkspaceStateResponse
 
 ZERO = Decimal("0.00")
@@ -127,7 +132,10 @@ def _build_snapshot_payload(ws: WorkspaceStateResponse) -> dict[str, object]:
 
 
 def _deterministic_answer(
-    ws: WorkspaceStateResponse, question: str
+    ws: WorkspaceStateResponse,
+    question: str,
+    *,
+    routed_intent: str | None = None,
 ) -> tuple[str, tuple[ChatCitation, ...]]:
     q = question.strip().lower()
 
@@ -184,6 +192,21 @@ def _deterministic_answer(
     has_ledger_topic = bool(
         re.search(r"\b(balance\w*|debit|tally|zoho|ledger|audit\s+trail|dr\s*==\s*cr)\b", q)
     )
+
+    if routed_intent == "pending_approvals":
+        has_approval_topic = True
+    elif routed_intent == "vendor_gstr1_followups":
+        has_vendor_topic = True
+    elif routed_intent == "sec_17_5_blocked_itc":
+        has_sec17_topic = True
+    elif routed_intent == "foreign_rcm_and_tds":
+        has_rcm_tds_topic = True
+    elif routed_intent == "gst_credit_and_payable":
+        has_credit_topic = True
+    elif routed_intent == "sales_cod_and_payouts":
+        has_sales_topic = True
+    elif routed_intent == "ca_pack_and_books":
+        has_ledger_topic = True
 
     # 1. Approval queue
     if has_approval_topic:
@@ -369,6 +392,12 @@ def _deterministic_answer(
                 f"at-risk credit until suppliers/approvals clear, protecting {format_inr(g2b.ineligible_itc_table_4d1)} under Sec 17(5), "
                 f"and spotted {format_inr(g2b.unbooked_only_in_2b_itc)} extra unclaimed credit in your 2B portal file.{pending_note}"
             )
+            if sales is not None:
+                sections.append(
+                    f"Monthly GST breakdown: Net GST Sales Payable is {format_inr(sales.net_gst_sales_total)} "
+                    f"vs Safe Input Tax Credit of {format_inr(safe_total)} ({format_inr(g2b.safe_claimable_itc_table_4a5)} "
+                    f"Table 4(A)(5) + {format_inr(g2b.rcm_itc_table_4a3)} RCM Table 4(A)(3))."
+                )
         else:
             sections.append(
                 f"In your saved Purchase Bill Vault, {format_inr(total_booked_itc)} is verified so far "
@@ -456,17 +485,41 @@ def answer_founder_question(
     question: str,
     *,
     gateway: AIGateway | None = None,
+    decisions_client: DecisionsClient | None = None,
+    precomputed_route: FounderIntentRoute | None = None,
 ) -> GroundedChatReply:
     """Answer a plain-English founder question grounded strictly in saved SQLite numbers."""
-    det_text, citations = _deterministic_answer(workspace, question)
     gw = gateway or AIGateway()
+    if precomputed_route is not None:
+        route = precomputed_route
+    elif decisions_client is not None:
+        route = route_founder_intent(question, client=decisions_client)
+    elif gateway is not None and gw.offline_mode:
+        # Respect an explicitly offline chat gateway: never spend on live Decisions.
+        offline_decisions = DecisionsClient(api_key="", offline_mode=True)
+        route = route_founder_intent(question, client=offline_decisions)
+    else:
+        route = route_founder_intent(question)
+    if route.used_decisions and route.needs_clarification:
+        return GroundedChatReply(
+            content=route.clarifying_question,
+            mode="decisions_clarify",
+            citations=(),
+            ai_cost_inr=route.ai_cost_inr,
+            suggested_questions=DEFAULT_SUGGESTIONS,
+        )
+    routed_intent = route.intent if route.accepted else None
+    route_cost = route.ai_cost_inr
+    det_text, citations = _deterministic_answer(
+        workspace, question, routed_intent=routed_intent
+    )
 
     if gw.offline_mode:
         return GroundedChatReply(
             content=det_text,
             mode="deterministic_grounded",
             citations=citations,
-            ai_cost_inr=ZERO,
+            ai_cost_inr=route_cost,
             suggested_questions=DEFAULT_SUGGESTIONS,
         )
 
@@ -492,7 +545,7 @@ def answer_founder_question(
                 content=det_text,
                 mode="deterministic_grounded",
                 citations=citations,
-                ai_cost_inr=ZERO,
+                ai_cost_inr=route_cost,
                 suggested_questions=DEFAULT_SUGGESTIONS,
             )
         # Verify every Rupee figure quoted by the live LLM exists verbatim in verified snapshot/reference.
@@ -510,11 +563,14 @@ def answer_founder_question(
                 content=det_text,
                 mode="deterministic_grounded",
                 citations=citations,
-                ai_cost_inr=ZERO,
+                ai_cost_inr=route_cost,
                 suggested_questions=DEFAULT_SUGGESTIONS,
             )
-        cost_dec = Decimal(str(resp.cost_inr)).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
+        cost_dec = (
+            Decimal(str(resp.cost_inr)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            + route_cost
         )
         return GroundedChatReply(
             content=clean_reply,
@@ -529,6 +585,6 @@ def answer_founder_question(
             content=det_text,
             mode="deterministic_grounded",
             citations=citations,
-            ai_cost_inr=ZERO,
+            ai_cost_inr=route_cost,
             suggested_questions=DEFAULT_SUGGESTIONS,
         )

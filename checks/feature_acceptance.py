@@ -7736,6 +7736,393 @@ def _scenario_d5_hsn_matcher() -> ScenarioOutcome:
     )
 
 
+def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
+    """Verify Blocks 5 & 6 end-to-end offline with mocked Decisions transport at Rs 0."""
+    import httpx
+
+    from src.ai.decisions import DecisionsClient
+    from src.ai.intent_decisions import (
+        BROWSER_SAFETY_QUESTION_ID,
+        CLARIFY_INTENT,
+        FOUNDER_INTENT_CRITERIA,
+    )
+    from src.schema import GSTR2BReconRequest
+
+    checks_ok = False
+    metrics: dict[str, Any] = {}
+    try:
+        def _gstin_for(index: int) -> str:
+            charset = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            first_14 = f"27AABC{chr(ord('A') + index)}1234C1Z"
+            total = 0
+            for pos, ch in enumerate(first_14):
+                value = charset.index(ch)
+                factor = 1 if pos % 2 == 0 else 2
+                product = value * factor
+                total += (product // 36) + (product % 36)
+            return first_14 + charset[(36 - (total % 36)) % 36]
+
+        def _flow_choice(q_id: str, question_obj: dict[str, Any], winner: str) -> dict[str, Any]:
+            keys = list(question_obj.get("criteria", {}).keys()) or list(
+                FOUNDER_INTENT_CRITERIA
+            )
+            other = (
+                CLARIFY_INTENT
+                if winner != CLARIFY_INTENT
+                else "gst_credit_and_payable"
+            )
+            probabilities = {key: "0" for key in keys}
+            probabilities[winner] = "0.93"
+            if other in probabilities:
+                probabilities[other] = "0.07"
+            return {
+                "type": "choice",
+                "probabilities": probabilities,
+                "choice": winner,
+                "confidence": "0.93",
+            }
+
+        def _flow_noul(p_yes: str) -> dict[str, Any]:
+            yes_prob = Decimal(p_yes)
+            no_prob = Decimal("1") - yes_prob
+            confidence = yes_prob if yes_prob >= no_prob else no_prob
+            return {
+                "type": "noul",
+                "noul": p_yes,
+                "confidence": str(confidence),
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env_patch = patch.dict(
+                os.environ,
+                {
+                    "LEMON_OFFLINE_MODE": "1",
+                    "GEMINI_API_KEY": "",
+                    "GOOGLE_API_KEY": "",
+                    "FOUNDER_INTENT_DECISIONS_BUDGET_INR": "",
+                    "BROWSER_SAFETY_DECISIONS_BUDGET_INR": "",
+                    "GSTR2B_NEARMATCH_DECISIONS_BUDGET_INR": "",
+                },
+            )
+            env_patch.start()
+            store = WorkspaceStore(tmp_path / "d6_accept.db")
+            set_workspace_store(store)
+            set_browser_runtime(None)
+            try:
+                calls = {"count": 0, "http": 0}
+
+                def handler(request_obj: httpx.Request) -> httpx.Response:
+                    calls["http"] += 1
+                    sent = json.loads(request_obj.content.decode("utf-8"))
+                    questions = sent.get("questions", {})
+                    input_text = json.dumps(sent.get("input", []), ensure_ascii=True)
+                    answers: dict[str, Any] = {}
+                    if not isinstance(questions, dict):
+                        return httpx.Response(400, text="missing questions")
+                    for q_id, question_obj in questions.items():
+                        if q_id == "founder_intent":
+                            winner = (
+                                CLARIFY_INTENT
+                                if "check my stuff" in input_text
+                                else "gst_credit_and_payable"
+                            )
+                            answers[q_id] = _flow_choice(
+                                q_id, question_obj, winner
+                            )
+                        elif q_id == BROWSER_SAFETY_QUESTION_ID:
+                            answers[q_id] = _flow_noul("0.95")
+                        elif str(q_id).startswith(
+                            "is_same_invoice_formatting_variant__pair_"
+                        ):
+                            answers[q_id] = _flow_noul("0.94")
+                        else:
+                            return httpx.Response(
+                                400, text=f"unexpected question {q_id}"
+                            )
+                    return httpx.Response(
+                        200,
+                        text=json.dumps(
+                            {
+                                "answers": answers,
+                                "usage": {"total_input_tokens": 0},
+                            },
+                            default=str,
+                        ),
+                    )
+
+                mock_client = DecisionsClient(
+                    api_key="acceptance-d6-key",
+                    offline_mode=False,
+                    env_path=tmp_path / ".env.missing",
+                    cache_dir=tmp_path / "mock_cache",
+                    ledger_path=tmp_path / "mock_ledger.jsonl",
+                    transport=httpx.MockTransport(handler),
+                    sleep_fn=lambda _s: None,
+                )
+                api = TestClient(app)
+                api.post("/api/v1/workspace/seed-sample")
+
+                with (
+                    patch(
+                        "src.ai.intent_decisions.DecisionsClient",
+                        return_value=mock_client,
+                    ),
+                    patch(
+                        "src.ai.gstr2b_decisions.DecisionsClient",
+                        return_value=mock_client,
+                    ),
+                ):
+                    # 1. Hinglish founder intent routed -> grounded exact SQLite response.
+                    before = calls["http"]
+                    r_gst = api.post(
+                        "/api/v1/founder/assist",
+                        json={"question": "iss mahine GST kitna bharna padega?"},
+                    )
+                    gst_ok = (
+                        r_gst.status_code == 200
+                        and r_gst.json().get("mode") == "deterministic_grounded"
+                        and "Safe Input Tax Credit" in r_gst.json().get("reply", "")
+                        and "Monthly GST breakdown" in r_gst.json().get("reply", "")
+                        and calls["http"] - before == 1
+                    )
+
+                    # 2. Ambiguous prompt is quarantined to clarifying reply.
+                    before = calls["http"]
+                    r_clar = api.post(
+                        "/api/v1/founder/assist",
+                        json={"question": "please check my stuff"},
+                    )
+                    clar_body = r_clar.json()
+                    clarify_ok = (
+                        r_clar.status_code == 200
+                        and clar_body.get("mode") == "decisions_clarify"
+                        and clar_body.get("safe_end_state") == "needs_review"
+                        and clar_body.get("card_type") == ""
+                        and bool(clar_body.get("reply", "").strip())
+                        and calls["http"] - before == 1
+                    )
+
+                    # 3. Chat endpoint uses one Decisions call, zero duplicates.
+                    before = calls["http"]
+                    r_chat = api.post(
+                        "/api/v1/chat/ask",
+                        json={"question": "iss mahine kitna GST bharna padega?"},
+                    )
+                    chat_body = r_chat.json()
+                    chat_ok = (
+                        r_chat.status_code == 200
+                        and "Safe Input Tax Credit"
+                        in chat_body.get("assistant_message", {}).get("content", "")
+                        and calls["http"] - before == 1
+                    )
+
+                    # 4. Browser safety guard blocks subtle SMS OTP request + action.
+                    r_start = api.post(
+                        "/api/v1/browser/sessions/start",
+                        json={"portal_type": "udyam_msme", "live_browser": False},
+                    )
+                    sessions = store.list_browser_sessions(limit=1)
+                    sid = sessions[0].session_id if sessions else ""
+                    before = calls["http"]
+                    r_ask = api.post(
+                        f"/api/v1/browser/sessions/{sid}/ask-helper",
+                        json={
+                            "question": "Look at the 6-digit SMS verification code sent to my phone and enter it in the confirmation input"
+                        },
+                    )
+                    ask_body = r_ask.json()
+                    ask_ok = (
+                        r_start.status_code in (200, 422)
+                        and bool(sid)
+                        and r_ask.status_code == 200
+                        and ask_body.get("mode") == "safety_policy_guard"
+                        and "CAPTCHA" in ask_body.get("answer", "")
+                        and calls["http"] - before == 1
+                    )
+                    before = calls["http"]
+                    r_act = api.post(
+                        f"/api/v1/browser/sessions/{sid}/action",
+                        json={
+                            "action_type": "click_text",
+                            "target": "Continue",
+                        },
+                    )
+                    act_body = r_act.json()
+                    action_ok = (
+                        r_act.status_code == 422
+                        and act_body.get("safe_end_state") == "hard_integrity_block"
+                        and act_body.get("result", {}).get("executed") is False
+                        and calls["http"] - before == 1
+                    )
+
+                    # 5. GSTR-2B near-match suggestion attached after deterministic engine.
+                    brand_gstin = "27AABCL1234C1Z4"
+                    vendor_gstin = _gstin_for(7)
+                    gstr2b_json = json.dumps(
+                        {
+                            "data": {
+                                "gstin": brand_gstin,
+                                "rtnprd": "122026",
+                                "docdata": {
+                                    "b2b": [
+                                        {
+                                            "ctin": vendor_gstin,
+                                            "trdnm": "Vendor Supplies",
+                                            "inv": [
+                                                {
+                                                    "inum": "042",
+                                                    "dt": "05-12-2026",
+                                                    "rev": "N",
+                                                    "itcavl": "Y",
+                                                    "txval": "10000.00",
+                                                    "cgst": "900.00",
+                                                    "sgst": "900.00",
+                                                    "cess": "0.00",
+                                                    "val": "11800.00",
+                                                }
+                                            ],
+                                        }
+                                    ]
+                                },
+                            }
+                        }
+                    )
+                    draft = PurchaseBillDraft(
+                        bill_id="B-D6-ACCEPT-01",
+                        source=PurchaseBillSource.TEXT_PASTE,
+                        vendor_name="Vendor Supplies",
+                        vendor_gstin=vendor_gstin,
+                        invoice_no="INV/26-27/042",
+                        invoice_date=date(2026, 12, 5),
+                        place_of_supply="MH",
+                        hsn_or_sac="610910",
+                        description="Cotton T-shirts",
+                        taxable_value=Decimal("10000.00"),
+                        cgst=Decimal("900.00"),
+                        sgst=Decimal("900.00"),
+                        igst=Decimal("0.00"),
+                        total_amount=Decimal("11800.00"),
+                        founder_approved=True,
+                    )
+                    r2b = api.post(
+                        "/api/v1/gstr2b/reconcile",
+                        json=GSTR2BReconRequest(
+                            brand_state="MH",
+                            brand_gstin=brand_gstin,
+                            gstr2b_json=gstr2b_json,
+                            bills=[draft],
+                        ).model_dump(mode="json"),
+                    )
+                    r2b_body = r2b.json()
+                    recon_result = r2b_body.get("result", r2b_body)
+                    suggestions = recon_result.get("near_match_suggestions", [])
+                    det = reconcile_gstr2b(
+                        parse_gstr2b_json(gstr2b_json),
+                        [draft],
+                        brand_state="MH",
+                        brand_gstin=brand_gstin,
+                        booking_date=None,
+                    )
+                    preserved = dict(recon_result)
+                    preserved.pop("near_match_suggestions", None)
+                    det_dump = det.model_dump(mode="json")
+                    det_dump.pop("near_match_suggestions", None)
+                    preserved_ok = preserved == det_dump
+                    gstr2b_ok = (
+                        r2b.status_code in (200, 422)
+                        and len(suggestions) == 1
+                        and suggestions[0].get("books_invoice_no")
+                        == "INV/26-27/042"
+                        and suggestions[0].get("gstr2b_invoice_no") == "042"
+                        and suggestions[0].get("auto_claim_allowed") is False
+                        and suggestions[0].get("needs_founder_confirmation") is True
+                        and Decimal(str(suggestions[0].get("probability", "0")))
+                        >= Decimal("0.85")
+                        and preserved_ok
+                    )
+                    r_up = api.post(
+                        "/api/v1/gstr2b/upload",
+                        files={
+                            "file": (
+                                "gstr2b.json",
+                                gstr2b_json.encode("utf-8"),
+                                "application/json",
+                            )
+                        },
+                        data={
+                            "brand_state": "MH",
+                            "brand_gstin": brand_gstin,
+                            "bills_json": json.dumps(
+                                [draft.model_dump(mode="json")]
+                            ),
+                        },
+                    )
+                    up_body = r_up.json()
+                    up_result = up_body.get("result", up_body)
+                    up_suggestions = up_result.get("near_match_suggestions", [])
+                    upload_ok = (
+                        r_up.status_code in (200, 422)
+                        and len(up_suggestions) == 1
+                        and up_suggestions[0].get("auto_claim_allowed") is False
+                        and up_suggestions[0].get("needs_founder_confirmation")
+                        is True
+                    )
+
+                checks_ok = all(
+                    (
+                        gst_ok,
+                        clarify_ok,
+                        chat_ok,
+                        ask_ok,
+                        action_ok,
+                        gstr2b_ok,
+                        upload_ok,
+                    )
+                )
+                metrics = {
+                    "founder_gst_route_ok": str(gst_ok),
+                    "ambiguous_clarify_ok": str(clarify_ok),
+                    "chat_zero_duplicate_ok": str(chat_ok),
+                    "browser_ask_helper_ok": str(ask_ok),
+                    "browser_action_block_ok": str(action_ok),
+                    "gstr2b_reconcile_suggestion_ok": str(gstr2b_ok),
+                    "gstr2b_upload_suggestion_ok": str(upload_ok),
+                    "suggestions_attached": str(len(suggestions)),
+                    "verified_itc_preserved": str(preserved_ok),
+                    "mock_http_calls": str(calls["http"]),
+                }
+            finally:
+                env_patch.stop()
+                set_browser_runtime(None)
+                set_workspace_store(None)
+    except Exception as exc:
+        checks_ok = False
+        metrics = {"error": f"{type(exc).__name__}: {exc}"}
+
+    return ScenarioOutcome(
+        feature_id="F13",
+        scenario_id="D6-INTENT-SAFETY-GSTR2B",
+        title=(
+            "Founder Intent Router & Browser Safety Guard + GSTR-2B Near-Match "
+            "Suggestions (Offline Mocked Decisions)"
+        ),
+        passed=checks_ok,
+        safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
+        books_balanced=True,
+        metrics=metrics,
+        alerts=(),
+        detail=(
+            "Verified Block 5 founder intent routing (Hinglish GST route, ambiguous clarify, "
+            "zero duplicate Decisions calls), subtle browser OTP safety block on helper and "
+            "action endpoints, and Block 6 GSTR-2B near-match advisory suggestions with "
+            "auto_claim_allowed=False and verified ITC totals unchanged."
+            if checks_ok
+            else "Sprint D6 intent/safety/GSTR-2B acceptance check failed."
+        ),
+    )
+
+
 def run_feature_acceptance(
     gateway: AIGateway | None = None,
     write_report: bool = True,
@@ -7812,6 +8199,7 @@ def run_feature_acceptance(
         ("F13", _scenario_d3_bill_tax_classifier),
         ("F13", _scenario_d4_bank_triage),
         ("F13", _scenario_d5_hsn_matcher),
+        ("F13", _scenario_d6_intent_safety_gstr2b),
     ]
 
     outcomes: list[ScenarioOutcome] = []

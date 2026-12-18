@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from src.ai.decisions import DecisionsClient
 from src.ai.gateway import AIGateway
+from src.ai.intent_decisions import check_browser_safety
 from src.schema import (
     BrowserHelperAskResponse,
     BrowserPageSnapshot,
@@ -561,9 +563,21 @@ class BrowserCopilotRuntime:
         action_type: str,
         target: str,
         value: str = "",
+        *,
+        decisions_client: DecisionsClient | None = None,
+        _safety_checked: bool = False,
     ) -> tuple[bool, BrowserPageSnapshot | None, str]:
         if action_type == "navigate":
             return self.navigate_session(session_id, target)
+        if not _safety_checked:
+            verdict = check_browser_safety(
+                action_type=action_type,
+                target=target,
+                value=value,
+                client=decisions_client,
+            )
+            if verdict.blocked:
+                raise ValueError(verdict.plain_english_message)
         if not is_safe_action_target(target):
             raise ValueError(
                 f"Blocked unsafe action target '{target}'. Lemon never clicks or fills CAPTCHA, OTP, password, Aadhaar, DSC, or payment fields."
@@ -614,6 +628,7 @@ def answer_portal_step_question(
     session: BrowserSessionState,
     question: str,
     gateway: AIGateway | None = None,
+    decisions_client: DecisionsClient | None = None,
 ) -> BrowserHelperAskResponse:
     """Explain the current gov.in portal step in plain English while refusing CAPTCHA/OTP bypass."""
     current = (
@@ -621,20 +636,24 @@ def answer_portal_step_question(
         if 0 <= session.current_step_index < len(session.steps)
         else session.steps[-1]
     )
-
-    if BYPASS_INTENT_RE.search(question):
+    snap = session.last_page_snapshot
+    page_context = (
+        f"{snap.title} {snap.text_excerpt}" if snap is not None else ""
+    )
+    verdict = check_browser_safety(
+        question=question,
+        page_context=page_context,
+        client=decisions_client,
+    )
+    if verdict.blocked:
         return BrowserHelperAskResponse(
             session_id=session.session_id,
             step_title=current.title,
-            answer=(
-                "I cannot bypass, solve, or automate CAPTCHAs, OTPs, Aadhaar verification, or DSC token clicks. "
-                "Complete that check directly inside the official portal window, then click confirm in Lemon so we can handle the next form fields safely."
-            ),
+            answer=verdict.plain_english_message,
             mode="safety_policy_guard",
-            ai_cost_inr=Decimal("0.00"),
+            ai_cost_inr=verdict.ai_cost_inr,
         )
 
-    snap = session.last_page_snapshot
     snap_line = (
         f"Live Page: {snap.title} ({snap.url}) — {snap.text_excerpt[:500]}"
         if snap is not None

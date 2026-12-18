@@ -7,7 +7,8 @@ Floats are strictly forbidden in this module.
 from datetime import date
 from decimal import Decimal
 from enum import Enum
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.schemas.common import MAX_SAFE_MONEY, SafeEndState, default_return_period
 from src.schemas.gst import ReconciliationException
@@ -23,6 +24,7 @@ __all__ = [
     "GSTR2BDocument",
     "VendorWhatsAppNudge",
     "GSTR2BMatchItem",
+    "GSTR2BNearMatchSuggestion",
     "GSTR2BReconRequest",
     "GSTR2BReconResult",
     "CAPackFormat",
@@ -162,6 +164,61 @@ class GSTR2BMatchItem(BaseModel):
     gstr3b_table: str = ""
 
 
+class GSTR2BNearMatchSuggestion(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    supplier_gstin: str
+    supplier_name: str = ""
+    books_invoice_no: str
+    gstr2b_invoice_no: str
+    books_invoice_date: date | None = None
+    gstr2b_invoice_date: date | None = None
+    date_diff_days: int = Field(default=0, ge=0, le=15)
+    books_taxable: Decimal = Decimal("0.00")
+    gstr2b_taxable: Decimal = Decimal("0.00")
+    books_tax: Decimal = Decimal("0.00")
+    gstr2b_tax: Decimal = Decimal("0.00")
+    taxable_diff: Decimal = Decimal("0.00")
+    total_diff: Decimal = Decimal("0.00")
+    tax_diff: Decimal = Decimal("0.00")
+    probability: Decimal = Field(ge=Decimal("0.85"), le=Decimal("1.00"))
+    auto_claim_allowed: Literal[False] = False
+    needs_founder_confirmation: Literal[True] = True
+    reason: str = ""
+    source_note: str = (
+        "Suggestion only — verified GSTR-3B ITC totals remain unchanged until founder or CA confirms."
+    )
+
+    @model_validator(mode="after")
+    def _validate_near_match_invariants(self) -> "GSTR2BNearMatchSuggestion":
+        decimal_fields = (
+            self.books_taxable,
+            self.gstr2b_taxable,
+            self.books_tax,
+            self.gstr2b_tax,
+            self.taxable_diff,
+            self.total_diff,
+            self.tax_diff,
+            self.probability,
+        )
+        for value in decimal_fields:
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError("All Decimal fields must be finite Decimal values.")
+        if not self.books_invoice_no.strip():
+            raise ValueError("books_invoice_no must be non-empty.")
+        if not self.gstr2b_invoice_no.strip():
+            raise ValueError("gstr2b_invoice_no must be non-empty.")
+        if not self.supplier_gstin.strip():
+            raise ValueError("supplier_gstin must be non-empty.")
+        if self.probability < Decimal("0.85"):
+            raise ValueError("probability must be at least 0.85.")
+        if self.auto_claim_allowed is not False:
+            raise ValueError("auto_claim_allowed must always be False.")
+        if self.needs_founder_confirmation is not True:
+            raise ValueError("needs_founder_confirmation must always be True.")
+        return self
+
+
 class GSTR2BReconRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -209,6 +266,7 @@ class GSTR2BReconResult(BaseModel):
     section_counts: dict[str, int] = Field(default_factory=dict)
     gstr3b_table_totals: dict[str, Decimal] = Field(default_factory=dict)
     gstr3b_table_heads: dict[str, GSTR2BTaxHeads] = Field(default_factory=dict)
+    near_match_suggestions: tuple[GSTR2BNearMatchSuggestion, ...] = ()
 
 
 class CAPackFormat(str, Enum):

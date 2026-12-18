@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 
 from src.ai.founder_chat import DEFAULT_SUGGESTIONS, answer_founder_question
+from src.ai.intent_decisions import DEFAULT_CLARIFYING_QUESTION, route_founder_intent
 from src.engine.founder_inbox import build_founder_inbox
 from src.engine.gst import (
     compute_apparel_gst,
@@ -255,9 +256,39 @@ def _execute_founder_assist(
     q_lower = clean_q.lower()
     _emit_step("understand", "done", "Understood your request", clean_q[:100])
 
+    route = route_founder_intent(clean_q)
+    if route.used_decisions and route.needs_clarification:
+        clarify_text = route.clarifying_question or DEFAULT_CLARIFYING_QUESTION
+        _emit_step("clarify", "warning", "Need one quick clarification", clarify_text[:100])
+        store.append_chat_exchange(
+            clean_q,
+            clarify_text,
+            mode="decisions_clarify",
+            citations=(),
+            ai_cost_inr=route.ai_cost_inr,
+        )
+        return FounderAssistResponse(
+            safe_end_state=SafeEndState.NEEDS_REVIEW,
+            reply=clarify_text,
+            mode="decisions_clarify",
+            citations=(),
+            card_type="",
+            card_data={},
+            ca_details="",
+            suggested_followups=DEFAULT_SUGGESTIONS,
+            pending_approval_count=ws.pending_approval_count,
+        )
+    routed_intent = route.intent if route.accepted else None
+
     # 1. Explicit 15-character GSTIN check
     gstin_match = re.search(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", clean_q.upper())
-    if gstin_match and any(k in q_lower for k in ("check", "valid", "verify", "gstin", "number")):
+    if gstin_match and (
+        routed_intent == "gstin_check"
+        or (
+            routed_intent is None
+            and any(k in q_lower for k in ("check", "valid", "verify", "gstin", "number"))
+        )
+    ):
         gstin_val = gstin_match.group(0)
         _emit_step("gstin", "running", f"Checking GSTIN {gstin_val}", "Running Mod-36 checksum & state code validation")
         g_res = validate_gstin(gstin_val)
@@ -284,7 +315,7 @@ def _execute_founder_assist(
         clean_q,
         re.I,
     )
-    if usd_match:
+    if usd_match and routed_intent in {None, "foreign_rcm_and_tds"}:
         usd_val = Decimal(usd_match.group(1) or usd_match.group(2)).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
@@ -323,7 +354,7 @@ def _execute_founder_assist(
             )
 
     # 3. Price / Discount / Coupon Cliff check
-    has_price_intent = any(
+    has_price_keyword = any(
         k in q_lower
         for k in (
             "discount",
@@ -340,6 +371,9 @@ def _execute_founder_assist(
             "shirt",
             "apparel",
         )
+    )
+    has_price_intent = routed_intent in {None, "product_gst_rate_hsn"} and (
+        routed_intent == "product_gst_rate_hsn" or has_price_keyword
     )
     if has_price_intent:
         extracted = _extract_price_and_discount(clean_q)
@@ -410,15 +444,32 @@ def _execute_founder_assist(
             )
 
     # 4. Product HSN / Tax Rate lookup
-    if any(k in q_lower for k in ("hsn", "tax rate for", "gst rate on", "gst on ", "slab for")):
+    if routed_intent == "product_gst_rate_hsn" or (
+        routed_intent is None
+        and any(k in q_lower for k in ("hsn", "tax rate for", "gst rate on", "gst on ", "slab for"))
+    ):
         kw = re.sub(
-            r"\b(what|is|the|hsn|code|gst|tax|rate|slab|for|on|of|a|an|in|india)\b",
+            r"\b(what|is|the|hsn|code|gst|tax|rate|slab|for|on|of|a|an|in|india|"
+            r"pe|ka|ki|ke|mein|me|hai|hota|kya|aur|product)\b",
             " ",
             q_lower,
         )
+        kw = re.sub(r"\b[0-9]+(?:\.[0-9]+)?\b", " ", kw)
         kw_clean = " ".join(kw.split()).strip(" ?!.")
         _emit_step("hsn", "running", f"Looking up GST 2.0 HSN rate for '{kw_clean}'", "")
         matches = search_hsn_catalog(kw_clean)[:5] if kw_clean else []
+        if not matches and kw_clean:
+            tokens = [tok for tok in kw_clean.split() if len(tok) >= 3]
+            seen_codes: set[str] = set()
+            for token in tokens:
+                for entry in search_hsn_catalog(token):
+                    if entry.code not in seen_codes:
+                        seen_codes.add(entry.code)
+                        matches.append(entry)
+                    if len(matches) >= 5:
+                        break
+                if len(matches) >= 5:
+                    break
         if matches:
             top = matches[0]
             rate_str = (
@@ -441,12 +492,36 @@ def _execute_founder_assist(
                 ca_details="Notification No. 09/2025-CT(R) (GST 2.0) & May 2025 Table 12 HSN Master.",
                 pending_approval_count=ws.pending_approval_count,
             )
+        if routed_intent == "product_gst_rate_hsn":
+            _emit_step("hsn", "warning", "No exact catalog match for that product phrasing", "")
+            reply_txt = (
+                "I couldn't find an exact HSN catalog match for that product phrasing yet. "
+                "Tell me the exact product type and material (for example cotton knitted T-shirt, "
+                "cotton kurta, leather belt, skincare serum, or steel bottle) and I'll check the "
+                "GST 2.0 rate slab and Table 12 HSN guidance."
+            )
+            store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_hsn_lookup")
+            return FounderAssistResponse(
+                safe_end_state=SafeEndState.NEEDS_REVIEW,
+                reply=reply_txt,
+                mode="deterministic_hsn_lookup",
+                card_type="hsn_lookup",
+                card_data={
+                    "query": kw_clean,
+                    "entries": [],
+                },
+                ca_details="No exact Table 12 HSN catalog token matched; refine product name or material.",
+                pending_approval_count=ws.pending_approval_count,
+            )
         _emit_step("hsn", "skipped", "No exact catalog match; checking workspace chat", "")
 
     # 5. Cleanup failed/unreadable bill imports shortcut
-    if any(
-        k in q_lower
-        for k in ("clear failed", "clean failed", "cleanup bills", "clean up bills", "remove junk bills")
+    if routed_intent == "cleanup_failed_bills" or (
+        routed_intent is None
+        and any(
+            k in q_lower
+            for k in ("clear failed", "clean failed", "cleanup bills", "clean up bills", "remove junk bills")
+        )
     ):
         _emit_step("cleanup", "running", "Scanning workspace for failed/unreadable imports", "")
         removed, ws = store.cleanup_invalid_bills(actor="founder")
@@ -482,7 +557,17 @@ def _execute_founder_assist(
         )
 
     # 5a. Guided flow shortcuts (CA Pack, Launch, Filing, Gov Portal)
-    if any(k in q_lower for k in ("send to ca", "send clean files", "tally", "zoho", "ca pack", "export for ca")):
+    asks_ledger_check = any(
+        k in q_lower
+        for k in ("balance", "balanced", "ledger", "trial balance", "dr == cr", "dr==cr")
+    )
+    if (routed_intent == "ca_pack_and_books" and not asks_ledger_check) or (
+        routed_intent is None
+        and any(
+            k in q_lower
+            for k in ("send to ca", "send clean files", "tally", "zoho", "ca pack", "export for ca")
+        )
+    ):
         has_books = ws.total_bills > 0
         _emit_step(
             "ca_pack",
@@ -512,24 +597,62 @@ def _execute_founder_assist(
             pending_approval_count=ws.pending_approval_count,
         )
 
-    if any(k in q_lower for k in ("start a brand", "new brand", "udyam", "trademark", "register gst")):
-        _emit_step("launch", "done", "Prepared Brand Launch Toolkit", "")
-        reply_txt = (
-            "I can walk you through starting your brand step by step — choosing the right business "
-            "category, checking your GST documents, pricing products safely, and screening a brand name."
+    if routed_intent == "brand_launch_and_portal" or (
+        routed_intent is None
+        and any(
+            k in q_lower for k in ("start a brand", "new brand", "udyam", "trademark", "register gst")
         )
+    ):
+        wants_portal = any(
+            k in q_lower
+            for k in ("portal", "website", "browser", "gov.in", "mca", "online form")
+        )
+        if wants_portal:
+            _emit_step("copilot", "done", "Prepared Guided Website Co-Pilot", "")
+            reply_txt = (
+                "I can help guide you step by step on GST, Udyam, or Trademark government websites — "
+                "and I always pause for you to enter OTPs, passwords, or CAPTCHAs yourself."
+            )
+            card_type = "browser_copilot"
+            ca_details = "Playwright Guided Co-Pilot with fail-closed Human Pause Gates on auth/OTP/CAPTCHA."
+        else:
+            _emit_step("launch", "done", "Prepared Brand Launch Toolkit", "")
+            reply_txt = (
+                "I can walk you through starting your brand step by step — choosing the right business "
+                "category, checking your GST documents, pricing products safely, and screening a brand name."
+            )
+            card_type = "launch_helper"
+            ca_details = "Covers Udyam MSME NIC 2008, REG-01 CBIC 03/2025 readiness, GST 2.0 pricing, and Nice classes."
         store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_shortcut")
         return FounderAssistResponse(
             safe_end_state=SafeEndState.AUTO_VERIFIED,
             reply=reply_txt,
             mode="deterministic_shortcut",
-            card_type="launch_helper",
+            card_type=card_type,
             card_data={},
-            ca_details="Covers Udyam MSME NIC 2008, REG-01 CBIC 03/2025 readiness, GST 2.0 pricing, and Nice classes.",
+            ca_details=ca_details,
             pending_approval_count=ws.pending_approval_count,
         )
 
-    if any(k in q_lower for k in ("close this month", "file gst", "monthly filing", "gstr-3b", "gstr-1")):
+    has_vendor_filing_question = any(
+        k in q_lower
+        for k in (
+            "supplier",
+            "vendor",
+            "forgot",
+            "missing",
+            "who",
+            "kaunse",
+            "nahi bhara",
+            "not filed",
+            "delay",
+        )
+    )
+    if routed_intent == "monthly_gst_filing" or (
+        routed_intent is None
+        and any(k in q_lower for k in ("close this month", "file gst", "monthly filing", "gstr-3b", "gstr-1"))
+        and not has_vendor_filing_question
+    ):
         _emit_step("filing", "done", "Prepared Monthly Filing workflow", "")
         reply_txt = (
             "Let's close your month in 3 calm steps: check your sales & bills, review supplier bills "
@@ -546,7 +669,9 @@ def _execute_founder_assist(
             pending_approval_count=ws.pending_approval_count,
         )
 
-    if any(k in q_lower for k in ("government website", "gst portal", "mca portal", "browser co-pilot")):
+    if routed_intent is None and any(
+        k in q_lower for k in ("government website", "gst portal", "mca portal", "browser co-pilot")
+    ):
         _emit_step("copilot", "done", "Prepared Guided Website Co-Pilot", "")
         reply_txt = (
             "I can help guide you step by step on GST, Udyam, or Trademark government websites — "
@@ -564,28 +689,35 @@ def _execute_founder_assist(
         )
 
     # 5b. Gmail sync or connect shortcut
-    mentions_gmail = "gmail" in q_lower or (
-        any(k in q_lower for k in ("email", "inbox", "mail"))
-        and any(
-            k in q_lower
-            for k in (
-                "fetch",
-                "sync",
-                "pull",
-                "search",
-                "find",
-                "connect",
-                "invoice",
-                "bill",
-                "receipt",
-                "import",
-                "scan",
-                "get",
-                "check",
+    legacy_mentions_gmail = (
+        "gmail" in q_lower
+        or (
+            any(k in q_lower for k in ("email", "inbox", "mail"))
+            and any(
+                k in q_lower
+                for k in (
+                    "fetch",
+                    "sync",
+                    "pull",
+                    "search",
+                    "find",
+                    "connect",
+                    "invoice",
+                    "bill",
+                    "receipt",
+                    "import",
+                    "scan",
+                    "get",
+                    "check",
+                    "kheench",
+                )
             )
         )
     )
-    mentions_pull_bills = any(
+    mentions_gmail = routed_intent == "gmail_bill_sync" or (
+        routed_intent is None and legacy_mentions_gmail
+    )
+    mentions_pull_bills = routed_intent is None and any(
         k in q_lower for k in ("pull", "fetch", "sync", "import", "scan", "search", "find")
     ) and any(
         k in q_lower for k in ("invoice", "invoices", "bill", "bills", "receipt", "receipts")
@@ -781,7 +913,7 @@ def _execute_founder_assist(
         f"Checking {ws.brand_profile.brand_name} workspace",
         f"{ws.total_bills} saved bill(s) · {ws.pending_approval_count} awaiting review",
     )
-    reply = answer_founder_question(ws, clean_q)
+    reply = answer_founder_question(ws, clean_q, precomputed_route=route)
     _emit_step(
         "ws_read",
         "done",
@@ -804,8 +936,11 @@ def _execute_founder_assist(
         citations=reply.citations,
         ai_cost_inr=reply.ai_cost_inr,
     )
-    show_pending_card = ws.pending_approval_count > 0 and any(
-        k in q_lower for k in ("approv", "pending", "todo", "to-do", "waiting", "review")
+    show_pending_card = ws.pending_approval_count > 0 and (
+        route.intent == "pending_approvals"
+        or any(
+            k in q_lower for k in ("approv", "pending", "todo", "to-do", "waiting", "review")
+        )
     )
     return FounderAssistResponse(
         safe_end_state=ws.safe_end_state,
