@@ -90,6 +90,7 @@ class RepoConfig:
     diff_excludes: list[str] = field(default_factory=lambda: list(DEFAULT_DIFF_EXCLUDES))
     project_invariants: list[str] = field(default_factory=list)
     default_forbidden_paths: list[str] = field(default_factory=list)
+    no_float_paths: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -214,6 +215,9 @@ def load_repo_config(repo_root: Path) -> RepoConfig:
                     default_forbidden_paths=[
                         str(p) for p in raw.get("default_forbidden_paths", []) if str(p).strip()
                     ],
+                    no_float_paths=[
+                        str(p) for p in raw.get("no_float_paths", []) if str(p).strip()
+                    ],
                 )
         except (OSError, json.JSONDecodeError):
             pass
@@ -244,8 +248,20 @@ def load_repo_config(repo_root: Path) -> RepoConfig:
     return cfg
 
 
+def _is_git_repo(work_dir: Path) -> bool:
+    if not shutil.which("git"):
+        return False
+    return _run_git(work_dir, ["rev-parse", "--is-inside-work-tree"]).returncode == 0
+
+
+def _has_git_head(work_dir: Path) -> bool:
+    return _is_git_repo(work_dir) and _run_git(work_dir, ["rev-parse", "--verify", "HEAD"]).returncode == 0
+
+
 def ensure_loop_dir_excluded(repo_root: Path, loop_dir_name: str) -> None:
     """Ensure loop_dir is ignored by git without modifying the repo's `.gitignore`."""
+    if not _is_git_repo(repo_root):
+        return
     pattern = loop_dir_name.rstrip("/") + "/"
     chk = _run_git(repo_root, ["check-ignore", "-q", pattern])
     if chk.returncode == 0:
@@ -427,7 +443,20 @@ def _file_sha256(path: Path) -> str:
 
 def capture_checkpoint(work_dir: Path, loop_dir: Path) -> dict[str, Any]:
     """Record a lightweight pre-run git checkpoint for exact diffing and safe rollback."""
-    head = _run_git(work_dir, ["rev-parse", "HEAD"]).stdout.strip()
+    if not _is_git_repo(work_dir):
+        checkpoint: dict[str, Any] = {
+            "captured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "is_git": False,
+            "base_head": "",
+            "tree_sha": "",
+            "pre_modified_tracked": [],
+            "pre_staged": [],
+            "pre_untracked": [],
+            "pre_hashes": {},
+        }
+        (loop_dir / "checkpoint.json").write_text(json.dumps(checkpoint, indent=2), encoding="utf-8")
+        return checkpoint
+    head = _run_git(work_dir, ["rev-parse", "HEAD"]).stdout.strip() if _has_git_head(work_dir) else ""
     mod_tracked = [
         ln.strip()
         for ln in _run_git(work_dir, ["diff", "--name-only"]).stdout.splitlines()
@@ -448,6 +477,7 @@ def capture_checkpoint(work_dir: Path, loop_dir: Path) -> dict[str, Any]:
     tree_sha = _run_git(work_dir, ["write-tree"]).stdout.strip()
     checkpoint = {
         "captured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "is_git": True,
         "base_head": head,
         "tree_sha": tree_sha,
         "pre_modified_tracked": sorted(set(mod_tracked)),
@@ -745,6 +775,8 @@ def _matches_any_glob(rel_path: str, patterns: list[str]) -> bool:
 
 def get_changed_files_since_checkpoint(work_dir: Path, checkpoint: dict[str, Any], loop_dir_name: str) -> list[str]:
     """Return exact paths created or modified during this DeepSeek run (hash-accurate)."""
+    if not _is_git_repo(work_dir):
+        return []
     pre_hashes: dict[str, str] = dict(checkpoint.get("pre_hashes") or {})
     cur_tracked = set(
         ln.strip()
@@ -780,6 +812,7 @@ def scan_diff_red_flags(
     forbidden_paths: list[str],
     diff_excludes: list[str],
     max_files_changed: int,
+    no_float_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     """Deterministic Cheat, Scope & Regression Detector over current git diff."""
     forbidden_hits: list[str] = []
@@ -788,6 +821,7 @@ def scan_diff_red_flags(
     test_weakening: list[str] = []
     float_in_money: list[str] = []
     large_deletions: list[str] = []
+    money_patterns = list(no_float_paths) if no_float_paths is not None else []
 
     for path in changed_files:
         if forbidden_paths and _matches_any_glob(path, forbidden_paths):
@@ -796,7 +830,11 @@ def scan_diff_red_flags(
             outside_allowed.append(path)
 
     changed_set = set(changed_files)
-    diff_text = _run_git(work_dir, ["diff", "--unified=0", "HEAD"]).stdout if changed_set else ""
+    diff_text = (
+        _run_git(work_dir, ["diff", "--unified=0", "HEAD"]).stdout
+        if (changed_set and _has_git_head(work_dir))
+        else ""
+    )
     current_file = ""
     is_new_file = False
     is_test_file = False
@@ -846,7 +884,12 @@ def scan_diff_red_flags(
                 test_weakening.append(f"{current_file}: added skip/xfail -> {body.strip()[:120]}")
             if is_test_file and ASSERT_RE.search(body):
                 added_asserts += 1
-            if is_code_file and current_file.startswith(MONEY_PATH_PREFIXES) and FLOAT_CALL_RE.search(body):
+            if (
+                is_code_file
+                and money_patterns
+                and _matches_any_glob(current_file, money_patterns)
+                and FLOAT_CALL_RE.search(body)
+            ):
                 float_in_money.append(f"{current_file}: {body.strip()[:120]}")
         elif line.startswith("-"):
             body = line[1:]
@@ -856,10 +899,14 @@ def scan_diff_red_flags(
     _flush_file_checks()
 
     # Also scan newly created untracked code files for lint suppressions & skip markers
-    untracked_set = set(
-        ln.strip()
-        for ln in _run_git(work_dir, ["ls-files", "--others", "--exclude-standard"]).stdout.splitlines()
-        if ln.strip()
+    untracked_set = (
+        set(
+            ln.strip()
+            for ln in _run_git(work_dir, ["ls-files", "--others", "--exclude-standard"]).stdout.splitlines()
+            if ln.strip()
+        )
+        if _is_git_repo(work_dir)
+        else set()
     )
     for rel in changed_files:
         if rel not in untracked_set or _matches_any_glob(rel, diff_excludes):
@@ -875,7 +922,7 @@ def scan_diff_red_flags(
                 lint_suppressions.append(f"{rel}:{idx}: {body.strip()[:120]}")
             if is_tf and TEST_SKIP_RE.search(body):
                 test_weakening.append(f"{rel}:{idx}: added skip/xfail -> {body.strip()[:120]}")
-            if rel.startswith(MONEY_PATH_PREFIXES) and FLOAT_CALL_RE.search(body):
+            if money_patterns and _matches_any_glob(rel, money_patterns) and FLOAT_CALL_RE.search(body):
                 float_in_money.append(f"{rel}:{idx}: {body.strip()[:120]}")
 
     file_count_warning = (
@@ -1017,7 +1064,11 @@ def write_audit_dossier(
 ) -> Path:
     """Write a compact, high-signal Markdown Audit Dossier for Neon's Phase 3 review."""
     exclude_specs = [f":!{pat}" for pat in diff_excludes]
-    diff_stat = _run_git(work_dir, ["diff", "--stat", "HEAD", "--", ".", *exclude_specs]).stdout.strip()
+    diff_stat = (
+        _run_git(work_dir, ["diff", "--stat", "HEAD", "--", ".", *exclude_specs]).stdout.strip()
+        if _has_git_head(work_dir)
+        else ""
+    )
     symbols = summarize_changed_python_symbols(work_dir, changed_files)
 
     lines: list[str] = [
@@ -1300,7 +1351,7 @@ def main(argv: list[str] | None = None) -> int:
         gotchas=gotchas,
         work_dir=work_dir,
     )
-    title_tag = f"Lemon ({'Fix' if args.fix else 'Sprint'}): {plan_path.stem}"
+    title_tag = f"{repo_root.name} ({'Fix' if args.fix else 'Sprint'}): {plan_path.stem}"
 
     active_session = args.session.strip()
     rc = 1
@@ -1336,6 +1387,7 @@ def main(argv: list[str] | None = None) -> int:
         forbidden_paths=forbidden_all,
         diff_excludes=repo_cfg.diff_excludes,
         max_files_changed=plan_meta.max_files_changed,
+        no_float_paths=repo_cfg.no_float_paths,
     )
     repair_rounds_used = 0
 
@@ -1350,6 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
                 forbidden_paths=forbidden_all,
                 diff_excludes=repo_cfg.diff_excludes,
                 max_files_changed=plan_meta.max_files_changed,
+                no_float_paths=repo_cfg.no_float_paths,
             )
             failed_tier1 = [c for c in tier1_results if not c["passed"]]
             needs_repair = bool(failed_tier1) or bool(red_flags["has_blocking_flags"])
@@ -1448,11 +1501,12 @@ def main(argv: list[str] | None = None) -> int:
         "stderr_tail": stderr_tail,
     }
     if worktree_branch:
+        script_self = Path(__file__).resolve().as_posix()
         summary["worktree"] = {
             "path": work_dir.as_posix(),
             "branch": worktree_branch,
             "merge_hint": f"git merge --no-ff {worktree_branch}",
-            "cleanup_hint": f"uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py --cleanup-worktree {args.worktree}",
+            "cleanup_hint": f"python3 {script_self} --cleanup-worktree {args.worktree}",
         }
 
     print(json.dumps(summary, indent=2))

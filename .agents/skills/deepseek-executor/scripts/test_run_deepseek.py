@@ -148,6 +148,7 @@ class TestDeepSeekExecutorV2(unittest.TestCase):
                 forbidden_paths=["frontend/"],
                 diff_excludes=rd.DEFAULT_DIFF_EXCLUDES,
                 max_files_changed=2,
+                no_float_paths=["src/engine/"],
             )
             self.assertTrue(flags["has_blocking_flags"])
             self.assertIn("frontend/App.tsx", flags["forbidden_path_violations"])
@@ -245,6 +246,37 @@ class TestDeepSeekExecutorV2(unittest.TestCase):
             )
             self.assertFalse(flags["has_blocking_flags"])
             self.assertEqual(flags["total_flags"], 0)
+
+    def test_non_lemon_repo_allows_floats_and_no_git_graceful(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Non-git directory with float math (e.g., ML/graphics project) must not crash or false-flag
+            loop_dir = root / ".executor_loop"
+            loop_dir.mkdir()
+            cp = rd.capture_checkpoint(root, loop_dir)
+            self.assertFalse(cp["is_git"])
+            self.assertEqual(rd.get_changed_files_since_checkpoint(root, cp, ".executor_loop"), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_temp_repo(root)
+            loop_dir = root / ".executor_loop"
+            loop_dir.mkdir()
+            cp = rd.capture_checkpoint(root, loop_dir)
+            (root / "src" / "engine" / "physics.py").write_text("def gravity(m):\n    return float(m) * 9.81\n", encoding="utf-8")
+            changed = rd.get_changed_files_since_checkpoint(root, cp, ".executor_loop")
+            # Without no_float_paths configured, ordinary repos can freely use float()!
+            flags = rd.scan_diff_red_flags(
+                root,
+                changed,
+                allowed_paths=[],
+                forbidden_paths=[],
+                diff_excludes=rd.DEFAULT_DIFF_EXCLUDES,
+                max_files_changed=10,
+                no_float_paths=[],
+            )
+            self.assertFalse(flags["has_blocking_flags"])
+            self.assertEqual(flags["float_in_money_diff"], [])
 
     def test_repo_executor_json_when_present(self) -> None:
         repo_root = Path(__file__).resolve().parents[4]

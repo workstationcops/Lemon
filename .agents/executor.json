@@ -25,5 +25,12 @@
     ".env",
     "datasets/sample_d2c_month/*",
     "datasets/sample_gsp_filing/*"
+  ],
+  "no_float_paths": [
+    "src/schema.py",
+    "src/schemas/",
+    "src/engine/",
+    "src/export/",
+    "src/db/"
   ]
 }

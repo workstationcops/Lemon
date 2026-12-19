@@ -45,17 +45,17 @@ description: >-
    - **Exact Verification & Commit Message** once audited and green.
 
 ### Phase 2 — Execute + Self-Repair (DeepSeek V4.1 Flash)
-Run `run_deepseek.py` (using the script path inside this skill directory; on sandboxed environments requiring network for OpenCode Go, enable unsandboxed execution):
+Run `run_deepseek.py` using the script path in this skill's directory (`~/.agents/skills/deepseek-executor/scripts/run_deepseek.py` globally, or `.agents/skills/deepseek-executor/scripts/run_deepseek.py` when vendored in a repo). On sandboxed environments requiring network for OpenCode Go, enable unsandboxed execution:
 
 ```bash
-uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py \
-  --plan .lemon_loop/CURRENT_SPRINT_PLAN.md \
+python3 ~/.agents/skills/deepseek-executor/scripts/run_deepseek.py \
+  --plan .executor_loop/CURRENT_SPRINT_PLAN.md \
   --profile deep \
   --auto-repair 2 \
   --run-full-gate
 ```
 
-*(On non-`uv` repos, use `python3` / `python` with the global or local skill script path; on Windows PowerShell use `;` instead of `&&`.)*
+*(If the repo defines `.agents/executor.json` with a custom `loop_dir` like `.lemon_loop`, write plans there instead of `.executor_loop/`. On Windows use `python` and `;` instead of `&&`.)*
 
 - Set `WaitMsBeforeAsync: 500`, `NotificationTimeoutSeconds: 600` (let the system notify you automatically—never poll in a loop).
 - The wrapper automatically:
@@ -79,8 +79,8 @@ uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py \
    - Write concrete, file-and-line fix instructions to `<loop_dir>/FIX_LIST.md`.
    - Re-run DeepSeek on the **SAME cached `session_id`**:
      ```bash
-     uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py \
-       --plan .lemon_loop/FIX_LIST.md --fix --session <session_id> --auto-repair 2
+     python3 ~/.agents/skills/deepseek-executor/scripts/run_deepseek.py \
+       --plan <loop_dir>/FIX_LIST.md --fix --session <session_id> --auto-repair 2
      ```
    - **If edits ever get messy or broken beyond a quick fix:** run `--rollback` to cleanly restore the pre-run checkpoint without losing pre-existing work!
 
@@ -88,7 +88,7 @@ uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py \
 Once every check and red-flag scan is **100% green**:
 1. **Capture repeatable lessons:** If Neon caught a subtle, repeatable bug during audit, record it in 1 line so DeepSeek never repeats it:
    ```bash
-   uv run python .agents/skills/deepseek-executor/scripts/run_deepseek.py \
+   python3 ~/.agents/skills/deepseek-executor/scripts/run_deepseek.py \
      --add-gotcha "<concise 1-line engineering rule>"
    ```
 2. Clean up temporary plan/fix files inside `<loop_dir>/` (`CURRENT_SPRINT_PLAN.md`, `FIX_LIST.md`, `AUTO_REPAIR.md`).
