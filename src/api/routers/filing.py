@@ -5,18 +5,17 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from starlette.background import BackgroundTask
 
-
-from src.ai.gsp_client import GSPClient
+from src import app_control
 from src.db.migrations import normalize_return_period
-from src.db.store import WorkspaceStore
+from src.db.store import WorkspaceStore, resolve_default_db_path
 from src.engine.gsp_bridge import (
     load_sample_gsp_bundle,
     prepare_gsp_filing_bundle,
     recompute_ims_to_gstr2b,
-    validate_gsp_submission,
 )
 from src.export.gstn_gstr1 import (
     dumps_gstn_gstr1_json,
@@ -37,9 +36,6 @@ from src.schema import (
     GSPAuthMode,
     GSPFilingPrepareRequest,
     GSPOutwardSupplyLine,
-    GSPReturnType,
-    GSPSubmitRequest,
-    GSPSubmitResult,
     GSTR2BMatchStatus,
     IMSRecomputeRequest,
     OpeningCreditLedgerUpdateRequest,
@@ -55,8 +51,56 @@ from src.api.deps import (
     get_workspace_store,
     _safe_response,
 )
+from src.version import __version__
 
 router = APIRouter()
+
+
+@router.get("/api/v1/app/identity")
+def app_identity() -> dict[str, str]:
+    """Let the launcher recognise a Lemon that is already running on this computer."""
+    return {
+        "app": app_control.APP_ID,
+        "version": __version__,
+        "instance": app_control.instance_id(resolve_default_db_path()),
+    }
+
+
+@router.post("/api/v1/app/quit")
+def quit_lemon(request: Request) -> JSONResponse:
+    """Close Lemon: answer first, then stop the server (CSRF-protected, this computer only)."""
+    caller = request.client.host if request.client else ""
+    if caller not in {"127.0.0.1", "::1", "testclient"}:
+        return JSONResponse(
+            status_code=403,
+            content={
+                "status": "forbidden",
+                "code": "LOCAL_ONLY",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": "Lemon can only be closed from the computer it runs on.",
+            },
+        )
+    if not app_control.can_shutdown():
+        return JSONResponse(
+            status_code=409,
+            content={
+                "status": "not_stopped",
+                "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                "error": (
+                    "Lemon was not started by its own launcher, so it cannot close itself. "
+                    "Close the window it is running in."
+                ),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "closing",
+            "safe_end_state": SafeEndState.AUTO_VERIFIED.value,
+            "message": "Lemon is closing. Your books are saved.",
+        },
+        background=BackgroundTask(app_control.request_shutdown),
+    )
 
 
 @router.get("/api/v1/gsp/sample-bundle")
@@ -75,123 +119,6 @@ def gsp_ims_recompute_endpoint(payload: IMSRecomputeRequest) -> JSONResponse:
 def gsp_prepare_returns_endpoint(payload: GSPFilingPrepareRequest) -> JSONResponse:
     """Prepare GSTR-1, GSTR-1A, IMS->2B & GSTR-3B payloads with Rule 26(1)/88A/88D guards."""
     return _safe_response(prepare_gsp_filing_bundle(payload))
-
-
-@router.post("/api/v1/gsp/stage-or-file")
-def gsp_stage_or_file_endpoint(payload: GSPSubmitRequest) -> JSONResponse:
-    """Stage or file ONLY founder-approved returns via official GSP HTTPS API (or Rs 0 Sandbox)."""
-    prep_req = GSPFilingPrepareRequest(
-        taxpayer_gstin=payload.taxpayer_gstin,
-        brand_name=payload.brand_name,
-        entity_type=payload.entity_type,
-        return_period=payload.return_period,
-        as_of_date=payload.as_of_date,
-        aato_inr=payload.aato_inr,
-        auth_mode=payload.auth_mode,
-        gstr1_already_filed=payload.gstr1_already_filed,
-        gstr1a_already_filed=payload.gstr1a_already_filed,
-        gstr3b_already_filed=payload.gstr3b_already_filed,
-        outward_lines=payload.outward_lines,
-        late_adjustments=payload.late_adjustments,
-        rcm_taxable_value=payload.rcm_taxable_value,
-        rcm_igst=payload.rcm_igst,
-        ims_records=payload.ims_records,
-        claimed_itc_override=payload.claimed_itc_override,
-    )
-    prep = prepare_gsp_filing_bundle(prep_req)
-    gate_blocks = validate_gsp_submission(
-        prep, payload.return_type, payload.explicit_founder_approval
-    )
-    if gate_blocks:
-        blocked = GSPSubmitResult(
-            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
-            return_type=payload.return_type,
-            taxpayer_gstin=prep.taxpayer_gstin,
-            return_period=prep.return_period,
-            auth_mode=payload.auth_mode,
-            mode="blocked",
-            cost_inr=Decimal("0.00"),
-            exceptions=tuple(gate_blocks),
-            plain_english_summary=gate_blocks[0].narration,
-        )
-        return _safe_response(blocked)
-
-    if payload.return_type == GSPReturnType.IMS_SAVE:
-        body_payload: dict[str, Any] = {
-            "gstin": prep.taxpayer_gstin,
-            "ret_period": prep.return_period,
-            "ims_summary": prep.ims_summary.model_dump(mode="json"),
-        }
-    elif payload.return_type == GSPReturnType.GSTR1:
-        body_payload = prep.gstr1_payload
-    elif payload.return_type == GSPReturnType.GSTR1A:
-        body_payload = prep.gstr1a_payload or {}
-    else:
-        body_payload = prep.gstr3b_payload
-
-    client = GSPClient()
-    mode, host, ref_id, exec_exs = client.submit_return(
-        return_type=payload.return_type,
-        taxpayer_gstin=prep.taxpayer_gstin,
-        return_period=prep.return_period,
-        auth_mode=payload.auth_mode,
-        payload=body_payload,
-        execute_live=payload.execute_live,
-    )
-
-    if mode != "blocked" and payload.persist_audit:
-        get_workspace_store().record_audit_event(
-            entity_type="gsp_filing",
-            entity_id=f"{prep.taxpayer_gstin}:{prep.return_period}",
-            action="gsp_return_staged",
-            actor="founder",
-            detail=(
-                f"{mode} staged {payload.return_type.value.upper()} ({prep.return_period}) "
-                f"via {payload.auth_mode.value} — Ref: {ref_id}."
-            ),
-        )
-
-    has_hard = any(ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK for ex in exec_exs)
-    warnings = list(
-        ex.narration for ex in exec_exs if ex.severity == SafeEndState.NEEDS_REVIEW
-    )
-    if (
-        payload.return_type == GSPReturnType.IMS_SAVE
-        and prep.ims_summary.no_action_risk_count > 0
-    ):
-        warnings.append(
-            f"IMS saved with {prep.ims_summary.no_action_risk_count} unrecognized bill(s) still on 'No Action' "
-            "(risk of GSTN auto-accepting on the 14th)."
-        )
-    if has_hard or mode == "blocked":
-        final_state = SafeEndState.HARD_INTEGRITY_BLOCK
-        summary = exec_exs[0].narration if exec_exs else "GSP submission blocked."
-    elif warnings:
-        final_state = SafeEndState.NEEDS_REVIEW
-        summary = warnings[0]
-    else:
-        final_state = SafeEndState.AUTO_VERIFIED
-        summary = (
-            f"Staged {payload.return_type.value.upper()} for {prep.return_period} safely in "
-            f"{mode} ({host}). Reference: {ref_id}."
-        )
-
-    res = GSPSubmitResult(
-        safe_end_state=final_state,
-        return_type=payload.return_type,
-        taxpayer_gstin=prep.taxpayer_gstin,
-        return_period=prep.return_period,
-        auth_mode=payload.auth_mode,
-        mode=mode,
-        arn_or_reference_id=ref_id,
-        gsp_provider_host=host,
-        cost_inr=Decimal("0.00"),
-        warnings=tuple(warnings),
-        exceptions=tuple(exec_exs),
-        payload_preview=body_payload,
-        plain_english_summary=summary,
-    )
-    return _safe_response(res)
 
 
 def _filing_q(value: Decimal) -> Decimal:

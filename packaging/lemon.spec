@@ -1,22 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller --onedir spec building dist/Lemon/Lemon.exe for Windows."""
+"""PyInstaller --onedir spec building dist/Lemon for Windows.
+
+Two programs share one folder: Lemon.exe (no console window, what the founder opens)
+and lemon-cli.exe (a console program for secrets and other commands).
+"""
 
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
 
+# Every router that exists, so a new one cannot be forgotten.
 ROUTER_HIDDEN_IMPORTS = [
-    "src.api.routers.workspace",
-    "src.api.routers.founder",
-    "src.api.routers.sales",
-    "src.api.routers.bills",
-    "src.api.routers.gstr2b",
-    "src.api.routers.filing",
-    "src.api.routers.exports",
-    "src.api.routers.banking",
-    "src.api.routers.tds",
-    "src.api.routers.roc",
-    "src.api.routers.browser",
+    f"src.api.routers.{path.stem}"
+    for path in sorted((ROOT / "src" / "api" / "routers").glob("*.py"))
+    if path.stem != "__init__"
 ]
 
 HIDDEN_IMPORTS = [
@@ -26,6 +23,10 @@ HIDDEN_IMPORTS = [
     "src.paths",
     "src.secrets",
     "src.cli",
+    "src.app_log",
+    "src.app_control",
+    "src.ai.local_client",
+    "src.version",
     *ROUTER_HIDDEN_IMPORTS,
     "uvicorn.logging",
     "uvicorn.loops.auto",
@@ -75,26 +76,36 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    [],
-    exclude_binaries=True,
-    name="Lemon",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    console=True,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-)
+# Python's UTF-8 mode: rupee signs and names must not depend on the Windows code page.
+PYTHON_OPTIONS = [("X utf8=1", None, "OPTION")]
+
+
+def _program(name, console):
+    return EXE(
+        pyz,
+        a.scripts,
+        PYTHON_OPTIONS,
+        exclude_binaries=True,
+        name=name,
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=console,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+    )
+
+
+exe_app = _program("Lemon", console=False)
+exe_cli = _program("lemon-cli", console=True)
 
 coll = COLLECT(
-    exe,
+    exe_app,
+    exe_cli,
     a.binaries,
     a.datas,
     strip=False,

@@ -203,3 +203,6 @@ export function getTodayIsoDate(): string {
   const dd = String(now.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
 }
+
+/** Window event sent after Lemon agreed to close; main.tsx then shows the closed screen. */
+export const LEMON_CLOSED_EVENT = 'lemon:closed';

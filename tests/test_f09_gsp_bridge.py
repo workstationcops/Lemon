@@ -1,4 +1,4 @@
-"""Tests for F09: Official GSP API Bridge (IMS, GSTR-1/1A/2B/3B, Rule 26(1)/88A/88D)."""
+"""Tests for F09: GST return preparation (IMS, GSTR-1/1A/2B/3B, Rule 26(1)/88A/88D)."""
 
 from __future__ import annotations
 
@@ -8,10 +8,8 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-import httpx
 from fastapi.testclient import TestClient
 
-from src.ai.gsp_client import GSPClient
 from src.api.main import app, set_workspace_store
 from src.db.store import WorkspaceStore
 from src.engine.gsp_bridge import (
@@ -20,14 +18,12 @@ from src.engine.gsp_bridge import (
     load_sample_gsp_bundle,
     prepare_gsp_filing_bundle,
     recompute_ims_to_gstr2b,
-    validate_gsp_submission,
 )
 from src.schema import (
     EntityType,
     GSPAuthMode,
     GSPFilingPrepareRequest,
     GSPOutwardSupplyLine,
-    GSPReturnType,
     IMSAction,
     IMSDocumentType,
     IMSInvoiceRecord,
@@ -76,9 +72,8 @@ class F09GSPBridgeTests(unittest.TestCase):
         self.assertEqual(res.ims_summary.no_action_risk_count, 1)
         self.assertEqual(res.ims_summary.table_4d1_ineligible_itc, Decimal("210.00"))
         self.assertEqual(res.ims_summary.held_pending_itc, Decimal("3600.00"))
-        # GSTR-3B submission MUST block until IMS-05 unrecognized bill is resolved
-        g3b_blocks = validate_gsp_submission(res, GSPReturnType.GSTR3B, True)
-        self.assertTrue(any(e.code == "UNRESOLVED_IMS_DEEMED_ACCEPT_RISK" for e in g3b_blocks))
+        # The founder is told to resolve IMS-05 before GSTR-3B
+        self.assertIn("Resolve 1 unrecognized IMS bill", res.plain_english_summary)
 
         # Reject IMS-05 -> 2B ITC becomes 4000 + 3330 - 500 = 6830.00 (+ 596.70 RCM = 7426.70)
         fixed = _sample_req_dict()
@@ -94,7 +89,7 @@ class F09GSPBridgeTests(unittest.TestCase):
         self.assertEqual(res2.gstr3b_utilization.output_sgst, Decimal("1000.00"))
         self.assertEqual(res2.gstr3b_utilization.cash_payable_rcm_igst, Decimal("596.70"))
         self.assertEqual(res2.gstr3b_utilization.total_cash_payable, Decimal("7070.00"))
-        self.assertEqual(validate_gsp_submission(res2, GSPReturnType.GSTR3B, True), [])
+        self.assertEqual(res2.safe_end_state, SafeEndState.AUTO_VERIFIED)
 
     def test_rule26_dsc_vs_evc_and_rule67a_nil_return(self) -> None:
         # Pvt Ltd non-Nil EVC MUST fail closed
@@ -270,67 +265,7 @@ class F09GSPBridgeTests(unittest.TestCase):
             any(e.code == "GST_3YEAR_TIME_BAR_EXPIRED" for e in old_period.exceptions)
         )
 
-    def test_gsp_transport_ssrf_malformed_200_and_live_mock(self) -> None:
-        # SSRF / gst.gov.in consumer portal URL MUST be rejected
-        for bad_url in (
-            "https://gst.gov.in",
-            "http://api.sandbox.co.in",
-            "https://169.254.169.254",
-            "https://api.sandbox.co.in:8443",
-        ):
-            bad_cli = GSPClient(base_url=bad_url, offline_mode=True)
-            mode, _, _, exs = bad_cli.submit_return(
-                return_type=GSPReturnType.GSTR3B,
-                taxpayer_gstin="27AABCL1234C1Z4",
-                return_period="122026",
-                auth_mode=GSPAuthMode.DSC_CLASS3,
-                payload={"ok": True},
-                execute_live=False,
-            )
-            self.assertEqual(mode, "blocked")
-            self.assertTrue(any(e.code == "GSP_HOST_BLOCKED" for e in exs))
-
-        # Malformed HTTP 200 HTML MUST fail closed
-        gsp_bad = GSPClient(
-            api_key="gsp_secret_xyz",
-            offline_mode=False,
-            transport=httpx.MockTransport(lambda req: httpx.Response(200, text="<html>502</html>")),
-        )
-        mode_bad, _, _, exs_bad = gsp_bad.submit_return(
-            return_type=GSPReturnType.GSTR3B,
-            taxpayer_gstin="27AABCL1234C1Z4",
-            return_period="122026",
-            auth_mode=GSPAuthMode.DSC_CLASS3,
-            payload={"ok": True},
-            execute_live=True,
-        )
-        self.assertEqual(mode_bad, "blocked")
-        self.assertTrue(any(e.code == "GSP_MALFORMED_RESPONSE" for e in exs_bad))
-
-        # Clean live GSP MockTransport
-        secret = "gsp_live_key_do_not_leak"
-        gsp_ok = GSPClient(
-            api_key=secret,
-            offline_mode=False,
-            transport=httpx.MockTransport(
-                lambda req: httpx.Response(200, json={"data": {"arn": "AA2712260012345"}})
-            ),
-        )
-        mode_ok, host_ok, ref_ok, exs_ok = gsp_ok.submit_return(
-            return_type=GSPReturnType.GSTR3B,
-            taxpayer_gstin="27AABCL1234C1Z4",
-            return_period="122026",
-            auth_mode=GSPAuthMode.DSC_CLASS3,
-            payload={"ok": True},
-            execute_live=True,
-        )
-        self.assertEqual(mode_ok, "live_gsp_api")
-        self.assertEqual(host_ok, "test-api.sandbox.co.in")
-        self.assertEqual(ref_ok, "AA2712260012345")
-        self.assertEqual(exs_ok, [])
-        self.assertNotIn(secret, ref_ok)
-
-    def test_api_roundtrip_stage_and_sqlite_audit_log(self) -> None:
+    def test_api_prepares_offline_returns_and_has_no_filing_endpoint(self) -> None:
         r_sample = self.client.get("/api/v1/gsp/sample-bundle")
         self.assertEqual(r_sample.status_code, 200)
         fixed = _sample_req_dict()
@@ -339,39 +274,17 @@ class F09GSPBridgeTests(unittest.TestCase):
             for r in fixed["ims_records"]
         ]
 
-        # Stage without explicit_founder_approval -> 422
-        r_no = self.client.post(
-            "/api/v1/gsp/stage-or-file",
-            json={**fixed, "return_type": "gstr3b", "explicit_founder_approval": False},
-        )
-        self.assertEqual(r_no.status_code, 422)
+        r_prep = self.client.post("/api/v1/gsp/prepare-returns", json=fixed)
+        self.assertEqual(r_prep.status_code, 200)
+        body = r_prep.json()
+        self.assertEqual(body["gstr3b_utilization"]["total_cash_payable"], "7070.00")
+        self.assertEqual(body["gstr1_payload"]["gstin"], fixed["taxpayer_gstin"])
+        self.assertIn("does not file returns", body["gsp_compliance_note"])
 
-        # Stage with explicit_founder_approval -> 200 + SQLite audit log
-        r_yes = self.client.post(
-            "/api/v1/gsp/stage-or-file",
-            json={
-                **fixed,
-                "return_type": "gstr3b",
-                "explicit_founder_approval": True,
-                "execute_live": False,
-                "persist_audit": True,
-            },
-        )
-        self.assertEqual(r_yes.status_code, 200)
-        body = r_yes.json()
-        self.assertEqual(body["mode"], "offline_gsp_sandbox")
-        self.assertTrue(body["arn_or_reference_id"].startswith("ARN-SIM-GSTR3B-122026"))
+        r_file = self.client.post("/api/v1/gsp/stage-or-file", json=fixed)
+        self.assertEqual(r_file.status_code, 404)
         ws = self.store.get_workspace_state()
-        self.assertTrue(any(e.action == "gsp_return_staged" for e in ws.audit_events))
-
-        # Staging ims_save when IMS-05 deemed-accept risk exists -> HTTP 422 NEEDS_REVIEW
-        raw_bundle = _sample_req_dict()
-        r_ims_warn = self.client.post(
-            "/api/v1/gsp/stage-or-file",
-            json={**raw_bundle, "return_type": "ims_save", "explicit_founder_approval": True},
-        )
-        self.assertEqual(r_ims_warn.status_code, 422)
-        self.assertEqual(r_ims_warn.json()["safe_end_state"], "needs_review")
+        self.assertFalse(any(e.action == "gsp_return_staged" for e in ws.audit_events))
 
     def test_statutory_edge_fixes_rcm_4b2_split_b2c_cn_duplicate_and_sec17_risk(self) -> None:
         # 1. IMS rcm_invoice accept -> Cash RCM + 4(A)(3), NEVER Table 4(A)(5)!
@@ -533,23 +446,6 @@ class F09GSPBridgeTests(unittest.TestCase):
         self.assertIn("DUPLICATE_OUTWARD_DOC_NO", codes)
         self.assertIn("IMS_DEEMED_ACCEPT_RISK", codes)
         self.assertEqual(dup_bad.ims_summary.no_action_risk_count, 1)
-
-        # 6. Duplicate GSTR-1 / GSTR-3B re-filing blocked by validate_gsp_submission
-        filed_g1 = prepare_gsp_filing_bundle(
-            GSPFilingPrepareRequest(
-                taxpayer_gstin="27AABCL1234C1Z4",
-                entity_type=EntityType.PRIVATE_LIMITED,
-                return_period="122026",
-                auth_mode=GSPAuthMode.DSC_CLASS3,
-                gstr1_already_filed=True,
-            )
-        )
-        self.assertTrue(
-            any(
-                b.code == "GSTR1_ALREADY_FILED"
-                for b in validate_gsp_submission(filed_g1, GSPReturnType.GSTR1, True)
-            )
-        )
 
 
 if __name__ == "__main__":

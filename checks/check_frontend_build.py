@@ -319,6 +319,8 @@ def _check_esm_no_tdz(static_dir: Path) -> list[str]:
             input=script,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
     except subprocess.TimeoutExpired:
@@ -365,6 +367,8 @@ def check_frontend_build(root: Path = ROOT) -> tuple[bool, list[str]]:
         cwd=frontend_dir,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     build_output = proc.stdout + "\n" + proc.stderr
     if proc.returncode != 0:

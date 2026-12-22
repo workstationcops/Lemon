@@ -11,7 +11,6 @@ from pathlib import Path
 from checks.evals.base import EvalCase, TrialResult
 from src.ai.founder_chat import answer_founder_question
 from src.ai.gateway import AIGateway
-from src.ai.gsp_client import GSPClient
 from src.ai.shopify_graphql import ShopifyGraphQLClient
 from src.db.store import WorkspaceStore
 from src.engine.bank_recon import reconcile_bank_statement
@@ -31,7 +30,6 @@ from src.engine.gsp_bridge import (
     load_sample_gsp_bundle,
     prepare_gsp_filing_bundle,
     recompute_ims_to_gstr2b,
-    validate_gsp_submission,
 )
 from src.engine.gstp_pod import check_policy_1_2_1_isolation, evaluate_gstp_pod
 from src.engine.gstr2b import reconcile_gstr2b
@@ -80,7 +78,6 @@ from src.schema import (
     EInvoicePreFlightRequest,
     ExpectedBankFlow,
     GSPFilingPrepareRequest,
-    GSPReturnType,
     GSTR2BReconRequest,
     GSTPPodRequest,
     IMSRecomputeRequest,
@@ -691,7 +688,7 @@ def grade_case(case: EvalCase, trial_idx: int) -> TrialResult:
                 for req_code in case.assertions.get("required_exception_codes", []):
                     if not any(ex.code == req_code for ex in ims_res.exceptions):
                         mismatches.append(f"missing code {req_code}")
-            elif action in {"prepare", "stage"}:
+            elif action == "prepare":
                 ims_recs = list(bundle.get("ims_records", []))
                 if case.payload.get("reject_ims_05"):
                     ims_recs = [
@@ -737,48 +734,22 @@ def grade_case(case: EvalCase, trial_idx: int) -> TrialResult:
                 prep = prepare_gsp_filing_bundle(
                     GSPFilingPrepareRequest.model_validate(prep_input)
                 )
-                if action == "prepare":
-                    state = prep.safe_end_state.value
-                    if "total_cash_payable" in case.assertions and prep.gstr3b_utilization.total_cash_payable != Decimal(
-                        str(case.assertions["total_cash_payable"])
-                    ):
-                        mismatches.append(f"cash={prep.gstr3b_utilization.total_cash_payable}")
-                    if "recomputed_2b_net_itc" in case.assertions and prep.ims_summary.recomputed_2b_net_itc != Decimal(
-                        str(case.assertions["recomputed_2b_net_itc"])
-                    ):
-                        mismatches.append(f"2b={prep.ims_summary.recomputed_2b_net_itc}")
-                    if "gstr1a_required" in case.assertions and prep.gstr1a_required != bool(
-                        case.assertions["gstr1a_required"]
-                    ):
-                        mismatches.append(f"gstr1a={prep.gstr1a_required}")
-                    for req_code in case.assertions.get("required_exception_codes", []):
-                        if not any(ex.code == req_code for ex in prep.exceptions):
-                            mismatches.append(f"missing code {req_code}")
-                else:
-                    rtype = GSPReturnType(str(case.payload.get("return_type", "gstr3b")))
-                    blocks = validate_gsp_submission(
-                        prep, rtype, bool(case.payload.get("explicit_founder_approval", False))
-                    )
-                    if blocks:
-                        state = SafeEndState.HARD_INTEGRITY_BLOCK.value
-                        for req_code in case.assertions.get("required_exception_codes", []):
-                            if not any(b.code == req_code for b in blocks):
-                                mismatches.append(f"missing block {req_code}")
-                    else:
-                        gsp = GSPClient(offline_mode=True)
-                        mode, _, ref_id, exs = gsp.submit_return(
-                            return_type=rtype,
-                            taxpayer_gstin=prep.taxpayer_gstin,
-                            return_period=prep.return_period,
-                            auth_mode=prep.auth_routing.requested_auth_mode,
-                            payload=prep.gstr3b_payload,
-                            execute_live=False,
-                        )
-                        state = (
-                            SafeEndState.AUTO_VERIFIED.value
-                            if not exs and mode == "offline_gsp_sandbox" and ref_id
-                            else SafeEndState.HARD_INTEGRITY_BLOCK.value
-                        )
+                state = prep.safe_end_state.value
+                if "total_cash_payable" in case.assertions and prep.gstr3b_utilization.total_cash_payable != Decimal(
+                    str(case.assertions["total_cash_payable"])
+                ):
+                    mismatches.append(f"cash={prep.gstr3b_utilization.total_cash_payable}")
+                if "recomputed_2b_net_itc" in case.assertions and prep.ims_summary.recomputed_2b_net_itc != Decimal(
+                    str(case.assertions["recomputed_2b_net_itc"])
+                ):
+                    mismatches.append(f"2b={prep.ims_summary.recomputed_2b_net_itc}")
+                if "gstr1a_required" in case.assertions and prep.gstr1a_required != bool(
+                    case.assertions["gstr1a_required"]
+                ):
+                    mismatches.append(f"gstr1a={prep.gstr1a_required}")
+                for req_code in case.assertions.get("required_exception_codes", []):
+                    if not any(ex.code == req_code for ex in prep.exceptions):
+                        mismatches.append(f"missing code {req_code}")
             else:
                 state = SafeEndState.HARD_INTEGRITY_BLOCK.value
                 mismatches.append(f"Unknown gsp_bridge action: {action}")

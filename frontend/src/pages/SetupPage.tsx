@@ -28,6 +28,7 @@ import {
 } from '@heroicons/react/24/outline';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
+import {QuitLemonSection} from '../features/setup/QuitLemonSection';
 import {
   apiGet,
   apiPost,
@@ -760,6 +761,10 @@ export function SetupPage({
             />
           </HStack>
         </VStack>
+
+        <Divider />
+
+        <QuitLemonSection />
 
         <AlertDialog
           isOpen={pendingRestoreFile !== null}

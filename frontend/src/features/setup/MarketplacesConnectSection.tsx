@@ -13,14 +13,13 @@ interface MarketplacesConnectSectionProps {
 
 export function MarketplacesConnectSection({profile}: MarketplacesConnectSectionProps) {
   const [sellMarketplaces, setSellMarketplaces] = useState(false);
-  const [gspSandbox, setGspSandbox] = useState(true);
   const isCorp = isCorporateEntity(profile.entity_type);
 
   return (
     <Card padding={4} variant="muted">
       <VStack gap={3}>
         <VStack gap={0.5}>
-          <Heading level={4}>Marketplaces &amp; GST Portal</Heading>
+          <Heading level={4}>Marketplaces &amp; GST signing</Heading>
           <Text type="supporting" color="secondary">
             Turn on extra marketplace tools only if you sell on Amazon, Flipkart, Blinkit, or Zepto.
           </Text>
@@ -31,13 +30,6 @@ export function MarketplacesConnectSection({profile}: MarketplacesConnectSection
           description="Turns on 0.5% marketplace tax checks and quick-commerce PO matching."
           value={sellMarketplaces}
           onChange={setSellMarketplaces}
-        />
-
-        <Switch
-          label="Stage GST returns in safe preview mode first"
-          description="Checks every figure against GST rules before submitting anything live."
-          value={gspSandbox}
-          onChange={setGspSandbox}
         />
 
         <HStack>

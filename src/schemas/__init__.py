@@ -146,7 +146,6 @@ from src.schemas.filing import (
     GSPAuthMode,
     IMSAction,
     IMSDocumentType,
-    GSPReturnType,
     IMSInvoiceRecord,
     IMSProcessedItem,
     IMSRecomputeRequest,
@@ -158,8 +157,6 @@ from src.schemas.filing import (
     OpeningCreditLedgerRecord,
     OpeningCreditLedgerUpdateRequest,
     UnifiedFilingPrepareRequest,
-    GSPSubmitRequest,
-    GSPSubmitResult,
 )
 
 from src.schemas.compliance import (
@@ -418,7 +415,6 @@ __all__ = [
     "GSPAuthMode",
     "IMSAction",
     "IMSDocumentType",
-    "GSPReturnType",
     "IMSInvoiceRecord",
     "IMSProcessedItem",
     "IMSRecomputeRequest",
@@ -430,8 +426,6 @@ __all__ = [
     "OpeningCreditLedgerRecord",
     "OpeningCreditLedgerUpdateRequest",
     "UnifiedFilingPrepareRequest",
-    "GSPSubmitRequest",
-    "GSPSubmitResult",
     "DeadlineCategory",
     "DeadlineUrgency",
     "AlertSeverity",

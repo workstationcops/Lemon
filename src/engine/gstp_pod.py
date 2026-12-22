@@ -41,7 +41,7 @@ ALLOWED_POD_TASKS: dict[PodTaskType, tuple[str, str]] = {
     ),
     PodTaskType.GST_RETURN_PREP_GSTR1_3B: (
         "CGST Rule 83(8) GSTP Scope",
-        "GSTP prepares GSTR-1 / 1A / 3B & stages via GSP API (Pvt Ltd/LLP Director still signs via own DSC).",
+        "GSTP prepares the GSTR-1 / 1A / 3B files; they are uploaded on gst.gov.in (Pvt Ltd/LLP Director signs via own DSC).",
     ),
     PodTaskType.IMS_VENDOR_RECONCILIATION: (
         "CGST Rule 83(8) & GSTN IMS Workflow",
@@ -49,7 +49,7 @@ ALLOWED_POD_TASKS: dict[PodTaskType, tuple[str, str]] = {
     ),
     PodTaskType.TDS_194C_26Q_PREP: (
         "Income Tax Sec 194C & Form 26Q Prep",
-        "Permitted inside Pod: computes monthly 2% Meta India TDS & stages Form 26Q/16A.",
+        "Permitted inside Pod: computes monthly 2% Meta India TDS & prepares Form 26Q/16A working files.",
     ),
     PodTaskType.REG01_DOC_PREFLIGHT_ASSIST: (
         "CGST Rule 83(8) & CBIC Inst. 03/2025",
