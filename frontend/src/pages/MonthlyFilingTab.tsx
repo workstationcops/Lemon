@@ -706,44 +706,12 @@ export function MonthlyFilingTab({
       normalizedOpening,
       syncOpening: true,
     });
-    let sandboxNote = '';
-    if (isSampleMode && bundle && bundle.outward_lines.length > 0) {
-      const stageRes = await apiPost<{
-        mode?: string;
-        arn_or_reference_id?: string;
-        plain_english_summary?: string;
-        error?: string;
-      }>('/api/v1/gsp/stage-or-file', {
-        return_type: 'gstr3b',
-        explicit_founder_approval: true,
-        execute_live: false,
-        taxpayer_gstin: activeGstin,
-        brand_name: profile.brand_name,
-        entity_type: profile.entity_type,
-        return_period: activeReturnPeriod,
-        as_of_date: activeAsOfDate,
-        aato_inr: profile.prior_fy_turnover_inr || bundle.aato_inr || '15000000.00',
-        auth_mode: authMode,
-        outward_lines: bundle.outward_lines,
-        late_adjustments: bundle.late_adjustments,
-        rcm_taxable_value: bundle.rcm_taxable_value,
-        rcm_igst: bundle.rcm_igst,
-        ims_records: imsRecords,
-      });
-      sandboxNote =
-        stageRes.data.plain_english_summary ||
-        stageRes.error ||
-        (stageRes.ok
-          ? `Return prepared (${stageRes.data.arn_or_reference_id || 'Sandbox'}).`
-          : '');
-    }
     setIsLoading(false);
     if (!prepared) {
       setStagedBanner({
         status: 'error',
         title: 'Could not prepare the GST files',
-        description:
-          sandboxNote || 'Please check your saved sales, bills, and return period and try again.',
+        description: 'Please check your saved sales, bills, and return period and try again.',
       });
       return;
     }
@@ -752,7 +720,6 @@ export function MonthlyFilingTab({
     const gstr3bOk =
       Boolean(prepared.gstr3b_valid ?? prepared.schema_validation?.gstr3b_valid);
     const blockedNow = prepared.safe_end_state === 'hard_integrity_block' || !gstr1Ok || !gstr3bOk;
-    const suffix = sandboxNote ? ` ${sandboxNote}` : '';
     if (blockedNow) {
       setStagedBanner({
         status: 'error',
@@ -762,7 +729,7 @@ export function MonthlyFilingTab({
           prepared.result?.plain_english_summary ||
           prepared.error ||
           'Lemon found a blocking issue in your GST figures.'
-        }${suffix}`,
+        }`,
       });
     } else if (prepared.safe_end_state === 'needs_review') {
       const exceptionCount = prepared.exceptions?.length ?? 0;
@@ -773,7 +740,7 @@ export function MonthlyFilingTab({
           exceptionCount > 0
             ? `${exceptionCount} item(s) need your review before filing.`
             : 'Some items need your review before filing.'
-        }${suffix}`,
+        }`,
       });
     } else {
       setStagedBanner({
@@ -781,7 +748,7 @@ export function MonthlyFilingTab({
         title: 'Official GSTN GSTR-1 & GSTR-3B files verified and ready to download',
         description: `Both offline JSON files for ${
           periodLabel || activeReturnPeriod
-        } passed schema validation.${suffix}`,
+        } passed schema validation. Upload them on gst.gov.in, or send them to your CA.`,
       });
     }
     showToast({
@@ -1199,7 +1166,7 @@ export function MonthlyFilingTab({
           )}
         </Step>
 
-        <Step step={2} label="3. Stage GST return or send to CA" isDisabled={2 > activeStep}>
+        <Step step={2} label="3. Prepare GST files for gst.gov.in or your CA" isDisabled={2 > activeStep}>
           {activeStep === 2 && (
             <VStack gap={4} paddingBlockEnd={2}>
               {!isSampleMode && !activeGstin && (
@@ -1207,7 +1174,7 @@ export function MonthlyFilingTab({
                   status="warning"
                   collapsible={false}
                   title="Add your 15-digit GSTIN to prepare a return"
-                  description="Enter your GSTIN in Setup → Business Details so Lemon can compute and stage your real GST return."
+                  description="Enter your GSTIN in Setup → Business Details so Lemon can prepare your real GST files."
                   endContent={
                     <Button
                       label="Go to Setup"
@@ -1385,7 +1352,7 @@ export function MonthlyFilingTab({
               <CheckboxInput
                 label={
                   isSampleMode
-                    ? 'I confirm these monthly figures and want to stage a sandbox GST return draft'
+                    ? 'I confirm these sample figures and want Lemon to prepare sample GST files'
                     : 'I confirm these monthly figures are correct and want Lemon to prepare my official GST files'
                 }
                 value={confirmStage}
@@ -1394,7 +1361,7 @@ export function MonthlyFilingTab({
 
               <HStack gap={2} wrap="wrap">
                 <Button
-                  label={isSampleMode ? 'Confirm & stage sandbox draft' : 'Confirm & prepare GST files'}
+                  label={isSampleMode ? 'Confirm & prepare sample files' : 'Confirm & prepare GST files'}
                   variant="primary"
                   isLoading={isLoading}
                   isDisabled={!periodIsValid}

@@ -39,6 +39,7 @@ from src.api.routers.bills import _run_gmail_sync
 from src.api.routers.filing import _compile_period_filing_context
 from src.api.security import LocalSecurityMiddleware
 from src.schema import SafeEndState
+from src.version import __version__
 
 logger = logging.getLogger("lemon.api")
 
@@ -53,7 +54,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     clear_workspace_store_cache()
 
 
-app = FastAPI(title="Lemon D2C OS", version="0.13.0", lifespan=lifespan)
+app = FastAPI(title="Lemon D2C OS", version=__version__, lifespan=lifespan)
 register_app(app)
 app.add_middleware(LocalSecurityMiddleware)
 STATIC_DIR.mkdir(parents=True, exist_ok=True)

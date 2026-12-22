@@ -399,12 +399,13 @@ class TestA2PackagingAndCLI(unittest.TestCase):
 
         self.assertEqual(cli.main(["--host", "0.0.0.0", "--no-browser"]), 2)  # noqa: S104  # testing wildcard bind rejection
 
-        with patch("src.cli.uvicorn.run") as mock_run:
+        with patch("src.cli._run_server", return_value=True) as mock_run:
             rc = cli.main(["--no-browser", "--port", "8765"])
         self.assertEqual(rc, 0)
-        mock_run.assert_called_once_with(
-            "src.api.main:app", host="127.0.0.1", port=8765, reload=False
-        )
+        mock_run.assert_called_once()
+        sock, host, port = mock_run.call_args.args
+        self.assertEqual((host, port), ("127.0.0.1", 8765))
+        self.assertEqual(sock.fileno(), -1, "the reserved socket is closed afterwards")
 
         bat = ROOT / "Start-Lemon.bat"
         self.assertTrue(bat.exists())

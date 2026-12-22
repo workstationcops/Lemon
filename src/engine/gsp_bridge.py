@@ -1,6 +1,7 @@
-"""Deterministic Official GSP API Bridge Engine (GSTR-1/1A/2B/3B, IMS & Rule 26(1)).
+"""Deterministic GST return preparation (GSTR-1/1A/2B/3B, IMS & Rule 26(1)).
 
-Pure symbolic Decimal engine (zero AI/HTTP imports, zero floats).
+Pure symbolic Decimal engine (zero AI/HTTP imports, zero floats). It prepares figures and offline
+JSON files only: the founder or their CA uploads and files them on gst.gov.in.
 Implements Indian GST statutory mechanics (2025-2026):
 - Rule 26(1) Director/Designated Partner Class 3 DSC vs Prop/Partnership EVC + Rule 67A Nil exception
 - Invoice Management System (IMS) recomputation: Accept / Reject / Pending / No Action,
@@ -40,7 +41,6 @@ from src.schema import (
     GSPFilingPrepareRequest,
     GSPFilingPrepareResult,
     GSPOutwardSupplyLine,
-    GSPReturnType,
     GSTR2BTaxHeads,
     GSTR3BCashUtilization,
     IMSAction,
@@ -79,8 +79,8 @@ ROOT = get_resource_root()
 SAMPLE_GSP_BUNDLE_PATH = ROOT / "datasets" / "sample_gsp_filing" / "gsp_dec_2026_bundle.json"
 
 GSP_COMPLIANCE_NOTE = (
-    "Official GSTN GSP API Architecture: Zero gst.gov.in portal bots or CAPTCHA bypasses. "
-    "Stage 02 runs at Rs 0.00 in offline GSP Sandbox mode until GSP API keys are configured in .env."
+    "Lemon prepares your GST figures and offline JSON files. It does not file returns: "
+    "you or your CA upload them on gst.gov.in."
 )
 
 
@@ -143,7 +143,7 @@ def evaluate_rule26_auth_routing(
         if valid:
             guidance = (
                 f"Rule 26(1) Verified: {entity_type.value.replace('_', ' ').title()} non-Nil GST returns "
-                "require a Director / Designated Partner Class 3 USB DSC token via GSP signer."
+                "require a Director / Designated Partner Class 3 USB DSC token when filed on gst.gov.in."
             )
         else:
             guidance = (
@@ -1575,8 +1575,8 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
     if has_hard:
         state = SafeEndState.HARD_INTEGRITY_BLOCK
         summary = (
-            f"GSP Filing Check Blocked: Fix {sum(1 for e in exceptions if e.severity == SafeEndState.HARD_INTEGRITY_BLOCK)} "
-            "statutory rule error(s) before staging to GSTN."
+            f"Filing check blocked: fix {sum(1 for e in exceptions if e.severity == SafeEndState.HARD_INTEGRITY_BLOCK)} "
+            "GST rule error(s) before these files can be used."
         )
     elif has_review:
         state = SafeEndState.NEEDS_REVIEW
@@ -1586,7 +1586,7 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
             + (
                 f"Action Needed: Resolve {ims_res.no_action_risk_count} unrecognized IMS bill(s) before GSTR-3B!"
                 if ims_res.no_action_risk_count > 0
-                else "Review highlighted items before clicking Stage / File."
+                else "Review the highlighted items before you file."
             )
         )
     else:
@@ -1618,105 +1618,3 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         exceptions=tuple(exceptions),
         plain_english_summary=summary,
     )
-
-
-def validate_gsp_submission(
-    prep: GSPFilingPrepareResult,
-    return_type: GSPReturnType,
-    explicit_founder_approval: bool,
-) -> list[ReconciliationException]:
-    """Fail-closed statutory gate prior to staging or filing any return via GSP."""
-    blocks: list[ReconciliationException] = []
-
-    if not explicit_founder_approval:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="HUMAN_APPROVAL_REQUIRED",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration=(
-                    "Explicit founder sign-off is required before saving IMS or staging any GST return "
-                    "(explicit_founder_approval=true)."
-                ),
-            )
-        )
-        return blocks
-
-    hard_errors = [
-        ex for ex in prep.exceptions if ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK
-    ]
-    if hard_errors or prep.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
-        blocks.extend(hard_errors)
-        if not blocks:
-            blocks.append(
-                ReconciliationException(
-                    source="gsp_bridge",
-                    code="FILING_BLOCKED_BY_INTEGRITY_ERRORS",
-                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                    bucket=TriageBucket.A,
-                    amount_diff=ZERO,
-                    narration="GSP submission blocked until statutory integrity errors are fixed.",
-                )
-            )
-        return blocks
-
-    if return_type == GSPReturnType.GSTR1 and prep.gstr1_already_filed:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="GSTR1_ALREADY_FILED",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration="GSTR-1 for this period is already filed — use Form GSTR-1A for late amendments before GSTR-3B.",
-            )
-        )
-        return blocks
-
-    if return_type == GSPReturnType.GSTR3B and prep.gstr3b_already_filed:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="GSTR3B_ALREADY_FILED",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration="GSTR-3B for this tax period is already filed and cannot be re-submitted.",
-            )
-        )
-        return blocks
-
-    if return_type == GSPReturnType.GSTR1A and not prep.gstr1a_required:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="GSTR1A_NOT_APPLICABLE",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration=(
-                    "Form GSTR-1A is only generated when GSTR-1 is already filed and late adjustments exist."
-                ),
-            )
-        )
-        return blocks
-
-    if return_type == GSPReturnType.GSTR3B and prep.ims_summary.no_action_risk_count > 0:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="UNRESOLVED_IMS_DEEMED_ACCEPT_RISK",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration=(
-                    f"Cannot stage GSTR-3B while {prep.ims_summary.no_action_risk_count} unrecognized supplier "
-                    "bill(s) are left as 'No Action' in IMS — Reject or Pending them first!"
-                ),
-            )
-        )
-        return blocks
-
-    return blocks

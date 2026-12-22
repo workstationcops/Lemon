@@ -1,4 +1,4 @@
-"""Core Pydantic v2 schemas: GST filing preparation, IMS, GSTR-3B, and GSP submission schemas.
+"""Core Pydantic v2 schemas: GST filing preparation, IMS, GSTR-3B preparation schemas.
 
 All monetary values, tax rates, and quantities use exact Decimal precision.
 Floats are strictly forbidden in this module.
@@ -17,7 +17,6 @@ __all__ = [
     "GSPAuthMode",
     "IMSAction",
     "IMSDocumentType",
-    "GSPReturnType",
     "IMSInvoiceRecord",
     "IMSProcessedItem",
     "IMSRecomputeRequest",
@@ -29,8 +28,6 @@ __all__ = [
     "OpeningCreditLedgerRecord",
     "OpeningCreditLedgerUpdateRequest",
     "UnifiedFilingPrepareRequest",
-    "GSPSubmitRequest",
-    "GSPSubmitResult",
 ]
 
 
@@ -51,13 +48,6 @@ class IMSDocumentType(str, Enum):
     DEBIT_NOTE = "debit_note"
     ORIGINAL_CREDIT_NOTE = "original_credit_note"
     RCM_INVOICE = "rcm_invoice"
-
-
-class GSPReturnType(str, Enum):
-    IMS_SAVE = "ims_save"
-    GSTR1 = "gstr1"
-    GSTR1A = "gstr1a"
-    GSTR3B = "gstr3b"
 
 
 class IMSInvoiceRecord(BaseModel):
@@ -306,30 +296,3 @@ class UnifiedFilingPrepareRequest(BaseModel):
     gstr3b_already_filed: bool = False
     claimed_itc_override: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
     carry_forward_bill_ids: list[str] = Field(default_factory=list, max_length=500)
-
-
-class GSPSubmitRequest(GSPFilingPrepareRequest):
-    model_config = ConfigDict(frozen=True)
-
-    return_type: GSPReturnType = GSPReturnType.GSTR3B
-    explicit_founder_approval: bool = False
-    execute_live: bool = False
-    persist_audit: bool = True
-
-
-class GSPSubmitResult(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    safe_end_state: SafeEndState
-    return_type: GSPReturnType
-    taxpayer_gstin: str
-    return_period: str
-    auth_mode: GSPAuthMode
-    mode: str  # "offline_gsp_sandbox" | "live_gsp_api" | "blocked"
-    arn_or_reference_id: str = ""
-    gsp_provider_host: str = ""
-    cost_inr: Decimal = Field(default=Decimal("0.00"))
-    warnings: tuple[str, ...] = ()
-    exceptions: tuple[ReconciliationException, ...] = ()
-    payload_preview: dict[str, Any] = Field(default_factory=dict)
-    plain_english_summary: str = ""

@@ -52,7 +52,6 @@ from src.ai.decisions import (
 from src.ai.founder_chat import answer_founder_question
 from src.ai.gateway import AIGateway, HarnessJudgeVerdict
 from src.ai.gmail_connector import ComposioGmailClient
-from src.ai.gsp_client import GSPClient
 from src.ai.shopify_graphql import ShopifyGraphQLClient
 from src.api.main import (
     _build_initial_sample_drafts,
@@ -83,7 +82,6 @@ from src.engine.gst import (
 from src.engine.gsp_bridge import (
     load_sample_gsp_bundle,
     prepare_gsp_filing_bundle,
-    validate_gsp_submission,
 )
 from src.engine.gstp_pod import check_policy_1_2_1_isolation, evaluate_gstp_pod
 from src.engine.gstr2b import reconcile_gstr2b
@@ -165,7 +163,6 @@ from src.schema import (
     EntityType,
     ExpectedBankFlow,
     GSPFilingPrepareRequest,
-    GSPReturnType,
     GSTPPodRequest,
     InvertedDutyCheckRequest,
     LaunchPricingSKUInput,
@@ -3857,7 +3854,6 @@ def _scenario_f09_ims_and_cash_rcm_utilization() -> ScenarioOutcome:
         "ims_records": b["ims_records"],
     }
     prep_risk = prepare_gsp_filing_bundle(GSPFilingPrepareRequest.model_validate(base_req))
-    blocks = validate_gsp_submission(prep_risk, GSPReturnType.GSTR3B, True)
 
     fixed_req = dict(base_req)
     fixed_req["ims_records"] = [
@@ -3867,7 +3863,8 @@ def _scenario_f09_ims_and_cash_rcm_utilization() -> ScenarioOutcome:
     prep_ok = prepare_gsp_filing_bundle(GSPFilingPrepareRequest.model_validate(fixed_req))
     passed = (
         prep_risk.ims_summary.no_action_risk_count == 1
-        and any(e.code == "UNRESOLVED_IMS_DEEMED_ACCEPT_RISK" for e in blocks)
+        and prep_risk.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and "Resolve 1 unrecognized IMS bill" in prep_risk.plain_english_summary
         and prep_ok.ims_summary.recomputed_2b_net_itc == Decimal("6830.00")
         and prep_ok.ims_summary.table_4d1_ineligible_itc == Decimal("210.00")
         and prep_ok.gstr3b_utilization.cash_payable_rcm_igst == Decimal("596.70")
@@ -3887,7 +3884,7 @@ def _scenario_f09_ims_and_cash_rcm_utilization() -> ScenarioOutcome:
             "total_cash": str(prep_ok.gstr3b_utilization.total_cash_payable),
         },
         alerts=(
-            "Blocked GSTR-3B staging until unrecognized IMS-05 bill rejected.",
+            "Held GSTR-3B for review while the IMS-05 bill was unrecognized.",
             "Kept Sec 17(5) Rs 210 in Table 4(D)(1) and Foreign RCM Rs 596.70 in Cash.",
         ),
         detail="Verified IMS->2B recomputation, deemed-accept protection, and exact GSTR-3B cash.",
@@ -3977,45 +3974,38 @@ def _scenario_f09_api_and_ui_roundtrip() -> ScenarioOutcome:
             ]
             prep_payload = {**prep_raw_payload, "ims_records": fixed_ims}
             r_prep = client.post("/api/v1/gsp/prepare-returns", json=prep_payload)
-            r_stage = client.post(
-                "/api/v1/gsp/stage-or-file",
-                json={
-                    **prep_payload,
-                    "return_type": "gstr3b",
-                    "explicit_founder_approval": True,
-                    "execute_live": False,
-                    "persist_audit": True,
-                },
-            )
+            r_stage = client.post("/api/v1/gsp/stage-or-file", json=prep_payload)
             ws = store.get_workspace_state()
         finally:
             set_workspace_store(None)
 
-    gsp_host_ok = GSPClient()._validate_base_url()[1] is None
+    prepared = r_prep.json()
     checks_ok = (
-        gsp_host_ok
-        and _astryx_shell_ok(client)
+        _astryx_shell_ok(client)
         and r_sample.status_code == 200
         and r_prep_raw.status_code == 422
         and r_prep.status_code == 200
-        and r_stage.status_code == 200
-        and r_stage.json()["mode"] == "offline_gsp_sandbox"
-        and any(ev.action == "gsp_return_staged" for ev in ws.audit_events)
+        and r_stage.status_code == 404
+        and prepared["gstr3b_utilization"]["total_cash_payable"] == "7070.00"
+        and prepared["gstr1_payload"]["gstin"] == b["taxpayer_gstin"]
+        and prepared["gstr3b_payload"]["gstin"] == b["taxpayer_gstin"]
+        and "gst.gov.in" in prepared["gsp_compliance_note"]
+        and not any(ev.action == "gsp_return_staged" for ev in ws.audit_events)
     )
     return ScenarioOutcome(
         feature_id="F09",
         scenario_id="F09-S3",
-        title="F09 GSP REST APIs, Offline Sandbox Staging, SQLite Audit Trail & Live UI",
+        title="F09 Return Preparation APIs, Offline GSTR Files, No Filing Path & Live UI",
         passed=checks_ok,
         safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
         books_balanced=True,
         metrics={
             "sample_http": r_sample.status_code,
             "prep_http": r_prep.status_code,
-            "stage_http": r_stage.status_code,
+            "removed_filing_http": r_stage.status_code,
         },
         alerts=(),
-        detail="Verified sample-bundle, prepare-returns, Rs 0 GSP sandbox staging & live F09 UI."
+        detail="Verified sample-bundle, prepare-returns offline JSON, no filing endpoint & live F09 UI."
         if checks_ok
         else "F09 API or UI roundtrip failed.",
     )

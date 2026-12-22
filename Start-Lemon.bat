@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
-echo Starting Lemon D2C Tax ^& Books OS on http://127.0.0.1:8000 ...
+echo Starting Lemon D2C Tax ^& Books OS. Your browser will open when it is ready.
 
 where uv >nul 2>&1
 if %ERRORLEVEL%==0 (

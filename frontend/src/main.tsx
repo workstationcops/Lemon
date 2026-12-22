@@ -1,10 +1,12 @@
-import {StrictMode, useState} from 'react';
+import {StrictMode, useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {LayerProvider} from '@astryxdesign/core/Layer';
 import {Theme} from '@astryxdesign/core/theme';
 import {defaultThemeSlug, themes} from '../astryx-themes';
 import {App} from './App';
 import {AppErrorBoundary} from './components/AppErrorBoundary';
+import {ClosedScreen} from './components/ClosedScreen';
+import {LEMON_CLOSED_EVENT} from './lib/constants';
 import './styles/globals.css';
 
 function Root() {
@@ -15,6 +17,13 @@ function Root() {
       return 'light';
     }
   });
+
+  const [isClosed, setIsClosed] = useState(false);
+  useEffect(() => {
+    const onClosed = () => setIsClosed(true);
+    window.addEventListener(LEMON_CLOSED_EVENT, onClosed);
+    return () => window.removeEventListener(LEMON_CLOSED_EVENT, onClosed);
+  }, []);
 
   function handleChangeColorMode(next: 'light' | 'dark') {
     setColorMode(next);
@@ -29,7 +38,11 @@ function Root() {
     <Theme theme={themes[defaultThemeSlug]} mode={colorMode}>
       <LayerProvider>
         <AppErrorBoundary>
-          <App colorMode={colorMode} onChangeColorMode={handleChangeColorMode} />
+          {isClosed ? (
+            <ClosedScreen />
+          ) : (
+            <App colorMode={colorMode} onChangeColorMode={handleChangeColorMode} />
+          )}
         </AppErrorBoundary>
       </LayerProvider>
     </Theme>

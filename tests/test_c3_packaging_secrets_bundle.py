@@ -23,7 +23,6 @@ from checks.check_frontend_build import (
 from src import cli
 from src import secrets as secret_store
 from src.ai.gateway import AIGateway
-from src.ai.gsp_client import GSPClient
 from src.api.main import app
 from src.api.security import CSRF_HEADER_NAME, get_csrf_token
 from src.paths import get_resource_root, is_frozen
@@ -300,10 +299,6 @@ class TestC3Secrets(unittest.TestCase):
                 )
                 self.assertEqual(gw.api_key, "")
                 self.assertTrue(gw.offline_mode)
-                gsp = GSPClient(env_path=empty_env)
-                self.assertEqual(gsp.api_key, "")
-                self.assertEqual(gsp.api_secret, "")
-                self.assertTrue(gsp.offline_mode)
                 self.assertEqual(fake_keyring.get_calls, [])
 
     def test_cli_secrets_subcommands_status_set_delete_migrate(self) -> None:
@@ -581,20 +576,8 @@ class TestC3BundleAndPackaging(unittest.TestCase):
 
         spec_text = spec_path.read_text(encoding="utf-8")
         self.assertIn("src.api.main", spec_text)
-        for router in (
-            "workspace",
-            "founder",
-            "sales",
-            "bills",
-            "gstr2b",
-            "filing",
-            "exports",
-            "banking",
-            "tds",
-            "roc",
-            "browser",
-        ):
-            self.assertIn(f"src.api.routers.{router}", spec_text)
+        # Routers are discovered, so a new one cannot be left out of the app.
+        self.assertIn('(ROOT / "src" / "api" / "routers").glob("*.py")', spec_text)
         self.assertIn("uvicorn.protocols.http.h11_impl", spec_text)
         self.assertIn("python_multipart", spec_text)
         self.assertIn("anyio._backends._asyncio", spec_text)
@@ -606,7 +589,7 @@ class TestC3BundleAndPackaging(unittest.TestCase):
 
         launcher_text = launcher_path.read_text(encoding="utf-8")
         self.assertIn("freeze_support", launcher_text)
-        self.assertIn("startup.log", launcher_text)
+        self.assertIn("app_log.setup_logging", launcher_text)
         self.assertIn("from src.cli import main", launcher_text)
 
         ps1_text = ps1_path.read_text(encoding="utf-8")
