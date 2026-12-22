@@ -58,12 +58,13 @@ DEFAULT_IMAP_SETUP_STEPS: tuple[str, ...] = (
     "Turn on 2-Step Verification in your Google, Zoho, or Outlook account, then create a "
     "16-character App Password (Google Account -> Security -> App passwords; "
     "Zoho -> Security -> App Passwords; Outlook -> Security -> App passwords).",
-    "Enter your email address and that 16-character App Password here (or add "
-    "LEMON_IMAP_EMAIL and LEMON_IMAP_APP_PASSWORD to your local .env file) — Lemon "
-    "connects directly from this computer over TLS port 993 with no cloud proxy.",
+    "Enter your email address and that 16-character App Password right here in Setup "
+    "(or save them with `lemon secrets set LEMON_IMAP_EMAIL` and `lemon secrets set "
+    "LEMON_IMAP_APP_PASSWORD`) — Lemon connects directly from this computer over TLS "
+    "port 993 with no cloud proxy.",
     "Click 'Test connection' then 'Fetch bills directly'. Lemon reads your inbox in "
-    "read-only mode (BODY.PEEK[]) so unread flags never change, and never saves your "
-    "App Password to SQLite or browser storage.",
+    "read-only mode so unread emails stay unread, and never saves your App Password to "
+    "SQLite or browser storage.",
 )
 _IMAP_MONTHS = (
     "Jan",
@@ -346,9 +347,9 @@ class LocalIMAPClient:
             )
         else:
             plain = (
-                "Add your email address and 16-character App Password (or set "
-                "LEMON_IMAP_EMAIL and LEMON_IMAP_APP_PASSWORD in .env) to fetch bills "
-                "directly over TLS port 993 without any cloud proxy."
+                "Enter your email address and 16-character App Password below to fetch "
+                "bills directly from your inbox over encrypted TLS port 993 without any "
+                "cloud proxy."
             )
         return IMAPStatusResponse(
             configured=self.is_configured,
@@ -373,9 +374,8 @@ class LocalIMAPClient:
                 folder=self.folder,
                 email_address=self.email_address,
                 plain_english_message=(
-                    "Enter your email address and 16-character App Password (or set "
-                    "LEMON_IMAP_EMAIL and LEMON_IMAP_APP_PASSWORD in .env) to connect "
-                    "directly over TLS."
+                    "Enter your email address and 16-character App Password in Setup -> "
+                    "Connections to connect directly over encrypted TLS."
                 ),
             )
         conn: Any = None

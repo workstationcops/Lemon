@@ -57,7 +57,7 @@ ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,80}$")
 
 DEFAULT_GMAIL_SETUP_STEPS: tuple[str, ...] = (
     "Create a free account at app.composio.dev (no credit card required, 20,000 free calls/month).",
-    "Copy your Project API Key and add COMPOSIO_API_KEY=your_key into your local .env file.",
+    "Copy your Project API Key and save it securely with `lemon secrets set COMPOSIO_API_KEY`.",
     "Restart Lemon and click 'Connect Gmail (1-Click)' to authorize read-only invoice fetching for one or more inboxes.",
 )
 
@@ -395,7 +395,7 @@ class ComposioGmailClient:
                 last_sync_at=last_sync_at,
                 plain_english_status=(
                     "Ready for 1-Click Gmail preview right now. To connect your real Gmail inbox, "
-                    "add a free COMPOSIO_API_KEY to your .env file."
+                    "save a free COMPOSIO_API_KEY with `lemon secrets set COMPOSIO_API_KEY`."
                 ),
                 setup_steps=DEFAULT_GMAIL_SETUP_STEPS,
             )
@@ -573,7 +573,7 @@ class ComposioGmailClient:
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 mode="composio_key_missing",
                 plain_english_message=(
-                    "Add your free COMPOSIO_API_KEY to .env first, or click 'Preview Multi-Gmail Sync' "
+                    "Save your free COMPOSIO_API_KEY with `lemon secrets set COMPOSIO_API_KEY` first, or click 'Preview Multi-Gmail Sync' "
                     "to see how Lemon pulls and verifies invoices across multiple Gmail inboxes right now."
                 ),
                 setup_steps=DEFAULT_GMAIL_SETUP_STEPS,
@@ -689,7 +689,7 @@ class ComposioGmailClient:
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 connected_account_id=clean_id,
                 disconnected=False,
-                plain_english_message="COMPOSIO_API_KEY is missing in .env; nothing to disconnect.",
+                plain_english_message="COMPOSIO_API_KEY is not configured; nothing to disconnect.",
             )
         try:
             with self._client(timeout_s=15.0) as client:

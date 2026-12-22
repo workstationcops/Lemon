@@ -645,7 +645,8 @@ export function SetupPage({
             <Text color="secondary">
               {companyCount} registered {companyCount === 1 ? 'company' : 'companies'} ·{' '}
               {activeCompanyGstins.length} state GSTIN
-              {activeCompanyGstins.length === 1 ? '' : 's'} for {profile.brand_name}.
+              {activeCompanyGstins.length === 1 ? '' : 's'} for{' '}
+              {profile.brand_name.replace(/\.+$/, '')}.
             </Text>
             <HStack>
               <Button

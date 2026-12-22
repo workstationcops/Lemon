@@ -271,6 +271,8 @@ export function WelcomeWizard({
       }
       content={
         <LayoutContent padding={0}>
+          <HStack hAlign="center" width="100%">
+            <VStack maxWidth={640} width="100%">
           {step === 0 && (
             <VStack gap={5} paddingBlock={5}>
               <FormLayout>
@@ -393,6 +395,8 @@ export function WelcomeWizard({
               </Text>
             </VStack>
           )}
+            </VStack>
+          </HStack>
         </LayoutContent>
       }
       footer={

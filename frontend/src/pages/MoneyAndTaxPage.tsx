@@ -1,5 +1,6 @@
 import {Suspense, lazy, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {Card} from '@astryxdesign/core/Card';
 import {Drawer} from '@astryxdesign/core/Drawer';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Grid} from '@astryxdesign/core/Grid';
@@ -258,7 +259,7 @@ export function MoneyAndTaxPage({
                 width="100%"
                 align="stretch"
                 justify="stretch">
-                <Section variant="muted" padding={4} height="100%" minHeight={104}>
+                <Card variant="muted" padding={4} height="100%" minHeight={104}>
                   <VStack gap={1}>
                     <Text type="supporting" color="secondary">
                       Money settled to bank
@@ -267,9 +268,9 @@ export function MoneyAndTaxPage({
                       {formatInr(inbox.snapshot.money_in_inr)}
                     </Heading>
                   </VStack>
-                </Section>
+                </Card>
 
-                <Section variant="muted" padding={4} height="100%" minHeight={104}>
+                <Card variant="muted" padding={4} height="100%" minHeight={104}>
                   <VStack gap={1}>
                     <Text type="supporting" color="secondary">
                       Safe tax credit
@@ -278,9 +279,9 @@ export function MoneyAndTaxPage({
                       {formatInr(inbox.snapshot.bills_credit_safe_inr)}
                     </Heading>
                   </VStack>
-                </Section>
+                </Card>
 
-                <Section variant="muted" padding={4} height="100%" minHeight={104}>
+                <Card variant="muted" padding={4} height="100%" minHeight={104}>
                   <VStack gap={1}>
                     <Text type="supporting" color="secondary">
                       Needs attention
@@ -289,7 +290,7 @@ export function MoneyAndTaxPage({
                       {formatInr(inbox.snapshot.money_at_risk_inr)}
                     </Heading>
                   </VStack>
-                </Section>
+                </Card>
               </Grid>
 
               <VStack gap={3}>
