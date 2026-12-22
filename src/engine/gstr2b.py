@@ -13,6 +13,7 @@ Enforces:
 
 from __future__ import annotations
 
+import calendar
 import re
 from datetime import date
 from decimal import Decimal
@@ -70,6 +71,29 @@ def _is_valid_mmyyyy(raw: str) -> bool:
     month = int(cleaned[:2])
     year = int(cleaned[2:])
     return 1 <= month <= 12 and 2017 <= year <= 2100
+
+
+def _month_year_label(mmyyyy: str) -> str:
+    if not _is_valid_mmyyyy(mmyyyy):
+        return mmyyyy
+    month = int(mmyyyy[:2])
+    year = int(mmyyyy[2:])
+    return f"{calendar.month_abbr[month]} {year}"
+
+
+def _period_end_date(mmyyyy: str) -> date | None:
+    if not _is_valid_mmyyyy(mmyyyy):
+        return None
+    month = int(mmyyyy[:2])
+    year = int(mmyyyy[2:])
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, last_day)
+
+
+def _sec_16_4_deadline(invoice_date: date) -> date:
+    """Sec 16(4) CGST Act deadline: 30 November following the end of the invoice FY."""
+    fy_end_year = invoice_date.year + 1 if invoice_date.month >= 4 else invoice_date.year
+    return date(fy_end_year, 11, 30)
 
 
 def _add_ex(
@@ -584,6 +608,7 @@ def reconcile_gstr2b(
     heads_4a4 = _zero_heads()
     heads_4a5 = _zero_heads()
     heads_4b = _zero_heads()
+    heads_4b1 = _zero_heads()
     heads_4d1 = _zero_heads()
 
     def _clamp_heads_to_4b(bucket: dict[str, Decimal]) -> Decimal:
@@ -648,6 +673,9 @@ def reconcile_gstr2b(
         return False
 
     doc_period = gstr2b_doc.return_period.strip()
+    doc_period_end = _period_end_date(doc_period)
+    deadline_reference_date = booking_date or doc_period_end
+    doc_month_label = _month_year_label(doc_period)
     carry_forward_set = frozenset(carry_forward_bill_ids or ())
     out_of_period_skipped = 0
 
@@ -655,12 +683,19 @@ def reconcile_gstr2b(
         if any(e.code == "DUPLICATE_PURCHASE_BILL" for e in bill.exceptions):
             continue
 
+        bill_period = (
+            _bill_return_period(bill.invoice_date) if bill.invoice_date is not None else ""
+        )
+        is_prior_period_bill = bool(
+            _is_valid_mmyyyy(doc_period)
+            and bill_period
+            and bill_period != doc_period
+        )
         if (
             scope_to_return_period
             and _is_valid_mmyyyy(doc_period)
             and bill.invoice_date is not None
         ):
-            bill_period = _bill_return_period(bill.invoice_date)
             if (
                 bill_period != doc_period
                 and bill.bill_id not in carry_forward_set
@@ -719,6 +754,57 @@ def reconcile_gstr2b(
                 )
             )
             mismatch_cnt += 1
+            continue
+
+        # 1b. Sec 16(4) time-bar: a stale prior-period bill cannot be newly claimed late.
+        if (
+            is_prior_period_bill
+            and bill.invoice_date is not None
+            and deadline_reference_date is not None
+            and deadline_reference_date > _sec_16_4_deadline(bill.invoice_date)
+        ):
+            expired_idx = _pop_matching_2b(bill.vendor_gstin, bill.invoice_no)
+            expired_2b = (
+                gstr2b_doc.invoices[expired_idx] if expired_idx is not None else None
+            )
+            at_risk_total += books_tax
+            mismatch_cnt += 1
+            deadline = _sec_16_4_deadline(bill.invoice_date)
+            _add_ex(
+                exceptions,
+                code="SEC_16_4_ITC_TIME_BAR_EXPIRED",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=books_tax,
+                narration=(
+                    f"Bill {bill.invoice_no or bill.bill_id} ({bill.vendor_name}) is past the "
+                    f"Section 16(4) ITC deadline ({deadline.isoformat()}); Rs {books_tax} cannot "
+                    f"be claimed in {doc_month_label or doc_period}."
+                ),
+                ref=bill.bill_id,
+            )
+            items.append(
+                GSTR2BMatchItem(
+                    status=GSTR2BMatchStatus.VALUE_MISMATCH,
+                    supplier_gstin=bill.vendor_gstin,
+                    supplier_name=bill.vendor_name or bill.bill_id,
+                    invoice_no=bill.invoice_no or bill.bill_id,
+                    invoice_date=bill.invoice_date,
+                    books_taxable=bill.taxable_value,
+                    books_tax=books_tax,
+                    gstr2b_taxable=expired_2b.taxable_value if expired_2b else ZERO,
+                    gstr2b_tax=_inv_tax(expired_2b) if expired_2b else ZERO,
+                    tax_variance=books_tax,
+                    safe_claimable_itc=ZERO,
+                    at_risk_itc=books_tax,
+                    action_required=(
+                        f"Past Sec 16(4) deadline ({deadline.isoformat()}) — do NOT claim "
+                        f"Rs {books_tax} ITC for this prior-period bill."
+                    ),
+                    section=expired_2b.section if expired_2b is not None else "b2b",
+                    gstr3b_table="4(A)(5)",
+                )
+            )
             continue
 
         # 2. Reverse-charge bills settle in Table 3.1(d) & 4(A)(3), NOT supplier GSTR-2B
@@ -824,14 +910,19 @@ def reconcile_gstr2b(
         g2b_name = (g2b_inv.supplier_name if g2b_inv and g2b_inv.supplier_name else bill.vendor_name)
         item_section = g2b_inv.section if g2b_inv is not None else "b2b"
 
-        # 3. Sec 17(5) blocked credit or other-state CGST+SGST: NEVER claimable even if 2B shows itcavl="Y"
+        # 3. Sec 17(5) blocked credit or other-state CGST+SGST: NEVER claimable even if 2B shows itcavl="Y".
+        # CBIC Circular 170/02/2022: gross ITC is shown in 4(A)(5) and reversed permanently in 4(B)(1).
         if bill.sec_17_5_blocked or bill.blocked_itc > ZERO:
             ineligible_cnt += 1
             ineligible_amt = max(bill.blocked_itc, g2b_tax)
             if g2b_inv is not None and g2b_tax >= bill.blocked_itc:
-                _add_heads(heads_4d1, _heads_from_inv(g2b_inv))
+                inel_vec = _heads_from_inv(g2b_inv)
+                inel_target: Decimal | None = None
             else:
-                _add_heads(heads_4d1, _heads_from_bill(bill), target_total=ineligible_amt)
+                inel_vec = _heads_from_bill(bill)
+                inel_target = ineligible_amt
+            _add_heads(heads_4d1, inel_vec, target_total=inel_target)
+            _add_heads(heads_4b1, inel_vec, target_total=inel_target)
             if g2b_inv is not None and g2b_inv.itc_available:
                 _add_ex(
                     exceptions,
@@ -841,8 +932,9 @@ def reconcile_gstr2b(
                     amount_diff=ineligible_amt,
                     narration=(
                         f"GSTR-2B marked '{bill.invoice_no}' ({g2b_name}) as Eligible ('Y'), "
-                        f"but Lemon blocked Rs {ineligible_amt} under Section 17(5) / state rules "
-                        "and routed it to GSTR-3B Table 4(D)(1)."
+                        f"but Lemon blocked Rs {ineligible_amt} under Section 17(5) / state rules: "
+                        "full ITC is shown in GSTR-3B Table 4(A)(5) and permanently reversed in "
+                        "Table 4(B)(1) (CBIC Circular 170/02/2022) — do NOT claim."
                     ),
                     ref=bill.invoice_no or bill.bill_id,
                 )
@@ -860,10 +952,11 @@ def reconcile_gstr2b(
                     safe_claimable_itc=ZERO,
                     ineligible_itc=ineligible_amt,
                     action_required=(
-                        f"Blocked Rs {ineligible_amt} safely in GSTR-3B Table 4(D)(1) — do NOT claim."
+                        f"Show full Rs {ineligible_amt} ITC in GSTR-3B Table 4(A)(5) and reverse "
+                        "it in Table 4(B)(1) — do NOT net-claim."
                     ),
                     section=item_section,
-                    gstr3b_table="4(D)(1)",
+                    gstr3b_table="4(B)(1)",
                 )
             )
             continue
@@ -1095,6 +1188,21 @@ def reconcile_gstr2b(
                 _add_heads(heads_4a5, _heads_from_bill(bill), target_total=safe_amt)
             else:
                 _add_heads(heads_4a5, _heads_from_inv(g2b_inv), target_total=safe_amt)
+            item_notes: tuple[str, ...] = ()
+            action_required = (
+                "Clean match — safe to claim 100% in GSTR-3B Table 4(A)(5)."
+            )
+            if is_prior_period_bill and _is_valid_mmyyyy(doc_period):
+                late_note = (
+                    f"Matched to your {_month_year_label(bill_period)} bill "
+                    f"{bill.invoice_no or bill.bill_id} — confirm to claim "
+                    f"Rs {format(safe_amt, ',.2f')} credit in {doc_month_label}."
+                )
+                item_notes = (late_note,)
+                action_required = (
+                    f"{late_note} Prior-period supplier filing matched automatically under "
+                    "Sec 16(4); claim in GSTR-3B Table 4(A)(5) after confirming with your CA."
+                )
             items.append(
                 GSTR2BMatchItem(
                     status=GSTR2BMatchStatus.MATCHED,
@@ -1108,7 +1216,8 @@ def reconcile_gstr2b(
                     gstr2b_tax=g2b_tax,
                     tax_variance=books_tax - g2b_tax,
                     safe_claimable_itc=safe_amt,
-                    action_required="Clean match — safe to claim 100% in GSTR-3B Table 4(A)(5).",
+                    action_required=action_required,
+                    notes=item_notes,
                     section=item_section,
                     gstr3b_table="4(A)(5)",
                 )
@@ -1625,6 +1734,7 @@ def reconcile_gstr2b(
     rcm_4a3 = _sum_heads(heads_4a3)
     import_4a1 = _sum_heads(heads_4a1)
     ineligible_4d1 = _sum_heads(heads_4d1)
+    reversal_4b1 = _sum_heads(heads_4b1)
     net_reversal_4b = _sum_heads(heads_4b)
 
     has_block = any(e.severity == SafeEndState.HARD_INTEGRITY_BLOCK for e in exceptions)
@@ -1667,7 +1777,8 @@ def reconcile_gstr2b(
                 else ""
             )
             + (
-                f"and Rs {_q(ineligible_4d1)} blocked under Sec 17(5) / Table 4(D)(1)."
+                f"and Rs {_q(ineligible_4d1)} blocked under Sec 17(5) — full credit in Table 4(A)(5), "
+                f"reversed in Table 4(B)(1)."
                 if ineligible_4d1 > ZERO
                 else ""
             )
@@ -1701,6 +1812,7 @@ def reconcile_gstr2b(
         unbooked_only_in_2b_itc=_q(only_2b_total),
         cdnr_net_itc_adjustment=_q(cdnr_adj),
         net_itc_reversal_table_4b=_q(net_reversal_4b),
+        table_4b1_sec_17_5_reversal=_q(reversal_4b1),
         items=tuple(items),
         whatsapp_nudges=tuple(nudges),
         exceptions=tuple(exceptions),
@@ -1718,6 +1830,7 @@ def reconcile_gstr2b(
             "4(A)(4)": _q(isd_4a4),
             "4(A)(5)": _q(net_4a5),
             "4(B)": _q(net_reversal_4b),
+            "4(B)(1)": _q(reversal_4b1),
             "4(D)(1)": _q(ineligible_4d1),
         },
         gstr3b_table_heads={
@@ -1726,6 +1839,7 @@ def reconcile_gstr2b(
             "4(A)(4)": _heads_model(heads_4a4),
             "4(A)(5)": _heads_model(heads_4a5),
             "4(B)": _heads_model(heads_4b),
+            "4(B)(1)": _heads_model(heads_4b1),
             "4(D)(1)": _heads_model(heads_4d1),
         },
     )

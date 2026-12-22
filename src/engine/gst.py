@@ -15,6 +15,7 @@ import re
 from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from functools import lru_cache
+from pydantic import ConfigDict
 from src.paths import get_resource_root
 
 from src.ingest.shopify_csv import INDIAN_STATE_CODES, normalize_state_code
@@ -353,45 +354,85 @@ def compute_gstin_checksum_char(first_14: str) -> str:
     return GSTIN_CHARSET[check_idx]
 
 
+class _HonestGSTINValidationResult(GSTINValidationResult):
+    """GSTIN format/checksum result with honest portal-verification wording."""
+
+    model_config = ConfigDict(frozen=True)
+
+    verification_status: str = "format_only"
+    verification_note: str = ""
+
+
+def gstin_format_verification_note(
+    *,
+    valid: bool,
+    state_name: str = "",
+    error: str = "",
+) -> str:
+    if valid:
+        place = state_name or "India"
+        return (
+            f"GSTIN format looks right ({place}) — verify active status on gst.gov.in"
+        )
+    detail = error or "format / checksum check failed"
+    return f"GSTIN format is not valid: {detail}"
+
+
 def validate_gstin(gstin: str) -> GSTINValidationResult:
-    """Validate a 15-character Indian GSTIN including official GSTN Mod-36 checksum."""
+    """Validate GSTIN structure + Mod-36 checksum only (never claims portal-active status)."""
     code = gstin.strip().upper()
     if len(code) != 15:
-        return GSTINValidationResult(
+        error = f"GSTIN must be exactly 15 characters (got {len(code)})."
+        return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
-            error=f"GSTIN must be exactly 15 characters (got {len(code)}).",
+            error=error,
+            verification_status="format_invalid",
+            verification_note=gstin_format_verification_note(valid=False, error=error),
         )
     if not GSTIN_STRUCT_RE.match(code):
-        return GSTINValidationResult(
+        error = "GSTIN structure is invalid (expected 2-digit state + 10-char PAN + entity + Z + checksum)."
+        return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
-            error="GSTIN structure is invalid (expected 2-digit state + 10-char PAN + entity + Z + checksum).",
+            error=error,
+            verification_status="format_invalid",
+            verification_note=gstin_format_verification_note(valid=False, error=error),
         )
     state_prefix = code[:2]
     if state_prefix not in GST_STATE_PREFIX_MAP:
-        return GSTINValidationResult(
+        error = f"Unknown GST state prefix '{state_prefix}' in GSTIN."
+        return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
-            error=f"Unknown GST state prefix '{state_prefix}' in GSTIN.",
+            error=error,
+            verification_status="format_invalid",
+            verification_note=gstin_format_verification_note(valid=False, error=error),
         )
     expected_check = compute_gstin_checksum_char(code[:14])
     if code[14] != expected_check:
-        return GSTINValidationResult(
+        error = (
+            f"GSTIN checksum failed (last character is '{code[14]}', expected '{expected_check}'). "
+            "Check for a typo in the customer or vendor GST number."
+        )
+        return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
-            error=(
-                f"GSTIN checksum failed (last character is '{code[14]}', expected '{expected_check}'). "
-                "Check for a typo in the customer or vendor GST number."
-            ),
+            error=error,
+            verification_status="format_invalid",
+            verification_note=gstin_format_verification_note(valid=False, error=error),
         )
     state_code, state_name = GST_STATE_PREFIX_MAP[state_prefix]
-    return GSTINValidationResult(
+    return _HonestGSTINValidationResult(
         gstin=code,
         valid=True,
         state_code=state_code,
         state_name=state_name,
         pan=code[2:12],
+        verification_status="format_only",
+        verification_note=gstin_format_verification_note(
+            valid=True, state_name=state_name
+        ),
     )
 
 

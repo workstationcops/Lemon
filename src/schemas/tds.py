@@ -7,7 +7,7 @@ Floats are strictly forbidden in this module.
 from datetime import date
 from decimal import Decimal
 from enum import Enum
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.schemas.common import EntityType, MAX_SAFE_MONEY, SafeEndState, default_today_ist
 
@@ -22,7 +22,74 @@ __all__ = [
     "TDSVendorFYSummary",
     "Challan281Row",
     "TDSRegisterExportResult",
+    "TDS_ACT_2025_EFFECTIVE_DATE",
+    "tds_statutory_regime_fields",
 ]
+
+TDS_ACT_2025_EFFECTIVE_DATE = date(2026, 4, 1)
+
+
+def _legacy_section_for(section_value: str, section_code: str = "") -> str:
+    raw = (section_value or "").strip().upper()
+    if raw.startswith("SEC_"):
+        raw = raw[4:]
+    if raw.startswith("194J"):
+        return "194J"
+    if raw.startswith("194I"):
+        return "194I"
+    for code in ("194C", "194O", "194H", "194Q", "195"):
+        if raw.startswith(code):
+            return code
+    cleaned = (section_code or "").strip().upper()
+    return cleaned or raw
+
+
+def tds_statutory_regime_fields(
+    payment_date: date | None,
+    section_value: str,
+    section_code: str = "",
+    legacy_form: str = "",
+) -> dict[str, str]:
+    """Return additive Income-tax Act 1961/2025 statutory labels by payment date."""
+    legacy_section = _legacy_section_for(section_value, section_code)
+    raw_form = (legacy_form or "").strip().upper()
+    if raw_form in {"27Q", "FORM 27Q"}:
+        legacy_form_ref = "Form 27Q"
+    elif raw_form in {"26Q", "FORM 26Q"}:
+        legacy_form_ref = "Form 26Q"
+    else:
+        legacy_form_ref = "Form 27Q" if legacy_section == "195" else "Form 26Q"
+    if payment_date is not None and payment_date >= TDS_ACT_2025_EFFECTIVE_DATE:
+        return {
+            "statutory_act": "Income-tax Act, 2025",
+            "applicable_section_label": (
+                f"Section 393 (formerly {legacy_section})"
+                if legacy_section
+                else "Section 393"
+            ),
+            "applicable_form": "Form 140",
+            "legacy_section_ref": legacy_section,
+            "legacy_form_ref": legacy_form_ref,
+        }
+    if payment_date is None:
+        return {
+            "statutory_act": "",
+            "applicable_section_label": (
+                f"Section {legacy_section}" if legacy_section else ""
+            ),
+            "applicable_form": legacy_form_ref,
+            "legacy_section_ref": legacy_section,
+            "legacy_form_ref": legacy_form_ref,
+        }
+    return {
+        "statutory_act": "Income-tax Act, 1961",
+        "applicable_section_label": (
+            f"Section {legacy_section}" if legacy_section else ""
+        ),
+        "applicable_form": legacy_form_ref,
+        "legacy_section_ref": legacy_section,
+        "legacy_form_ref": legacy_form_ref,
+    }
 
 
 class MetaTDSVendorKind(str, Enum):
@@ -121,6 +188,27 @@ class TDSCheckResult(BaseModel):
     sec_195_dtaa_review_required: bool = False
     new_fy_cumulative_spend_inr: Decimal = Field(default=Decimal("0.00"))
     new_month_cumulative_spend_inr: Decimal = Field(default=Decimal("0.00"))
+    payment_date: date | None = None
+    statutory_act: str = ""
+    applicable_section_label: str = ""
+    applicable_form: str = ""
+    legacy_section_ref: str = ""
+    legacy_form_ref: str = ""
+
+    @model_validator(mode="after")
+    def _fill_statutory_regime(self) -> "TDSCheckResult":
+        if self.statutory_act or self.payment_date is None:
+            return self
+        fields = tds_statutory_regime_fields(
+            self.payment_date,
+            self.section_enum,
+            self.section_code,
+            self.tds_return_form,
+        )
+        for key, value in fields.items():
+            if not getattr(self, key):
+                object.__setattr__(self, key, value)
+        return self
 
 
 class TDSRegisterCreateRequest(BaseModel):
@@ -189,6 +277,26 @@ class TDSRegisterEntryRecord(BaseModel):
     warnings: tuple[str, ...] = ()
     plain_english_summary: str = ""
     created_at: str = ""
+    statutory_act: str = ""
+    applicable_section_label: str = ""
+    applicable_form: str = ""
+    legacy_section_ref: str = ""
+    legacy_form_ref: str = ""
+
+    @model_validator(mode="after")
+    def _fill_statutory_regime(self) -> "TDSRegisterEntryRecord":
+        if self.statutory_act:
+            return self
+        fields = tds_statutory_regime_fields(
+            self.invoice_date,
+            self.section_enum.value,
+            self.section_code,
+            self.tds_return_form,
+        )
+        for key, value in fields.items():
+            if not getattr(self, key):
+                object.__setattr__(self, key, value)
+        return self
 
 
 class TDSVendorFYSummary(BaseModel):
@@ -228,6 +336,10 @@ class Challan281Row(BaseModel):
     deposit_due_date: date
     sec_206aa_entries_count: int = 0
     sec_195_review_count: int = 0
+    statutory_act: str = ""
+    applicable_section_label: str = ""
+    applicable_form: str = ""
+    legacy_section_ref: str = ""
 
 
 class TDSRegisterExportResult(BaseModel):
@@ -239,6 +351,7 @@ class TDSRegisterExportResult(BaseModel):
     quarter: str = ""
     entry_count: int = 0
     form_26q_entry_count: int = 0
+    form_140_entry_count: int = 0
     sec_195_review_count: int = 0
     sec_206aa_count: int = 0
     total_taxable_inr: Decimal = Field(default=Decimal("0.00"))
@@ -250,5 +363,6 @@ class TDSRegisterExportResult(BaseModel):
     challan_281_csv: str = ""
     form_26q_csv: str = ""
     form_27q_review_csv: str = ""
+    form_140_csv: str = ""
     vendor_fy_totals: tuple[TDSVendorFYSummary, ...] = ()
     warnings: tuple[str, ...] = ()

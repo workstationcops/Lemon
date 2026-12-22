@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import io
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -46,6 +47,10 @@ CHALLAN_281_HEADERS = [
     "deposit_due_date",
     "sec_206aa_entries_count",
     "sec_195_review_count",
+    "statutory_act",
+    "applicable_section_label",
+    "applicable_form",
+    "legacy_section_ref",
 ]
 
 FORM_26Q_HEADERS = [
@@ -73,6 +78,11 @@ FORM_26Q_HEADERS = [
     "challan_281_due_date",
     "reason_code",
     "remarks",
+    "statutory_act",
+    "applicable_section_label",
+    "applicable_form",
+    "legacy_section_ref",
+    "legacy_form_ref",
 ]
 
 FORM_27Q_HEADERS = [
@@ -92,6 +102,18 @@ FORM_27Q_HEADERS = [
     "tds_deposit_due_date",
     "form_15ca_15cb_note",
     "remarks",
+    "statutory_act",
+    "applicable_section_label",
+    "applicable_form",
+    "legacy_section_ref",
+    "legacy_form_ref",
+]
+
+FORM_140_HEADERS = [
+    "financial_year",
+    "quarter",
+    "form_140_due_date",
+    *FORM_26Q_HEADERS[3:],
 ]
 
 _FORM_15CA_NOTE = (
@@ -210,6 +232,10 @@ def build_challan_281_rows(
                 "total_tds_payable_inr": ZERO,
                 "sec_206aa_entries_count": 0,
                 "sec_195_review_count": 0,
+                "statutory_act": entry.statutory_act,
+                "applicable_section_label": entry.applicable_section_label,
+                "applicable_form": entry.applicable_form,
+                "legacy_section_ref": entry.legacy_section_ref,
             }
             groups[key] = bucket
         bucket["entry_count"] = int(bucket["entry_count"]) + 1
@@ -260,6 +286,10 @@ def build_challan_281_rows(
                 deposit_due_date=due_date,
                 sec_206aa_entries_count=int(bucket["sec_206aa_entries_count"]),
                 sec_195_review_count=int(bucket["sec_195_review_count"]),
+                statutory_act=str(bucket["statutory_act"]),
+                applicable_section_label=str(bucket["applicable_section_label"]),
+                applicable_form=str(bucket["applicable_form"]),
+                legacy_section_ref=str(bucket["legacy_section_ref"]),
             )
         )
     return tuple(rows)
@@ -291,6 +321,10 @@ def export_challan_281_csv(
                 row.deposit_due_date.isoformat(),
                 str(row.sec_206aa_entries_count),
                 str(row.sec_195_review_count),
+                row.statutory_act,
+                row.applicable_section_label,
+                row.applicable_form,
+                row.legacy_section_ref,
             ]
         )
     return _write_csv(CHALLAN_281_HEADERS, out_rows)
@@ -368,6 +402,11 @@ def export_form_26q_working_csv(entries: list[TDSRegisterEntryRecord]) -> str:
                 deposit_due,
                 reason_code,
                 e.plain_english_summary,
+                e.statutory_act,
+                e.applicable_section_label,
+                e.applicable_form,
+                e.legacy_section_ref,
+                e.legacy_form_ref,
             ]
         )
     return _write_csv(FORM_26Q_HEADERS, out_rows)
@@ -416,9 +455,94 @@ def export_form_27q_review_csv(entries: list[TDSRegisterEntryRecord]) -> str:
                 deposit_due,
                 _FORM_15CA_NOTE,
                 e.plain_english_summary,
+                e.statutory_act,
+                e.applicable_section_label,
+                e.applicable_form,
+                e.legacy_section_ref,
+                e.legacy_form_ref,
             ]
         )
     return _write_csv(FORM_27Q_HEADERS, out_rows)
+
+
+def export_form_140_csv(entries: list[TDSRegisterEntryRecord]) -> str:
+    """Serialize post-1-April-2026 Income-tax Act 2025 entries into Form 140 working CSV."""
+    eligible = [
+        e
+        for e in entries
+        if e.applicable_form == "Form 140" or e.invoice_date >= date(2026, 4, 1)
+    ]
+    eligible.sort(
+        key=lambda e: (
+            e.financial_year,
+            e.quarter,
+            e.invoice_date.isoformat(),
+            e.vendor_name,
+            e.invoice_no,
+            e.entry_id,
+        )
+    )
+    out_rows: list[list[Any]] = []
+    for e in eligible:
+        deductee_code = "1" if e.deductee_type == TDSDeducteeType.COMPANY else "2"
+        if e.sec_206aa_applied:
+            deductee_pan = "PANNOTAVBL"
+        elif e.vendor_pan:
+            deductee_pan = e.vendor_pan
+        else:
+            deductee_pan = "PAN_PENDING"
+        if e.sec_206aa_applied:
+            reason_code = "C"
+        elif e.tds_applicable:
+            reason_code = ""
+        else:
+            reason_code = "BELOW_THRESHOLD"
+        deposit_due = (
+            e.tds_deposit_due_date.isoformat()
+            if e.tds_deposit_due_date is not None
+            else ""
+        )
+        return_due = (
+            e.form_26q_due_date.isoformat()
+            if e.form_26q_due_date is not None
+            else ""
+        )
+        date_of_deduction = e.invoice_date.isoformat() if e.tds_applicable else ""
+        out_rows.append(
+            [
+                e.financial_year,
+                e.quarter,
+                return_due,
+                deductee_code,
+                deductee_pan,
+                e.vendor_name,
+                e.vendor_gstin,
+                e.challan_281_code or e.section_code,
+                e.applicable_section_label
+                or _form_26q_section_label(e.section_enum, e.section_code),
+                e.invoice_no,
+                e.invoice_date.isoformat(),
+                date_of_deduction,
+                _money(_entry_taxable_value(e)),
+                _money(e.new_fy_cumulative_spend_inr),
+                _rate_pct(e.tds_rate),
+                _money(e.tds_amount_inr),
+                _money(e.catchup_tds_inr),
+                _money(e.total_tds_payable_inr),
+                "0.00",
+                "0.00",
+                _money(e.total_tds_payable_inr),
+                deposit_due,
+                reason_code,
+                e.plain_english_summary,
+                e.statutory_act,
+                e.applicable_section_label,
+                e.applicable_form,
+                e.legacy_section_ref,
+                e.legacy_form_ref,
+            ]
+        )
+    return _write_csv(FORM_140_HEADERS, out_rows)
 
 
 def build_tds_register_export(
@@ -461,6 +585,12 @@ def build_tds_register_export(
     challan_csv = export_challan_281_csv(challan_rows)
     form_26q_csv = export_form_26q_working_csv(entries)
     form_27q_csv = export_form_27q_review_csv(entries)
+    form_140_csv = export_form_140_csv(entries)
+    form_140_entry_count = sum(
+        1
+        for e in entries
+        if e.applicable_form == "Form 140" or e.invoice_date >= date(2026, 4, 1)
+    )
 
     warnings: list[str] = []
     if entry_count == 0:
@@ -498,6 +628,7 @@ def build_tds_register_export(
         quarter=quarter,
         entry_count=entry_count,
         form_26q_entry_count=len(form_26q_entries),
+        form_140_entry_count=form_140_entry_count,
         sec_195_review_count=sec_195_review_count,
         sec_206aa_count=sec_206aa_count,
         total_taxable_inr=total_taxable,
@@ -509,6 +640,7 @@ def build_tds_register_export(
         challan_281_csv=challan_csv,
         form_26q_csv=form_26q_csv,
         form_27q_review_csv=form_27q_csv,
+        form_140_csv=form_140_csv,
         vendor_fy_totals=tuple(vendor_fy_totals),
         warnings=tuple(warnings),
     )

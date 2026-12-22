@@ -76,8 +76,24 @@ def _generate_ca_pack_artifact(
         active_bills = _build_approved_sample_drafts() if allow_sample_fallback else []
     else:
         active_bills = bills
+
+    fallback_period = default_return_period()
+    safe_period = (
+        "".join(ch for ch in (return_period or fallback_period) if ch.isalnum())
+        or fallback_period
+    )
+    tally_bills = active_bills
+    if export_format == CAPackFormat.TALLY_XML:
+        tally_bills = [
+            bill
+            for bill in active_bills
+            if bill.invoice_date is not None
+            and f"{bill.invoice_date.month:02d}{bill.invoice_date.year:04d}"
+            == safe_period
+        ]
+
     batch = reconcile_purchase_bill_batch(
-        active_bills,
+        tally_bills if export_format == CAPackFormat.TALLY_XML else active_bills,
         brand_state=brand_state,
         brand_gstin=brand_gstin,
         booking_date=booking_date or default_today_ist(),
@@ -90,15 +106,13 @@ def _generate_ca_pack_artifact(
         )
         return None, f"Cannot export CA pack while hard-blocked bills exist: {reason}"
 
-    fallback_period = default_return_period()
-    safe_period = (
-        "".join(ch for ch in (return_period or fallback_period) if ch.isalnum())
-        or fallback_period
-    )
     if export_format == CAPackFormat.TALLY_XML:
         xml_text = export_tally_prime_xml(
             list(batch.vouchers),
             company_name=company_name,
+            return_period=safe_period,
+            bill_results=list(batch.bills),
+            brand_gstin=brand_gstin,
         )
         return {
             "export_format": export_format.value,
@@ -313,7 +327,11 @@ def _execute_ca_audit_pack_export(
     cid = ctx["company_id"]
     period = ctx["period"]
     profile = ctx["profile"]
-    period_bills = ctx["period_bills"]
+    period_bills = [
+        b
+        for b in ctx["period_bills"]
+        if not b.return_period or b.return_period == period
+    ]
 
     purchase_batch = reconcile_purchase_bill_batch(
         [b.draft for b in period_bills],

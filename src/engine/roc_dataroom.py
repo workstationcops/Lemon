@@ -5,7 +5,8 @@ it never claims live MCA V3 portal filing. Zero AI/HTTP calls and zero floats â€
 corporate & professional ethics rules:
 - Companies Act, 2013: INC-20A (180d, Sec 10A), ADT-1 (15d from AGM), AOC-4 (Oct 30 / OPC Sep 27),
   MGT-7A / MGT-7 (Nov 29), DPT-3 (Jun 30), MSME-1 (Apr 30 / Oct 31 + Sec 43B(h)), Board Meetings (Sec 173),
-  Small Company criteria (<= Rs 4 Cr paid-up & <= Rs 40 Cr turnover), uncapped Rs 100/day Sec 403 fees
+  Small Company criteria (<= Rs 10 Cr paid-up & <= Rs 100 Cr turnover per MCA Dec 2025 amendment),
+  uncapped Rs 100/day Sec 403 fees
 - LLP Rules, 2009: Form 11 (May 30), Form 8 (Oct 30), Rule 24(8) audit exemption (<= Rs 40L turnover & <= Rs 25L contribution)
 - MCA Notification G.S.R. 943(E) (effective March 31, 2026): Triennial DIR-3 KYC (June 30 every 3 consecutive FYs)
   + 30-day event-based mobile/email/address change filing (Rs 5,000 reactivation fee)
@@ -49,8 +50,9 @@ ZERO = Decimal("0.00")
 DAILY_ROC_LATE_FEE = Decimal("100.00")
 DIN_REACTIVATION_FEE = Decimal("5000.00")
 
-SMALL_CO_CAPITAL_LIMIT = Decimal("40000000.00")
-SMALL_CO_TURNOVER_LIMIT = Decimal("400000000.00")
+# MCA December 2025 amendment: Small Company thresholds raised to Rs 10 Cr paid-up & Rs 100 Cr turnover.
+SMALL_CO_CAPITAL_LIMIT = Decimal("100000000.00")
+SMALL_CO_TURNOVER_LIMIT = Decimal("1000000000.00")
 LLP_AUDIT_TURNOVER_LIMIT = Decimal("4000000.00")
 LLP_AUDIT_CONTRIB_LIMIT = Decimal("2500000.00")
 

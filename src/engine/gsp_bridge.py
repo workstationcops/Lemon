@@ -5,8 +5,9 @@ JSON files only: the founder or their CA uploads and files them on gst.gov.in.
 Implements Indian GST statutory mechanics (2025-2026):
 - Rule 26(1) Director/Designated Partner Class 3 DSC vs Prop/Partnership EVC + Rule 67A Nil exception
 - Invoice Management System (IMS) recomputation: Accept / Reject / Pending / No Action,
-  Sec 17(5) isolation to Table 4(D)(1), forbidden Pending on Credit Notes & RCM,
-  separate RCM routing (Table 3.1(d) + 4(A)(3)), and per-head Table 4(B)(2) CN reversal
+  Sec 17(5) full credit in Table 4(A)(5) and permanent reversal in Table 4(B)(1) (CBIC Circular
+  170/02/2022), separate RCM routing (Table 3.1(d) + 4(A)(3)), IMS Pending allowed on Credit
+  Notes within the statutory time limit/RCM forbidden, and per-head Table 4(B)(2) CN reversal
 - July 2025+ Hard-Locked GSTR-3B Table 3.1 & single-use Form GSTR-1A amendment flow
 - Rule 88A / Sec 49(5) IGST-first utilization (zero CGST<->SGST cross-use) + Sec 49(4) Cash-only RCM
 - Rule 88D (DRC-01C) excess ITC block & Sec 37(5)/39(11) 3-year time-bar block
@@ -240,6 +241,10 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
     table_4d1_c = ZERO
     table_4d1_s = ZERO
     table_4d1 = ZERO
+    table_4b1_i = ZERO
+    table_4b1_c = ZERO
+    table_4b1_s = ZERO
+    table_4b1 = ZERO
     held_pending = ZERO
     processed_items: list[IMSProcessedItem] = []
 
@@ -303,15 +308,35 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
         inv_sgst = _q(rec.sgst)
         inv_tax = _q(inv_igst + inv_cgst + inv_sgst)
 
-        # Forbidden PENDING on Original Credit Notes or RCM invoices
-        if rec.action == IMSAction.PENDING and rec.doc_type in {
-            IMSDocumentType.ORIGINAL_CREDIT_NOTE,
-            IMSDocumentType.RCM_INVOICE,
-        }:
-            msg = (
-                f"Blocked IMS {clean_id} ({rec.invoice_no}): GSTN IMS rules forbid 'Pending' action "
-                f"on {rec.doc_type.value.replace('_', ' ')}. Choose Accept or Reject."
+        # Pending is forbidden on RCM invoices, and on Credit Notes past the statutory time limit.
+        # Since Oct 2025 GSTN allows recipients to keep Credit Notes PENDING for one tax period.
+        cn_pending_expired = False
+        if (
+            rec.action == IMSAction.PENDING
+            and rec.doc_type == IMSDocumentType.ORIGINAL_CREDIT_NOTE
+        ):
+            # Sec 34(2) CGST Act: credit note deadline is 30 November following the invoice FY.
+            fy_end_year = (
+                rec.invoice_date.year + 1
+                if rec.invoice_date.month >= 4
+                else rec.invoice_date.year
             )
+            cn_deadline = date(fy_end_year, 11, 30)
+            cn_pending_expired = request.as_of_date > cn_deadline
+        if rec.action == IMSAction.PENDING and (
+            rec.doc_type == IMSDocumentType.RCM_INVOICE or cn_pending_expired
+        ):
+            if rec.doc_type == IMSDocumentType.RCM_INVOICE:
+                msg = (
+                    f"Blocked IMS {clean_id} ({rec.invoice_no}): GSTN IMS rules forbid 'Pending' action "
+                    "on an RCM invoice (you pay cash tax yourself). Choose Accept or Reject."
+                )
+            else:
+                msg = (
+                    f"Blocked IMS {clean_id} ({rec.invoice_no}): this Credit Note is past the "
+                    "statutory time limit under Sec 34(2) / GSTN IMS — it cannot stay Pending. "
+                    "Choose Accept or Reject."
+                )
             exceptions.append(
                 ReconciliationException(
                     source="gsp_ims",
@@ -374,14 +399,27 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
             )
             continue
 
-        # Pending action (allowed on regular B2B invoices & Debit Notes)
+        # Pending action (allowed on regular B2B invoices, Debit Notes & Credit Notes within time limit)
         if rec.action == IMSAction.PENDING:
             pending_count += 1
             held_pending = _q(held_pending + inv_tax)
-            item_warn = (
-                f"Held Pending ({rec.invoice_no}, Rs {inv_tax}): Temporarily excluded from this month's "
-                "GSTR-2B ITC while awaiting vendor correction."
-            )
+            if rec.doc_type == IMSDocumentType.ORIGINAL_CREDIT_NOTE:
+                fy_end_year = (
+                    rec.invoice_date.year + 1
+                    if rec.invoice_date.month >= 4
+                    else rec.invoice_date.year
+                )
+                cn_deadline = date(fy_end_year, 11, 30)
+                item_warn = (
+                    f"Credit Note Pending ({rec.invoice_no}, Rs {inv_tax}): kept PENDING in IMS — "
+                    "it can carry to the next tax period, but you must act on it within the GSTN "
+                    f"time limit (statutory deadline {cn_deadline.isoformat()})."
+                )
+            else:
+                item_warn = (
+                    f"Held Pending ({rec.invoice_no}, Rs {inv_tax}): Temporarily excluded from this month's "
+                    "GSTR-2B ITC while awaiting vendor correction."
+                )
             if rec.books_tax_expected is not None and _q(rec.books_tax_expected) != inv_tax:
                 item_warn += f" (Books expect Rs {_q(rec.books_tax_expected)} vs supplier Rs {inv_tax}.)"
             warnings.append(item_warn)
@@ -428,7 +466,8 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
                 )
             )
 
-        # Sec 17(5) Blocked Credit NEVER enters eligible Table 4(A)(5) or Table 4(A)(3)!
+        # Sec 17(5) Blocked Credit: CBIC Circular 170/02/2022 says show FULL ITC in
+        # Table 4(A)(5), then reverse it in Table 4(B)(1) (RUL). Net ITC impact is ZERO.
         if rec.sec_17_5_ineligible:
             if rec.action == IMSAction.ACCEPT:
                 accepted_count += 1
@@ -436,9 +475,14 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
             table_4d1_c = _q(table_4d1_c + inv_cgst)
             table_4d1_s = _q(table_4d1_s + inv_sgst)
             table_4d1 = _q(table_4d1_i + table_4d1_c + table_4d1_s)
+            table_4b1_i = _q(table_4b1_i + inv_igst)
+            table_4b1_c = _q(table_4b1_c + inv_cgst)
+            table_4b1_s = _q(table_4b1_s + inv_sgst)
+            table_4b1 = _q(table_4b1_i + table_4b1_c + table_4b1_s)
             sec17_warn = (
-                f"Sec 17(5) Blocked ({rec.invoice_no}, Rs {inv_tax}): Food/personal supply routed strictly "
-                "to GSTR-3B Table 4(D)(1) Ineligible ITC (zero claimable credit)."
+                f"Sec 17(5) Blocked ({rec.invoice_no}, Rs {inv_tax}): Food/personal supply — "
+                "full ITC is shown in GSTR-3B Table 4(A)(5) and permanently reversed in "
+                "Table 4(B)(1) (CBIC Circular 170/02/2022), leaving zero claimable credit."
             )
             item_warn = f"{risk_warn} {sec17_warn}".strip() if risk_warn else sec17_warn
             warnings.append(sec17_warn)
@@ -451,7 +495,9 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
                     doc_type=rec.doc_type,
                     action=rec.action,
                     effective_2b_status=(
-                        "deemed_accepted_risk" if deemed_risk else "ineligible_table_4d1"
+                        "deemed_accepted_risk"
+                        if deemed_risk
+                        else "sec17_5_reversed_4b1"
                     ),
                     net_itc_impact=ZERO,
                     ineligible_sec_17_5_amount=inv_tax,
@@ -554,7 +600,8 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
     summary = (
         f"IMS Recomputed GSTR-2B Net ITC: Rs {net_2b_itc} "
         f"(IGST Rs {igst_net}, CGST Rs {cgst_net}, SGST Rs {sgst_net}); "
-        f"IMS RCM Table 4(A)(3) Rs {ims_rcm_total}, Table 4(D)(1) Ineligible Rs {table_4d1}, Held Pending Rs {held_pending}"
+        f"IMS RCM Table 4(A)(3) Rs {ims_rcm_total}, Table 4(B)(1) Sec 17(5) Reversal Rs {table_4b1}, "
+        f"Table 4(D)(1) legacy Ineligible Rs {table_4d1}, Held Pending Rs {held_pending}"
         + (f", Deemed-Accept Risks: {no_action_risk_count}." if no_action_risk_count else ".")
     )
 
@@ -579,6 +626,10 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
         table_4b2_cgst_reversal=rev_cgst,
         table_4b2_sgst_reversal=rev_sgst,
         table_4b2_itc_reversal=reversal_4b2,
+        table_4b1_igst_reversal=table_4b1_i,
+        table_4b1_cgst_reversal=table_4b1_c,
+        table_4b1_sgst_reversal=table_4b1_s,
+        table_4b1_sec_17_5_reversal=table_4b1,
         table_4d1_ineligible_itc=table_4d1,
         table_4d1_igst=table_4d1_i,
         table_4d1_cgst=table_4d1_c,
@@ -606,6 +657,7 @@ def compute_gstr3b_utilization(
     table_4b2_igst_reversal: Decimal = ZERO,
     table_4b2_cgst_reversal: Decimal = ZERO,
     table_4b2_sgst_reversal: Decimal = ZERO,
+    table_4b1_sec_17_5_reversal: Decimal = ZERO,
     table_4d1_ineligible: Decimal = ZERO,
     rcm_cgst: Decimal = ZERO,
     rcm_sgst: Decimal = ZERO,
@@ -730,6 +782,7 @@ def compute_gstr3b_utilization(
         table_4a3_rcm_itc=_q(table_4a3_rcm_itc),
         table_4a5_eligible_itc=_q(table_4a5_eligible_itc),
         table_4b2_itc_reversal=total_4b2,
+        table_4b1_sec_17_5_reversal=_q(table_4b1_sec_17_5_reversal),
         table_4d1_ineligible_itc=_q(table_4d1_ineligible),
         opening_itc_igst=open_i,
         opening_itc_cgst=open_c,
@@ -1442,6 +1495,15 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
     total_4b2_i = _q(ims_res.table_4b2_igst_reversal + rev_dir_i)
     total_4b2_c = _q(ims_res.table_4b2_cgst_reversal + rev_dir_c)
     total_4b2_s = _q(ims_res.table_4b2_sgst_reversal + rev_dir_s)
+    # CBIC Circular 170/02/2022: Sec 17(5) blocked ITC is included in 4(A)(5) gross and
+    # reversed in 4(B)(1) (RUL), keeping 4(C) net ITC and net tax payable 100% identical.
+    total_4b1_i = _q(ims_res.table_4b1_igst_reversal + inelig_dir_i)
+    total_4b1_c = _q(ims_res.table_4b1_cgst_reversal + inelig_dir_c)
+    total_4b1_s = _q(ims_res.table_4b1_sgst_reversal + inelig_dir_s)
+    total_4b1 = _q(total_4b1_i + total_4b1_c + total_4b1_s)
+    gross_4a5_i = _q(total_4a5_i + total_4b1_i)
+    gross_4a5_c = _q(total_4a5_c + total_4b1_c)
+    gross_4a5_s = _q(total_4a5_s + total_4b1_s)
 
     # 5. Rule 88D (DRC-01C) Excess ITC Over GSTR-2B Check (all Table 4(A) heads respected)
     net_igst_itc_cap = max(
@@ -1513,6 +1575,7 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         table_4b2_igst_reversal=total_4b2_i,
         table_4b2_cgst_reversal=total_4b2_c,
         table_4b2_sgst_reversal=total_4b2_s,
+        table_4b1_sec_17_5_reversal=total_4b1,
         table_4d1_ineligible=_q(
             ims_res.table_4d1_ineligible_itc + inelig_dir_i + inelig_dir_c + inelig_dir_s
         ),
@@ -1551,17 +1614,15 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         itc_4a3_isrc=GSTR2BTaxHeads(igst=rcm_i, cgst=rcm_c, sgst=rcm_s),
         itc_4a4_isd=GSTR2BTaxHeads(igst=isd_i, cgst=isd_c, sgst=isd_s),
         itc_4a5_oth=GSTR2BTaxHeads(
-            igst=total_4a5_i, cgst=total_4a5_c, sgst=total_4a5_s
+            igst=gross_4a5_i, cgst=gross_4a5_c, sgst=gross_4a5_s
         ),
-        itc_4b1_rul=GSTR2BTaxHeads(),
+        itc_4b1_rul=GSTR2BTaxHeads(
+            igst=total_4b1_i, cgst=total_4b1_c, sgst=total_4b1_s
+        ),
         itc_4b2_oth=GSTR2BTaxHeads(
             igst=total_4b2_i, cgst=total_4b2_c, sgst=total_4b2_s
         ),
-        itc_4d1_rul=GSTR2BTaxHeads(
-            igst=_q(ims_res.table_4d1_igst + inelig_dir_i),
-            cgst=_q(ims_res.table_4d1_cgst + inelig_dir_c),
-            sgst=_q(ims_res.table_4d1_sgst + inelig_dir_s),
-        ),
+        itc_4d1_rul=GSTR2BTaxHeads(),
         itc_4d2_oth=GSTR2BTaxHeads(),
     )
 
@@ -1611,6 +1672,7 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         gstr1a_payload=gstr1a_payload,
         gstr3b_payload=gstr3b_payload,
         gstr3b_utilization=util,
+        table_4b1_sec_17_5_reversal=total_4b1,
         gstr3b_table3_1_hard_locked=True,
         rule_88d_compliant=rule_88d_ok,
         gsp_compliance_note=GSP_COMPLIANCE_NOTE,

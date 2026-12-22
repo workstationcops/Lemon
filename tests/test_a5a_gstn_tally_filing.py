@@ -645,7 +645,7 @@ class TestA5aGSTR3BAndCreditLedger(unittest.TestCase):
             g3b_exp["tx_pmt"]["tx_py"]["other_than_rcm"]["igst"], "18000.00"
         )
 
-        # 2. IMS Sec 17(5) intra-state CGST 105 + SGST 105 must route per-head to 4(D)(1)
+        # 2. IMS Sec 17(5) intra-state CGST 105 + SGST 105 must show in 4(A)(5) and reverse in 4(B)(1)
         prep_sec17 = prepare_gsp_filing_bundle(
             GSPFilingPrepareRequest(
                 taxpayer_gstin=BRAND_GSTIN,
@@ -671,14 +671,27 @@ class TestA5aGSTR3BAndCreditLedger(unittest.TestCase):
                 ],
             )
         )
+        # Backward-compatible legacy 4(D)(1) fields still expose the blocked amount.
         self.assertEqual(prep_sec17.ims_summary.table_4d1_igst, ZERO)
         self.assertEqual(prep_sec17.ims_summary.table_4d1_cgst, Decimal("105.00"))
         self.assertEqual(prep_sec17.ims_summary.table_4d1_sgst, Decimal("105.00"))
+        self.assertEqual(
+            prep_sec17.ims_summary.table_4b1_sec_17_5_reversal, Decimal("210.00")
+        )
+        g3b_sec17 = prep_sec17.gstr3b_payload["itc_elg"]
+        avl_rows = {r["ty"]: r for r in g3b_sec17["itc_avl"]}
+        self.assertEqual(avl_rows["OTH"]["camt"], "105.00")
+        self.assertEqual(avl_rows["OTH"]["samt"], "105.00")
+        rev_rows = {r["ty"]: r for r in g3b_sec17["itc_rev"]}
+        self.assertEqual(rev_rows["RUL"]["camt"], "105.00")
+        self.assertEqual(rev_rows["RUL"]["samt"], "105.00")
+        self.assertEqual(g3b_sec17["itc_net"]["camt"], "0.00")
+        self.assertEqual(g3b_sec17["itc_net"]["samt"], "0.00")
         inelig_rows = prep_sec17.gstr3b_payload["itc_elg"]["itc_inelg"]
         rul_row = [r for r in inelig_rows if r["ty"] == "RUL"][0]
         self.assertEqual(rul_row["iamt"], "0.00")
-        self.assertEqual(rul_row["camt"], "105.00")
-        self.assertEqual(rul_row["samt"], "105.00")
+        self.assertEqual(rul_row["camt"], "0.00")
+        self.assertEqual(rul_row["samt"], "0.00")
         self.assertEqual(validate_gstn_gstr3b_payload(prep_sec17.gstr3b_payload), [])
 
         # 3. Negative Table 4(C) itc_net is legal; inter_sup iamt cap is enforced

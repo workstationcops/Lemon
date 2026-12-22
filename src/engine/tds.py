@@ -30,6 +30,7 @@ from src.schema import (
     TDSCheckResult,
     TDSDeducteeType,
     TDSSection,
+    tds_statutory_regime_fields,
 )
 
 ZERO = Decimal("0.00")
@@ -250,6 +251,21 @@ def _meta_form_16a_oct_deadline(invoice_date: date) -> date:
 
 
 def _block_result(request: TDSCheckRequest, message: str, warning: str) -> TDSCheckResult:
+    fallback_section = request.section
+    if fallback_section is None:
+        fallback_section = (
+            TDSSection.SEC_195
+            if request.vendor_kind
+            in {MetaTDSVendorKind.META_IRELAND, MetaTDSVendorKind.FOREIGN_SAAS}
+            else TDSSection.SEC_194C
+        )
+    legacy_form = "27Q" if fallback_section == TDSSection.SEC_195 else "26Q"
+    regime = tds_statutory_regime_fields(
+        request.invoice_date,
+        fallback_section.value,
+        _section_code(fallback_section),
+        legacy_form,
+    )
     return TDSCheckResult(
         safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
         vendor_kind=request.vendor_kind,
@@ -257,6 +273,25 @@ def _block_result(request: TDSCheckRequest, message: str, warning: str) -> TDSCh
         tds_applicable=False,
         plain_english_summary=message,
         warnings=(warning,),
+        payment_date=request.invoice_date,
+        statutory_act=regime["statutory_act"],
+        applicable_section_label=regime["applicable_section_label"],
+        applicable_form=regime["applicable_form"],
+        legacy_section_ref=regime["legacy_section_ref"],
+        legacy_form_ref=regime["legacy_form_ref"],
+    )
+
+
+def _tax_act_2025_note(payment_date: date, section: TDSSection, legacy_form: str) -> str:
+    factors = tds_statutory_regime_fields(
+        payment_date, section.value, _section_code(section), legacy_form
+    )
+    if factors.get("statutory_act") != "Income-tax Act, 2025":
+        return ""
+    return (
+        "Income-tax Act, 2025 (w.e.f. 1 April 2026): Section 393 "
+        f"(formerly {factors.get('legacy_section_ref', '')}) applies; report in Form 140 "
+        f"(replaces legacy {factors.get('legacy_form_ref', 'Form 26Q')})."
     )
 
 
@@ -454,6 +489,15 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
                 "(NOT Form 26Q)."
             )
 
+        act_note_195 = _tax_act_2025_note(
+            request.invoice_date, section, "27Q"
+        )
+        if act_note_195:
+            sec_195_warnings.append(act_note_195)
+            summary = f"{summary} {act_note_195}"
+        regime_195 = tds_statutory_regime_fields(
+            request.invoice_date, section.value, section_code, "27Q"
+        )
         return TDSCheckResult(
             safe_end_state=SafeEndState.NEEDS_REVIEW,
             vendor_kind=request.vendor_kind,
@@ -485,6 +529,7 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             threshold_basis="sec_195_dtaa_review",
             effective_rule_note=(
                 "Section 195 read with DTAA Art. 7/12; Form 15CA/15CB and Form 27Q apply."
+                + (f" {act_note_195}" if act_note_195 else "")
             ),
             taxable_base_for_tds=inr_base if tds_applicable else ZERO,
             total_tds_payable=tds_amount,
@@ -492,6 +537,12 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             sec_195_dtaa_review_required=True,
             new_fy_cumulative_spend_inr=new_fy_cum,
             new_month_cumulative_spend_inr=new_month_cum,
+            payment_date=request.invoice_date,
+            statutory_act=regime_195["statutory_act"],
+            applicable_section_label=regime_195["applicable_section_label"],
+            applicable_form=regime_195["applicable_form"],
+            legacy_section_ref=regime_195["legacy_section_ref"],
+            legacy_form_ref=regime_195["legacy_form_ref"],
         )
 
     # Branch 2: Domestic resident sections.
@@ -520,6 +571,17 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         effective_rule_note: str = "",
         warnings: tuple[str, ...] | list[str] = (),
     ) -> TDSCheckResult:
+        regime = tds_statutory_regime_fields(
+            request.invoice_date, section.value, section_code, "26Q"
+        )
+        act_note = _tax_act_2025_note(request.invoice_date, section, "26Q")
+        full_summary = f"{summary} {act_note}".strip() if act_note else summary
+        full_effective = (
+            f"{effective_rule_note} {act_note}".strip()
+            if act_note
+            else effective_rule_note
+        )
+        full_warnings = tuple(warnings) + ((act_note,) if act_note else ())
         return TDSCheckResult(
             safe_end_state=SafeEndState.AUTO_VERIFIED,
             vendor_kind=request.vendor_kind,
@@ -536,8 +598,8 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             net_payable_to_vendor=gross_invoice,
             form_26q_quarter="",
             form_26q_due_date=None,
-            plain_english_summary=summary,
-            warnings=tuple(warnings),
+            plain_english_summary=full_summary,
+            warnings=full_warnings,
             section_code=section_code,
             section_enum=section.value,
             challan_281_section_code=challan_code,
@@ -547,13 +609,19 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             quarter=quarter,
             threshold_applied_inr=threshold_applied,
             threshold_basis=threshold_basis,
-            effective_rule_note=effective_rule_note,
+            effective_rule_note=full_effective,
             taxable_base_for_tds=ZERO,
             total_tds_payable=ZERO,
             sec_206aa_applied=False,
             sec_195_dtaa_review_required=False,
             new_fy_cumulative_spend_inr=new_fy_cum,
             new_month_cumulative_spend_inr=new_month_cum,
+            payment_date=request.invoice_date,
+            statutory_act=regime["statutory_act"],
+            applicable_section_label=regime["applicable_section_label"],
+            applicable_form=regime["applicable_form"],
+            legacy_section_ref=regime["legacy_section_ref"],
+            legacy_form_ref=regime["legacy_form_ref"],
         )
 
     # Effective-date pre-inception checks.
@@ -946,6 +1014,15 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         f"{q_due.isoformat()}."
     )
 
+    act_note = _tax_act_2025_note(request.invoice_date, section, "26Q")
+    if act_note:
+        summary = f"{summary} {act_note}"
+        meta_note = f"{meta_note} {act_note}"
+        warnings.append(act_note)
+    regime = tds_statutory_regime_fields(
+        request.invoice_date, section.value, section_code, "26Q"
+    )
+
     return TDSCheckResult(
         safe_end_state=SafeEndState.NEEDS_REVIEW,
         vendor_kind=request.vendor_kind,
@@ -975,13 +1052,23 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         quarter=quarter,
         threshold_applied_inr=threshold_applied,
         threshold_basis=threshold_basis,
-        effective_rule_note=effective_rule_note,
+        effective_rule_note=(
+            f"{effective_rule_note} {act_note}".strip()
+            if act_note
+            else effective_rule_note
+        ),
         taxable_base_for_tds=taxable_base,
         total_tds_payable=total_tds_to_deposit,
         sec_206aa_applied=sec_206aa_applied,
         sec_195_dtaa_review_required=False,
         new_fy_cumulative_spend_inr=new_fy_cum,
         new_month_cumulative_spend_inr=new_month_cum,
+        payment_date=request.invoice_date,
+        statutory_act=regime["statutory_act"],
+        applicable_section_label=regime["applicable_section_label"],
+        applicable_form=regime["applicable_form"],
+        legacy_section_ref=regime["legacy_section_ref"],
+        legacy_form_ref=regime["legacy_form_ref"],
     )
 
 
