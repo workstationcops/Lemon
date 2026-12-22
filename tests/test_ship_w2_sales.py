@@ -675,6 +675,29 @@ class TestW2SalesPerRateAndInvoiceRules(_StoreCase):
         b2cs_rates = sorted(row["rt"] for row in payload["b2cs"])
         self.assertEqual(b2cs_rates, ["18", "5"])
 
+        # End-to-end filing prepare must NOT falsely raise DUPLICATE_OUTWARD_DOC_NO
+        # when one invoice has distinct GST-rate lines (5% tee + 18% perfume).
+        prep = self.client.post(
+            "/api/v1/filing/prepare/122026",
+            json={"as_of_date": "2027-01-05"},
+            headers=self.headers,
+        )
+        self.assertEqual(prep.status_code, 200, prep.text)
+        prep_body = prep.json()
+        self.assertEqual(prep_body["safe_end_state"], "auto_verified")
+        self.assertNotIn(
+            "DUPLICATE_OUTWARD_DOC_NO",
+            {ex["code"] for ex in prep_body.get("exceptions", [])},
+        )
+        self.assertEqual(
+            sorted(row["rt"] for row in prep_body["gstr1_payload"]["b2cs"]),
+            ["18", "5"],
+        )
+        self.assertEqual(
+            sorted(row["hsn_sc"] for row in prep_body["gstr1_payload"]["hsn"]["hsn_b2c"]),
+            ["330300", "610910"],
+        )
+
     def test_mixed_rate_cart_resolves_from_line_tax_rate_and_sku_overrides(self) -> None:
         order = ShopifyOrder(
             order_id="#2002",

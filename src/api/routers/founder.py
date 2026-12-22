@@ -333,13 +333,21 @@ def _asks_to_file_gst_return(q_lower: str) -> bool:
 
 
 def _looks_like_product_rate_question(q_lower: str) -> bool:
+    if _NON_PRODUCT_ADVISORY_RE.search(q_lower):
+        return False
+    if re.search(
+        r"\b(claim\w*|itc|input\s+tax|credit|lunch|dinner|meal|team|bill|bills|"
+        r"owe|payable|file|return|shopify|razorpay|shiprocket|sales|bank|payout)\b",
+        q_lower,
+    ):
+        return False
     return bool(
         re.search(
-            r"\b(hsn(?:\s+code)?|gst\s+rate\s+(?:on|for|of)|tax\s+rate\s+(?:on|for)|"
-            r"rate\s+of\s+gst\s+on|gst\s+slab|what\s+is\s+the\s+gst\s+rate(?:\s+on)?)\b",
+            r"\b(hsn(?:\s+code)?|gst\s+rate|tax\s+rate|rate\s+of\s+gst|"
+            r"gst\s+slab|gst\s+(?:on|for)\s+[a-z]+)\b",
             q_lower,
         )
-    ) and not bool(_NON_PRODUCT_ADVISORY_RE.search(q_lower))
+    )
 
 
 def _execute_founder_assist(

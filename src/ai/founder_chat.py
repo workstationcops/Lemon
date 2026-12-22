@@ -79,7 +79,8 @@ _COMPOSITION_RE = re.compile(
     re.IGNORECASE,
 )
 _CAPITAL_GOODS_RE = re.compile(
-    r"\b(macbook|laptop|computer|desktop|capital\s+goods|machinery|equipment)\b",
+    r"\b(macbook|laptop|computer|desktop|capital\s+goods|machinery|"
+    r"(?:office|business|it|camera|studio|production)\s+equipment)\b",
     re.IGNORECASE,
 )
 _LEGAL_RE = re.compile(

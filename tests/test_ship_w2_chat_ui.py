@@ -597,6 +597,22 @@ class TestW2HeliumRoutingAndHonestAnswers(unittest.TestCase):
                 self.assertIn("1,499.00", payouts)
                 self.assertNotIn("bank payouts (Rs 0.00)", payouts.lower())
                 self.assertNotIn("bank payouts (₹0.00)", payouts.lower())
+
+                for gym_q in (
+                    "yoga mat gst rate",
+                    "gst on dumbbells and home gym equipment",
+                ):
+                    with self.subTest(gym_question=gym_q):
+                        gym_resp = client.post(
+                            "/api/v1/founder/assist",
+                            json={"question": gym_q},
+                        )
+                        self.assertEqual(gym_resp.status_code, 200)
+                        gym_body = gym_resp.json()
+                        self.assertEqual(gym_body["card_type"], "hsn_lookup")
+                        self.assertIn("950691", gym_body["reply"])
+                        self.assertIn("18%", gym_body["reply"])
+                        self.assertNotIn("computers and laptops", gym_body["reply"].lower())
             finally:
                 env_patch.stop()
                 set_workspace_store(None)

@@ -31,6 +31,7 @@ from src.engine.gst import (
 )
 from src.export.gstn_gstr1 import (
     build_gstn_gstr1_payload,
+    infer_gst_rate_pct,
 )
 from src.export.gstn_gstr3b import (
     build_gstn_gstr3b_payload,
@@ -834,11 +835,43 @@ def _validate_and_aggregate_supply_lines(
     }
     exceptions: list[ReconciliationException] = []
     validated_lines: list[GSPOutwardSupplyLine] = []
+    prior_batch_docs = frozenset(seen_doc_nos)
+    batch_doc_meta: dict[str, tuple[str, str, str]] = {}
+    batch_doc_line_keys: set[tuple[str, str, str]] = set()
 
     for line in lines:
         kind = line.supply_kind.strip().lower()
         doc_key = line.doc_no.strip().upper()
-        if doc_key in seen_doc_nos:
+        doc_meta = (
+            kind,
+            line.recipient_gstin.strip().upper(),
+            line.place_of_supply.strip(),
+        )
+        rate_key = ""
+        if (
+            _is_safe_decimal(line.taxable_value)
+            and _is_safe_decimal(line.cgst)
+            and _is_safe_decimal(line.sgst)
+            and _is_safe_decimal(line.igst)
+            and line.taxable_value >= ZERO
+            and line.cgst >= ZERO
+            and line.sgst >= ZERO
+            and line.igst >= ZERO
+        ):
+            rate_key = infer_gst_rate_pct(
+                _q(line.taxable_value),
+                _q(line.cgst),
+                _q(line.sgst),
+                _q(line.igst),
+                explicit_rate=line.gst_rate_pct,
+            )
+        line_sig = (doc_key, line.hsn_code.strip().upper(), rate_key)
+        is_duplicate = (
+            doc_key in prior_batch_docs
+            or (doc_key in batch_doc_meta and batch_doc_meta[doc_key] != doc_meta)
+            or line_sig in batch_doc_line_keys
+        )
+        if is_duplicate:
             exceptions.append(
                 ReconciliationException(
                     source=source_tag,
@@ -850,6 +883,8 @@ def _validate_and_aggregate_supply_lines(
                 )
             )
             continue
+        batch_doc_meta.setdefault(doc_key, doc_meta)
+        batch_doc_line_keys.add(line_sig)
         seen_doc_nos.add(doc_key)
 
         if kind not in VALID_SUPPLY_KINDS:
