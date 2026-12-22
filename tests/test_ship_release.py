@@ -615,8 +615,8 @@ class TestReleaseOfflineGSTAndPackaging(unittest.TestCase):
                 rc = cli.main(["ai", "status"])
             self.assertEqual(rc, 0, out.getvalue())
             text = out.getvalue()
-            self.assertIn("AI:", text)
-            self.assertIn("off", text.lower())
+            self.assertIn("AI is off", text)
+            self.assertIn("Gemini key:", text)
 
 
 if __name__ == "__main__":
