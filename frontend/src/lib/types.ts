@@ -116,7 +116,14 @@ export interface PurchaseBillDraft {
   cgst: string;
   sgst: string;
   igst: string;
+  other_charges?: string;
+  round_off?: string;
   total_amount: string;
+  reverse_charge_printed?: boolean | null;
+  buyer_gstin_on_bill?: boolean | null;
+  claim_credit?: boolean;
+  founder_category?: string | null;
+  rcm_choice?: string | null;
   confidence: string;
   extractor_mode: string;
   raw_excerpt: string;
@@ -207,6 +214,7 @@ export interface UnifiedFilingPreparePayload {
   opening_itc_sgst?: string;
   persist_opening_itc?: boolean;
   ims_records?: Array<Record<string, unknown>>;
+  nil_return_confirmed?: boolean;
 }
 
 export interface FilingSchemaValidation {
@@ -220,6 +228,7 @@ export interface FilingCompiledSources {
   sales_run_id: string;
   gstr2b_run_id: string;
   purchase_bills_count: number;
+  excluded_bills_count?: number;
   rcm_bills_count: number;
 }
 
@@ -277,6 +286,12 @@ export interface UnifiedFilingPrepareResponse {
   plain_english_summary?: string;
   compiled_sources?: FilingCompiledSources;
   has_sales_data?: boolean;
+  orders_total_count?: number;
+  orders_included_count?: number;
+  orders_excluded_reasons?: string[];
+  excluded_bill_notes?: string[];
+  nil_return_confirmed?: boolean;
+  is_nil_return?: boolean;
   outward_lines_count?: number;
   credit_notes_count?: number;
   rcm_taxable_value?: string;

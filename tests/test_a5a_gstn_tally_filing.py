@@ -1285,16 +1285,38 @@ class TestA5aUnifiedFilingCompilerAPI(unittest.TestCase):
         self.assertTrue(b_body["schema_validation"]["gstr1_valid"])
         self.assertTrue(b_body["schema_validation"]["gstr3b_valid"])
 
-        # Company A Nov has no sales run (no leakage from Dec or Company B)
+        # Company A Nov has no sales run (no leakage from Dec or Company B):
+        # an empty month must ask for Nil-return confirmation, never claim "Verified Cleanly".
         r_a_nov = self.client.post(
             "/api/v1/filing/prepare/112026",
             headers=self.headers,
             json={"company_id": "co-a", "as_of_date": "2027-01-10"},
         )
-        self.assertEqual(r_a_nov.status_code, 200, r_a_nov.text)
+        self.assertEqual(r_a_nov.status_code, 422, r_a_nov.text)
         a_nov = r_a_nov.json()
         self.assertFalse(a_nov["has_sales_data"])
         self.assertEqual(a_nov["outward_lines_count"], 0)
+        self.assertEqual(a_nov["safe_end_state"], "needs_review")
+        self.assertNotIn("Verified Cleanly", a_nov["plain_english_summary"])
+        self.assertIn("No sales uploaded for this month yet", a_nov["plain_english_summary"])
+        self.assertEqual(a_nov["orders_total_count"], 0)
+        self.assertEqual(a_nov["orders_included_count"], 0)
+
+        r_a_nov_nil = self.client.post(
+            "/api/v1/filing/prepare/112026",
+            headers=self.headers,
+            json={
+                "company_id": "co-a",
+                "as_of_date": "2027-01-10",
+                "nil_return_confirmed": True,
+            },
+        )
+        self.assertEqual(r_a_nov_nil.status_code, 200, r_a_nov_nil.text)
+        a_nov_nil = r_a_nov_nil.json()
+        self.assertEqual(a_nov_nil["safe_end_state"], "auto_verified")
+        self.assertFalse(a_nov_nil["has_sales_data"])
+        self.assertEqual(a_nov_nil["outward_lines_count"], 0)
+        self.assertIs(a_nov_nil["result"]["is_nil_return"], True)
 
         # Company B Dec has no Company A sales leak
         b_ledger = self.client.get(

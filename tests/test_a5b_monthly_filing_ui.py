@@ -170,11 +170,14 @@ class TestA5bMonthlyFilingUI(unittest.TestCase):
                 "auth_mode": "dsc_class3",
             },
         )
-        self.assertEqual(r_prep.status_code, 200, r_prep.text)
+        self.assertEqual(r_prep.status_code, 422, r_prep.text)
         body = r_prep.json()
-        self.assertEqual(body["status"], "auto_verified")
-        self.assertEqual(body["safe_end_state"], "auto_verified")
-        self.assertEqual(body["exceptions"], [])
+        self.assertEqual(body["status"], "review_draft")
+        self.assertEqual(body["safe_end_state"], "needs_review")
+        self.assertNotIn("Verified Cleanly", body["plain_english_summary"])
+        self.assertIn(
+            "TAX_RATE_MISMATCH", {ex["code"] for ex in body["exceptions"]}
+        )
         self.assertIs(body["has_sales_data"], True)
         self.assertEqual(body["outward_lines_count"], 3)
 
@@ -305,7 +308,7 @@ class TestA5bMonthlyFilingUI(unittest.TestCase):
                 "persist_opening_itc": True,
             },
         )
-        self.assertEqual(r_prep_update.status_code, 200, r_prep_update.text)
+        self.assertEqual(r_prep_update.status_code, 422, r_prep_update.text)
         self.assertEqual(
             r_prep_update.json()["opening_credit_ledger"],
             {"igst": "1500.00", "cgst": "300.00", "sgst": "300.00"},

@@ -117,6 +117,34 @@ def _classify_draft_before_booking(
     return updated
 
 
+def _apply_live_fx_on_bill_upload(draft: PurchaseBillDraft) -> PurchaseBillDraft:
+    """Apply the real CGST Rule 34(2) USD/INR reference rate as soon as a foreign bill is uploaded."""
+    currency = draft.currency.strip().upper()
+    if (
+        not currency
+        or currency == "INR"
+        or draft.invoice_date is None
+        or draft.usd_amount <= ZERO
+        or draft.fx_rate_source.strip()
+    ):
+        return draft
+    quote = lookup_usd_inr_rate(draft.invoice_date)
+    if not quote.is_live_reference:
+        return draft
+    inr_val = (draft.usd_amount * quote.rate).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    return draft.model_copy(
+        update={
+            "fx_rate": quote.rate,
+            "fx_rate_source": quote.source_label,
+            "fx_rate_date": quote.effective_date,
+            "taxable_value": inr_val,
+            "total_amount": inr_val,
+        }
+    )
+
+
 def _bill_upload_error(message: str) -> JSONResponse:
     return JSONResponse(
         status_code=422,
@@ -292,6 +320,7 @@ async def upload_purchase_bill_endpoint(
             decision.skip_reason or "This document is not a valid GST purchase invoice for your company."
         )
 
+    draft = _apply_live_fx_on_bill_upload(draft)
     draft = _classify_draft_before_booking(
         draft,
         raw_text=raw_text,

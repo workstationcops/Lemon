@@ -296,3 +296,4 @@ class UnifiedFilingPrepareRequest(BaseModel):
     gstr3b_already_filed: bool = False
     claimed_itc_override: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
     carry_forward_bill_ids: list[str] = Field(default_factory=list, max_length=500)
+    nil_return_confirmed: bool = False

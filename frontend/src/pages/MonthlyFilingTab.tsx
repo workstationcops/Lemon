@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Grid} from '@astryxdesign/core/Grid';
@@ -290,6 +291,7 @@ export function MonthlyFilingTab({
   );
   const [stagedBanner, setStagedBanner] = useState<StagedBannerState | null>(null);
   const [confirmStage, setConfirmStage] = useState(false);
+  const [nilReturnConfirmed, setNilReturnConfirmed] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isOpeningSaving, setIsOpeningSaving] = useState(false);
   const [openingIgst, setOpeningIgst] = useState('0.00');
@@ -331,6 +333,7 @@ export function MonthlyFilingTab({
   useEffect(() => {
     setCompiledFiling(null);
     setStagedBanner(null);
+    setNilReturnConfirmed(false);
   }, [activeReturnPeriod]);
 
   useEffect(() => {
@@ -409,6 +412,26 @@ export function MonthlyFilingTab({
         !schemaGstr1Valid ||
         !schemaGstr3bValid),
   );
+  const ordersTotalCount = compiledFiling?.orders_total_count ?? 0;
+  const ordersIncludedCount = compiledFiling?.orders_included_count ?? 0;
+  const ordersExcludedReasons = compiledFiling?.orders_excluded_reasons ?? [];
+  const excludedBillNotes = compiledFiling?.excluded_bill_notes ?? [];
+  const hasZeroOrders = Boolean(compiledFiling) && ordersTotalCount === 0;
+  const hasOpenFilingItems = Boolean(
+    (compiledFiling?.warnings?.length ?? 0) > 0 ||
+      (compiledFiling?.exceptions?.length ?? 0) > 0 ||
+      ordersExcludedReasons.length > 0 ||
+      excludedBillNotes.length > 0,
+  );
+  const isCleanVerified = Boolean(
+    compiledFiling &&
+      !isBlocked &&
+      compiledFiling.safe_end_state === 'auto_verified' &&
+      !hasZeroOrders &&
+      !hasOpenFilingItems &&
+      schemaGstr1Valid &&
+      schemaGstr3bValid,
+  );
   const utilization = compiledFiling?.result?.gstr3b_utilization;
   const openingApplied = compiledFiling?.opening_credit_ledger ?? {
     igst: '0.00',
@@ -447,6 +470,7 @@ export function MonthlyFilingTab({
     if (opts.persistOpening) {
       payload.persist_opening_itc = true;
     }
+    payload.nil_return_confirmed = nilReturnConfirmed;
     return payload;
   }
 
@@ -720,6 +744,16 @@ export function MonthlyFilingTab({
     const gstr3bOk =
       Boolean(prepared.gstr3b_valid ?? prepared.schema_validation?.gstr3b_valid);
     const blockedNow = prepared.safe_end_state === 'hard_integrity_block' || !gstr1Ok || !gstr3bOk;
+    const preparedOrdersTotal = prepared.orders_total_count ?? 0;
+    const preparedHasOpenItems =
+      (prepared.warnings?.length ?? 0) > 0 ||
+      (prepared.exceptions?.length ?? 0) > 0 ||
+      (prepared.orders_excluded_reasons?.length ?? 0) > 0 ||
+      (prepared.excluded_bill_notes?.length ?? 0) > 0;
+    const reviewNow =
+      prepared.safe_end_state !== 'auto_verified' ||
+      preparedOrdersTotal === 0 ||
+      preparedHasOpenItems;
     if (blockedNow) {
       setStagedBanner({
         status: 'error',
@@ -731,15 +765,14 @@ export function MonthlyFilingTab({
           'Lemon found a blocking issue in your GST figures.'
         }`,
       });
-    } else if (prepared.safe_end_state === 'needs_review') {
-      const exceptionCount = prepared.exceptions?.length ?? 0;
+    } else if (reviewNow) {
       setStagedBanner({
         status: 'warning',
         title: 'Draft prepared — review items before filing',
         description: `${
-          exceptionCount > 0
-            ? `${exceptionCount} item(s) need your review before filing.`
-            : 'Some items need your review before filing.'
+          prepared.plain_english_summary ||
+          prepared.result?.plain_english_summary ||
+          `${prepared.exceptions?.length ?? 0} item(s) need your review before filing.`
         }`,
       });
     } else {
@@ -754,7 +787,7 @@ export function MonthlyFilingTab({
     showToast({
       body: blockedNow
         ? 'Blocked — review the noted issue before downloading GST files.'
-        : prepared.safe_end_state === 'needs_review'
+        : reviewNow
           ? 'Draft prepared — review the notes before filing.'
           : 'GST files verified and ready to download.',
       type: blockedNow ? 'error' : 'info',
@@ -1199,21 +1232,7 @@ export function MonthlyFilingTab({
                       'Lemon found a blocking integrity issue in these GST figures.'
                     }
                   />
-                ) : compiledFiling.safe_end_state === 'needs_review' ? (
-                  <Banner
-                    status="warning"
-                    collapsible={false}
-                    title="Draft compiled — review items before filing"
-                    description={
-                      (compiledFiling.exceptions?.length ?? 0) > 0
-                        ? `${
-                            compiledFiling.exceptions?.length ?? 0
-                          } review item(s) need a quick look before you file. Full notes are in the CA details below.`
-                        : compiledFiling.plain_english_summary ||
-                          'Some items need your review before filing.'
-                    }
-                  />
-                ) : (
+                ) : isCleanVerified ? (
                   <Banner
                     status="success"
                     collapsible={false}
@@ -1225,7 +1244,55 @@ export function MonthlyFilingTab({
                       } are ready to download.`
                     }
                   />
+                ) : (
+                  <Banner
+                    status="warning"
+                    collapsible={false}
+                    title="Draft compiled — review items before filing"
+                    description={
+                      compiledFiling.plain_english_summary ||
+                      compiledFiling.result?.plain_english_summary ||
+                      'Some items need your review before filing.'
+                    }
+                  />
                 ))}
+
+              {compiledFiling && (
+                <VStack gap={1}>
+                  <Text weight="medium" hasTabularNumbers>
+                    {`${ordersIncludedCount} of ${ordersTotalCount} orders included in this return`}
+                  </Text>
+                  {ordersExcludedReasons.length > 0 && (
+                    <Collapsible
+                      defaultIsOpen={false}
+                      trigger={
+                        <Text type="supporting" color="secondary" weight="medium">
+                          {`Why were ${ordersExcludedReasons.length} order issue(s) left out?`}
+                        </Text>
+                      }>
+                      <VStack gap={1} paddingBlockStart={1}>
+                        {ordersExcludedReasons.map((reason, idx) => (
+                          <Text
+                            key={`order-exclusion-${idx}`}
+                            type="supporting"
+                            color="secondary">
+                            {reason}
+                          </Text>
+                        ))}
+                      </VStack>
+                    </Collapsible>
+                  )}
+                </VStack>
+              )}
+
+              {excludedBillNotes.length > 0 && (
+                <Banner
+                  status="warning"
+                  collapsible={false}
+                  title={`${excludedBillNotes.length} bill(s) left out of this return`}
+                  description={excludedBillNotes.join(' ')}
+                />
+              )}
 
               {compiledFiling && compiledFiling.result && (
                 <VStack gap={2}>
@@ -1348,6 +1415,17 @@ export function MonthlyFilingTab({
                   </HStack>
                 </VStack>
               </Section>
+
+              {!isSampleMode &&
+                (compiledFiling
+                  ? !compiledFiling.has_sales_data
+                  : workspace.latest_sales_recon === null) && (
+                  <CheckboxInput
+                    label="This is a Nil return — no sales were uploaded for this month"
+                    value={nilReturnConfirmed}
+                    onChange={setNilReturnConfirmed}
+                  />
+                )}
 
               <CheckboxInput
                 label={
