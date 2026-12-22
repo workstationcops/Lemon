@@ -423,6 +423,7 @@ class TestReleasePortsAndSecurity(unittest.TestCase):
                 token = get_csrf_token()
                 ok = client.post(
                     "/api/v1/workspace/reset",
+                    json={"confirm": True},
                     headers={
                         "Origin": "http://127.0.0.1:8007",
                         CSRF_HEADER_NAME: token,
