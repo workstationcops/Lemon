@@ -18,6 +18,7 @@ from functools import lru_cache
 from src.paths import get_resource_root
 
 from src.ingest.shopify_csv import INDIAN_STATE_CODES, normalize_state_code
+from src.engine.hsn_words import keyword_hit, triggered_rate_check
 from src.schema import (
     GSTCheckResult,
     GSTINValidationResult,
@@ -63,25 +64,21 @@ FIVE_CRORE_INR = Decimal("50000000")
 VALID_STATE_CODES = set(INDIAN_STATE_CODES.values())
 
 # 4-digit headings whose GST 2.0 rate is uniform across subheadings (split-rate headings like
-# 3305, 3401, 4819, 2202 MUST match at the exact 6-digit/8-digit level to avoid wrong tax slabs!)
+# 3304, 3401, 4819, 2202 MUST match at the exact 6-digit/8-digit level to avoid wrong tax slabs!)
 UNIFORM_4DIGIT_HEADINGS = {
     "6109",
     "6110",
     "6203",
     "6204",
     "6205",
-    "6505",
     "6402",
     "6403",
     "6404",
     "3303",
-    "3304",
-    "1905",
-    "2106",
-    "9968",
-    "9971",
-    "9983",
 }
+SPLIT_4DIGIT_HEADINGS = frozenset(
+    {"3304", "1905", "2106", "6505", "9968", "9971", "9983", "4820", "9506"}
+)
 
 GSTIN_CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 GSTIN_STRUCT_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
@@ -258,12 +255,40 @@ def resolve_hsn_for_date(entry: HSNEntry, supply_date: date | None = None) -> HS
     return entry
 
 
+def _entry_rate_signature(entry: HSNEntry) -> tuple[tuple[object, ...], ...]:
+    if entry.rate_schedules:
+        return tuple(
+            (
+                schedule.effective_from,
+                schedule.effective_to,
+                schedule.rate_rule,
+                schedule.flat_rate,
+                schedule.low_rate,
+                schedule.high_rate,
+                schedule.threshold_pretax,
+            )
+            for schedule in entry.rate_schedules
+        )
+    return (
+        (
+            entry.effective_from,
+            entry.effective_to,
+            entry.rate_rule,
+            entry.flat_rate,
+            entry.low_rate,
+            entry.high_rate,
+            entry.threshold_pretax,
+        ),
+    )
+
+
 def lookup_hsn(query: str, supply_date: date | None = None) -> HSNEntry | None:
     """Resolve an HSN/SAC entry strictly without dangerous 6-digit sibling collisions.
 
-    - Exact 6-digit code match -> returns entry
+    - Exact 6-digit/8-digit code match -> returns entry
     - 8-digit child of an exact 6-digit catalog entry -> returns entry
-    - Exact 4-digit heading ONLY when the heading has a uniform GST rate across subheadings
+    - Exact 4-digit heading ONLY when the heading is uniform across all entries,
+      has no split-rate warnings, and is not a known split heading
     - Unlisted 6-digit codes (e.g. 340130 body wash vs 340111 soap bar) return None so they
       NEVER silently inherit a sibling's 5% or 40% GST rate!
     - Civil dates before GST inception (2017-07-01) are rejected; None defaults to the
@@ -279,18 +304,25 @@ def lookup_hsn(query: str, supply_date: date | None = None) -> HSNEntry | None:
         if entry.code == cleaned:
             return resolve_hsn_for_date(entry, supply_date=supply_date)
     if len(cleaned) == 8:
+        prefix6 = cleaned[:6]
         for entry in entries:
-            if cleaned.startswith(entry.code):
+            if entry.code == prefix6:
                 return resolve_hsn_for_date(entry, supply_date=supply_date)
-    if len(cleaned) == 4 and cleaned in UNIFORM_4DIGIT_HEADINGS:
-        for entry in entries:
-            if entry.code.startswith(cleaned):
-                return resolve_hsn_for_date(entry, supply_date=supply_date)
+        return None
+    if len(cleaned) == 4:
+        if cleaned in SPLIT_4DIGIT_HEADINGS or cleaned not in UNIFORM_4DIGIT_HEADINGS:
+            return None
+        group = [entry for entry in entries if entry.code.startswith(cleaned)]
+        if not group or any(entry.rate_checks for entry in group):
+            return None
+        if len({_entry_rate_signature(entry) for entry in group}) != 1:
+            return None
+        return resolve_hsn_for_date(group[0], supply_date=supply_date)
     return None
 
 
 def search_hsn_catalog(query: str = "", supply_date: date | None = None) -> list[HSNEntry]:
-    """Search D2C HSN/SAC master entries by code, category, or keyword for an effective date."""
+    """Search D2C HSN/SAC master entries by code, category, description, or everyday words."""
     resolved: list[HSNEntry] = []
     for entry in load_hsn_catalog():
         eff = resolve_hsn_for_date(entry, supply_date=supply_date)
@@ -302,7 +334,10 @@ def search_hsn_catalog(query: str = "", supply_date: date | None = None) -> list
     return [
         e
         for e in resolved
-        if q in e.code.lower() or q in e.category.lower() or q in e.description.lower()
+        if q in e.code.lower()
+        or q in e.category.lower()
+        or q in e.description.lower()
+        or keyword_hit(query, e)
     ]
 
 
@@ -919,6 +954,24 @@ def compute_d2c_gst(
             unit_discount=item.discount_amount,
             quantity=item.quantity,
         )
+        if entry is not None:
+            rate_check = triggered_rate_check(item.description, entry)
+            if rate_check is not None:
+                check_msg = rate_check.question
+                item_warns = [*item_warns, check_msg]
+                item_excs = [
+                    *item_excs,
+                    ReconciliationException(
+                        source="gst2_engine",
+                        code="HSN_RATE_CHECK",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=line_paid,
+                        narration=check_msg,
+                        metadata={"hsn_code": entry.code},
+                    ),
+                ]
+                rate = max(rate, rate_check.rate)
         prepared.append(
             (idx, entry, rate, over_tax, line_paid, item_warns, item_excs, hsn_clean, override_uqc)
         )

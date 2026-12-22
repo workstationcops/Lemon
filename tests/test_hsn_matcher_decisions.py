@@ -422,7 +422,7 @@ class TestFastPathSkips(_HSNMatcherTestCase):
 class TestCandidateShortlister(_HSNMatcherTestCase):
     def test_catalog_loads_physical_and_services_exact_decimal(self) -> None:
         catalog = load_hsn_master_records()
-        self.assertEqual(len(catalog), 110)
+        self.assertEqual(len(catalog), 122)
         self.assertEqual(
             sum(1 for record in catalog.values() if record.is_service), 11
         )

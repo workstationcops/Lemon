@@ -18,16 +18,20 @@ from src.ai.intent_decisions import DEFAULT_CLARIFYING_QUESTION, route_founder_i
 from src.engine.founder_inbox import build_founder_inbox
 from src.engine.gst import (
     compute_apparel_gst,
+    compute_d2c_gst,
     compute_rcm_igst,
     search_hsn_catalog,
     validate_gstin,
 )
+from src.engine.hsn_words import ask_which_product, match_hsn_products, rate_label
 from src.schema import (
     ChatAskRequest,
     ChatAskResponse,
     FounderAssistRequest,
     FounderAssistResponse,
     GmailSyncRequest,
+    MultiSlabCheckRequest,
+    MultiSlabItemInput,
     SafeEndState,
 )
 
@@ -196,6 +200,14 @@ _GMAIL_SEARCH_STOPWORDS = frozenset(
         "or",
     }
 )
+
+
+def _pct_text(rate: Decimal) -> str:
+    pct = (rate * Decimal("100")).normalize()
+    text = format(pct, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
 
 
 def _extract_gmail_days_back(q_lower: str) -> int:
@@ -380,41 +392,167 @@ def _execute_founder_assist(
         if extracted is not None:
             mrp, disc_amt, disc_pct = extracted
             buyer_state = ws.brand_profile.brand_state if "same state" in q_lower else "KA"
-            _emit_step("price", "running", "Checking GST 2.0 apparel slab", f"MRP ₹{mrp}, discount ₹{disc_amt}")
-            gst_res = compute_apparel_gst(
+            matched_entries, product_prompt = match_hsn_products(
+                clean_q, search_hsn_catalog()
+            )
+            if product_prompt:
+                store.append_chat_exchange(
+                    clean_q, product_prompt, mode="deterministic_price_check"
+                )
+                return FounderAssistResponse(
+                    safe_end_state=SafeEndState.NEEDS_REVIEW,
+                    reply=product_prompt,
+                    mode="deterministic_price_check",
+                    card_type="price_check",
+                    card_data={"query": clean_q, "clarification": product_prompt},
+                    ca_details=(
+                        "Product description is ambiguous or split-rate under GST 2.0; "
+                        "confirm the exact product before computing tax."
+                    ),
+                    suggested_followups=(
+                        "Describe the exact product and material",
+                        "What needs my approval right now?",
+                    ),
+                    pending_approval_count=ws.pending_approval_count,
+                )
+            if matched_entries:
+                top_entry = matched_entries[0]
+                _emit_step(
+                    "price",
+                    "running",
+                    f"Checking GST 2.0 rate for {top_entry.description}",
+                    f"MRP ₹{mrp}, discount ₹{disc_amt}",
+                )
+                gst_res = compute_d2c_gst(
+                    MultiSlabCheckRequest(
+                        seller_state=ws.brand_profile.brand_state,
+                        buyer_state=buyer_state,
+                        items=[
+                            MultiSlabItemInput(
+                                sku="",
+                                description=clean_q,
+                                hsn_code=top_entry.code,
+                                quantity=Decimal("1"),
+                                mrp_inclusive=mrp,
+                                discount_amount=disc_amt,
+                            )
+                        ],
+                    )
+                )
+                item = gst_res.items[0] if gst_res.items else None
+                item_rate = item.gst_rate if item is not None else top_entry.flat_rate
+                rate_pct = _pct_text(item_rate)
+                is_cliff = any(
+                    ex.code == "COUPON_CLIFF_OVER_TAX" for ex in gst_res.exceptions
+                )
+                is_dead = any(
+                    ex.code == "MRP_DEAD_ZONE" for ex in gst_res.exceptions
+                )
+                _emit_step(
+                    "price",
+                    "warning" if (is_cliff or is_dead) else "done",
+                    f"Rate {rate_pct}% verified on ₹{gst_res.total_paid}",
+                    "Discount trap detected"
+                    if is_cliff
+                    else ("Dead zone warning" if is_dead else "No discount trap"),
+                )
+                if is_cliff:
+                    reply_txt = (
+                        f"Heads up — discounting ₹{mrp} down to ₹{gst_res.total_paid} drops the "
+                        f"legal GST rate to {rate_pct}% for {top_entry.description}. If your "
+                        f"Shopify store collects a higher slab, you could over-collect "
+                        f"₹{gst_res.total_over_tax_risk} tax per unit."
+                    )
+                elif is_dead:
+                    reply_txt = (
+                        f"₹{gst_res.total_paid} lands in the tricky ₹2,625–₹2,950 pricing dead zone. "
+                        "Price it at ₹2,625 to keep 5% GST, or ₹2,951+ for clean 18% GST."
+                    )
+                else:
+                    reply_txt = (
+                        f"Looks clean! Selling {top_entry.description.lower()} at "
+                        f"₹{gst_res.total_paid} uses {rate_pct}% GST "
+                        f"(₹{gst_res.total_tax} tax on ₹{gst_res.total_taxable} base price) "
+                        "with no discount trap."
+                    )
+                store.append_chat_exchange(
+                    clean_q, reply_txt, mode="deterministic_price_check"
+                )
+                return FounderAssistResponse(
+                    safe_end_state=gst_res.safe_end_state,
+                    reply=reply_txt,
+                    mode="deterministic_price_check",
+                    card_type="price_check",
+                    card_data={
+                        "mrp": str(mrp),
+                        "discount_amt": str(disc_amt),
+                        "discount_pct": str(disc_pct),
+                        "paid_amount": str(gst_res.total_paid),
+                        "taxable_value": str(gst_res.total_taxable),
+                        "gst_rate_pct": rate_pct,
+                        "total_tax": str(gst_res.total_tax),
+                        "over_tax_risk": str(gst_res.total_over_tax_risk),
+                        "coupon_cliff": is_cliff,
+                        "dead_zone": is_dead,
+                        "seller_state": ws.brand_profile.brand_state,
+                        "buyer_state": buyer_state,
+                        "hsn_code": top_entry.code,
+                        "product": top_entry.description,
+                    },
+                    ca_details=(
+                        f"HSN {top_entry.code} ({top_entry.description}) — GST 2.0 exact Decimal "
+                        "slab calculation under the official rate schedule."
+                        + (" " + " ".join(gst_res.warnings) if gst_res.warnings else "")
+                    ),
+                    suggested_followups=(
+                        "Check ₹2,625 apparel price",
+                        "What needs my approval right now?",
+                    ),
+                    pending_approval_count=ws.pending_approval_count,
+                )
+
+            _emit_step(
+                "price",
+                "running",
+                "Checking GST 2.0 apparel slab",
+                f"MRP ₹{mrp}, discount ₹{disc_amt}",
+            )
+            apparel_res = compute_apparel_gst(
                 mrp=mrp,
                 discount=disc_amt,
                 seller_state=ws.brand_profile.brand_state,
                 buyer_state=buyer_state,
             )
-            rate_pct = (gst_res.gst_rate * Decimal("100")).quantize(Decimal("1"))
-            is_cliff = bool(gst_res.metadata.get("coupon_cliff"))
-            is_dead = bool(gst_res.metadata.get("dead_zone"))
+            apparel_rate_pct = (apparel_res.gst_rate * Decimal("100")).quantize(Decimal("1"))
+            is_cliff = bool(apparel_res.metadata.get("coupon_cliff"))
+            is_dead = bool(apparel_res.metadata.get("dead_zone"))
             _emit_step(
                 "price",
                 "warning" if (is_cliff or is_dead) else "done",
-                f"Slab {rate_pct}% verified on ₹{gst_res.paid_amount}",
-                "Discount trap detected" if is_cliff else ("Dead zone warning" if is_dead else "No discount trap"),
+                f"Slab {apparel_rate_pct}% verified on ₹{apparel_res.paid_amount}",
+                "Discount trap detected"
+                if is_cliff
+                else ("Dead zone warning" if is_dead else "No discount trap"),
             )
             if is_cliff:
                 reply_txt = (
-                    f"Heads up — discounting ₹{mrp} down to ₹{gst_res.paid_amount} drops the legal GST "
-                    f"rate from 18% to {rate_pct}%. If your Shopify store stays set to 18%, you could "
-                    f"accidentally over-collect ₹{gst_res.over_tax_risk} tax per unit."
+                    f"Heads up — discounting ₹{mrp} down to ₹{apparel_res.paid_amount} drops the legal GST "
+                    f"rate from 18% to {apparel_rate_pct}%. If your Shopify store stays set to 18%, you could "
+                    f"accidentally over-collect ₹{apparel_res.over_tax_risk} tax per unit."
                 )
             elif is_dead:
                 reply_txt = (
-                    f"₹{gst_res.paid_amount} lands in the tricky ₹2,625–₹2,950 pricing dead zone. "
+                    f"₹{apparel_res.paid_amount} lands in the tricky ₹2,625–₹2,950 pricing dead zone. "
                     "Price it at ₹2,625 to keep 5% GST, or ₹2,951+ for clean 18% GST."
                 )
             else:
                 reply_txt = (
-                    f"Looks clean! Selling at ₹{gst_res.paid_amount} sits neatly in the {rate_pct}% GST "
-                    f"slab (₹{gst_res.total_tax} tax on ₹{gst_res.taxable_value} base price) with no discount trap."
+                    f"Looks clean! Selling at ₹{apparel_res.paid_amount} sits neatly in the {apparel_rate_pct}% GST "
+                    f"slab (₹{apparel_res.total_tax} tax on ₹{apparel_res.taxable_value} base price) with no discount trap."
                 )
             store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_price_check")
             return FounderAssistResponse(
-                safe_end_state=gst_res.safe_end_state,
+                safe_end_state=apparel_res.safe_end_state,
                 reply=reply_txt,
                 mode="deterministic_price_check",
                 card_type="price_check",
@@ -422,11 +560,11 @@ def _execute_founder_assist(
                     "mrp": str(mrp),
                     "discount_amt": str(disc_amt),
                     "discount_pct": str(disc_pct),
-                    "paid_amount": str(gst_res.paid_amount),
-                    "taxable_value": str(gst_res.taxable_value),
-                    "gst_rate_pct": str(rate_pct),
-                    "total_tax": str(gst_res.total_tax),
-                    "over_tax_risk": str(gst_res.over_tax_risk),
+                    "paid_amount": str(apparel_res.paid_amount),
+                    "taxable_value": str(apparel_res.taxable_value),
+                    "gst_rate_pct": str(apparel_rate_pct),
+                    "total_tax": str(apparel_res.total_tax),
+                    "over_tax_risk": str(apparel_res.over_tax_risk),
                     "coupon_cliff": is_cliff,
                     "dead_zone": is_dead,
                     "seller_state": ws.brand_profile.brand_state,
@@ -434,7 +572,7 @@ def _execute_founder_assist(
                 },
                 ca_details=(
                     "GST 2.0 Apparel Rule (Notification 09/2025-CT(R), threshold ₹2,500 pre-tax / ₹2,625 MRP); "
-                    + (" ".join(gst_res.warnings) if gst_res.warnings else "Clean slab calculation.")
+                    + (" ".join(apparel_res.warnings) if apparel_res.warnings else "Clean slab calculation.")
                 ),
                 suggested_followups=(
                     "Check ₹2,625 apparel price",
@@ -457,39 +595,63 @@ def _execute_founder_assist(
         kw = re.sub(r"\b[0-9]+(?:\.[0-9]+)?\b", " ", kw)
         kw_clean = " ".join(kw.split()).strip(" ?!.")
         _emit_step("hsn", "running", f"Looking up GST 2.0 HSN rate for '{kw_clean}'", "")
-        matches = search_hsn_catalog(kw_clean)[:5] if kw_clean else []
-        if not matches and kw_clean:
-            tokens = [tok for tok in kw_clean.split() if len(tok) >= 3]
-            seen_codes: set[str] = set()
-            for token in tokens:
-                for entry in search_hsn_catalog(token):
-                    if entry.code not in seen_codes:
-                        seen_codes.add(entry.code)
-                        matches.append(entry)
-                    if len(matches) >= 5:
-                        break
-                if len(matches) >= 5:
-                    break
+        matches, question_prompt = match_hsn_products(clean_q, search_hsn_catalog())
+        if not matches and not question_prompt and kw_clean:
+            fallback = search_hsn_catalog(kw_clean)[:5]
+            if fallback:
+                matches = fallback
+                question_prompt = ask_which_product(matches)
+        if question_prompt:
+            _emit_step(
+                "hsn", "warning", "Product needs clarification", question_prompt[:100]
+            )
+            store.append_chat_exchange(
+                clean_q, question_prompt, mode="deterministic_hsn_lookup"
+            )
+            return FounderAssistResponse(
+                safe_end_state=SafeEndState.NEEDS_REVIEW,
+                reply=question_prompt,
+                mode="deterministic_hsn_lookup",
+                card_type="hsn_lookup",
+                card_data={
+                    "query": kw_clean or clean_q,
+                    "entries": [e.model_dump(mode="json") for e in matches[:5]],
+                    "clarification": question_prompt,
+                },
+                ca_details=(
+                    "Product description is ambiguous or split-rate under GST 2.0; "
+                    "confirm the exact product before applying a slab."
+                ),
+                pending_approval_count=ws.pending_approval_count,
+            )
         if matches:
             top = matches[0]
-            rate_str = (
-                "5% under ₹2,500 / 18% above"
-                if top.rate_rule == "value_threshold_2500"
-                else f"{(top.flat_rate * Decimal('100')).quantize(Decimal('1'))}%"
+            rate_str = rate_label(top)
+            _emit_step(
+                "hsn",
+                "done",
+                f"Found {len(matches)} matching HSN code(s)",
+                f"HSN {top.code} ({rate_str})",
             )
-            _emit_step("hsn", "done", f"Found {len(matches)} matching HSN code(s)", f"HSN {top.code} ({rate_str})")
-            reply_txt = f"Found {len(matches)} matching product type(s). Most relevant: {top.description} ({rate_str})."
-            store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_hsn_lookup")
+            reply_txt = (
+                f"Found {len(matches)} matching product type(s). Most relevant: "
+                f"{top.description} (HSN {top.code}, {rate_str})."
+            )
+            store.append_chat_exchange(
+                clean_q, reply_txt, mode="deterministic_hsn_lookup"
+            )
             return FounderAssistResponse(
                 safe_end_state=SafeEndState.AUTO_VERIFIED,
                 reply=reply_txt,
                 mode="deterministic_hsn_lookup",
                 card_type="hsn_lookup",
                 card_data={
-                    "query": kw_clean,
-                    "entries": [e.model_dump(mode="json") for e in matches],
+                    "query": kw_clean or clean_q,
+                    "entries": [e.model_dump(mode="json") for e in matches[:5]],
                 },
-                ca_details="Notification No. 09/2025-CT(R) (GST 2.0) & May 2025 Table 12 HSN Master.",
+                ca_details=(
+                    "Notification No. 09/2025-CT(R) (GST 2.0) & May 2025 Table 12 HSN Master."
+                ),
                 pending_approval_count=ws.pending_approval_count,
             )
         if routed_intent == "product_gst_rate_hsn":

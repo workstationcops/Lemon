@@ -38,6 +38,10 @@ def main() -> int:
         ),
         ("ai boundary sensor", [sys.executable, "-m", "checks.lint_ai_boundary"]),
         ("decimal money sensor", [sys.executable, "-m", "checks.lint_decimal_money"]),
+        (
+            "official GST HSN rate reference check",
+            [sys.executable, "-m", "checks.check_hsn_rates"],
+        ),
         ("secret hygiene sensor", [sys.executable, "-m", "checks.lint_secret_hygiene"]),
         (
             "handoff state & invariants",
