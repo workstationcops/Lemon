@@ -283,7 +283,7 @@ class TestF06SQLiteAndChat(unittest.TestCase):
                 self.assertEqual(r_state.json()["pending_approval_count"], 2)
                 self.assertGreaterEqual(len(r_state.json()["chat_messages"]), 3)
 
-                r_reset = client.post("/api/v1/workspace/reset")
+                r_reset = client.post("/api/v1/workspace/reset", json={"confirm": True})
                 self.assertEqual(r_reset.status_code, 200)
                 self.assertFalse(r_reset.json()["seeded"])
                 self.assertEqual(r_reset.json()["total_bills"], 0)

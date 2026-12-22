@@ -62,20 +62,10 @@ def build_founder_inbox(
     ws: WorkspaceStateResponse, *, as_of: date | None = None
 ) -> FounderInboxResponse:
     """Build a calm, plain-English action inbox & monthly snapshot from SQLite state."""
-    has_company_setup = (
-        any(
-            ev.action in {"profile_updated", "company_created"}
-            for ev in ws.audit_events
-        )
-        or ws.active_company_id not in {"", "default"}
-        or len(ws.available_return_periods) > 0
-    )
     needs_onboarding = (
-        not ws.seeded
-        and ws.total_bills == 0
-        and ws.latest_sales_recon is None
-        and ws.latest_gstr2b_recon is None
-        and not has_company_setup
+        not ws.is_sample_company
+        and not ws.brand_profile.brand_name.strip()
+        and not ws.brand_profile.brand_gstin.strip()
     )
 
     items: list[FounderInboxItem] = []

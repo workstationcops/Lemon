@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import sys
@@ -9,8 +10,9 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, Body, File, Form, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+from pydantic import ValidationError
 
 from src.api.security import (
     CSRF_HEADER_NAME,
@@ -20,7 +22,15 @@ from src.api.security import (
 
 from src import secrets as secret_store
 from src.ai.fx_rates import lookup_usd_inr_rate
+from src.db.auto_backups import BackupFailedError, list_auto_backups
+from src.db.backup_crypto import (
+    BackupPasswordError,
+    is_protected_backup,
+    open_protected_backup,
+    protect_backup,
+)
 from src.db.migrations import normalize_return_period
+from src.db.sample_company import sample_brand_profile
 from src.engine.gstr2b import reconcile_gstr2b
 from src.engine.reconcile_sales import reconcile_d2c_sales
 from src.ingest.gstr2b_json import (
@@ -35,7 +45,7 @@ from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
 from src.ingest.shiprocket_csv import parse_shiprocket_csv
 from src.ingest.shopify_csv import parse_shopify_orders
 from src.schema import (
-    BrandProfile,
+    BackupDownloadRequest,
     BrandProfileUpdateRequest,
     CompanyCreateRequest,
     CompanyGSTINCreateRequest,
@@ -46,6 +56,7 @@ from src.schema import (
     SecretUpdateRequest,
     WorkspaceBillApproveRequest,
     WorkspaceBillSaveRequest,
+    WorkspaceConfirmRequest,
 )
 
 
@@ -71,6 +82,27 @@ def _lookup_usd_inr_rate(as_of: Any) -> Any:
 
 
 router = APIRouter()
+
+
+def _is_confirmed(payload: Any) -> bool:
+    """Accept only an explicit JSON boolean true (never strings, numbers or missing)."""
+    if not isinstance(payload, dict):
+        return False
+    try:
+        return WorkspaceConfirmRequest.model_validate(payload).confirm is True
+    except ValidationError:
+        return False
+
+
+def _not_confirmed_response(action: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "review_draft",
+            "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+            "error": f"Please confirm {action} first. Nothing was changed.",
+        },
+    )
 
 
 @router.get("/", include_in_schema=False)
@@ -343,50 +375,177 @@ def activate_company_gstin_endpoint(company_id: str, gstin_id: str) -> JSONRespo
 
 
 @router.post("/api/v1/workspace/backup")
-def backup_workspace_endpoint(format: str = "zip") -> Response:
-    """Create a verified SQLite online backup ZIP + SHA-256 checksum."""
+def backup_workspace_endpoint(
+    format: str = "zip",
+    payload: Annotated[BackupDownloadRequest | None, Body()] = None,
+) -> Response:
+    """Create a verified SQLite online backup ZIP, or an encrypted backup when a password is given."""
     store = get_workspace_store()
     zip_bytes, meta = store.create_backup_zip()
+    password = payload.password.get_secret_value() if payload is not None else ""
+    out_bytes = zip_bytes
+    filename = str(meta["filename"])
+    media_type = "application/zip"
+    if password:
+        try:
+            out_bytes = protect_backup(zip_bytes, password)
+        except ValueError as exc:
+            return _bill_upload_error(str(exc))
+        filename = (
+            filename[:-4] + ".lemonbak" if filename.endswith(".zip") else filename + ".lemonbak"
+        )
+        media_type = "application/octet-stream"
+    out_sha256 = hashlib.sha256(out_bytes).hexdigest()
     if format.strip().lower() == "json":
         return JSONResponse(
             status_code=200,
             content={
                 **meta,
-                "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
+                "filename": filename,
+                "zip_sha256": out_sha256,
+                "encrypted": bool(password),
+                "zip_base64": base64.b64encode(out_bytes).decode("ascii"),
             },
         )
     return Response(
-        content=zip_bytes,
-        media_type="application/zip",
+        content=out_bytes,
+        media_type=media_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{meta["filename"]}"',
-            "X-Lemon-Backup-SHA256": str(meta["zip_sha256"]),
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Lemon-Backup-SHA256": out_sha256,
             "X-Lemon-DB-SHA256": str(meta["db_sha256"]),
             "X-Lemon-Schema-Version": str(meta["schema_version"]),
+            "X-Lemon-Encrypted": "true" if password else "false",
         },
     )
 
 
 @router.post("/api/v1/workspace/restore")
 async def restore_workspace_endpoint(
-    file: Annotated[UploadFile, File()],
+    file: Annotated[UploadFile | None, File()] = None,
     expected_sha256: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
 ) -> JSONResponse:
-    """Restore SQLite workspace atomically from a verified Lemon backup ZIP."""
+    """Restore SQLite workspace atomically from a verified backup ZIP or encrypted .lemonbak."""
+    if file is None:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": "No backup file was uploaded."},
+        )
     raw_bytes = await file.read()
+    restore_bytes = raw_bytes
+    restore_expected_sha = expected_sha256
+    if is_protected_backup(raw_bytes):
+        if not password:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "review_draft",
+                    "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                    "needs_password": True,
+                    "error": (
+                        "This backup is password-protected. Enter its password to restore it. "
+                        "Nothing was changed."
+                    ),
+                },
+            )
+        try:
+            restore_bytes = open_protected_backup(raw_bytes, password)
+        except BackupPasswordError as exc:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "review_draft",
+                    "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                    "needs_password": True,
+                    "error": str(exc),
+                },
+            )
+        except ValueError as exc:
+            message = str(exc)
+            if "nothing was changed" not in message.lower():
+                message = f"{message} Nothing was changed."
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "review_draft",
+                    "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                    "needs_password": True,
+                    "error": message,
+                },
+            )
+        expected_norm = expected_sha256.strip().lower()
+        if expected_norm and expected_norm not in {
+            hashlib.sha256(raw_bytes).hexdigest(),
+            hashlib.sha256(restore_bytes).hexdigest(),
+        }:
+            return _bill_upload_error(
+                "Backup SHA-256 mismatch — backup file may be corrupted or tampered. "
+                "Nothing was changed."
+            )
+        restore_expected_sha = ""
     store = get_workspace_store()
     try:
         report = store.restore_from_backup_zip(
-            raw_bytes,
-            expected_sha256=expected_sha256,
+            restore_bytes,
+            expected_sha256=restore_expected_sha,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         return _bill_upload_error(str(exc))
     ws = store.get_workspace_state()
     return JSONResponse(
         status_code=200,
         content={
             **report,
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.get("/api/v1/workspace/backups")
+def list_auto_backups_endpoint() -> JSONResponse:
+    """List restorable automatic backups, newest first, in plain English."""
+    store = get_workspace_store()
+    backups = list_auto_backups(store.db_path)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "backups": [
+                {
+                    "name": backup.name,
+                    "reason_code": backup.reason,
+                    "reason": backup.reason_label,
+                    "created_at": backup.created_at.isoformat(),
+                    "size_bytes": backup.size_bytes,
+                }
+                for backup in backups
+            ]
+        },
+    )
+
+
+@router.post("/api/v1/workspace/backups/{name}/restore")
+def restore_auto_backup_endpoint(
+    name: str,
+    payload: Annotated[Any, Body()] = None,
+) -> JSONResponse:
+    """Restore one listed automatic backup after confirmation and a pre_restore snapshot."""
+    if not _is_confirmed(payload):
+        return _not_confirmed_response("restoring that backup")
+    store = get_workspace_store()
+    try:
+        ws = store.restore_auto_backup(name)
+    except LookupError as exc:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": str(exc)},
+        )
+    except (ValueError, BackupFailedError) as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "restored",
             "workspace": ws.model_dump(mode="json"),
         },
     )
@@ -407,9 +566,9 @@ def update_workspace_profile_endpoint(payload: BrandProfileUpdateRequest) -> JSO
 
 @router.post("/api/v1/workspace/seed-sample")
 def seed_sample_workspace_endpoint() -> JSONResponse:
-    """Seed Dec 2026 sample D2C sales, 6 purchase bills (3 verified + 3 pending), and GSTR-2B into SQLite."""
+    """Load the sample brand into its own separate sample company, leaving real books untouched."""
     store = get_workspace_store()
-    brand_profile = BrandProfile()
+    brand_profile = sample_brand_profile()
     recon_dt = date(2026, 12, 14)
 
     shopify_csv = (SAMPLE_DIR / "shopify_orders.csv").read_text(encoding="utf-8")
@@ -430,21 +589,67 @@ def seed_sample_workspace_endpoint() -> JSONResponse:
     drafts = _build_initial_sample_drafts(brand_gstin=brand_profile.brand_gstin)
     gstr2b_json = load_sample_gstr2b_json()
 
-    ws = store.seed_workspace(
-        brand_profile=brand_profile,
-        bills=drafts,
-        sales_summary=sales_summary,
-        sales_recon_date=recon_dt,
-        gstr2b_json=gstr2b_json,
-        booking_date=recon_dt,
-    )
+    try:
+        ws = store.seed_sample_workspace(
+            brand_profile=brand_profile,
+            bills=drafts,
+            sales_summary=sales_summary,
+            sales_recon_date=recon_dt,
+            gstr2b_json=gstr2b_json,
+            booking_date=recon_dt,
+        )
+    except (ValueError, BackupFailedError) as exc:
+        return _bill_upload_error(str(exc))
     return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
 
 
+@router.post("/api/v1/workspace/leave-sample")
+def leave_sample_workspace_endpoint() -> JSONResponse:
+    """Return to the real business with all of its books intact; delete nothing."""
+    store = get_workspace_store()
+    try:
+        ws = store.leave_sample_workspace()
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.get("/api/v1/workspace/reset-preview")
+def reset_preview_endpoint() -> JSONResponse:
+    """List exactly what a reset would remove before the founder confirms."""
+    store = get_workspace_store()
+    try:
+        preview = store.reset_preview()
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=preview)
+
+
 @router.post("/api/v1/workspace/reset")
-def reset_workspace_endpoint() -> JSONResponse:
-    """Clear saved workspace books, runs, chat, and audit logs cleanly."""
-    ws = get_workspace_store().reset_workspace()
+def reset_workspace_endpoint(payload: Annotated[Any, Body()] = None) -> JSONResponse:
+    """Snapshot first, then clear only the active company's books; needs explicit confirmation."""
+    if not _is_confirmed(payload):
+        return _not_confirmed_response("resetting this company's saved books")
+    store = get_workspace_store()
+    try:
+        ws = store.reset_workspace()
+    except (ValueError, BackupFailedError) as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.post("/api/v1/workspace/sample-entries/remove")
+def remove_sample_entries_endpoint(
+    payload: Annotated[Any, Body()] = None,
+) -> JSONResponse:
+    """Remove only known sample rows mixed into a real company, keeping founder rows."""
+    if not _is_confirmed(payload):
+        return _not_confirmed_response("removing the sample entries")
+    store = get_workspace_store()
+    try:
+        ws = store.remove_sample_entries()
+    except (ValueError, BackupFailedError) as exc:
+        return _bill_upload_error(str(exc))
     return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
 
 

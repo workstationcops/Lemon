@@ -11,7 +11,13 @@ import {ExclamationTriangleIcon} from '@heroicons/react/24/outline';
 import {RouteLoader} from './components/RouteLoader';
 import {SampleModeBanner} from './components/SampleModeBanner';
 import {LemonShell} from './layout/LemonShell';
-import {apiGet, apiPost, apiPostStream, listWorkspaceCompanies} from './lib/api';
+import {
+  apiGet,
+  apiPostStream,
+  leaveSample,
+  listWorkspaceCompanies,
+  removeSampleEntries,
+} from './lib/api';
 import {
   buildFilingPeriodOptions,
   getCurrentReturnPeriod,
@@ -86,7 +92,8 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   const hasLoadedRef = useRef(false);
   const initialLoadStartedRef = useRef(false);
   const [isBusy, setIsBusy] = useState(false);
-  const [isResetting, setIsResetting] = useState(false);
+  const [isLeavingSample, setIsLeavingSample] = useState(false);
+  const [isRemovingSampleEntries, setIsRemovingSampleEntries] = useState(false);
   const [salesSeed, setSalesSeed] = useState<SalesPairSeed | null>(null);
 
   const refreshState = useCallback(async () => {
@@ -341,18 +348,46 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     await refreshState();
   }
 
-  async function handleResetToRealBusiness() {
-    setIsResetting(true);
-    await apiPost('/api/v1/workspace/reset', {});
+  async function handleLeaveSample() {
+    setIsLeavingSample(true);
+    const res = await leaveSample();
+    setIsLeavingSample(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not switch back to your own business right now.',
+        type: 'error',
+        uniqueID: 'leave-sample-err',
+      });
+      return;
+    }
     chatHydratedRef.current = false;
     periodTouchedRef.current = false;
     setTurns([]);
     setActiveReturnPeriod(getCurrentReturnPeriod());
-    setIsResetting(false);
     showToast({
-      body: 'Cleared sample data. Let us set up your real business.',
+      body: 'Back to your own business. Your books are exactly where you left them.',
       type: 'info',
-      uniqueID: 'reset-real-ok',
+      uniqueID: 'leave-sample-ok',
+    });
+    await refreshState();
+  }
+
+  async function handleRemoveSampleEntries() {
+    setIsRemovingSampleEntries(true);
+    const res = await removeSampleEntries({confirm: true});
+    setIsRemovingSampleEntries(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not remove the old sample entries right now.',
+        type: 'error',
+        uniqueID: 'remove-sample-err',
+      });
+      return;
+    }
+    showToast({
+      body: 'Removed only the old sample entries. Your own books are untouched.',
+      type: 'info',
+      uniqueID: 'remove-sample-ok',
     });
     await refreshState();
   }
@@ -414,9 +449,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     );
   }
 
-  const isSampleMode =
-    workspace.seeded &&
-    workspace.brand_profile.brand_name === 'Lemon Apparel Studio Pvt. Ltd.';
+  const isSampleMode = Boolean(workspace.is_sample_company);
   const companiesCount = companiesData?.companies.length ?? 1;
   const currentCompanyId =
     companiesData?.active_company_id || inbox.brand_profile.brand_id || 'default';
@@ -440,9 +473,12 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         onOpenCompanySwitcher={() => setCompanySwitcherOpen(true)}
         banner={
           <SampleModeBanner
-            isVisible={isSampleMode}
-            isResetting={isResetting}
-            onResetToRealBusiness={() => void handleResetToRealBusiness()}
+            isSampleCompany={isSampleMode}
+            sampleEntriesCount={workspace.sample_entries_count ?? 0}
+            isLeavingSample={isLeavingSample}
+            isRemovingSampleEntries={isRemovingSampleEntries}
+            onLeaveSample={() => void handleLeaveSample()}
+            onRemoveSampleEntries={() => void handleRemoveSampleEntries()}
           />
         }
         onSelectNav={(dest) => setActiveNav(dest)}>

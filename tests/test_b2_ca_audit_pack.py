@@ -948,6 +948,7 @@ class TestB2CAAuditPack(unittest.TestCase):
         # Seed sample workspace -> needs_review workspace for require_auto_verified + JSON/POST tests.
         r_seed = self.client.post("/api/v1/workspace/seed-sample", headers=self.headers)
         self.assertEqual(r_seed.status_code, 200, r_seed.text)
+        sample_company_id = r_seed.json()["active_company_id"]
 
         r_require = self.client.get(
             "/api/v1/export/ca-audit-pack/122026",
@@ -980,7 +981,7 @@ class TestB2CAAuditPack(unittest.TestCase):
             headers=self.headers,
             params={"format": "json"},
             json={
-                "company_id": "default",
+                "company_id": sample_company_id,
                 "practitioner_name": "CA B2 Auditor",
                 "opening_itc_igst": "1234.00",
                 "opening_itc_cgst": "100.00",
@@ -1012,7 +1013,7 @@ class TestB2CAAuditPack(unittest.TestCase):
         ctx = _compile_period_filing_context(
             self.store,
             "122026",
-            UnifiedFilingPrepareRequest(company_id="default"),
+            UnifiedFilingPrepareRequest(company_id=sample_company_id),
         )
         unbalanced_sales = SalesReconSummary(
             safe_end_state=SafeEndState.AUTO_VERIFIED,
@@ -1035,7 +1036,7 @@ class TestB2CAAuditPack(unittest.TestCase):
         )
         with self.assertRaises(CAAuditPackError) as cm:
             build_complete_ca_audit_pack_zip(
-                company_id="default",
+                company_id=sample_company_id,
                 profile=ctx["profile"],
                 return_period="122026",
                 as_of_date=date(2026, 12, 15),
@@ -1073,7 +1074,7 @@ class TestB2CAAuditPack(unittest.TestCase):
         )
         with self.assertRaises(CAAuditPackError) as cm_neg:
             build_complete_ca_audit_pack_zip(
-                company_id="default",
+                company_id=sample_company_id,
                 profile=ctx["profile"],
                 return_period="122026",
                 as_of_date=date(2026, 12, 15),
@@ -1101,7 +1102,7 @@ class TestB2CAAuditPack(unittest.TestCase):
             update={"brand_name": f"Evil Co\n{forged_line}"}
         )
         forged_zip, forged_meta = build_complete_ca_audit_pack_zip(
-            company_id="default",
+            company_id=sample_company_id,
             profile=crafted_profile,
             return_period="122026",
             as_of_date=date(2026, 12, 15),

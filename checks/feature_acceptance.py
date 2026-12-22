@@ -5636,6 +5636,7 @@ def _scenario_f13_b2_complete_ca_audit_pack_zip() -> ScenarioOutcome:
             headers = {"X-Lemon-CSRF": token_resp.json()["csrf_token"]}
             client.post("/api/v1/workspace/seed-sample", headers=headers)
             ws_seeded = store.get_workspace_state()
+            sample_company_id = ws_seeded.active_company_id
             target_bill_id = (
                 ws_seeded.verified_bills[0].bill_id
                 if ws_seeded.verified_bills
@@ -5646,11 +5647,11 @@ def _scenario_f13_b2_complete_ca_audit_pack_zip() -> ScenarioOutcome:
                 filename="../../acceptance/invoice.pdf",
                 mime_type="application/pdf",
                 file_bytes=pdf_bytes,
-                company_id="default",
+                company_id=sample_company_id,
             )
             store.record_tds_entry(
                 TDSRegisterCreateRequest(
-                    company_id="default",
+                    company_id=sample_company_id,
                     section="194C",
                     vendor_name="Acceptance Packaging Pvt Ltd",
                     vendor_pan="AABCP1234C",

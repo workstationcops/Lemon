@@ -197,10 +197,20 @@ class WorkspaceStore:
         return self.filing.save_gstr2b_recon(gstr2b_json, recon, return_period=return_period, company_id=company_id, actor=actor)
     def append_chat_exchange(self, user_text: str, assistant_text: str, *, mode: str='deterministic_grounded', citations: tuple[ChatCitation, ...]=(), ai_cost_inr: Decimal=ZERO, company_id: str | None=None) -> tuple[ChatMessageRecord, ChatMessageRecord]:
         return self.integrations.append_chat_exchange(user_text, assistant_text, mode=mode, citations=citations, ai_cost_inr=ai_cost_inr, company_id=company_id)
+    def reset_preview(self, *, company_id: str | None=None) -> dict[str, Any]:
+        return self.workspace.reset_preview(company_id=company_id)
     def reset_workspace(self, *, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:
         return self.workspace.reset_workspace(company_id=company_id, actor=actor)
     def seed_workspace(self, *, brand_profile: BrandProfile, bills: list[PurchaseBillDraft], sales_summary: SalesReconSummary, sales_recon_date: date, gstr2b_json: str, booking_date: date | None=None, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:
         return self.workspace.seed_workspace(brand_profile=brand_profile, bills=bills, sales_summary=sales_summary, sales_recon_date=sales_recon_date, gstr2b_json=gstr2b_json, booking_date=booking_date, company_id=company_id, actor=actor)
+    def seed_sample_workspace(self, *, brand_profile: BrandProfile, bills: list[PurchaseBillDraft], sales_summary: SalesReconSummary, sales_recon_date: date, gstr2b_json: str, booking_date: date | None=None, actor: str='founder') -> WorkspaceStateResponse:
+        return self.workspace.seed_sample_workspace(brand_profile=brand_profile, bills=bills, sales_summary=sales_summary, sales_recon_date=sales_recon_date, gstr2b_json=gstr2b_json, booking_date=booking_date, actor=actor)
+    def leave_sample_workspace(self, *, actor: str='founder') -> WorkspaceStateResponse:
+        return self.workspace.leave_sample_workspace(actor=actor)
+    def remove_sample_entries(self, *, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:
+        return self.workspace.remove_sample_entries(company_id=company_id, actor=actor)
+    def restore_auto_backup(self, name: str, *, actor: str='founder') -> WorkspaceStateResponse:
+        return self.workspace.restore_auto_backup(name, actor=actor)
     def is_gmail_attachment_synced(self, gmail_message_id: str, gmail_attachment_id: str, *, account_id: str='', company_id: str | None=None) -> str | None:
         return self.integrations.is_gmail_attachment_synced(gmail_message_id, gmail_attachment_id, account_id=account_id, company_id=company_id)
     def is_gmail_message_filename_synced(self, gmail_message_id: str, filename: str, *, account_id: str='', company_id: str | None=None) -> str | None:

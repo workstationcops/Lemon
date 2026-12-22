@@ -111,6 +111,7 @@ class TestA2LocalSecurityCSRF(unittest.TestCase):
                         "Origin": "http://127.0.0.1:8000",
                         CSRF_HEADER_NAME: token,
                     },
+                    json={"confirm": True},
                 )
                 self.assertEqual(r_ok.status_code, 200)
                 self.assertEqual(store.get_workspace_state().total_bills, 0)
