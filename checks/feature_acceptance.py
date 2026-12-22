@@ -18,7 +18,7 @@ import tempfile
 import tomllib
 from defusedxml import ElementTree as ET
 import zipfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -27,6 +27,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from checks.scenario_types import ScenarioOutcome
+from checks.ship_scenarios import discover_ship_scenarios
 from src.ai.banking_feed import BankingFeedClient
 from src.ai.bill_extractor import extract_bill_fields_from_text, extract_purchase_bill
 from src.ai.browser_copilot import (
@@ -202,19 +204,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_DIR = ROOT / "datasets" / "sample_d2c_month"
 REPORT_PATH = ROOT / "reports" / "latest_harness_report.md"
 ZERO = Decimal("0.00")
-
-
-@dataclass(frozen=True)
-class ScenarioOutcome:
-    feature_id: str
-    scenario_id: str
-    title: str
-    passed: bool
-    safe_end_state: str
-    books_balanced: bool
-    metrics: dict[str, Any]
-    alerts: tuple[str, ...]
-    detail: str
 
 
 def _tb_map(trial_balance) -> dict[str, tuple[Decimal, Decimal]]:
@@ -8200,6 +8189,7 @@ def run_feature_acceptance(
         ("F13", _scenario_d4_bank_triage),
         ("F13", _scenario_d5_hsn_matcher),
         ("F13", _scenario_d6_intent_safety_gstr2b),
+        *discover_ship_scenarios(),
     ]
 
     outcomes: list[ScenarioOutcome] = []
