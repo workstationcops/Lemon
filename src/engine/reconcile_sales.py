@@ -26,6 +26,7 @@ from src.engine.gst import (
     lookup_hsn,
 )
 from src.engine.ledger import Ledger
+from src.engine.payment_match import OrderReferenceIndex, SettlementMatch
 from src.ingest.shopify_csv import INDIAN_STATE_CODES
 from src.schema import (
     CreditNote,
@@ -587,7 +588,9 @@ def reconcile_d2c_sales(
         shipment_by_order[key] = sr_ship
 
     # Index Razorpay settlements with duplicate entity_id & UTR integrity guards.
+    match_index = OrderReferenceIndex(orders)
     settlements_by_order: dict[str, list[RazorpaySettlement]] = {}
+    unmatched_settlements: list[tuple[RazorpaySettlement, SettlementMatch]] = []
     seen_entity_ids: set[str] = set()
     rzp_utr_dates: dict[str, date] = {}
     for st in settlements:
@@ -669,8 +672,11 @@ def reconcile_d2c_sales(
                 else:
                     rzp_utr_dates[utr_norm] = st.settlement_date
 
-        key = _norm_id(st.order_id)
-        settlements_by_order.setdefault(key, []).append(st)
+        match = match_index.match(st)
+        if match.order_key:
+            settlements_by_order.setdefault(match.order_key, []).append(st)
+        else:
+            unmatched_settlements.append((st, match))
 
     known_order_keys: set[str] = set()
     prepaid_orders = 0
@@ -822,8 +828,8 @@ def reconcile_d2c_sales(
                                 ReconciliationException(
                                     source="razorpay",
                                     code="RAZORPAY_SETTLEMENT_MATH_ERROR",
-                                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                                    bucket=TriageBucket.A,
+                                    severity=SafeEndState.NEEDS_REVIEW,
+                                    bucket=TriageBucket.C,
                                     amount_diff=_q(expected_net - st.net_credit),
                                     narration=(
                                         f"Razorpay payment {st.entity_id} on cancelled order "
@@ -854,8 +860,8 @@ def reconcile_d2c_sales(
                                 ReconciliationException(
                                     source="razorpay",
                                     code="RAZORPAY_REFUND_MATH_ERROR",
-                                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                                    bucket=TriageBucket.A,
+                                    severity=SafeEndState.NEEDS_REVIEW,
+                                    bucket=TriageBucket.C,
                                     amount_diff=abs(_q(st.net_credit)),
                                     narration=(
                                         f"Razorpay refund {st.entity_id} on cancelled order "
@@ -1661,8 +1667,8 @@ def reconcile_d2c_sales(
                             ReconciliationException(
                                 source="razorpay",
                                 code="RAZORPAY_SETTLEMENT_MATH_ERROR",
-                                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                                bucket=TriageBucket.A,
+                                severity=SafeEndState.NEEDS_REVIEW,
+                                bucket=TriageBucket.C,
                                 amount_diff=_q(expected_net - st.net_credit),
                                 narration=(
                                     f"Razorpay settlement {st.entity_id} for {order.order_id} "
@@ -1748,8 +1754,8 @@ def reconcile_d2c_sales(
                     ReconciliationException(
                         source="razorpay",
                         code="RAZORPAY_REFUND_MATH_ERROR",
-                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                        bucket=TriageBucket.A,
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
                         amount_diff=abs(_q(rf.net_credit)),
                         narration=(
                             f"Razorpay refund {rf.entity_id} for order {order.order_id} fails "
@@ -1866,23 +1872,41 @@ def reconcile_d2c_sales(
                 )
             )
 
-    for key, st_list in settlements_by_order.items():
-        if key not in known_order_keys:
-            for st in st_list:
-                exceptions.append(
-                    ReconciliationException(
-                        source="razorpay",
-                        code="UNMATCHED_RAZORPAY_SETTLEMENT",
-                        severity=SafeEndState.NEEDS_REVIEW,
-                        bucket=TriageBucket.C,
-                        amount_diff=st.gross_amount,
-                        narration=(
-                            f"Razorpay entry {st.entity_id} (order {st.order_id}, "
-                            f"Rs {st.gross_amount}) has no matching order in your Shopify export."
-                        ),
-                        metadata={"order_id": st.order_id, "entity_id": st.entity_id},
-                    )
+    for st, match in unmatched_settlements:
+        if match.candidate_keys:
+            exceptions.append(
+                ReconciliationException(
+                    source="razorpay",
+                    code="PAYMENT_MATCHES_SEVERAL_ORDERS",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=st.gross_amount,
+                    narration=(
+                        f"Razorpay payment {st.entity_id} (Rs {st.gross_amount}) fits more "
+                        f"than one order ({', '.join(match.candidate_keys)}). Check which "
+                        "order it belongs to."
+                    ),
+                    metadata={
+                        "entity_id": st.entity_id,
+                        "candidate_order_ids": list(match.candidate_keys),
+                    },
                 )
+            )
+        else:
+            exceptions.append(
+                ReconciliationException(
+                    source="razorpay",
+                    code="UNMATCHED_RAZORPAY_SETTLEMENT",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=st.gross_amount,
+                    narration=(
+                        f"Razorpay entry {st.entity_id} (order {st.order_id}, "
+                        f"Rs {st.gross_amount}) has no matching order in your Shopify export."
+                    ),
+                    metadata={"order_id": st.order_id, "entity_id": st.entity_id},
+                )
+            )
 
     # 5. Compute overall SafeEndState (strict fail-closed hierarchy).
     if any(ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK for ex in exceptions):

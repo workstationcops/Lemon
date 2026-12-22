@@ -18,6 +18,7 @@ __all__ = [
     "ReconciliationException",
     "Posting",
     "Voucher",
+    "ShopifyTaxLine",
     "ShopifyOrderLine",
     "ShopifyOrder",
     "ShiprocketShipment",
@@ -112,6 +113,14 @@ class Voucher(BaseModel):
     lines: tuple[Posting, ...]
 
 
+class ShopifyTaxLine(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str = ""
+    rate_pct: Decimal | None = None
+    amount: Decimal = Field(default=Decimal("0.00"))
+
+
 class ShopifyOrderLine(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -139,6 +148,10 @@ class ShopifyOrder(BaseModel):
     buyer_name: str = ""
     buyer_state: str = ""
     buyer_gstin: str = ""
+    shopify_id: str = ""
+    shipping_country: str = ""
+    payment_references: tuple[str, ...] = ()
+    tax_lines: tuple[ShopifyTaxLine, ...] = ()
     subtotal: Decimal = Field(default=Decimal("0.00"))
     shipping: Decimal = Field(default=Decimal("0.00"))
     discount_amount: Decimal = Field(default=Decimal("0.00"))
@@ -184,6 +197,8 @@ class RazorpaySettlement(BaseModel):
     settlement_utr: str = ""
     settlement_date: date | None = None
     date_parse_errors: tuple[str, ...] = ()
+    payment_id: str = ""
+    match_references: tuple[str, ...] = ()
 
 
 class CreditNote(BaseModel):

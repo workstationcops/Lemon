@@ -509,12 +509,18 @@ def _scenario_f02_api_round_trip() -> ScenarioOutcome:
         and resp_clean.status_code == 200
         and clean_body.get("safe_end_state") == "auto_verified"
         and resp_block.status_code == 422
-        and block_body.get("safe_end_state") == "hard_integrity_block"
+        and block_body.get("safe_end_state") == "needs_review"
+        and "RAZORPAY_SETTLEMENT_MATH_ERROR"
+        in {
+            ex.get("code")
+            for ex in block_body.get("result", {}).get("exceptions", [])
+            if isinstance(ex, dict)
+        }
     )
     return ScenarioOutcome(
         feature_id="F02",
         scenario_id="F02-S3",
-        title="App API Boundary: 422 needs_review, 200 auto_verified & 422 hard_integrity_block",
+        title="App API Boundary: 422 needs_review, 200 auto_verified & 422 needs_review math error",
         passed=checks_ok,
         safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
         books_balanced=review_balanced and clean_balanced,
