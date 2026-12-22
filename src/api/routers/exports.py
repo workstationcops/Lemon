@@ -5,6 +5,7 @@ import base64
 import json
 import re
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter
@@ -42,7 +43,9 @@ from src.schema import (
     default_return_period,
     default_today_ist,
     PurchaseBillDraft,
+    ReconciliationException,
     SafeEndState,
+    TriageBucket,
     UnifiedFilingPrepareRequest,
 )
 
@@ -76,17 +79,57 @@ def _generate_ca_pack_artifact(
         active_bills = _build_approved_sample_drafts() if allow_sample_fallback else []
     else:
         active_bills = bills
-    batch = reconcile_purchase_bill_batch(
+    booking_dt = booking_date or default_today_ist()
+    initial_batch = reconcile_purchase_bill_batch(
         active_bills,
         brand_state=brand_state,
         brand_gstin=brand_gstin,
-        booking_date=booking_date or default_today_ist(),
+        booking_date=booking_dt,
+    )
+    clean_drafts: list[PurchaseBillDraft] = []
+    excluded_bill_notes: list[str] = []
+    for draft, bill_result in zip(active_bills, initial_batch.bills, strict=True):
+        if (
+            bill_result.safe_end_state == SafeEndState.AUTO_VERIFIED
+            and bill_result.posted_to_ledger
+        ):
+            clean_drafts.append(draft)
+            continue
+        hard_exc = next(
+            (
+                e
+                for e in bill_result.exceptions
+                if e.severity == SafeEndState.HARD_INTEGRITY_BLOCK
+            ),
+            None,
+        )
+        reason_exc = hard_exc or (
+            bill_result.exceptions[0] if bill_result.exceptions else None
+        )
+        if reason_exc is not None:
+            reason = f"{reason_exc.code} — {reason_exc.narration.strip()}"
+        else:
+            reason = (
+                bill_result.plain_english_summary.strip()
+                or "waiting for founder approval"
+            )
+        excluded_bill_notes.append(
+            f"Bill {bill_result.bill_id or draft.bill_id} "
+            f"({bill_result.vendor_name or draft.vendor_name or 'Supplier'}, "
+            f"invoice {bill_result.invoice_no or draft.invoice_no or 'N/A'}) was left out "
+            f"of this export: {reason}"
+        )
+    batch = reconcile_purchase_bill_batch(
+        clean_drafts,
+        brand_state=brand_state,
+        brand_gstin=brand_gstin,
+        booking_date=booking_dt,
     )
     if batch.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
         reason = (
             batch.exceptions[0].narration
             if batch.exceptions
-            else "One or more purchase bills have a hard integrity block."
+            else "The verified purchase ledger has a hard integrity block."
         )
         return None, f"Cannot export CA pack while hard-blocked bills exist: {reason}"
 
@@ -107,6 +150,13 @@ def _generate_ca_pack_artifact(
             "vouchers_exported": len(batch.vouchers),
             "balanced": True,
             "content": xml_text,
+            "excluded_bill_notes": excluded_bill_notes,
+            "warnings": excluded_bill_notes,
+            "safe_end_state": (
+                SafeEndState.NEEDS_REVIEW.value
+                if excluded_bill_notes
+                else SafeEndState.AUTO_VERIFIED.value
+            ),
         }, None
 
     if export_format == CAPackFormat.ZOHO_CSV:
@@ -118,6 +168,13 @@ def _generate_ca_pack_artifact(
             "vouchers_exported": len(batch.bills),
             "balanced": True,
             "content": csv_text,
+            "excluded_bill_notes": excluded_bill_notes,
+            "warnings": excluded_bill_notes,
+            "safe_end_state": (
+                SafeEndState.NEEDS_REVIEW.value
+                if excluded_bill_notes
+                else SafeEndState.AUTO_VERIFIED.value
+            ),
         }, None
 
     raw_2b = gstr2b_json.strip() or (load_sample_gstr2b_json() if allow_sample_fallback else "")
@@ -150,6 +207,13 @@ def _generate_ca_pack_artifact(
             "vouchers_exported": len(recon.items),
             "balanced": True,
             "content": export_gstr2b_recon_csv(recon),
+            "excluded_bill_notes": excluded_bill_notes,
+            "warnings": excluded_bill_notes,
+            "safe_end_state": (
+                SafeEndState.NEEDS_REVIEW.value
+                if excluded_bill_notes
+                else SafeEndState.AUTO_VERIFIED.value
+            ),
         }, None
 
     summary_obj = export_gstr3b_ca_summary_json(
@@ -157,6 +221,12 @@ def _generate_ca_pack_artifact(
         brand_gstin=brand_gstin,
         return_period=safe_period,
     )
+    if excluded_bill_notes:
+        summary_obj["excluded_bill_notes"] = list(excluded_bill_notes)
+        summary_obj["warnings"] = list(
+            dict.fromkeys([*summary_obj.get("warnings", []), *excluded_bill_notes])
+        )
+        summary_obj["safe_end_state"] = SafeEndState.NEEDS_REVIEW.value
     return {
         "export_format": export_format.value,
         "filename": f"lemon_gstr3b_ca_summary_{safe_period}.json",
@@ -165,6 +235,13 @@ def _generate_ca_pack_artifact(
         "balanced": True,
         "content": json.dumps(summary_obj, indent=2),
         "summary": summary_obj,
+        "excluded_bill_notes": excluded_bill_notes,
+        "warnings": excluded_bill_notes,
+        "safe_end_state": (
+            SafeEndState.NEEDS_REVIEW.value
+            if excluded_bill_notes
+            else SafeEndState.AUTO_VERIFIED.value
+        ),
     }, None
 
 
@@ -313,10 +390,38 @@ def _execute_ca_audit_pack_export(
     cid = ctx["company_id"]
     period = ctx["period"]
     profile = ctx["profile"]
-    period_bills = ctx["period_bills"]
+    eligible_bills = list(ctx["eligible_bills"])
+    excluded_bill_notes = list(ctx["excluded_bill_notes"])
 
+    initial_batch = reconcile_purchase_bill_batch(
+        [b.draft for b in eligible_bills],
+        brand_state=profile.brand_state,
+        brand_gstin=profile.brand_gstin,
+        booking_date=None,
+    )
+    included_bills = []
+    extra_excluded_notes: list[str] = []
+    for stored_bill, fresh_result in zip(
+        eligible_bills, initial_batch.bills, strict=True
+    ):
+        if (
+            fresh_result.safe_end_state == SafeEndState.AUTO_VERIFIED
+            and fresh_result.posted_to_ledger
+        ):
+            included_bills.append(stored_bill)
+            continue
+        first_exc = fresh_result.exceptions[0] if fresh_result.exceptions else None
+        reason = (
+            f"{first_exc.code} — {first_exc.narration.strip()}"
+            if first_exc is not None
+            else "bill could not be verified"
+        )
+        extra_excluded_notes.append(
+            f"Bill {stored_bill.bill_id} ({fresh_result.vendor_name or stored_bill.draft.vendor_name or 'Supplier'}) "
+            f"was left out of this CA audit pack: {reason}"
+        )
     purchase_batch = reconcile_purchase_bill_batch(
-        [b.draft for b in period_bills],
+        [b.draft for b in included_bills],
         brand_state=profile.brand_state,
         brand_gstin=profile.brand_gstin,
         booking_date=None,
@@ -328,9 +433,32 @@ def _execute_ca_audit_pack_export(
                 for ex in purchase_batch.exceptions
                 if ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK
             ),
-            "One or more period purchase bills have a hard integrity block.",
+            "Verified purchase ledger has a hard integrity block.",
         )
         return _audit_pack_blocked_response("PURCHASE_BILL_HARD_BLOCK", hard_note)
+
+    all_excluded_notes = list(
+        dict.fromkeys([*excluded_bill_notes, *extra_excluded_notes])
+    )
+    merged_compile_warnings = list(
+        dict.fromkeys([*ctx["compile_warnings"], *all_excluded_notes])
+    )
+    compile_exceptions = list(ctx["compile_exceptions"])
+    if extra_excluded_notes:
+        compile_exceptions.extend(
+            ReconciliationException(
+                source="export_guard",
+                code="BILL_EXCLUDED_FROM_FILING",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=Decimal("0.00"),
+                narration=note,
+            )
+            for note in extra_excluded_notes
+        )
+    resolved_audit_state = ctx["final_state"]
+    if all_excluded_notes and resolved_audit_state == SafeEndState.AUTO_VERIFIED:
+        resolved_audit_state = SafeEndState.NEEDS_REVIEW
 
     period_start_date = date(int(period[2:]), int(period[:2]), 1)
     fy = indian_fy_for_date(period_start_date)
@@ -339,7 +467,7 @@ def _execute_ca_audit_pack_export(
     tds_period_entries = store.list_tds_entries(company_id=cid, return_period=period)
 
     original_bill_files: list[tuple[str, str, str, bytes]] = []
-    for b in period_bills:
+    for b in included_bills:
         doc = store.get_bill_document(b.bill_id, company_id=cid)
         if doc is not None and len(doc[2]) > 0:
             original_bill_files.append((b.bill_id, doc[0], doc[1], doc[2]))
@@ -358,16 +486,16 @@ def _execute_ca_audit_pack_export(
             sales_summary=ctx["sales_summary"],
             sales_recon_date=ctx["sales_recon_date"],
             sales_run_id=ctx["sales_run_id"],
-            period_bills=period_bills,
+            period_bills=included_bills,
             gstr2b_recon=ctx["replayed_gstr2b_recon"],
             purchase_batch=purchase_batch,
             tds_quarter_entries=tds_quarter_entries,
             tds_period_entries=tds_period_entries,
             original_bill_files=original_bill_files,
             opening_credit_ledger=ctx["opening_credit_ledger"],
-            compile_warnings=ctx["compile_warnings"],
-            compile_exceptions=ctx["compile_exceptions"],
-            final_state=ctx["final_state"],
+            compile_warnings=merged_compile_warnings,
+            compile_exceptions=compile_exceptions,
+            final_state=resolved_audit_state,
             require_auto_verified=req.require_auto_verified,
             practitioner_name=req.practitioner_name,
         )
@@ -393,6 +521,7 @@ def _execute_ca_audit_pack_export(
             status_code=200,
             content={
                 **meta.model_dump(mode="json"),
+                "excluded_bill_notes": all_excluded_notes,
                 "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
             },
         )
@@ -407,6 +536,7 @@ def _execute_ca_audit_pack_export(
             "X-Lemon-Audit-Pack-Files": str(meta.files_count),
             "X-Lemon-Safe-End-State": meta.safe_end_state.value,
             "X-Lemon-Filing-Ready": "true" if meta.filing_ready else "false",
+            "X-Lemon-Excluded-Bills-Count": str(len(all_excluded_notes)),
             "X-Content-Type-Options": "nosniff",
         },
     )

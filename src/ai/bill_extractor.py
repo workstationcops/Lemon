@@ -1,4 +1,4 @@
-"""Purchase bill field extractor (cost-first: PDF/text first, Gemini 2.5 Flash multimodal fallback).
+"""Purchase bill field extractor (cost-first: PDF/text first, Gemini multimodal fallback).
 
 Strictly isolated inside src/ai/: MUST NEVER import src.engine. All GSTIN Mod-36 checksums,
 arithmetic checks, Sec 17(5) rules, RCM, and Dr == Cr postings happen deterministically
@@ -83,7 +83,10 @@ GEMINI_BILL_SYSTEM_PROMPT = (
     "'proposal_or_quote', 'personal_consumer_receipt', 'other_non_invoice'), buyer_name, buyer_gstin, "
     "rejection_reason, vendor_name, vendor_gstin, invoice_no, invoice_date (YYYY-MM-DD or null), "
     "place_of_supply, hsn_or_sac, description, currency (INR or USD), usd_amount, fx_rate, "
-    "taxable_value, cgst, sgst, igst, total_amount, confidence (0.00 to 1.00)."
+    "taxable_value, cgst, sgst, igst, other_charges, round_off, total_amount, "
+    "reverse_charge_printed (boolean or null: whether the bill prints 'reverse charge' / RCM), "
+    "buyer_gstin_on_bill (boolean or null: whether the buyer's GSTIN is printed on the bill), "
+    "confidence (0.00 to 1.00)."
 )
 
 
@@ -721,6 +724,23 @@ def extract_bill_fields_from_text(
     )
 
 
+def _safe_model_slug(raw: str) -> str:
+    """Return a safe metadata slug for the actual model used (never a hardcoded name)."""
+    cleaned = re.sub(r"[^a-z0-9._-]+", "_", (raw or "").strip().lower()).strip("_")
+    return cleaned or "gemini"
+
+
+def _parse_optional_bool(raw: Any) -> bool | None:
+    if raw is None or isinstance(raw, bool):
+        return raw
+    text = str(raw).strip().lower()
+    if text in {"true", "yes", "y", "1"}:
+        return True
+    if text in {"false", "no", "n", "0"}:
+        return False
+    return None
+
+
 def _draft_from_gemini_json(
     payload: dict[str, Any],
     *,
@@ -730,12 +750,15 @@ def _draft_from_gemini_json(
     ai_cost_inr: Decimal,
     raw_excerpt: str,
     source_text: str = "",
+    model_name: str = "",
 ) -> PurchaseBillDraft:
     inv_date, date_ok = _parse_date_strict(payload.get("invoice_date"))
     taxable, t_ok = _safe_decimal(payload.get("taxable_value"), ZERO)
     cgst, c_ok = _safe_decimal(payload.get("cgst"), ZERO)
     sgst, s_ok = _safe_decimal(payload.get("sgst"), ZERO)
     igst, i_ok = _safe_decimal(payload.get("igst"), ZERO)
+    other_charges, oc_ok = _safe_decimal(payload.get("other_charges"), ZERO)
+    round_off, ro_ok = _safe_decimal(payload.get("round_off"), ZERO)
     total, tot_ok = _safe_decimal(payload.get("total_amount"), ZERO)
     usd_amt, u_ok = _safe_decimal(payload.get("usd_amount"), ZERO)
     fx_rate, f_ok = _safe_decimal(
@@ -749,12 +772,26 @@ def _draft_from_gemini_json(
     conf = _parse_confidence(payload.get("confidence"))
     if conf is None:
         conf = Decimal("0.85")
-    if not (date_ok and t_ok and c_ok and s_ok and i_ok and tot_ok and u_ok and f_ok):
+    if not (
+        date_ok
+        and t_ok
+        and c_ok
+        and s_ok
+        and i_ok
+        and oc_ok
+        and ro_ok
+        and tot_ok
+        and u_ok
+        and f_ok
+    ):
         conf = min(conf, Decimal("0.70"))
 
     currency = str(payload.get("currency") or "INR").strip().upper()
     if currency not in {"INR", "USD"}:
         currency = "INR"
+
+    reverse_charge_printed = _parse_optional_bool(payload.get("reverse_charge_printed"))
+    buyer_gstin_on_bill = _parse_optional_bool(payload.get("buyer_gstin_on_bill"))
 
     raw_gstin = str(payload.get("vendor_gstin") or "").strip().upper()[:15]
     if currency == "USD" or (
@@ -836,10 +873,14 @@ def _draft_from_gemini_json(
         cgst=cgst,
         sgst=sgst,
         igst=igst,
+        other_charges=other_charges,
+        round_off=round_off,
+        reverse_charge_printed=reverse_charge_printed,
+        buyer_gstin_on_bill=buyer_gstin_on_bill,
         total_amount=total,
         confidence=conf,
         sec_17_5_hint=sec_17_5_hint,
-        extractor_mode="live_gemini_2.5_flash",
+        extractor_mode=f"live_{_safe_model_slug(model_name)}",
         ai_cost_inr=ai_cost_inr.quantize(FOUR_DP, rounding=ROUND_HALF_UP),
         raw_excerpt=raw_excerpt[:280],
     )
@@ -1048,7 +1089,7 @@ def _extract_purchase_bill_core(
 
     # Prompt-injection quarantine (live or offline) runs BEFORE deterministic GST
     # screening so injections are never silently skipped. Live Decisions quarantine
-    # and all Gmail/upload screening paths NEVER call Gemini 2.5 Flash OCR.
+    # and all Gmail/upload screening paths NEVER call Gemini OCR.
     injection_suspected = (
         gate.action == "needs_review"
         and "PROMPT_INJECTION_SUSPECTED" in gate.warnings
@@ -1324,6 +1365,7 @@ def _extract_purchase_bill_core(
                         ai_cost_inr=Decimal(str(resp.cost_inr)),
                         raw_excerpt=clean_text,
                         source_text=clean_text,
+                        model_name=gw.model,
                     )
                     decision = (
                         _reject_if_own_sales_invoice(
@@ -1404,6 +1446,7 @@ def _extract_purchase_bill_core(
                     bill_id=bill_id,
                     ai_cost_inr=Decimal(str(resp.cost_inr)),
                     raw_excerpt=f"Extracted from {filename or mime_type}",
+                    model_name=gw.model,
                 )
                 decision = (
                     _reject_if_own_sales_invoice(
@@ -1499,7 +1542,7 @@ def extract_purchase_bill(
     sender: str = "",
     gateway: AIGateway | None = None,
 ) -> PurchaseBillDraft:
-    """Extract purchase bill fields cost-first: deterministic text/PDF -> Gemini 2.5 Flash."""
+    """Extract purchase bill fields cost-first: deterministic text/PDF -> Gemini fallback."""
     draft, _ = _extract_purchase_bill_core(
         raw_text=raw_text,
         file_bytes=file_bytes,

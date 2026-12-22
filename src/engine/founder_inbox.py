@@ -184,6 +184,61 @@ def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
     return [{"label": "Approve & save", "body": {"founder_approved": True}}]
 
 
+_SALES_PROBLEM_TITLES: dict[str, str] = {
+    "MISSING_BUYER_STATE": "Order {ref} is missing the buyer's state",
+    "NON_INR_ORDER": "Order {ref} is in a foreign currency",
+    "INVALID_ORDER_AMOUNTS": "Order {ref} has broken totals",
+    "ORDER_MATH_DRIFT": "Order {ref} totals do not add up",
+    "TAX_RATE_MISMATCH": "Order {ref} GST rate needs a check",
+    "ZERO_TAX_ON_TAXABLE_GOODS": "Order {ref} charged 0% GST on taxable goods",
+    "PARTIAL_COD_SPLIT_UNKNOWN": "Partial-COD order {ref} has no shipment record",
+    "INVALID_PARTIAL_COD_SPLIT": "Partial-COD split is invalid on order {ref}",
+    "PREPAID_UNSETTLED": "Order {ref} payment not yet matched in Razorpay",
+    "UNMATCHED_RAZORPAY_SETTLEMENT": "Razorpay payment {ref} has no matching order",
+    "UNMATCHED_SHIPROCKET_SHIPMENT": "Courier shipment {ref} has no matching order",
+    "COD_REMITTANCE_PENDING": "Order {ref} COD cash not yet paid out",
+    "COD_MISSING_UTR": "Order {ref} COD payout is missing its bank UTR",
+    "COD_SHORT_REMITTANCE": "Order {ref} COD payout is short",
+    "COD_OVER_REMITTANCE": "Order {ref} COD payout is higher than expected",
+    "SHIPROCKET_WEIGHT_DISCREPANCY": "Courier overcharged for parcel weight on {ref}",
+    "ORDER_MISSING_SHIPMENT": "Order {ref} has no courier shipment record",
+    "CANCELLED_ORDER_HAS_SETTLEMENT": "Cancelled order {ref} still has a payment",
+    "CANCELLED_ORDER_HAS_COURIER_CHARGES": "Cancelled order {ref} still has courier charges",
+}
+
+_SALES_MONEY_COVERED_CODES = frozenset(
+    {"COD_REMITTANCE_PENDING", "SHIPROCKET_WEIGHT_DISCREPANCY"}
+)
+
+
+def _sales_exception_order_refs(metadata: dict[str, object]) -> list[str]:
+    order_ref = str(metadata.get("order_id") or "").strip()
+    if order_ref:
+        return [order_ref]
+    awb = str(metadata.get("awb") or "").strip()
+    if awb:
+        return [awb]
+    entity_id = str(metadata.get("entity_id") or "").strip()
+    if entity_id:
+        return [entity_id]
+    candidates = metadata.get("candidate_order_ids")
+    if isinstance(candidates, list):
+        clean = [str(item).strip() for item in candidates if str(item).strip()]
+        if clean:
+            return clean
+    return []
+
+
+def _sales_exception_title(exc_code: str, order_ref: str) -> str:
+    template = _SALES_PROBLEM_TITLES.get(exc_code)
+    if template:
+        return template.format(ref=order_ref or "on your sales file")
+    readable = exc_code.replace("_", " ").strip().lower()
+    if order_ref:
+        return f"Check {readable} on order {order_ref}"
+    return f"Check sales problem: {readable}"
+
+
 def _fmt_inr(amount: Decimal) -> str:
     """Format Decimal as exact Indian comma-grouped Rupee string without floats."""
     q = _q(amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -563,6 +618,55 @@ def build_founder_inbox(
                 )
             )
 
+        for problem_index, problem in enumerate(sales.exceptions, start=1):
+            refs = _sales_exception_order_refs(problem.metadata)
+            ref_text = ", ".join(refs) if refs else "the affected entry"
+            narration = problem.narration.strip() or problem.code
+            if refs and not all(ref in narration for ref in refs):
+                reason_text = f"Affected order(s): {ref_text}. {narration}"
+            else:
+                reason_text = narration
+            impact = abs(_q(problem.amount_diff))
+            if impact > ZERO:
+                impact_value: Decimal | None = impact
+                impact_label = f"{_fmt_inr(impact)} at risk"
+            else:
+                impact_value = None
+                impact_label = "Needs your confirmation"
+            slug = re.sub(r"[^A-Za-z0-9]+", "-", ref_text).strip("-").lower() or "sales"
+            items.append(
+                FounderInboxItem(
+                    id=f"sales-problem-{problem_index}-{problem.code.lower()}-{slug}",
+                    category=FounderInboxCategory.MONEY_RECOVERY,
+                    urgency=(
+                        FounderInboxUrgency.HIGH
+                        if problem.severity == SafeEndState.HARD_INTEGRITY_BLOCK
+                        or impact > ZERO
+                        else FounderInboxUrgency.NORMAL
+                    ),
+                    title=_sales_exception_title(problem.code, ref_text),
+                    plain_reason=reason_text,
+                    rupee_impact=impact_value,
+                    rupee_impact_label=impact_label,
+                    action_kind="review_cod",
+                    action_label="See order in Money & Tax",
+                    action_payload={
+                        "target_tab": "this_month",
+                        "code": problem.code,
+                        "severity": problem.severity.value,
+                        "order_ids": refs,
+                        "order_id": refs[0] if refs else "",
+                        "amount_diff": str(impact),
+                        "return_period": sales.return_period,
+                    },
+                    ca_technical_details=(
+                        f"Sales Recon ({sales.recon_date.isoformat()}): {problem.code} | "
+                        f"Severity: {problem.severity.value} | Order(s): {ref_text} | "
+                        f"Amount: {_fmt_inr(impact)} | {narration}"
+                    ),
+                )
+            )
+
     # 3. GSTR-2B supplier nudges -> 1-click WhatsApp reminders
     g2b = ws.latest_gstr2b_recon
     if g2b is not None:
@@ -720,10 +824,18 @@ def build_founder_inbox(
         safe_credit = _q(ws.verified_goods_itc + ws.verified_services_itc)
         at_risk_2b = ZERO
 
+    sales_problem_risk = ZERO
+    if sales is not None:
+        for problem in sales.exceptions:
+            if problem.code in _SALES_MONEY_COVERED_CODES:
+                continue
+            sales_problem_risk = _q(sales_problem_risk + abs(_q(problem.amount_diff)))
+
     money_at_risk = _q(
         at_risk_2b
         + (sales.cod_pending_total if sales is not None else ZERO)
         + (sales.weight_discrepancy_total if sales is not None else ZERO)
+        + sales_problem_risk
     )
 
     action_items_count = sum(

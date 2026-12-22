@@ -4396,10 +4396,11 @@ def _scenario_f09_a5b_real_company_filing_ui_e2e() -> ScenarioOutcome:
         and ws_body.get("verified_rcm_igst_payable") == "596.70"
         and (ws_body.get("latest_sales_recon") or {}).get("return_period") == "122026"
         and r_put.status_code == 200
-        and r_prep.status_code == 200
-        and body.get("status") == "auto_verified"
-        and body.get("safe_end_state") == "auto_verified"
-        and body.get("exceptions") == []
+        and r_prep.status_code == 422
+        and body.get("status") == "review_draft"
+        and body.get("safe_end_state") == "needs_review"
+        and "Verified Cleanly" not in body.get("plain_english_summary", "")
+        and "TAX_RATE_MISMATCH" in {e.get("code") for e in body.get("exceptions", [])}
         and body.get("has_sales_data") is True
         and body.get("outward_lines_count") == 3
         and len(b2cl) == 1

@@ -12,6 +12,7 @@ from starlette.background import BackgroundTask
 from src import app_control
 from src.db.migrations import normalize_return_period
 from src.db.store import WorkspaceStore, resolve_default_db_path
+from src.engine.gst import validate_gstin
 from src.engine.gsp_bridge import (
     load_sample_gsp_bundle,
     prepare_gsp_filing_bundle,
@@ -41,6 +42,7 @@ from src.schema import (
     OpeningCreditLedgerUpdateRequest,
     ReconciliationException,
     SafeEndState,
+    StoredPurchaseBill,
     TriageBucket,
     UnifiedFilingPrepareRequest,
 )
@@ -125,6 +127,104 @@ def _filing_q(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _excluded_bill_note(stored_bill: StoredPurchaseBill) -> str:
+    """Plain-English note explaining why one bill was left out of the return/exports."""
+    result = stored_bill.result
+    draft = stored_bill.draft
+    vendor = result.vendor_name.strip() or draft.vendor_name.strip() or stored_bill.bill_id
+    invoice = result.invoice_no.strip() or draft.invoice_no.strip() or "no invoice number"
+    total = _filing_q(result.total_amount if result.total_amount > Decimal("0.00") else draft.total_amount)
+    hard_exc = next(
+        (e for e in result.exceptions if e.severity == SafeEndState.HARD_INTEGRITY_BLOCK),
+        None,
+    )
+    reason_exc = hard_exc or (result.exceptions[0] if result.exceptions else None)
+    if reason_exc is not None:
+        reason = f"{reason_exc.code} — {reason_exc.narration.strip()}"
+    else:
+        reason = (
+            result.plain_english_summary.strip()
+            or "waiting for your approval before it can be booked"
+        )
+    return (
+        f"Bill {stored_bill.bill_id} ({vendor}, invoice {invoice}, Rs {total}) was left out of "
+        f"this return: {reason} Fix it in To-Do and prepare again."
+    )
+
+
+def _honest_filing_summary(
+    *,
+    final_state: SafeEndState,
+    period: str,
+    prep_summary: str,
+    no_sales_uploaded: bool,
+    nil_return_confirmed: bool,
+    orders_total_count: int,
+    orders_included_count: int,
+    orders_excluded_reasons: list[str],
+    excluded_bill_notes: list[str],
+    exceptions: list[ReconciliationException],
+    warnings: list[str],
+    gstr1_valid: bool,
+    gstr3b_valid: bool,
+) -> str:
+    """Derive the founder summary strictly from the FINAL safe end-state."""
+    if final_state == SafeEndState.HARD_INTEGRITY_BLOCK:
+        if not gstr1_valid or not gstr3b_valid:
+            return (
+                f"Filing blocked for {period}: the official GSTN JSON schema check failed. "
+                "Fix the highlighted data before these files can be used."
+            )
+        hard_exceptions = [
+            e for e in exceptions if e.severity == SafeEndState.HARD_INTEGRITY_BLOCK
+        ]
+        first = hard_exceptions[0] if hard_exceptions else None
+        detail = f" {first.narration.strip()}" if first and first.narration.strip() else ""
+        return (
+            f"Filing blocked for {period}: fix {max(len(hard_exceptions), 1)} integrity "
+            f"error(s) before these GST files can be used.{detail}"
+        )
+
+    if final_state == SafeEndState.NEEDS_REVIEW:
+        parts: list[str] = []
+        if no_sales_uploaded and not nil_return_confirmed:
+            parts.append(
+                "No sales uploaded for this month yet. Upload your sales CSVs, or confirm if this is a Nil return."
+            )
+        elif orders_total_count > 0 and orders_excluded_reasons:
+            parts.append(
+                f"{orders_included_count} of {orders_total_count} orders included in this return. "
+                f"{len(orders_excluded_reasons)} order issue(s) were left out or flagged — review the reasons before filing."
+            )
+        if excluded_bill_notes:
+            parts.append(
+                f"{len(excluded_bill_notes)} purchase bill(s) were left out of this return until fixed."
+            )
+        if any(
+            e.code == "INVALID_BUYER_GSTIN_TREATED_B2CS" for e in exceptions
+        ):
+            parts.append(
+                "A mistyped customer GSTIN was safely filed as B2C (B2CS) without B2B credit; "
+                "fix or confirm the buyer GSTIN before filing."
+            )
+        if not parts:
+            review_count = sum(
+                1 for e in exceptions if e.severity == SafeEndState.NEEDS_REVIEW
+            )
+            parts.append(
+                f"Draft prepared for {period}, but {review_count or len(warnings) or 1} "
+                "item(s) need review before filing."
+            )
+        return " ".join(parts)
+
+    if no_sales_uploaded:
+        return (
+            f"Nil return confirmed for {period}: no sales uploaded, and GSTR-1/GSTR-3B passed "
+            "schema validation with Rs 0.00 tax."
+        )
+    return prep_summary
+
+
 @router.get("/api/v1/filing/credit-ledger/{return_period}")
 def get_filing_credit_ledger_endpoint(
     return_period: str,
@@ -195,21 +295,94 @@ def _compile_period_filing_context(
     has_sales_data = sales_run is not None
     sales_run_id = ""
     g2b_run_id = ""
-    rcm_bills_count = sum(1 for b in bills if b.result.is_rcm)
+    eligible_bills = [
+        b
+        for b in bills
+        if b.result.posted_to_ledger
+        and b.result.safe_end_state == SafeEndState.AUTO_VERIFIED
+    ]
+    excluded_bills = [b for b in bills if b not in eligible_bills]
+    excluded_bill_notes: list[str] = []
+    for excluded_bill in excluded_bills:
+        note = _excluded_bill_note(excluded_bill)
+        excluded_bill_notes.append(note)
+        compile_warnings.append(note)
+        compile_exceptions.append(
+            ReconciliationException(
+                source="filing_compiler",
+                code="BILL_EXCLUDED_FROM_FILING",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=_filing_q(abs(excluded_bill.result.total_amount)),
+                narration=note,
+                metadata={
+                    "bill_id": excluded_bill.bill_id,
+                    "vendor_name": excluded_bill.result.vendor_name,
+                    "invoice_no": excluded_bill.result.invoice_no,
+                    "safe_end_state": excluded_bill.result.safe_end_state.value,
+                },
+            )
+        )
+    rcm_bills_count = sum(1 for b in eligible_bills if b.result.is_rcm)
     outward_lines: list[GSPOutwardSupplyLine] = []
     converted_cn_count = 0
     sales_summary_out = None
     sales_recon_date_out = None
+    orders_total_count = 0
+    orders_included_count = 0
+    orders_excluded_reasons: list[str] = []
+    included_order_ids: set[str] = set()
+    no_sales_uploaded = sales_run is None
+    legacy_sales_aggregated = False
 
     if sales_run is not None:
         summary, recon_date, _run_id = sales_run
         sales_summary_out = summary
         sales_recon_date_out = recon_date
         sales_run_id = _run_id
+        orders_total_count = summary.total_orders
+        no_sales_uploaded = summary.total_orders == 0
         for ex in summary.exceptions:
-            if ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK:
+            if ex.severity in {
+                SafeEndState.HARD_INTEGRITY_BLOCK,
+                SafeEndState.NEEDS_REVIEW,
+            }:
                 compile_exceptions.append(ex)
-        outward_lines.extend(summary.outward_lines)
+        for raw_line in summary.outward_lines:
+            recipient = raw_line.recipient_gstin.strip().upper()
+            if recipient:
+                gstin_check = validate_gstin(recipient)
+                if not gstin_check.valid:
+                    compile_exceptions.append(
+                        ReconciliationException(
+                            source="filing_compiler",
+                            code="INVALID_BUYER_GSTIN_TREATED_B2CS",
+                            severity=SafeEndState.NEEDS_REVIEW,
+                            bucket=TriageBucket.C,
+                            amount_diff=_filing_q(
+                                raw_line.cgst + raw_line.sgst + raw_line.igst
+                            ),
+                            narration=(
+                                f"Order {raw_line.doc_no} has an invalid customer GSTIN "
+                                f"'{recipient}' ({gstin_check.error}). It was filed safely as "
+                                "B2C (B2CS) without B2B credit; fix or confirm the buyer GSTIN "
+                                "in Shopify before filing."
+                            ),
+                            metadata={
+                                "order_id": raw_line.doc_no,
+                                "recipient_gstin": recipient,
+                            },
+                        )
+                    )
+                    outward_lines.append(
+                        raw_line.model_copy(
+                            update={"supply_kind": "b2c", "recipient_gstin": ""}
+                        )
+                    )
+                    included_order_ids.add(raw_line.doc_no)
+                    continue
+            outward_lines.append(raw_line)
+            included_order_ids.add(raw_line.doc_no)
         for cn in summary.credit_notes:
             state_code = normalize_state_code(cn.buyer_state)
             if state_code not in STATE_CODE_TO_GST_PREFIX:
@@ -255,6 +428,7 @@ def _compile_period_filing_context(
                 elif posting.account == "Sales_Returns_RTO":
                     sales_ret_leg = _filing_q(sales_ret_leg + max(z, posting.dr - posting.cr))
             if out_cgst_leg > z or out_sgst_leg > z or out_igst_leg > z:
+                legacy_sales_aggregated = True
                 taxable_leg = max(z, _filing_q(sales_rev_leg - sales_ret_leg))
                 seller_code = normalize_state_code(profile.brand_state)
                 seller_pos = STATE_CODE_TO_GST_PREFIX.get(
@@ -361,6 +535,26 @@ def _compile_period_filing_context(
                         metadata={"return_period": period},
                     )
                 )
+        if legacy_sales_aggregated:
+            orders_included_count = orders_total_count
+        else:
+            orders_included_count = min(orders_total_count, len(included_order_ids))
+        if orders_total_count > 0:
+            excluded_order_ids: set[str] = set()
+            for ex in summary.exceptions:
+                order_id = str(ex.metadata.get("order_id") or "").strip()
+                if order_id and order_id not in included_order_ids:
+                    excluded_order_ids.add(order_id)
+                    reason = ex.narration.strip() or f"{ex.code} on order {order_id}"
+                    if reason not in orders_excluded_reasons:
+                        orders_excluded_reasons.append(reason)
+            unexplained_orders = (
+                orders_total_count - orders_included_count - len(excluded_order_ids)
+            )
+            if unexplained_orders > 0 and summary.cancelled_or_unshipped_orders > 0:
+                orders_excluded_reasons.append(
+                    f"{min(unexplained_orders, summary.cancelled_or_unshipped_orders)} cancelled or unshipped order(s) did not produce a GST tax invoice."
+                )
     else:
         compile_warnings.append(
             f"No saved sales reconciliation run found for {period}."
@@ -370,7 +564,7 @@ def _compile_period_filing_context(
                 b.result.posted_to_ledger
                 and b.result.safe_end_state == SafeEndState.AUTO_VERIFIED
                 and (b.result.eligible_goods_itc + b.result.eligible_services_itc) > z
-                for b in bills
+                for b in eligible_bills
             ):
                 compile_exceptions.append(
                     ReconciliationException(
@@ -387,6 +581,22 @@ def _compile_period_filing_context(
                     )
                 )
 
+    if no_sales_uploaded and not request.nil_return_confirmed:
+        compile_exceptions.append(
+            ReconciliationException(
+                source="filing_compiler",
+                code="NO_SALES_UPLOADED_FOR_PERIOD",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=z,
+                narration=(
+                    "No sales uploaded for this month yet. Upload your sales CSVs, or "
+                    "confirm if this is a Nil return."
+                ),
+                metadata={"return_period": period},
+            )
+        )
+
     rcm_taxable = z
     rcm_igst_req = z
     rcm_cgst_req = z
@@ -395,10 +605,8 @@ def _compile_period_filing_context(
     booked_domestic_rcm_c = z
     booked_domestic_rcm_s = z
     posted_domestic_itc = z
-    for stored_bill in bills:
+    for stored_bill in eligible_bills:
         res = stored_bill.result
-        if not res.posted_to_ledger or res.safe_end_state != SafeEndState.AUTO_VERIFIED:
-            continue
         if res.is_rcm:
             rcm_taxable = _filing_q(rcm_taxable + res.taxable_value)
             rcm_igst_req = _filing_q(rcm_igst_req + res.rcm_igst_payable)
@@ -459,7 +667,7 @@ def _compile_period_filing_context(
             g2b_run_id = _g2b_run_id
             try:
                 g2b_doc = parse_gstr2b_json(raw_gstr2b)
-                period_bill_ids = {b.bill_id for b in bills}
+                period_bill_ids = {b.bill_id for b in eligible_bills}
                 cf_ids = set(request.carry_forward_bill_ids)
                 all_drafts = store.get_saved_drafts(company_id=cid)
                 selected_drafts = [
@@ -724,6 +932,7 @@ def _compile_period_filing_context(
     has_review = (
         prep.safe_end_state == SafeEndState.NEEDS_REVIEW
         or any(e.severity == SafeEndState.NEEDS_REVIEW for e in compile_exceptions)
+        or (no_sales_uploaded and not request.nil_return_confirmed)
     )
     if has_hard:
         final_state = SafeEndState.HARD_INTEGRITY_BLOCK
@@ -731,6 +940,23 @@ def _compile_period_filing_context(
         final_state = SafeEndState.NEEDS_REVIEW
     else:
         final_state = SafeEndState.AUTO_VERIFIED
+
+    all_warnings = list(dict.fromkeys([*prep.warnings, *compile_warnings]))
+    plain_english_summary = _honest_filing_summary(
+        final_state=final_state,
+        period=period,
+        prep_summary=prep.plain_english_summary,
+        no_sales_uploaded=no_sales_uploaded,
+        nil_return_confirmed=request.nil_return_confirmed,
+        orders_total_count=orders_total_count,
+        orders_included_count=orders_included_count,
+        orders_excluded_reasons=orders_excluded_reasons,
+        excluded_bill_notes=excluded_bill_notes,
+        exceptions=all_exceptions,
+        warnings=all_warnings,
+        gstr1_valid=gstr1_valid,
+        gstr3b_valid=gstr3b_valid,
+    )
 
     schema_validation = {
         "gstr1_valid": gstr1_valid,
@@ -744,6 +970,14 @@ def _compile_period_filing_context(
         "profile": profile,
         "as_of_date": as_of_date,
         "prep": prep,
+        "plain_english_summary": plain_english_summary,
+        "orders_total_count": orders_total_count,
+        "orders_included_count": orders_included_count,
+        "orders_excluded_reasons": orders_excluded_reasons,
+        "excluded_bill_notes": excluded_bill_notes,
+        "eligible_bills": eligible_bills,
+        "no_sales_uploaded": no_sales_uploaded,
+        "nil_return_confirmed": request.nil_return_confirmed,
         "gstr1_offline_text": gstr1_offline_text,
         "gstr3b_offline_text": gstr3b_offline_text,
         "gstr1_errors": gstr1_errors,
@@ -760,6 +994,7 @@ def _compile_period_filing_context(
         "eff_open_s": eff_open_s,
         "compile_warnings": compile_warnings,
         "compile_exceptions": compile_exceptions,
+        "all_warnings": all_warnings,
         "final_state": final_state,
         "replayed_gstr2b_recon": replayed_gstr2b_recon,
         "gstr2b_replay_failed": gstr2b_replay_failed,
@@ -805,7 +1040,14 @@ def prepare_unified_filing_endpoint(
     profile = ctx["profile"]
     prep = ctx["prep"]
     final_state = ctx["final_state"]
+    final_summary = ctx["plain_english_summary"]
     prep_dump = prep.model_dump(mode="json")
+    prep_dump["safe_end_state"] = final_state.value
+    prep_dump["plain_english_summary"] = final_summary
+    prep_dump["warnings"] = list(ctx["all_warnings"])
+    prep_dump["exceptions"] = [
+        e.model_dump(mode="json") for e in ctx["all_exceptions"]
+    ]
     response_body: dict[str, Any] = {
         "status": (
             "auto_verified"
@@ -817,14 +1059,21 @@ def prepare_unified_filing_endpoint(
         "return_period": period,
         "taxpayer_gstin": profile.brand_gstin,
         "brand_name": profile.brand_name,
-        "plain_english_summary": prep.plain_english_summary,
+        "plain_english_summary": final_summary,
         "compiled_sources": {
             "sales_run_id": ctx["sales_run_id"],
             "gstr2b_run_id": ctx["g2b_run_id"],
             "purchase_bills_count": len(ctx["period_bills"]),
+            "excluded_bills_count": len(ctx["excluded_bill_notes"]),
             "rcm_bills_count": ctx["rcm_bills_count"],
         },
         "has_sales_data": ctx["has_sales_data"],
+        "orders_total_count": ctx["orders_total_count"],
+        "orders_included_count": ctx["orders_included_count"],
+        "orders_excluded_reasons": ctx["orders_excluded_reasons"],
+        "excluded_bill_notes": ctx["excluded_bill_notes"],
+        "nil_return_confirmed": ctx["nil_return_confirmed"],
+        "is_nil_return": bool(prep.is_nil_return),
         "outward_lines_count": len(ctx["outward_lines"]),
         "credit_notes_count": ctx["converted_cn_count"],
         "rcm_taxable_value": str(ctx["rcm_taxable"]),
@@ -846,7 +1095,7 @@ def prepare_unified_filing_endpoint(
         "gstr1_valid": ctx["gstr1_valid"],
         "gstr3b_valid": ctx["gstr3b_valid"],
         "result": prep_dump,
-        "warnings": list(prep.warnings) + list(ctx["compile_warnings"]),
+        "warnings": list(ctx["all_warnings"]),
         "exceptions": [e.model_dump(mode="json") for e in ctx["all_exceptions"]],
     }
     if final_state == SafeEndState.AUTO_VERIFIED and ctx["gstr1_valid"] and ctx["gstr3b_valid"]:

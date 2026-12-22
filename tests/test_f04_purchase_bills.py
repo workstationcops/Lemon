@@ -332,7 +332,7 @@ class TestF04PurchaseBills(unittest.TestCase):
             self.assertEqual(img_draft.confidence, ZERO)
             self.assertEqual(img_draft.ai_cost_inr, ZERO)
 
-            # Live mocked Gemini 2.5 Flash multimodal call + INR cost ledger write
+            # Live mocked Gemini multimodal call + INR cost ledger write
             gw_live = AIGateway(
                 ledger_path=ledger_file,
                 offline_mode=False,
@@ -384,7 +384,9 @@ class TestF04PurchaseBills(unittest.TestCase):
                     source=PurchaseBillSource.WHATSAPP_PHOTO,
                     gateway=gw_live,
                 )
-            self.assertEqual(live_draft.extractor_mode, "live_gemini_2.5_flash")
+            self.assertEqual(live_draft.extractor_mode, f"live_{gw_live.model}")
+            self.assertIn("gemini", live_draft.extractor_mode)
+            self.assertNotIn("2.5", live_draft.extractor_mode)
             self.assertEqual(live_draft.vendor_gstin, "27AABCP3322K1ZI")
             self.assertEqual(live_draft.confidence, Decimal("0.94"))
             self.assertGreater(live_draft.ai_cost_inr, ZERO)
