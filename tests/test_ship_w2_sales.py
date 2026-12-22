@@ -677,6 +677,18 @@ class TestW2SalesPerRateAndInvoiceRules(_StoreCase):
 
         # End-to-end filing prepare must NOT falsely raise DUPLICATE_OUTWARD_DOC_NO
         # when one invoice has distinct GST-rate lines (5% tee + 18% perfume).
+        prof = self.client.post(
+            "/api/v1/workspace/profile",
+            json={
+                "brand_name": "Mixed Cart Brand Pvt Ltd",
+                "brand_gstin": "27AABCL1234C1Z4",
+                "brand_state": "MH",
+                "entity_type": "private_limited",
+                "prior_fy_turnover_inr": "15000000.00",
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(prof.status_code, 200, prof.text)
         prep = self.client.post(
             "/api/v1/filing/prepare/122026",
             json={"as_of_date": "2027-01-05"},

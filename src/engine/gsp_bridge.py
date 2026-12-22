@@ -837,7 +837,11 @@ def _validate_and_aggregate_supply_lines(
     validated_lines: list[GSPOutwardSupplyLine] = []
     prior_batch_docs = frozenset(seen_doc_nos)
     batch_doc_meta: dict[str, tuple[str, str, str]] = {}
+    batch_doc_splittable: dict[str, bool] = {}
     batch_doc_line_keys: set[tuple[str, str, str]] = set()
+    valid_slab_strs = frozenset(
+        {"0", "0.1", "0.25", "1", "1.5", "3", "5", "6", "7.5", "12", "18", "28", "40"}
+    )
 
     for line in lines:
         kind = line.supply_kind.strip().lower()
@@ -848,6 +852,7 @@ def _validate_and_aggregate_supply_lines(
             line.place_of_supply.strip(),
         )
         rate_key = ""
+        line_splittable = False
         if (
             _is_safe_decimal(line.taxable_value)
             and _is_safe_decimal(line.cgst)
@@ -858,17 +863,30 @@ def _validate_and_aggregate_supply_lines(
             and line.sgst >= ZERO
             and line.igst >= ZERO
         ):
+            q_tx = _q(line.taxable_value)
+            q_c = _q(line.cgst)
+            q_s = _q(line.sgst)
+            q_i = _q(line.igst)
             rate_key = infer_gst_rate_pct(
-                _q(line.taxable_value),
-                _q(line.cgst),
-                _q(line.sgst),
-                _q(line.igst),
+                q_tx,
+                q_c,
+                q_s,
+                q_i,
                 explicit_rate=line.gst_rate_pct,
             )
+            no_mixed_heads = not ((q_c > ZERO or q_s > ZERO) and q_i > ZERO)
+            line_splittable = no_mixed_heads and rate_key in valid_slab_strs
         line_sig = (doc_key, line.hsn_code.strip().upper(), rate_key)
         is_duplicate = (
             doc_key in prior_batch_docs
-            or (doc_key in batch_doc_meta and batch_doc_meta[doc_key] != doc_meta)
+            or (
+                doc_key in batch_doc_meta
+                and (
+                    batch_doc_meta[doc_key] != doc_meta
+                    or not batch_doc_splittable.get(doc_key, False)
+                    or not line_splittable
+                )
+            )
             or line_sig in batch_doc_line_keys
         )
         if is_duplicate:
@@ -884,6 +902,9 @@ def _validate_and_aggregate_supply_lines(
             )
             continue
         batch_doc_meta.setdefault(doc_key, doc_meta)
+        batch_doc_splittable[doc_key] = (
+            batch_doc_splittable.get(doc_key, True) and line_splittable
+        )
         batch_doc_line_keys.add(line_sig)
         seen_doc_nos.add(doc_key)
 
