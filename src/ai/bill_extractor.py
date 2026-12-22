@@ -20,6 +20,7 @@ from src.ai.bill_decisions import (
     classify_draft_tax_with_decisions,
     screen_bill_document_with_decisions,
 )
+from src.ai import guard
 from src.ai.gateway import AIGateway
 from src.schema import MAX_SAFE_MONEY, PurchaseBillDraft, PurchaseBillSource
 
@@ -1208,6 +1209,8 @@ def _extract_purchase_bill_core(
                         ).quantize(FOUR_DP, rounding=ROUND_HALF_UP)
                     }
                 )
+        if gate.ai_note and not draft_obj.ai_note:
+            draft_obj = draft_obj.model_copy(update={"ai_note": gate.ai_note})
         if gate.used_decisions:
             gate_cost = gate.inr_cost.quantize(FOUR_DP, rounding=ROUND_HALF_UP)
             updates: dict[str, Any] = {
@@ -1309,6 +1312,7 @@ def _extract_purchase_bill_core(
                     f"{_wrap_untrusted_bill_text(clean_text)}",
                     system=GEMINI_BILL_SYSTEM_PROMPT,
                     json_mode=True,
+                    feature="bill_reading",
                 )
                 parsed = json.loads(resp.text)
                 if isinstance(parsed, dict):
@@ -1337,7 +1341,9 @@ def _extract_purchase_bill_core(
                         else BillScreeningDecision(True, "gst_purchase_invoice", "unclear", "")
                     )
                     return _finalize(ai_draft, decision)
-            except Exception:
+            except Exception as exc:
+                if isinstance(exc, guard.AIError):
+                    draft = draft.model_copy(update={"ai_note": exc.message_for("bill")})
                 fallback_dec = (
                     _reject_if_own_sales_invoice(
                         draft,
@@ -1372,8 +1378,8 @@ def _extract_purchase_bill_core(
                     extractor_mode="offline_vision_stub",
                     ai_cost_inr=ZERO,
                     raw_excerpt=(
-                        "Offline Rs 0 mode: photo/scanned bill queued for founder review "
-                        "or live Gemini 2.5 Flash OCR when GEMINI_API_KEY is enabled."
+                        "AI is off, so Lemon has not read this photo. Check the bill and type "
+                        "the details yourself."
                     ),
                 ),
                 BillScreeningDecision(True, "gst_purchase_invoice", "unclear", ""),
@@ -1387,6 +1393,7 @@ def _extract_purchase_bill_core(
                 mime_type=mime_type,
                 system=GEMINI_BILL_SYSTEM_PROMPT,
                 json_mode=True,
+                feature="bill_reading",
             )
             parsed = json.loads(resp.text)
             if isinstance(parsed, dict):
@@ -1414,7 +1421,8 @@ def _extract_purchase_bill_core(
                     else BillScreeningDecision(True, "gst_purchase_invoice", "unclear", "")
                 )
                 return _finalize(ai_draft, decision)
-        except Exception:
+        except Exception as exc:
+            note = exc.message_for("bill") if isinstance(exc, guard.AIError) else ""
             return _finalize(
                 PurchaseBillDraft(
                     bill_id=bill_id or filename or "BILL-SCAN-ERR",
@@ -1423,9 +1431,11 @@ def _extract_purchase_bill_core(
                     confidence=ZERO,
                     extractor_mode="gemini_error_fallback",
                     ai_cost_inr=ZERO,
-                    raw_excerpt="Automatic reading paused safely — open the invoice preview below to verify or enter details manually.",
+                    raw_excerpt=note
+                    or "Automatic reading paused safely — open the invoice preview below to verify or enter details manually.",
+                    ai_note=note,
                 ),
-                BillScreeningDecision(True, "gst_purchase_invoice", "unclear", ""),
+                BillScreeningDecision(True, "gst_purchase_invoice", "unclear", note),
             )
 
     return _finalize(

@@ -168,7 +168,10 @@ class TestA2BillExtractorHardening(unittest.TestCase):
                     200,
                     json={
                         "candidates": [
-                            {"content": {"parts": [{"text": json.dumps(payload_dict)}]}}
+                            {
+                                "content": {"parts": [{"text": json.dumps(payload_dict)}]},
+                                "finishReason": "STOP",
+                            }
                         ],
                         "usageMetadata": {"promptTokenCount": 500, "candidatesTokenCount": 120},
                     },

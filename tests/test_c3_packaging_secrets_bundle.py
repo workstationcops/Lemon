@@ -408,7 +408,13 @@ class TestC3Secrets(unittest.TestCase):
                 body = r_status.json()
                 self.assertFalse(body["keyring_available"])
                 self.assertEqual(body["config_path"], str(config_path))
-                self.assertTrue(len(body["secrets"]) >= 9)
+                listed_keys = {entry["key"] for entry in body["secrets"]}
+                self.assertEqual(
+                    listed_keys, set(secret_store.MANAGED_SECRET_KEYS)
+                )
+                self.assertEqual(len(listed_keys), 7)
+                self.assertNotIn("GSP_API_KEY", listed_keys)
+                self.assertNotIn("GSP_API_SECRET", listed_keys)
 
                 raw_secret = "test-gemini-token-777"
                 r_save = client.post(
@@ -475,14 +481,13 @@ class TestC3Secrets(unittest.TestCase):
 
     def test_env_example_clean_no_unused_keys_and_all_active_documented(self) -> None:
         text = (ROOT / ".env.example").read_text(encoding="utf-8")
+        lines = text.splitlines()
         self.assertNotIn("LLAMA_CLOUD_API_KEY", text)
         for key in (
             "GEMINI_API_KEY",
             "LEMON_IMAP_EMAIL",
             "LEMON_IMAP_APP_PASSWORD",
             "COMPOSIO_API_KEY",
-            "GSP_API_KEY",
-            "GSP_API_SECRET",
             "SHOPIFY_ADMIN_TOKEN",
             "LEMON_BANKING_API_KEY",
             "LEMON_BANKING_API_SECRET",
@@ -490,8 +495,18 @@ class TestC3Secrets(unittest.TestCase):
             "LEMON_DB_PATH",
             "AI_FALLBACK_API_KEY",
             "LEMON_BANKING_BASE_URL",
+            "AI_MODEL_CHAT=gemini-helium",
+            "AI_THINKING_LEVEL=XHIGH",
+            "LEMON_AI_MONTHLY_BUDGET_INR=1000.00",
+            "LEMON_DECISIONS_BUDGET_INR=50.00",
         ):
-            self.assertIn(f"{key}=", text, f"{key} should be documented in .env.example")
+            self.assertIn(f"{key}" if "=" in key else f"{key}=", text, f"{key} should be documented in .env.example")
+        # Retired GSP keys must never appear as active env assignments.
+        active_lines = [
+            line.strip() for line in lines if line.strip() and not line.strip().startswith("#")
+        ]
+        self.assertFalse(any(line.startswith("GSP_API_KEY=") for line in active_lines))
+        self.assertFalse(any(line.startswith("GSP_API_SECRET=") for line in active_lines))
 
 
 class TestC3BundleAndPackaging(unittest.TestCase):

@@ -445,7 +445,7 @@ class TestFastPathZeroHttp(_GatewayTestCase):
             self.assertIn("PROMPT_INJECTION_SUSPECTED", decision.warnings)
 
     def test_constants_and_question_options_match_contract(self) -> None:
-        self.assertEqual(DEFAULT_BUDGET_INR, Decimal("1.00"))
+        self.assertEqual(DEFAULT_BUDGET_INR, Decimal("50.00"))
         self.assertEqual(INJECTION_BLOCK_THRESHOLD, Decimal("0.35"))
         self.assertEqual(DOC_KIND_ACCEPT_FLOOR, Decimal("0.85"))
         self.assertEqual(DOC_KIND_MIN_MARGIN, Decimal("0.15"))

@@ -901,7 +901,7 @@ class TestBrowserSafetyGuard(unittest.TestCase):
             self.assertTrue(verdict.hand_control_to_founder)
             self.assertTrue(verdict.used_decisions)
             self.assertIsNone(verdict.yes_probability)
-            self.assertEqual(verdict.reason, "decisions_error_fail_closed")
+            self.assertEqual(verdict.reason, "ai_busy")
 
             state = {"answers": {BROWSER_SAFETY_QUESTION_ID: {"type": "noul", "noul": "bad"}}}
             malformed = _mock_client(

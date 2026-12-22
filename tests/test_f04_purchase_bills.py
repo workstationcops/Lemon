@@ -351,7 +351,8 @@ class TestF04PurchaseBills(unittest.TestCase):
                                     )
                                 }
                             ]
-                        }
+                        },
+                        "finishReason": "STOP",
                     }
                 ],
                 "usageMetadata": {"promptTokenCount": 1200, "candidatesTokenCount": 200},

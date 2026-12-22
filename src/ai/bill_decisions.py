@@ -8,7 +8,7 @@ use exact ``Decimal`` arithmetic (zero floats).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -33,7 +33,7 @@ from src.schema import ExpenseCategory, PurchaseBillDraft
 FEATURE = "BILL_GATEKEEPER"
 SCHEMA_VERSION = "bill-gatekeeper-decisions-v1"
 
-DEFAULT_BUDGET_INR = Decimal("1.00")
+DEFAULT_BUDGET_INR = Decimal("50.00")  # per calendar month
 INJECTION_BLOCK_THRESHOLD = Decimal("0.35")
 DOC_KIND_ACCEPT_FLOOR = Decimal("0.85")
 DOC_KIND_MIN_MARGIN = Decimal("0.15")
@@ -146,6 +146,13 @@ class BillGatekeeperDecision:
     inr_cost: Decimal = ZERO
     cache_hit: bool = False
     model_name: str = ""
+    ai_note: str = ""  # plain words for the founder when the AI could not run
+
+
+def _ai_unavailable_note(client: object) -> str:
+    """Why the last AI check returned nothing, in the founder's words ("" if unknown)."""
+    failure = getattr(client, "last_failure", None)
+    return failure.message_for("bill") if failure is not None else ""
 
 
 def has_prompt_injection_pattern(text: str) -> bool:
@@ -407,7 +414,7 @@ def screen_bill_document_with_decisions(
             document_kind="unclear_needs_review",
             company_match="unclear",
             reason_code="DECISIONS_OFFLINE_FAIL_CLOSED",
-            reason="Gemini Decisions is offline or unavailable; held safely for human review at Rs 0.",
+            reason="AI is off, so Lemon held this bill for you to check.",
             warnings=("DECISIONS_UNAVAILABLE",),
             used_decisions=False,
         )
@@ -459,14 +466,16 @@ def screen_bill_document_with_decisions(
                 warnings=("PROMPT_INJECTION_SUSPECTED",),
                 used_decisions=False,
             )
+        ai_note = _ai_unavailable_note(client)
         return BillGatekeeperDecision(
             action="needs_review",
             document_kind="unclear_needs_review",
             company_match="unclear",
             reason_code="DECISIONS_CALL_FAILED",
-            reason="Gemini Decisions call failed or returned no usable result; held safely for human review.",
+            reason=ai_note or "AI reading did not work this time. Check this bill yourself.",
             warnings=("DECISIONS_UNAVAILABLE",),
             used_decisions=False,
+            ai_note=ai_note,
         )
 
     # 4. Strict parsing (fail closed on any malformed / missing / out-of-tolerance answer).
@@ -496,7 +505,7 @@ def screen_bill_document_with_decisions(
             document_kind="unclear_needs_review",
             company_match="unclear",
             reason_code="MALFORMED_DECISIONS_RESPONSE",
-            reason="Gemini Decisions returned a malformed or out-of-tolerance response; held safely for human review.",
+            reason="The AI answer could not be trusted, so Lemon held this bill for you to check.",
             warnings=validation_warnings,
             used_decisions=True,
             inr_cost=result.inr_cost,
@@ -686,7 +695,7 @@ def screen_bill_document_with_decisions(
 
 TAX_CLASSIFIER_FEATURE = "BILL_TAX_CLASSIFIER"
 TAX_CLASSIFIER_SCHEMA_VERSION = "bill-tax-classifier-decisions-v1"
-TAX_CLASSIFIER_DEFAULT_BUDGET_INR = Decimal("1.00")
+TAX_CLASSIFIER_DEFAULT_BUDGET_INR = Decimal("50.00")  # per calendar month
 SEC_17_5_ALARM_THRESHOLD = Decimal("0.35")
 FOREIGN_RCM_ALARM_THRESHOLD = Decimal("0.50")
 EXPENSE_BUCKET_ACCEPT_FLOOR = Decimal("0.85")
@@ -872,6 +881,7 @@ class BillTaxClassificationDecision:
     inr_cost: Decimal = ZERO
     cache_hit: bool = False
     model_name: str = ""
+    ai_note: str = ""
 
 
 def has_tax_prompt_injection_pattern(text: str) -> bool:
@@ -1364,7 +1374,7 @@ def classify_bill_tax_with_decisions(
                 reason_code="FOREIGN_RCM_REVIEW",
                 reason=(
                     "Foreign/non-INR supplier without a valid Indian GSTIN — Reverse Charge "
-                    "IGST review required (Gemini Decisions unavailable)."
+                    "IGST review required (AI has not checked it)."
                 ),
                 warnings=("FOREIGN_RCM_REVIEW", "DECISIONS_UNAVAILABLE"),
                 used_decisions=False,
@@ -1374,10 +1384,7 @@ def classify_bill_tax_with_decisions(
             )
         return _tax_fail_closed_decision(
             reason_code="DECISIONS_OFFLINE_FAIL_CLOSED",
-            reason=(
-                "Gemini Decisions is offline or unavailable; tax classification held safely "
-                "for human review at Rs 0."
-            ),
+            reason="AI is off, so Lemon has not used it to check the tax type of this bill.",
             warnings=("DECISIONS_UNAVAILABLE",),
             used_decisions=False,
         )
@@ -1426,12 +1433,10 @@ def classify_bill_tax_with_decisions(
         if foreign_signal:
             fail_warnings.append("FOREIGN_RCM_REVIEW")
         fail_warnings.append("DECISIONS_UNAVAILABLE")
-        return _tax_fail_closed_decision(
+        ai_note = _ai_unavailable_note(client)
+        failed = _tax_fail_closed_decision(
             reason_code="DECISIONS_CALL_FAILED",
-            reason=(
-                "Gemini Decisions call failed or returned no usable result; held safely "
-                "for human review."
-            ),
+            reason=ai_note or "AI could not check the tax type. Check this bill yourself.",
             warnings=tuple(dict.fromkeys(fail_warnings)),
             used_decisions=False,
             sec_17_5_blocked_hint=explicit_sec_marker,
@@ -1449,6 +1454,7 @@ def classify_bill_tax_with_decisions(
                 )
             ),
         )
+        return replace(failed, ai_note=ai_note)
 
     # 4. Strict parsing (fail closed on any malformed / missing / out-of-tolerance answer).
     bucket_ranked = parse_choice_probabilities(
@@ -1468,8 +1474,8 @@ def classify_bill_tax_with_decisions(
         return _tax_fail_closed_decision(
             reason_code="MALFORMED_DECISIONS_RESPONSE",
             reason=(
-                "Gemini Decisions returned a malformed or out-of-tolerance tax "
-                "classification response; held safely for human review."
+                "The AI answer about the tax type could not be trusted, so Lemon held this "
+                "bill for you to check."
             ),
             warnings=tuple(dict.fromkeys(validation_warnings)),
             used_decisions=True,
@@ -1810,6 +1816,8 @@ def apply_tax_classification_to_draft(
     updates["tax_classifier_needs_review"] = bool(needs_review_flag)
     if decision.reason:
         updates["tax_classifier_reason"] = decision.reason
+    if decision.ai_note:
+        updates["ai_note"] = decision.ai_note
 
     if "PROMPT_INJECTION_SUSPECTED" in decision.warnings:
         updates["confidence"] = min(draft.confidence, Decimal("0.45"))

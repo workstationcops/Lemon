@@ -270,6 +270,15 @@ def build_founder_inbox(
             )
         )
 
+    # Say first why AI did not read a waiting bill (budget used up, key refused, ...).
+    ai_notes = {f"bill-{b.bill_id}": b.draft.ai_note for b in ws.pending_bills if b.draft.ai_note}
+    items = [
+        item.model_copy(update={"plain_reason": f"{ai_notes[item.id]} {item.plain_reason}"})
+        if item.id in ai_notes and ai_notes[item.id] not in item.plain_reason
+        else item
+        for item in items
+    ]
+
     # 2. Sales / Courier COD & Weight disputes
     sales = ws.latest_sales_recon
     if sales is not None:

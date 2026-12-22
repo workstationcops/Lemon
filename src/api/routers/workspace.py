@@ -125,6 +125,7 @@ def workspace_secrets_status_endpoint() -> JSONResponse:
                     "configured": entry.configured,
                     "source": entry.source,
                     "masked_preview": entry.masked_preview,
+                    "retired": entry.retired,
                 }
                 for entry in entries
             ],
@@ -137,7 +138,7 @@ def workspace_secrets_status_endpoint() -> JSONResponse:
 def workspace_secrets_save_endpoint(payload: SecretUpdateRequest) -> JSONResponse:
     """Store one allowlisted secret locally via keyring or out-of-repo config fallback."""
     clean_key = payload.key.strip()
-    if clean_key not in secret_store.MANAGED_SECRET_KEYS:
+    if clean_key not in secret_store.MANAGED_SECRET_KEYS | secret_store.RETIRED_KEY_NAMES:
         return _bill_upload_error(f"Unsupported secret key '{clean_key}'.")
     try:
         result = secret_store.set_secret(clean_key, payload.value)
@@ -161,7 +162,7 @@ def workspace_secrets_save_endpoint(payload: SecretUpdateRequest) -> JSONRespons
 def workspace_secrets_delete_endpoint(key: str) -> JSONResponse:
     """Delete one allowlisted secret from local keyring/config storage."""
     clean_key = key.strip()
-    if clean_key not in secret_store.MANAGED_SECRET_KEYS:
+    if clean_key not in secret_store.MANAGED_SECRET_KEYS | secret_store.RETIRED_KEY_NAMES:
         return _bill_upload_error(f"Unsupported secret key '{clean_key}'.")
     removed = secret_store.delete_secret(clean_key)
     return JSONResponse(

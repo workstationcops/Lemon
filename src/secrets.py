@@ -14,7 +14,10 @@ import os
 import re
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -30,17 +33,23 @@ MANAGED_SECRET_KEYS: frozenset[str] = frozenset(  # noqa: S105
         "AI_FALLBACK_API_KEY",
         "COMPOSIO_API_KEY",
         "LEMON_IMAP_APP_PASSWORD",
-        "GSP_API_KEY",
-        "GSP_API_SECRET",
         "SHOPIFY_ADMIN_TOKEN",
         "LEMON_BANKING_API_KEY",
         "LEMON_BANKING_API_SECRET",
     }
 )
 
+# Keys Lemon used before. They can still be listed and deleted, never set again.
+RETIRED_KEY_NAMES: frozenset[str] = frozenset({"GSP_API_KEY", "GSP_API_SECRET"})
+
 MANAGED_CONFIG_KEYS: frozenset[str] = frozenset(
     {
         "LEMON_OFFLINE_MODE",
+        "LEMON_AI_ENABLED",
+        "LEMON_AI_MONTHLY_BUDGET_INR",
+        "LEMON_AI_CONSENT_AT",
+        "LEMON_AI_CONSENT_VERSION",
+        "AI_THINKING_LEVEL",
         "AI_MODEL_CHAT",
         "AI_FALLBACK_BASE_URL",
         "AI_FALLBACK_MODEL",
@@ -79,6 +88,10 @@ class SecretStatusEntry:
     configured: bool
     source: str
     masked_preview: str
+    retired: bool = False
+
+
+_CONFIG_LOCK = threading.RLock()
 
 
 def resolve_user_config_path() -> Path:
@@ -233,7 +246,8 @@ def get_secret(
         return env_value, "env"
 
     if not explicit_env_path:
-        if allow_keyring and key in MANAGED_SECRET_KEYS and is_keyring_available():
+        in_keyring = key in MANAGED_SECRET_KEYS or key in RETIRED_KEY_NAMES
+        if allow_keyring and in_keyring and is_keyring_available():
             kr = _get_keyring_module()
             if kr is not None:
                 try:
@@ -323,6 +337,11 @@ def set_secret(
     prefer_keyring: bool = True,
 ) -> SecretWriteResult:
     """Store a managed secret in the OS keyring or atomic local config fallback."""
+    if (key or "").strip() in RETIRED_KEY_NAMES:
+        raise ValueError(
+            "This key is no longer used because Lemon does not file GST returns online. "
+            "You can delete it."
+        )
     clean_key = _validate_managed_key(key)
     cleaned = _clean_secret_value(value)
     path = config_path or resolve_user_config_path()
@@ -346,9 +365,10 @@ def set_secret(
                     masked_preview=mask_secret(cleaned),
                 )
 
-    data = load_local_config(path)
-    data["secrets"][clean_key] = cleaned
-    _write_local_config(data, path)
+    with _CONFIG_LOCK:
+        data = load_local_config(path)
+        data["secrets"][clean_key] = cleaned
+        _write_local_config(data, path)
     return SecretWriteResult(
         key=clean_key,
         backend="local_config_json",
@@ -365,7 +385,9 @@ def delete_secret(
     allow_keyring: bool = True,
 ) -> bool:
     """Remove a managed secret from both keyring and local config fallback."""
-    clean_key = _validate_managed_key(key)
+    clean_key = (key or "").strip()
+    if clean_key not in RETIRED_KEY_NAMES:
+        clean_key = _validate_managed_key(clean_key)
     path = config_path or resolve_user_config_path()
     removed = False
 
@@ -400,6 +422,14 @@ def delete_secret(
             _write_local_config(data, path)
             removed = True
 
+    # Removing the Gemini key switches AI off; a later key does not switch it on by itself.
+    if clean_key in {"GEMINI_API_KEY", "GOOGLE_API_KEY"}:
+        with _CONFIG_LOCK:
+            data = load_local_config(path)
+            if data["config"].get("LEMON_AI_ENABLED") == "1":
+                data["config"]["LEMON_AI_ENABLED"] = "0"
+                _write_local_config(data, path)
+
     return removed
 
 
@@ -409,9 +439,12 @@ def list_secret_statuses(
     config_path: Path | None = None,
     allow_keyring: bool = True,
 ) -> list[SecretStatusEntry]:
-    """Return masked metadata for every managed secret (never raw values)."""
+    """Return masked metadata for every managed secret (never raw values).
+
+    Retired keys are listed only while a value is still stored.
+    """
     entries: list[SecretStatusEntry] = []
-    for key in sorted(MANAGED_SECRET_KEYS):
+    for key in sorted(MANAGED_SECRET_KEYS | RETIRED_KEY_NAMES):
         value, source = get_secret(
             key,
             dotenv=dotenv,
@@ -419,12 +452,16 @@ def list_secret_statuses(
             allow_keyring=allow_keyring,
         )
         configured = bool(value)
+        retired = key in RETIRED_KEY_NAMES
+        if retired and not configured:
+            continue
         entries.append(
             SecretStatusEntry(
                 key=key,
                 configured=configured,
                 source=source,
                 masked_preview=mask_secret(value) if configured else "",
+                retired=retired,
             )
         )
     return entries
@@ -497,3 +534,229 @@ def migrate_dotenv_secrets(
         "backend_by_key": backend_by_key,
         "scrubbed": scrubbed,
     }
+
+
+# ---------------------------------------------------------------------------
+# AI switch, consent and monthly budget: the one place that decides if AI is on
+# ---------------------------------------------------------------------------
+
+AI_CONSENT_VERSION = "2026-12"
+AI_DEFAULT_MONTHLY_BUDGET_INR = Decimal("1000")
+AI_MAX_MONTHLY_BUDGET_INR = Decimal("1000000")
+
+_WHAT_IS_SENT: tuple[str, ...] = (
+    "Bills you give Lemon (photos, PDFs and text, including ones synced from email), with "
+    "supplier names, GSTINs and amounts, plus your business name and GSTIN.",
+    "Questions you type, with a summary of your books such as bill, sales and GST totals.",
+    "Unmatched bank statement lines, product names that need an HSN code, and supplier "
+    "invoice details that nearly match your GST records.",
+    "In the government website helper, your question and the visible text of the page.",
+    "It goes to Google's Gemini service under your own key. On Google's free tier, Google "
+    "may use what you send to improve its products. On the paid tier it does not.",
+    "Lemon does not send your saved passwords or bank and email logins, or your whole books "
+    "database.",
+    "You can switch this off at any time in Setup. Lemon then works fully by hand.",
+)
+
+
+@dataclass(frozen=True)
+class AIState:
+    enabled: bool
+    key: str
+    consent_given: bool
+    consent_at: str
+    switch_on: bool
+    managed_by_environment: bool
+
+    @property
+    def key_saved(self) -> bool:
+        return bool(self.key)
+
+
+def load_dotenv(path: Path | None = None) -> dict[str, str]:
+    """Read ``.env`` (in the start folder) without touching the process environment."""
+    try:
+        return _parse_dotenv(path or Path(".env"))
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.debug("Could not read .env: %s", type(exc).__name__)
+        return {}
+
+
+def what_is_sent() -> list[str]:
+    """Plain sentences for the consent screen and ``lemon ai on``."""
+    sentences = list(_WHAT_IS_SENT)
+    dotenv = load_dotenv()
+    base = get_setting("AI_FALLBACK_BASE_URL", "", dotenv)
+    if base and get_setting("AI_FALLBACK_API_KEY", "", dotenv):
+        host = base.split("//", 1)[-1].split("/", 1)[0]
+        sentences.insert(
+            5,
+            "If Google is unavailable, typed text also goes to the backup service set up on "
+            f"this computer ({host}).",
+        )
+    return sentences
+
+
+def _switch_from(values: dict[str, str]) -> bool | None:
+    """Read an on/off choice from one source; None when that source says nothing."""
+    enabled = values.get("LEMON_AI_ENABLED", "").strip()
+    if enabled:
+        return enabled == "1"
+    offline = values.get("LEMON_OFFLINE_MODE", "").strip()
+    if offline:
+        return offline == "0"
+    return None
+
+
+def _environment_switch() -> bool | None:
+    if os.getenv("LEMON_OFFLINE_MODE", "").strip() == "1":
+        return False  # the whole-app offline switch always wins
+    return _switch_from(dict(os.environ))
+
+
+def read_ai_state(
+    dotenv: dict[str, str] | None = None,
+    *,
+    explicit_env_path: bool = False,
+    config_path: Path | None = None,
+    api_key: str | None = None,
+) -> AIState:
+    """AI is on only with a switch, a saved key and the founder's consent.
+
+    Switch: process environment, then the saved setting, then ``.env``; otherwise off.
+    With ``explicit_env_path`` the given ``.env`` is the whole configuration.
+    """
+    if dotenv is None:
+        dotenv = {} if explicit_env_path else load_dotenv()
+    saved = {} if explicit_env_path else load_local_config(config_path)["config"]
+    managed = _environment_switch()
+    switch = managed
+    if switch is None:
+        switch = _switch_from(saved)
+    if switch is None:
+        switch = bool(_switch_from(dotenv))
+
+    key = api_key
+    if key is None:
+        key = ""
+        for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+            key = get_setting(
+                name, "", dotenv, config_path=config_path, explicit_env_path=explicit_env_path
+            ).strip()
+            if key:
+                break
+
+    consent = dotenv if explicit_env_path else saved
+    consent_given = consent.get("LEMON_AI_CONSENT_VERSION", "") == AI_CONSENT_VERSION
+    return AIState(
+        enabled=switch and consent_given and bool(key),
+        key=key,
+        consent_given=consent_given,
+        consent_at=consent.get("LEMON_AI_CONSENT_AT", "") if consent_given else "",
+        switch_on=switch,
+        managed_by_environment=managed is not None,
+    )
+
+
+def parse_ai_budget(value: object) -> Decimal:
+    """Validate a monthly budget in rupees."""
+    error = ValueError(
+        f"Enter the monthly budget in rupees, from 0 to {AI_MAX_MONTHLY_BUDGET_INR}."
+    )
+    if isinstance(value, bool):
+        raise error
+    try:
+        amount = Decimal(str(value).strip().replace(",", ""))
+    except InvalidOperation:
+        raise error from None
+    if not amount.is_finite() or not Decimal("0") <= amount <= AI_MAX_MONTHLY_BUDGET_INR:
+        raise error
+    return amount.quantize(Decimal("0.01"))
+
+
+def read_ai_budget(
+    dotenv: dict[str, str] | None = None,
+    *,
+    explicit_env_path: bool = False,
+    config_path: Path | None = None,
+) -> Decimal:
+    if dotenv is None:
+        dotenv = {} if explicit_env_path else load_dotenv()
+    raw = get_setting(
+        "LEMON_AI_MONTHLY_BUDGET_INR",
+        "",
+        dotenv,
+        config_path=config_path,
+        explicit_env_path=explicit_env_path,
+    )
+    if not raw:
+        return AI_DEFAULT_MONTHLY_BUDGET_INR
+    try:
+        return parse_ai_budget(raw)
+    except ValueError:
+        logger.warning("Ignoring an unreadable monthly AI budget setting.")
+        return AI_DEFAULT_MONTHLY_BUDGET_INR
+
+
+def read_usd_to_inr(dotenv: dict[str, str] | None = None) -> Decimal:
+    raw = get_setting("USD_TO_INR_RATE", "85.00", load_dotenv() if dotenv is None else dotenv)
+    try:
+        rate = Decimal(raw.strip())
+    except InvalidOperation:
+        return Decimal("85.00")
+    return rate if rate.is_finite() and rate > 0 else Decimal("85.00")
+
+
+def update_ai_settings(
+    *,
+    enabled: bool | None = None,
+    consent: bool | None = None,
+    monthly_budget_inr: object = None,
+    config_path: Path | None = None,
+) -> AIState:
+    """Validate everything first, then save in one write. Raises ``ValueError`` in plain words."""
+    path = config_path or resolve_user_config_path()
+    updates: dict[str, str] = {}
+    removals: list[str] = []
+
+    with _CONFIG_LOCK:
+        state = read_ai_state(config_path=path)
+        if monthly_budget_inr is not None:
+            budget = parse_ai_budget(monthly_budget_inr)
+            if os.getenv("LEMON_AI_MONTHLY_BUDGET_INR", "").strip():
+                raise ValueError(
+                    "This computer's start-up settings fix the monthly budget, so it cannot be "
+                    "changed here."
+                )
+            updates["LEMON_AI_MONTHLY_BUDGET_INR"] = str(budget)
+        if consent is True and not state.consent_given:
+            updates["LEMON_AI_CONSENT_VERSION"] = AI_CONSENT_VERSION
+            updates["LEMON_AI_CONSENT_AT"] = (
+                datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+            )
+        elif consent is False:
+            removals += ["LEMON_AI_CONSENT_VERSION", "LEMON_AI_CONSENT_AT"]
+            updates["LEMON_AI_ENABLED"] = "0"
+        if enabled is not None:
+            if state.managed_by_environment and enabled != state.switch_on:
+                word = "on" if state.switch_on else "off"
+                raise ValueError(
+                    f"This computer's start-up settings keep AI switched {word}, so it cannot "
+                    "be changed here."
+                )
+            if enabled:
+                if not state.key_saved:
+                    raise ValueError("Save your Gemini key first, then switch AI on.")
+                if consent is False or not (consent or state.consent_given):
+                    raise ValueError(
+                        "Please read what is sent to Google and agree before switching AI on."
+                    )
+            updates["LEMON_AI_ENABLED"] = "1" if enabled else "0"
+
+        if updates or removals:
+            data = load_local_config(path)
+            data["config"].update(updates)
+            for name in removals:
+                data["config"].pop(name, None)
+            _write_local_config(data, path)
+        return read_ai_state(config_path=path)

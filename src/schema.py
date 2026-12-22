@@ -96,6 +96,9 @@ from src.schemas import (
     ChatAskRequest,
     ChatAskResponse,
     SecretUpdateRequest,
+    AIKeyCheckResponse,
+    AISettingsUpdateRequest,
+    AIStatusResponse,
     BusinessActivityModel,
     MSMETier,
     UdyamNICOption,
@@ -506,4 +509,7 @@ __all__ = [
     "FounderAssistRequest",
     "FounderAssistResponse",
     "SecretUpdateRequest",
+    "AIKeyCheckResponse",
+    "AISettingsUpdateRequest",
+    "AIStatusResponse",
 ]

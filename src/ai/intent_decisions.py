@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from src.ai import guard
 from src.ai.decisions import (
     DecisionsClient,
     build_choice_question,
@@ -36,7 +37,7 @@ ONE = Decimal("1.00")
 
 FOUNDER_INTENT_FEATURE = "FOUNDER_INTENT_ROUTER"
 FOUNDER_INTENT_SCHEMA_VERSION = "founder-intent-decisions-v1"
-FOUNDER_INTENT_DEFAULT_BUDGET_INR = Decimal("0.50")
+FOUNDER_INTENT_DEFAULT_BUDGET_INR = Decimal("50.00")  # per calendar month
 FOUNDER_INTENT_BUDGET_ENV = "FOUNDER_INTENT_DECISIONS_BUDGET_INR"
 FOUNDER_INTENT_FLOOR = Decimal("0.80")
 FOUNDER_INTENT_MIN_MARGIN = Decimal("0.10")
@@ -516,7 +517,7 @@ def route_founder_intent(
 
 BROWSER_SAFETY_FEATURE = "BROWSER_SAFETY_GUARD"
 BROWSER_SAFETY_SCHEMA_VERSION = "browser-safety-decisions-v1"
-BROWSER_SAFETY_DEFAULT_BUDGET_INR = Decimal("0.50")
+BROWSER_SAFETY_DEFAULT_BUDGET_INR = Decimal("50.00")  # per calendar month
 BROWSER_SAFETY_BUDGET_ENV = "BROWSER_SAFETY_DECISIONS_BUDGET_INR"
 BROWSER_SAFETY_BLOCK_THRESHOLD = Decimal("0.30")
 BROWSER_SAFETY_QUESTION_ID = (
@@ -528,6 +529,10 @@ FOUNDER_HANDOFF_MESSAGE = (
     "biometric e-KYC, DSC/USB PINs, passwords, CVV, or payment/verification steps. "
     "Please complete that verification directly yourself in the official portal or "
     "app, then hand control back to Lemon for the next safe step."
+)
+
+_HELPER_PAUSE_REASONS = frozenset(
+    {guard.BUDGET_REACHED, guard.WRONG_KEY, guard.BUSY, guard.OFFLINE}
 )
 
 FORBIDDEN_FIELD_TOKENS: tuple[str, ...] = (
@@ -752,14 +757,19 @@ def check_browser_safety(
         result = None
 
     if result is None:
+        # Still fail closed, but say honestly why when it is the AI that is unavailable.
+        failure = getattr(decisions_client, "last_failure", None)
+        unavailable = failure is not None and failure.reason in _HELPER_PAUSE_REASONS
         return BrowserSafetyVerdict(
             blocked=True,
             hand_control_to_founder=True,
             fast_path=False,
             used_decisions=True,
             yes_probability=None,
-            reason="decisions_error_fail_closed",
-            plain_english_message=FOUNDER_HANDOFF_MESSAGE,
+            reason=f"ai_{failure.reason}" if unavailable else "decisions_error_fail_closed",
+            plain_english_message=(
+                failure.message_for("help") if unavailable else FOUNDER_HANDOFF_MESSAGE
+            ),
             ai_cost_inr=ZERO,
             cache_hit=False,
         )

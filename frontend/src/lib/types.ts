@@ -522,3 +522,49 @@ export interface BrowserSessionState {
   steps: BrowserPlaybookStep[];
   plain_english_summary: string;
 }
+
+export interface AIStatusResponse {
+  key_saved: boolean;
+  key_preview: string;
+  enabled: boolean;
+  consent_given: boolean;
+  consent_at: string;
+  model_label: string;
+  monthly_budget_inr: string;
+  spent_this_month_inr: string;
+  remaining_inr: string;
+  month_label: string;
+  calls_this_month: number;
+  paused: boolean;
+  pause_reason: string;
+  managed_by_environment: boolean;
+  what_is_sent: string[];
+}
+
+export interface AISettingsUpdatePayload {
+  enabled?: boolean;
+  consent?: boolean;
+  monthly_budget_inr?: string;
+}
+
+export interface AIKeyCheckResponse {
+  ok: boolean;
+  reason: string;
+  message: string;
+  model_label: string;
+}
+
+export interface SecretSaveResponse {
+  status?: string;
+  key?: string;
+  configured?: boolean;
+  masked_preview?: string;
+  error?: string;
+}
+
+export interface SecretDeleteResponse {
+  status?: string;
+  key?: string;
+  removed?: boolean;
+  error?: string;
+}

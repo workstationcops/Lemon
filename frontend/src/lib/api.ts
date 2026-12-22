@@ -1,5 +1,8 @@
 import type {
   AgentTraceStep,
+  AIKeyCheckResponse,
+  AISettingsUpdatePayload,
+  AIStatusResponse,
   CAAuditPackDownloadResult,
   CompanyCreatePayload,
   CompanyGSTINCreatePayload,
@@ -8,6 +11,8 @@ import type {
   OpeningCreditLedgerRecord,
   OpeningCreditLedgerUpdatePayload,
   SafeEndState,
+  SecretDeleteResponse,
+  SecretSaveResponse,
   UnifiedFilingPreparePayload,
   UnifiedFilingPrepareResponse,
   WorkspaceBackupDownloadResult,
@@ -703,4 +708,30 @@ export async function downloadCompleteCAAuditPack(
     safeEndState,
     filingReady,
   };
+}
+
+
+export async function getAIStatus(): Promise<ApiResult<AIStatusResponse>> {
+  return apiGet<AIStatusResponse>('/api/v1/ai/status');
+}
+
+export async function updateAISettings(
+  payload: AISettingsUpdatePayload,
+): Promise<ApiResult<AIStatusResponse>> {
+  return apiPost<AIStatusResponse>('/api/v1/ai/settings', payload);
+}
+
+export async function checkAIKey(): Promise<ApiResult<AIKeyCheckResponse>> {
+  return apiPost<AIKeyCheckResponse>('/api/v1/ai/check-key', {});
+}
+
+export async function saveGeminiKey(value: string): Promise<ApiResult<SecretSaveResponse>> {
+  return apiPost<SecretSaveResponse>('/api/v1/workspace/secrets', {
+    key: 'GEMINI_API_KEY',
+    value,
+  });
+}
+
+export async function deleteGeminiKey(): Promise<ApiResult<SecretDeleteResponse>> {
+  return apiDelete<SecretDeleteResponse>('/api/v1/workspace/secrets/GEMINI_API_KEY');
 }

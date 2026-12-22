@@ -6493,8 +6493,8 @@ def _scenario_d1_decisions_gateway() -> ScenarioOutcome:
         gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
         env_ok = (
             "AI_MODEL_DECISIONS=gemini-decision-2" in env_example
-            and "LEMON_DECISIONS_BUDGET_INR=5.00" in env_example
-            and DEFAULT_BUDGET_INR == Decimal("5.00")
+            and "LEMON_DECISIONS_BUDGET_INR=50.00" in env_example
+            and DEFAULT_BUDGET_INR == Decimal("50.00")
             and "reports/decisions_cache/" in gitignore
             and "reports/decisions_ledger.jsonl" in gitignore
         )
