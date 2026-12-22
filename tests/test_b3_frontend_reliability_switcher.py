@@ -366,7 +366,7 @@ class TestB3BackendSwitcherAndBackup(unittest.TestCase):
             r_ws_hr.json()["verified_bills"] + r_ws_hr.json()["pending_bills"]
         )
         hr_bill = next(b for b in hr_bills if b["bill_id"] == bill_id)
-        self.assertEqual(hr_bill["result"]["safe_end_state"], "needs_review")
+        self.assertEqual(hr_bill["result"]["safe_end_state"], "auto_verified")
         self.assertEqual(hr_bill["result"]["blocked_itc"], "200.00")
 
         # Both GSTINs are switchable and each switch re-verifies saved bills.
@@ -398,7 +398,7 @@ class TestB3BackendSwitcherAndBackup(unittest.TestCase):
         self.assertEqual(ws_hr2["brand_profile"]["brand_state"], "HR")
         hr2_bills = ws_hr2["verified_bills"] + ws_hr2["pending_bills"]
         hr2_bill = next(b for b in hr2_bills if b["bill_id"] == bill_id)
-        self.assertEqual(hr2_bill["result"]["safe_end_state"], "needs_review")
+        self.assertEqual(hr2_bill["result"]["safe_end_state"], "auto_verified")
         self.assertEqual(hr2_bill["result"]["blocked_itc"], "200.00")
 
     def test_backup_and_restore_round_trip_with_integrity_guards(self) -> None:

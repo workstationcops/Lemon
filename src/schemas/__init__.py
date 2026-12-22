@@ -65,6 +65,7 @@ from src.schemas.tds import (
 from src.schemas.bills import (
     PurchaseBillSource,
     ExpenseCategory,
+    ReverseChargeKind,
     PurchaseBillDraft,
     PurchaseBillExtractRequest,
     PurchaseBillVerifyRequest,
@@ -360,6 +361,7 @@ __all__ = [
     "TDSRegisterExportResult",
     "PurchaseBillSource",
     "ExpenseCategory",
+    "ReverseChargeKind",
     "PurchaseBillDraft",
     "PurchaseBillExtractRequest",
     "PurchaseBillVerifyRequest",

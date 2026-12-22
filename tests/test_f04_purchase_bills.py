@@ -222,15 +222,29 @@ class TestF04PurchaseBills(unittest.TestCase):
             cgst=Decimal("25.00"),
             sgst=Decimal("25.00"),
             total_amount=Decimal("1050.00"),
-            founder_approved=True,
         )
-        res = verify_and_book_purchase_bill(other_state, brand_state="MH")
-        self.assertEqual(res.safe_end_state, SafeEndState.NEEDS_REVIEW)
-        self.assertEqual(res.eligible_goods_itc, ZERO)
-        self.assertEqual(res.blocked_itc, Decimal("50.00"))
+        res_pending = verify_and_book_purchase_bill(other_state, brand_state="MH")
+        self.assertEqual(res_pending.safe_end_state, SafeEndState.NEEDS_REVIEW)
+        self.assertEqual(res_pending.eligible_goods_itc, ZERO)
+        self.assertEqual(res_pending.blocked_itc, Decimal("50.00"))
         self.assertIn(
-            "OTHER_STATE_CGST_SGST_INELIGIBLE", {e.code for e in res.exceptions}
+            "OTHER_STATE_CGST_SGST_INELIGIBLE",
+            {e.code for e in res_pending.exceptions},
         )
+
+        res_approved = verify_and_book_purchase_bill(
+            other_state.model_copy(update={"founder_approved": True}),
+            brand_state="MH",
+        )
+        self.assertEqual(res_approved.safe_end_state, SafeEndState.AUTO_VERIFIED)
+        self.assertEqual(res_approved.eligible_goods_itc, ZERO)
+        self.assertEqual(res_approved.blocked_itc, Decimal("50.00"))
+        self.assertEqual(res_approved.itc_block_reason, "other_state")
+        self.assertNotIn(
+            "OTHER_STATE_CGST_SGST_INELIGIBLE",
+            {e.code for e in res_approved.exceptions},
+        )
+        self.assertTrue(res_approved.posted_to_ledger)
 
         # Sec 17(5) food bill even when approved MUST keep eligible ITC == 0.00
         lunch = PurchaseBillDraft(

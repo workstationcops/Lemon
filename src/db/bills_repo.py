@@ -13,7 +13,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from src.db.base import ZERO, _new_uuid_id, _now_iso
+from src.db.base import ZERO, _new_uuid_id, _now_iso, _stored_draft
 from src.db.base import DatabaseCore
 from src.db.migrations import DEFAULT_COMPANY_ID, date_to_indian_fy, date_to_return_period, normalize_return_period, return_period_to_fy
 from src.db.sample_company import is_sample_company, move_sample_bill_aside
@@ -233,7 +233,7 @@ class BillsRepository:
             )
 
             existing = conn.execute(
-                "SELECT sort_order, company_id FROM purchase_bills WHERE bill_id = ?",
+                "SELECT sort_order, company_id, draft_json, updated_at FROM purchase_bills WHERE bill_id = ?",
                 (bill_id,),
             ).fetchone()
             if existing is not None and str(existing["company_id"]) != cid:
@@ -244,6 +244,20 @@ class BillsRepository:
                     existing = None
                 else:
                     raise ValueError(f"Bill '{bill_id}' belongs to a different company.")
+            stored_received_on: date | None = None
+            if existing is not None:
+                stored_draft = _stored_draft(
+                    str(existing["draft_json"]), str(existing["updated_at"] or "")
+                )
+                stored_received_on = stored_draft.received_on
+            resolved_received_on = (
+                stored_received_on
+                if stored_received_on is not None
+                else (normalized_draft.received_on or default_today_ist())
+            )
+            normalized_draft = normalized_draft.model_copy(
+                update={"received_on": resolved_received_on}
+            )
 
             conflict_id = self.check_unique_vendor_invoice_conflict(
                 conn,
@@ -368,13 +382,15 @@ class BillsRepository:
             cid = self._db._resolve_company_id(conn, company_id)
             resolved_cid = cid
             row = conn.execute(
-                "SELECT draft_json, return_period, invoice_fy FROM purchase_bills WHERE bill_id = ? AND company_id = ?",
+                "SELECT draft_json, return_period, invoice_fy, updated_at FROM purchase_bills WHERE bill_id = ? AND company_id = ?",
                 (target_id, cid),
             ).fetchone()
             if row is None:
                 return None, self._workspace.read_workspace_state_conn(conn, company_id=cid), f"Bill '{target_id}' was not found."
 
-            existing_draft = PurchaseBillDraft.model_validate_json(str(row["draft_json"]))
+            existing_draft = _stored_draft(
+                str(row["draft_json"]), str(row["updated_at"] or "")
+            )
             prev_period = str(row["return_period"] or "")
             prev_fy = str(row["invoice_fy"] or "")
             updates: dict[str, Any] = {"founder_approved": req.founder_approved}
@@ -395,26 +411,63 @@ class BillsRepository:
                 updates["invoice_date"] = None
             elif req.invoice_date is not None:
                 updates["invoice_date"] = req.invoice_date
+            if req.place_of_supply is not None:
+                updates["place_of_supply"] = req.place_of_supply.strip()
+            if req.hsn_or_sac is not None:
+                updates["hsn_or_sac"] = req.hsn_or_sac.strip()
+            if req.description is not None:
+                updates["description"] = req.description.strip()
+            if req.currency is not None:
+                updates["currency"] = req.currency.strip().upper()
+            if req.usd_amount is not None:
+                updates["usd_amount"] = _q(req.usd_amount)
+            if req.round_off is not None:
+                updates["round_off"] = _q(req.round_off)
+            if req.other_charges is not None:
+                updates["other_charges"] = _q(req.other_charges)
+            if req.founder_category is not None:
+                updates["founder_category"] = req.founder_category
+            if req.rcm_choice is not None:
+                updates["rcm_choice"] = req.rcm_choice
+            if req.claim_credit is not None:
+                updates["claim_credit"] = req.claim_credit
+            if req.buyer_gstin_on_bill is not None:
+                updates["buyer_gstin_on_bill"] = req.buyer_gstin_on_bill
 
             if req.fx_rate is not None:
                 updates["fx_rate"] = _q(req.fx_rate)
-                if (
-                    existing_draft.usd_amount > ZERO
-                    and req.taxable_value is None
-                    and req.total_amount is None
-                    and req.fx_rate > ZERO
-                ):
-                    recomputed_inr = _q(existing_draft.usd_amount * req.fx_rate)
-                    updates["taxable_value"] = recomputed_inr
-                    updates["total_amount"] = recomputed_inr
-                if (
-                    req.fx_rate_source is None
-                    and existing_draft.usd_amount > ZERO
-                    and _q(req.fx_rate) != _q(existing_draft.fx_rate)
-                ):
-                    updates["fx_rate_source"] = "Founder-confirmed GAAP / bank rate (CGST Rule 34(2))"
+            existing_currency = (existing_draft.currency or "INR").strip().upper()
+            effective_currency = updates.get("currency", existing_currency)
+            effective_usd = updates.get("usd_amount", _q(existing_draft.usd_amount))
+            effective_fx = updates.get("fx_rate", _q(existing_draft.fx_rate))
+            fx_changed = (
+                "fx_rate" in updates
+                and updates["fx_rate"] != _q(existing_draft.fx_rate)
+            )
+            currency_changed = (
+                "currency" in updates and updates["currency"] != existing_currency
+            )
+            usd_changed = (
+                "usd_amount" in updates
+                and updates["usd_amount"] != _q(existing_draft.usd_amount)
+            )
+            if (
+                (fx_changed or currency_changed or usd_changed)
+                and (effective_currency == "USD" or existing_currency == "USD")
+                and effective_usd > ZERO
+                and effective_fx > ZERO
+                and req.taxable_value is None
+                and req.total_amount is None
+            ):
+                recomputed_inr = _q(effective_usd * effective_fx)
+                updates["taxable_value"] = recomputed_inr
+                updates["total_amount"] = recomputed_inr
             if req.fx_rate_source is not None:
                 updates["fx_rate_source"] = req.fx_rate_source.strip()
+            elif fx_changed and effective_usd > ZERO:
+                updates["fx_rate_source"] = (
+                    "Founder-confirmed GAAP / bank rate (CGST Rule 34(2))"
+                )
             if req.fx_rate_date is not None:
                 updates["fx_rate_date"] = req.fx_rate_date
 
@@ -628,7 +681,7 @@ class BillsRepository:
             raw_result = str(row["result_json"] or "").strip()
             if not raw_result or raw_result == "{}":
                 continue
-            draft = PurchaseBillDraft.model_validate_json(str(row["draft_json"]))
+            draft = _stored_draft(str(row["draft_json"]), str(row["updated_at"]))
             result = PurchaseBillResult.model_validate_json(raw_result)
             bill_id = str(row["bill_id"])
             stored.append(

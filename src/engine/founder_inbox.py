@@ -17,6 +17,7 @@ from src.engine.compliance_schemes import (
     extract_workspace_signals,
 )
 from src.engine.gst import _q
+from src.engine.purchase_bills import BLOCKED_SAC_CODES
 from src.schema import (
     ComplianceProfileRequest,
     DeadlineCategory,
@@ -27,13 +28,160 @@ from src.schema import (
     FounderInboxResponse,
     FounderInboxUrgency,
     FounderMonthlySnapshot,
+    PurchaseBillDraft,
+    PurchaseBillResult,
     PurchaseBillSource,
+    ReverseChargeKind,
     SafeEndState,
+    StoredPurchaseBill,
     WorkspaceStateResponse,
     default_today_ist,
 )
 
 ZERO = Decimal("0.00")
+ONE = Decimal("1.00")
+
+
+def _bill_fields(draft: PurchaseBillDraft) -> dict[str, object]:
+    return {
+        "vendor_name": draft.vendor_name,
+        "vendor_gstin": draft.vendor_gstin,
+        "invoice_no": draft.invoice_no,
+        "invoice_date": draft.invoice_date.isoformat() if draft.invoice_date else "",
+        "place_of_supply": draft.place_of_supply,
+        "hsn_or_sac": draft.hsn_or_sac,
+        "description": draft.description,
+        "currency": draft.currency,
+        "usd_amount": str(_q(draft.usd_amount)),
+        "fx_rate": str(_q(draft.fx_rate)),
+        "taxable_value": str(_q(draft.taxable_value)),
+        "cgst": str(_q(draft.cgst)),
+        "sgst": str(_q(draft.sgst)),
+        "igst": str(_q(draft.igst)),
+        "other_charges": str(_q(draft.other_charges)),
+        "round_off": str(_q(draft.round_off)),
+        "total_amount": str(_q(draft.total_amount)),
+        "founder_category": (
+            draft.founder_category.value if draft.founder_category is not None else ""
+        ),
+        "rcm_choice": (
+            draft.rcm_choice.value if draft.rcm_choice is not None else ""
+        ),
+        "claim_credit": draft.claim_credit,
+        "buyer_gstin_on_bill": draft.buyer_gstin_on_bill,
+    }
+
+
+def _bill_problems(result: PurchaseBillResult) -> list[dict[str, str]]:
+    problems: list[dict[str, str]] = []
+    seen_texts: set[str] = set()
+    for exc in result.exceptions:
+        if exc.narration in seen_texts:
+            continue
+        seen_texts.add(exc.narration)
+        problems.append({"code": exc.code, "text": exc.narration})
+    return problems
+
+
+def _bill_arithmetic_gap(stored: StoredPurchaseBill) -> tuple[Decimal, Decimal]:
+    draft = stored.draft
+    taxable = _q(draft.taxable_value)
+    other = _q(draft.other_charges)
+    round_off = _q(draft.round_off)
+    total = _q(draft.total_amount)
+    printed_tax = _q(_q(draft.cgst) + _q(draft.sgst) + _q(draft.igst))
+    base_without_gst = _q(taxable + other + round_off)
+    if (
+        base_without_gst > ZERO
+        and abs(_q(total - base_without_gst)) <= ONE
+    ):
+        gst_charged = ZERO
+    else:
+        gst_charged = printed_tax
+    gst_in_total = gst_charged if stored.result.is_rcm else printed_tax
+    total_excl = _q(taxable + gst_in_total + other)
+    return _q(total - total_excl), other
+
+
+def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
+    result = stored.result
+    draft = stored.draft
+    codes = {e.code for e in result.exceptions}
+    if result.sec_17_5_blocked or "SEC_17_5_BLOCKED_CREDIT" in codes:
+        choices: list[dict[str, object]] = [
+            {"label": "Save as normal expense", "body": {"founder_approved": True}}
+        ]
+        clean_sac = re.sub(
+            r"[^0-9]", "", result.hsn_or_sac or draft.hsn_or_sac or ""
+        )
+        if clean_sac not in BLOCKED_SAC_CODES:
+            choices.append(
+                {
+                    "label": "This is stock or a business cost",
+                    "body": {
+                        "founder_approved": True,
+                        "founder_category": "inventory_goods",
+                    },
+                }
+            )
+        return choices
+    if codes & {"REVERSE_CHARGE_CHECK", "REVERSE_CHARGE_ANSWER_NEEDED"}:
+        kind_value = result.rcm_kind.value
+        if kind_value == ReverseChargeKind.NONE.value and draft.rcm_choice is not None:
+            kind_value = draft.rcm_choice.value
+        return [
+            {
+                "label": "Yes, I pay the GST myself",
+                "body": {
+                    "founder_approved": True,
+                    "rcm_choice": kind_value,
+                },
+            },
+            {
+                "label": "No reverse charge on this bill",
+                "body": {"founder_approved": True, "rcm_choice": "none"},
+            },
+        ]
+    if codes & {"OTHER_STATE_CGST_SGST_INELIGIBLE", "ITC_TIME_BARRED"}:
+        return [
+            {
+                "label": "Save without GST credit",
+                "body": {"founder_approved": True},
+            }
+        ]
+    if "BUYER_GSTIN_MISSING" in codes:
+        return [
+            {
+                "label": "Save without GST credit",
+                "body": {"founder_approved": True},
+            },
+            {
+                "label": "My GST number is on the bill",
+                "body": {"founder_approved": True, "buyer_gstin_on_bill": True},
+            },
+        ]
+    if codes & {"GST_CHARGED_WITHOUT_VENDOR_GSTIN", "INVALID_VENDOR_GSTIN"}:
+        return [
+            {
+                "label": "Save without GST credit",
+                "body": {"founder_approved": True, "claim_credit": False},
+            }
+        ]
+    if "BILL_ARITHMETIC_MISMATCH" in codes:
+        gap, existing_other = _bill_arithmetic_gap(stored)
+        if gap > ZERO:
+            return [
+                {
+                    "label": f"The extra ₹{gap} has no GST",
+                    "body": {
+                        "founder_approved": True,
+                        "other_charges": str(_q(existing_other + gap)),
+                    },
+                }
+            ]
+    if "FUTURE_INVOICE_DATE" in codes:
+        return []
+    return [{"label": "Approve & save", "body": {"founder_approved": True}}]
 
 
 def _fmt_inr(amount: Decimal) -> str:
@@ -88,6 +236,11 @@ def build_founder_inbox(
             "safe_end_state": res.safe_end_state.value,
             "raw_excerpt": draft.raw_excerpt,
         }
+        payload_extras: dict[str, object] = {
+            "bill_fields": _bill_fields(draft),
+            "problems": _bill_problems(res),
+            "choices": _bill_choices(stored),
+        }
 
         if res.sec_17_5_blocked:
             items.append(
@@ -109,6 +262,7 @@ def build_founder_inbox(
                         "bill_id": stored.bill_id,
                         "vendor_name": vendor,
                         "invoice_no": draft.invoice_no,
+                        **payload_extras,
                     },
                     ca_technical_details=(
                         f"Bill {stored.bill_id} ({draft.invoice_no or 'No Inv'}): "
@@ -119,7 +273,11 @@ def build_founder_inbox(
             )
             continue
 
-        if res.is_rcm:
+        is_foreign_rcm = res.is_rcm and res.rcm_kind in {
+            ReverseChargeKind.IMPORT_OF_SERVICES,
+            ReverseChargeKind.NONE,
+        }
+        if is_foreign_rcm:
             rcm_tax = _q(res.rcm_igst_payable)
             fx_q = _q(draft.fx_rate)
             inv_date_lbl = draft.invoice_date.strftime("%d %b %Y") if draft.invoice_date else ""
@@ -164,6 +322,7 @@ def build_founder_inbox(
                         "usd_amount": str(_q(draft.usd_amount)),
                         "fx_rate_source": draft.fx_rate_source,
                         "fx_rate_date": draft.fx_rate_date.isoformat() if draft.fx_rate_date else "",
+                        **payload_extras,
                     },
                     ca_technical_details=(
                         f"Bill {stored.bill_id} ({draft.invoice_no or 'Foreign SaaS'}): "
@@ -224,10 +383,95 @@ def build_founder_inbox(
                             if (ws.seeded and stored.bill_id == "BILL-06")
                             else ""
                         ),
+                        **payload_extras,
                     },
                     ca_technical_details=(
                         f"Bill {stored.bill_id} | Confidence: {draft.confidence} | "
                         f"Vendor GSTIN: {draft.vendor_gstin or 'Missing'} | HSN: {draft.hsn_or_sac or 'N/A'}"
+                    ),
+                )
+            )
+            continue
+
+        codes = {e.code for e in res.exceptions}
+        special_title = ""
+        primary_codes: frozenset[str] = frozenset()
+        if codes & {
+            "REVERSE_CHARGE_CHECK",
+            "REVERSE_CHARGE_ANSWER_NEEDED",
+            "RCM_RATE_UNKNOWN",
+            "REVERSE_CHARGE_AND_GST_BOTH",
+        }:
+            special_title = f"Who pays the GST on {vendor}?"
+            primary_codes = frozenset(
+                {
+                    "REVERSE_CHARGE_CHECK",
+                    "REVERSE_CHARGE_ANSWER_NEEDED",
+                    "RCM_RATE_UNKNOWN",
+                    "REVERSE_CHARGE_AND_GST_BOTH",
+                }
+            )
+        elif codes & {"OTHER_STATE_CGST_SGST_INELIGIBLE", "ITC_TIME_BARRED"}:
+            special_title = f"Save {vendor} without GST credit"
+            primary_codes = frozenset(
+                {"OTHER_STATE_CGST_SGST_INELIGIBLE", "ITC_TIME_BARRED"}
+            )
+        elif "BUYER_GSTIN_MISSING" in codes:
+            special_title = f"Your GST number is not on the {vendor} bill"
+            primary_codes = frozenset({"BUYER_GSTIN_MISSING"})
+        elif codes & {
+            "GST_CHARGED_WITHOUT_VENDOR_GSTIN",
+            "INVALID_VENDOR_GSTIN",
+        }:
+            special_title = f"Check the supplier GST number on {vendor}"
+            primary_codes = frozenset(
+                {"GST_CHARGED_WITHOUT_VENDOR_GSTIN", "INVALID_VENDOR_GSTIN"}
+            )
+        elif "BILL_ARITHMETIC_MISMATCH" in codes:
+            special_title = f"Amounts do not add up on {vendor}"
+            primary_codes = frozenset({"BILL_ARITHMETIC_MISMATCH"})
+        elif "FUTURE_INVOICE_DATE" in codes:
+            special_title = f"Check the date on {vendor}"
+            primary_codes = frozenset({"FUTURE_INVOICE_DATE"})
+
+        if special_title:
+            primary_exc = next(
+                (e for e in res.exceptions if e.code in primary_codes),
+                res.exceptions[0],
+            )
+            needs_edit = bool(
+                codes
+                & {
+                    "REVERSE_CHARGE_ANSWER_NEEDED",
+                    "GST_CHARGED_WITHOUT_VENDOR_GSTIN",
+                    "INVALID_VENDOR_GSTIN",
+                    "BILL_ARITHMETIC_MISMATCH",
+                    "FUTURE_INVOICE_DATE",
+                    "RCM_RATE_UNKNOWN",
+                }
+            )
+            items.append(
+                FounderInboxItem(
+                    id=f"bill-{stored.bill_id}",
+                    category=FounderInboxCategory.APPROVAL,
+                    urgency=FounderInboxUrgency.NORMAL,
+                    title=special_title,
+                    plain_reason=primary_exc.narration,
+                    rupee_impact=_q(res.total_amount),
+                    rupee_impact_label=f"{_fmt_inr(res.total_amount)} total",
+                    action_kind="edit_bill" if needs_edit else "approve_bill",
+                    action_label="Fix this bill" if needs_edit else "Approve & save",
+                    action_payload={
+                        **common_bill_meta,
+                        "bill_id": stored.bill_id,
+                        "vendor_name": vendor,
+                        "invoice_no": draft.invoice_no,
+                        **payload_extras,
+                    },
+                    ca_technical_details=(
+                        f"Bill {stored.bill_id} ({draft.invoice_no or 'No Inv'}) | "
+                        f"{primary_exc.code} | Vendor GSTIN: {draft.vendor_gstin or 'None'} | "
+                        f"State: {res.vendor_state or 'N/A'}"
                     ),
                 )
             )
@@ -252,6 +496,7 @@ def build_founder_inbox(
                     "bill_id": stored.bill_id,
                     "vendor_name": vendor,
                     "invoice_no": draft.invoice_no,
+                    **payload_extras,
                 },
                 ca_technical_details=(
                     f"Bill {stored.bill_id} ({draft.invoice_no}) | "
