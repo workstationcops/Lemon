@@ -293,6 +293,7 @@ class DatabaseCore:
             prior_fy_turnover_inr=_q(Decimal(str(row["prior_fy_turnover_inr"]))),
             fy_start_month=int(row["fy_start_month"]),
             is_active=(cid == active_company_id),
+            is_sample=bool(row["is_sample"]) if "is_sample" in row.keys() else False,
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
         )

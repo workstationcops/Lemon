@@ -6,7 +6,7 @@ Floats are strictly forbidden in this module.
 
 from datetime import date
 from decimal import Decimal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 
 from src.schemas.common import EntityType, MAX_SAFE_MONEY, SafeEndState
 from src.schemas.gst import Posting, ReconciliationException
@@ -27,6 +27,8 @@ __all__ = [
     "AuditEventRecord",
     "WorkspaceStateResponse",
     "BrandProfileUpdateRequest",
+    "WorkspaceConfirmRequest",
+    "BackupDownloadRequest",
     "WorkspaceBillSaveRequest",
     "WorkspaceBillApproveRequest",
     "ChatAskRequest",
@@ -48,6 +50,7 @@ class CompanyRecord(BaseModel):
     )
     fy_start_month: int = Field(default=4, ge=1, le=12)
     is_active: bool = True
+    is_sample: bool = False
     created_at: str = ""
     updated_at: str = ""
 
@@ -91,8 +94,8 @@ class BrandProfile(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     brand_id: str = "default"
-    brand_name: str = "Lemon Apparel Studio Pvt. Ltd."
-    brand_gstin: str = "27AABCL1234C1Z4"
+    brand_name: str = ""
+    brand_gstin: str = ""
     brand_state: str = "MH"
     entity_type: EntityType = EntityType.PRIVATE_LIMITED
     prior_fy_turnover_inr: Decimal = Field(
@@ -189,6 +192,9 @@ class WorkspaceStateResponse(BaseModel):
     safe_end_state: SafeEndState
     db_engine: str = "sqlite_local"
     seeded: bool = False
+    is_sample_company: bool = False
+    sample_entries_count: int = 0
+    notice: str = ""
     active_company_id: str = "default"
     active_return_period: str = ""
     available_return_periods: tuple[str, ...] = ()
@@ -223,6 +229,22 @@ class BrandProfileUpdateRequest(BaseModel):
     prior_fy_turnover_inr: Decimal = Field(
         default=Decimal("15000000.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
     )
+
+
+class WorkspaceConfirmRequest(BaseModel):
+    """Anything that removes or replaces books needs an explicit yes."""
+
+    model_config = ConfigDict(frozen=True)
+
+    confirm: StrictBool = False
+
+
+class BackupDownloadRequest(BaseModel):
+    """Optional password for a downloaded backup; it travels only in the request body."""
+
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
+
+    password: SecretStr = SecretStr("")
 
 
 class WorkspaceBillSaveRequest(BaseModel):

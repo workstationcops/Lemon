@@ -16,6 +16,7 @@ from typing import Any
 from src.db.base import ZERO, _new_uuid_id, _now_iso
 from src.db.base import DatabaseCore
 from src.db.migrations import DEFAULT_COMPANY_ID, date_to_indian_fy, date_to_return_period, normalize_return_period, return_period_to_fy
+from src.db.sample_company import is_sample_company, move_sample_bill_aside
 from src.db.workspace_repo import WorkspaceRepository
 from src.engine.gst import _q
 from src.engine.gstr2b import reconcile_gstr2b
@@ -67,6 +68,10 @@ class BillsRepository:
                     vendor_name = ?,
                     invoice_no = ?,
                     total_amount = ?,
+                    taxable_value = ?,
+                    cgst = ?,
+                    sgst = ?,
+                    igst = ?,
                     eligible_goods_itc = ?,
                     eligible_services_itc = ?,
                     blocked_itc = ?,
@@ -81,6 +86,10 @@ class BillsRepository:
                     res.vendor_name,
                     res.invoice_no,
                     str(_q(res.total_amount)),
+                    str(_q(res.taxable_value)),
+                    str(_q(res.cgst)),
+                    str(_q(res.sgst)),
+                    str(_q(res.igst)),
                     str(_q(res.eligible_goods_itc)),
                     str(_q(res.eligible_services_itc)),
                     str(_q(res.blocked_itc)),
@@ -228,7 +237,13 @@ class BillsRepository:
                 (bill_id,),
             ).fetchone()
             if existing is not None and str(existing["company_id"]) != cid:
-                raise ValueError(f"Bill '{bill_id}' belongs to a different company.")
+                owner_cid = str(existing["company_id"])
+                if is_sample_company(conn, owner_cid):
+                    # The sample company never blocks a real upload: re-label its copy.
+                    move_sample_bill_aside(conn, owner_cid, bill_id)
+                    existing = None
+                else:
+                    raise ValueError(f"Bill '{bill_id}' belongs to a different company.")
 
             conflict_id = self.check_unique_vendor_invoice_conflict(
                 conn,
@@ -257,8 +272,9 @@ class BillsRepository:
                         bill_id, sort_order, company_id, return_period, vendor_gstin, invoice_fy,
                         draft_json, result_json, safe_end_state,
                         posted_to_ledger, founder_approved, vendor_name, invoice_no,
-                        total_amount, eligible_goods_itc, eligible_services_itc, blocked_itc, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        total_amount, taxable_value, cgst, sgst, igst,
+                        eligible_goods_itc, eligible_services_itc, blocked_itc, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(bill_id) DO UPDATE SET
                         return_period = excluded.return_period,
                         vendor_gstin = excluded.vendor_gstin,
@@ -283,6 +299,10 @@ class BillsRepository:
                         normalized_draft.vendor_name.strip(),
                         norm_invoice_no,
                         str(_q(normalized_draft.total_amount)),
+                        str(_q(normalized_draft.taxable_value)),
+                        str(_q(normalized_draft.cgst)),
+                        str(_q(normalized_draft.sgst)),
+                        str(_q(normalized_draft.igst)),
                         "0.00",
                         "0.00",
                         "0.00",

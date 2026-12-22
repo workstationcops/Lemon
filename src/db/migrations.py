@@ -10,16 +10,29 @@ Pure deterministic stdlib sqlite3 migrations:
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import sqlite3
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from src.db.auto_backups import BACKUP_DIR_NAME, prune_auto_backups
+from src.db.sample_company import (
+    SAMPLE_BRAND_NAME,
+    SAMPLE_GSTIN,
+    has_any_books,
+    has_founder_books,
+)
+
+logger = logging.getLogger("lemon.db")
+
 DEFAULT_COMPANY_ID = "default"
-LATEST_SCHEMA_VERSION = 6
+LATEST_SCHEMA_VERSION = 7
 
 _MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
 
@@ -86,6 +99,20 @@ def _parse_iso_date(raw: str | None) -> date | None:
         return None
 
 
+def _money_text_from_docs(
+    key: str, draft_obj: dict[str, object], result_obj: dict[str, object]
+) -> str:
+    for obj in (result_obj, draft_obj):
+        raw = obj.get(key)
+        if raw is None or str(raw).strip() == "":
+            continue
+        try:
+            return str(Decimal(str(raw)).quantize(Decimal("0.01")))
+        except (InvalidOperation, ValueError):
+            continue
+    return "0.00"
+
+
 def _ensure_column(
     conn: sqlite3.Connection,
     table: str,
@@ -107,7 +134,11 @@ def create_db_snapshot(
     from_version: int,
     to_version: int,
 ) -> Path | None:
-    """Create a verified online SQLite snapshot before schema migration or restore."""
+    """Create a verified online SQLite snapshot before any risky change.
+
+    Written under a temporary name and renamed once verified, so a half-written file is
+    never offered for restore. Old automatic backups are pruned afterwards.
+    """
     if not db_path.exists() or db_path.stat().st_size == 0:
         return None
 
@@ -120,7 +151,7 @@ def create_db_snapshot(
         if table_count == 0:
             return None
 
-        snap_dir = db_path.parent / "backups"
+        snap_dir = db_path.parent / BACKUP_DIR_NAME
         snap_dir.mkdir(parents=True, exist_ok=True)
         utc_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         safe_reason = re.sub(r"[^A-Za-z0-9_-]+", "_", reason).strip("_") or "snapshot"
@@ -129,19 +160,29 @@ def create_db_snapshot(
             f"{utc_ts}_{uuid.uuid4().hex[:6]}.db"
         )
         snap_path = snap_dir / snap_name
+        partial_path = snap_dir / f"{snap_name}.partial"
 
-        dst_conn = sqlite3.connect(str(snap_path), timeout=30)
         try:
-            src_conn.backup(dst_conn)
-            integrity_row = dst_conn.execute("PRAGMA integrity_check").fetchone()
-            integrity = str(integrity_row[0]) if integrity_row is not None else ""
-            if integrity.lower() != "ok":
-                raise RuntimeError(f"Pre-migration snapshot failed integrity check: {integrity}")
+            dst_conn = sqlite3.connect(str(partial_path), timeout=30)
+            try:
+                src_conn.backup(dst_conn)
+                integrity_row = dst_conn.execute("PRAGMA integrity_check").fetchone()
+                integrity = str(integrity_row[0]) if integrity_row is not None else ""
+                if integrity.lower() != "ok":
+                    raise RuntimeError(f"Database snapshot failed integrity check: {integrity}")
+            finally:
+                dst_conn.close()
+            os.replace(partial_path, snap_path)
         finally:
-            dst_conn.close()
-        return snap_path
+            partial_path.unlink(missing_ok=True)
     finally:
         src_conn.close()
+
+    try:
+        prune_auto_backups(db_path)
+    except OSError as exc:
+        logger.warning("Could not prune old backups (%s)", type(exc).__name__)
+    return snap_path
 
 
 def _migrate_v1_initial_schema(conn: sqlite3.Connection) -> None:
@@ -298,8 +339,8 @@ def _migrate_v1_initial_schema(conn: sqlite3.Connection) -> None:
             """,
             (
                 DEFAULT_COMPANY_ID,
-                "Lemon Apparel Studio Pvt. Ltd.",
-                "27AABCL1234C1Z4",
+                "",
+                "",
                 "MH",
                 "private_limited",
                 "15000000.00",
@@ -363,7 +404,7 @@ def _migrate_v2_multi_company_period_and_uniqueness(conn: sqlite3.Connection) ->
     ).fetchall()
     for pr in profile_rows:
         cid = str(pr[0]).strip() or DEFAULT_COMPANY_ID
-        bname = str(pr[1]).strip() or "Lemon Apparel Studio Pvt. Ltd."
+        bname = str(pr[1]).strip()
         gstin = str(pr[2]).strip().upper()
         state = str(pr[3]).strip().upper() or "MH"
         etype = str(pr[4]).strip() or "private_limited"
@@ -393,8 +434,8 @@ def _migrate_v2_multi_company_period_and_uniqueness(conn: sqlite3.Connection) ->
             """,
             (
                 DEFAULT_COMPANY_ID,
-                "Lemon Apparel Studio Pvt. Ltd.",
-                "27AABCL1234C1Z4",
+                "",
+                "",
                 "MH",
                 "private_limited",
                 "15000000.00",
@@ -425,6 +466,10 @@ def _migrate_v2_multi_company_period_and_uniqueness(conn: sqlite3.Connection) ->
     _ensure_column(conn, "purchase_bills", "return_period", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "purchase_bills", "vendor_gstin", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "purchase_bills", "invoice_fy", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "purchase_bills", "taxable_value", "TEXT NOT NULL DEFAULT '0.00'")
+    _ensure_column(conn, "purchase_bills", "cgst", "TEXT NOT NULL DEFAULT '0.00'")
+    _ensure_column(conn, "purchase_bills", "sgst", "TEXT NOT NULL DEFAULT '0.00'")
+    _ensure_column(conn, "purchase_bills", "igst", "TEXT NOT NULL DEFAULT '0.00'")
 
     _ensure_column(conn, "sales_recon_runs", "company_id", "TEXT NOT NULL DEFAULT 'default'")
     _ensure_column(conn, "sales_recon_runs", "return_period", "TEXT NOT NULL DEFAULT ''")
@@ -438,36 +483,55 @@ def _migrate_v2_multi_company_period_and_uniqueness(conn: sqlite3.Connection) ->
 
     # Backfill existing purchase_bills metadata from draft_json
     bill_rows = conn.execute(
-        "SELECT bill_id, draft_json, vendor_gstin, return_period, invoice_fy FROM purchase_bills"
+        "SELECT bill_id, draft_json, result_json, vendor_gstin, return_period, invoice_fy "
+        "FROM purchase_bills"
     ).fetchall()
     for br in bill_rows:
         bid = str(br[0])
         raw_draft = str(br[1])
-        cur_vgstin = str(br[2] or "").strip().upper()
-        cur_period = str(br[3] or "").strip()
-        cur_fy = str(br[4] or "").strip()
+        raw_result = str(br[2] or "")
+        cur_vgstin = str(br[3] or "").strip().upper()
+        cur_period = str(br[4] or "").strip()
+        cur_fy = str(br[5] or "").strip()
         try:
             draft_obj = json.loads(raw_draft)
         except json.JSONDecodeError:
             draft_obj = {}
-        if isinstance(draft_obj, dict):
-            if not cur_vgstin:
-                cur_vgstin = str(draft_obj.get("vendor_gstin") or "").strip().upper()
-            inv_dt = _parse_iso_date(draft_obj.get("invoice_date"))
-            if not cur_period and inv_dt is not None:
-                cur_period = date_to_return_period(inv_dt)
-            if not cur_fy:
-                if inv_dt is not None:
-                    cur_fy = date_to_indian_fy(inv_dt)
-                elif cur_period:
-                    cur_fy = return_period_to_fy(cur_period)
+        if not isinstance(draft_obj, dict):
+            draft_obj = {}
+        try:
+            result_obj = json.loads(raw_result) if raw_result.strip() else {}
+        except json.JSONDecodeError:
+            result_obj = {}
+        if not isinstance(result_obj, dict):
+            result_obj = {}
+        if not cur_vgstin:
+            cur_vgstin = str(draft_obj.get("vendor_gstin") or "").strip().upper()
+        inv_dt = _parse_iso_date(draft_obj.get("invoice_date"))
+        if not cur_period and inv_dt is not None:
+            cur_period = date_to_return_period(inv_dt)
+        if not cur_fy:
+            if inv_dt is not None:
+                cur_fy = date_to_indian_fy(inv_dt)
+            elif cur_period:
+                cur_fy = return_period_to_fy(cur_period)
         conn.execute(
             """
             UPDATE purchase_bills
-            SET vendor_gstin = ?, return_period = ?, invoice_fy = ?
+            SET vendor_gstin = ?, return_period = ?, invoice_fy = ?,
+                taxable_value = ?, cgst = ?, sgst = ?, igst = ?
             WHERE bill_id = ?
             """,
-            (cur_vgstin, cur_period, cur_fy, bid),
+            (
+                cur_vgstin,
+                cur_period,
+                cur_fy,
+                _money_text_from_docs("taxable_value", draft_obj, result_obj),
+                _money_text_from_docs("cgst", draft_obj, result_obj),
+                _money_text_from_docs("sgst", draft_obj, result_obj),
+                _money_text_from_docs("igst", draft_obj, result_obj),
+                bid,
+            ),
         )
 
     # Backfill return_period on existing sales_recon_runs
@@ -714,6 +778,127 @@ def _migrate_v6_tds_register(conn: sqlite3.Connection) -> None:
     )
 
 
+def _is_loaded_with_sample(conn: sqlite3.Connection, company_id: str) -> bool:
+    """Was the sample brand the last thing loaded into this company?"""
+    key = "sample_mode" if company_id == DEFAULT_COMPANY_ID else f"sample_mode:{company_id}"
+    row = conn.execute(
+        "SELECT meta_value FROM workspace_meta WHERE meta_key = ?", (key,)
+    ).fetchone()
+    if row is not None:
+        return str(row[0]) == "1"
+    lifecycle = conn.execute(
+        """
+        SELECT action FROM audit_events
+        WHERE company_id = ?
+          AND action IN ('workspace_seeded', 'workspace_reset', 'profile_updated')
+        ORDER BY seq_order DESC LIMIT 1
+        """,
+        (company_id,),
+    ).fetchone()
+    return lifecycle is not None and str(lifecycle[0]) == "workspace_seeded"
+
+
+def _migrate_v7_separate_sample_company(conn: sqlite3.Connection) -> None:
+    """Mark the company holding the sample brand and drop demo identity nobody typed.
+
+    No bills, sales, chat or audit rows are changed or removed. A company that mixes
+    sample rows with the founder's own details is left alone; the screen offers to
+    remove the sample entries instead of this migration guessing.
+    """
+    _ensure_column(
+        conn, "companies", "is_sample", "is_sample INTEGER NOT NULL DEFAULT 0"
+    )
+    _ensure_column(conn, "purchase_bills", "taxable_value", "TEXT NOT NULL DEFAULT '0.00'")
+    _ensure_column(conn, "purchase_bills", "cgst", "TEXT NOT NULL DEFAULT '0.00'")
+    _ensure_column(conn, "purchase_bills", "sgst", "TEXT NOT NULL DEFAULT '0.00'")
+    _ensure_column(conn, "purchase_bills", "igst", "TEXT NOT NULL DEFAULT '0.00'")
+    bill_rows = conn.execute(
+        "SELECT bill_id, draft_json, result_json FROM purchase_bills"
+    ).fetchall()
+    for br in bill_rows:
+        try:
+            draft_obj = json.loads(str(br[1]))
+        except json.JSONDecodeError:
+            draft_obj = {}
+        if not isinstance(draft_obj, dict):
+            draft_obj = {}
+        try:
+            result_obj = json.loads(str(br[2] or ""))
+        except json.JSONDecodeError:
+            result_obj = {}
+        if not isinstance(result_obj, dict):
+            result_obj = {}
+        conn.execute(
+            """
+            UPDATE purchase_bills
+            SET taxable_value = ?, cgst = ?, sgst = ?, igst = ?
+            WHERE bill_id = ?
+            """,
+            (
+                _money_text_from_docs("taxable_value", draft_obj, result_obj),
+                _money_text_from_docs("cgst", draft_obj, result_obj),
+                _money_text_from_docs("sgst", draft_obj, result_obj),
+                _money_text_from_docs("igst", draft_obj, result_obj),
+                str(br[0]),
+            ),
+        )
+    companies = conn.execute(
+        "SELECT company_id, brand_name, gstin, state_code, created_at FROM companies"
+    ).fetchall()
+    for row in companies:
+        company_id = str(row[0])
+        name = str(row[1]).strip()
+        gstin = str(row[2]).strip().upper()
+        other_gstins = conn.execute(
+            "SELECT COUNT(*) FROM company_gstins WHERE company_id = ? AND gstin != ?",
+            (company_id, SAMPLE_GSTIN),
+        ).fetchone()[0]
+        if gstin != SAMPLE_GSTIN:
+            if gstin:
+                # Older versions added the demo number as a second registration.
+                conn.execute(
+                    "DELETE FROM company_gstins WHERE company_id = ? AND gstin = ?",
+                    (company_id, SAMPLE_GSTIN),
+                )
+            continue
+        if (
+            _is_loaded_with_sample(conn, company_id)
+            and not other_gstins
+            and not has_founder_books(conn, company_id)
+        ):
+            conn.execute(
+                "UPDATE companies SET is_sample = 1 WHERE company_id = ?", (company_id,)
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO company_gstins (
+                    gstin_id, company_id, gstin, state_code, label, is_primary, created_at
+                ) VALUES (?, ?, ?, ?, 'Primary', 1, ?)
+                """,
+                (
+                    f"gstin_{uuid.uuid4().hex[:12]}",
+                    company_id,
+                    SAMPLE_GSTIN,
+                    str(row[3]),
+                    str(row[4]),
+                ),
+            )
+        elif name == SAMPLE_BRAND_NAME and not has_any_books(conn, company_id):
+            # A placeholder the founder never filled in: show it as empty.
+            conn.execute(
+                "UPDATE companies SET brand_name = '', gstin = '' WHERE company_id = ?",
+                (company_id,),
+            )
+            conn.execute(
+                "UPDATE brand_profile SET brand_name = '', brand_gstin = '' WHERE brand_id = ?",
+                (company_id,),
+            )
+            conn.execute(
+                "DELETE FROM company_gstins WHERE company_id = ? AND gstin = ?",
+                (company_id, SAMPLE_GSTIN),
+            )
+
+
 @dataclass(frozen=True)
 class MigrationSpec:
     version: int
@@ -751,6 +936,11 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version=6,
         name="tds_register_and_vendor_fy_totals",
         apply=_migrate_v6_tds_register,
+    ),
+    MigrationSpec(
+        version=7,
+        name="separate_sample_company",
+        apply=_migrate_v7_separate_sample_company,
     ),
 )
 

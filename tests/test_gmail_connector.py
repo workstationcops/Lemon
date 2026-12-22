@@ -246,7 +246,7 @@ class TestComposioGmailConnector(unittest.TestCase):
                 )
 
                 # Reset workspace also clears Gmail dedup tracking so preview works again.
-                api.post("/api/v1/workspace/reset")
+                api.post("/api/v1/workspace/reset", json={"confirm": True})
                 r3 = api.post("/api/v1/gmail/sync", json={"days_back": 30, "demo_mode": True})
                 self.assertEqual(r3.json()["result"]["imported_count"], 3)
             finally:

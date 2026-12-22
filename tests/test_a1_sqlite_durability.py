@@ -582,7 +582,7 @@ class TestA1SQLiteDurability(unittest.TestCase):
                         self.assertEqual(r_bill_b.status_code, 200)
 
                         # Reset Company B leaves Company A untouched
-                        client.post("/api/v1/workspace/reset")
+                        client.post("/api/v1/workspace/reset", json={"confirm": True})
                         r_ws_a = client.get("/api/v1/workspace/state", params={"company_id": "default"})
                         self.assertEqual(r_ws_a.status_code, 200)
                         self.assertEqual(r_ws_a.json()["total_bills"], 1)

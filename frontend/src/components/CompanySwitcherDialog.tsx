@@ -77,7 +77,10 @@ export function CompanySwitcherDialog({
   const activeCompanyId = companiesData?.active_company_id || activeProfile.brand_id || 'default';
   const activeCompany = companies.find((company) => company.company_id === activeCompanyId);
   const activeCompanyName = activeCompany?.brand_name || activeProfile.brand_name;
-  const gstins = companiesData?.gstins_by_company?.[activeCompanyId] ?? [];
+  const activeCompanyIsSample = Boolean(activeCompany?.is_sample);
+  const gstins = (companiesData?.gstins_by_company?.[activeCompanyId] ?? []).filter(
+    (rec) => rec.gstin.trim().length > 0,
+  );
 
   async function verifyGstin(
     raw: string,
@@ -155,6 +158,13 @@ export function CompanySwitcherDialog({
   }
 
   async function handleAddGstin() {
+    if (activeCompanyIsSample) {
+      reportError(
+        'The sample company keeps its demo GSTIN. Switch to your own business to add state GSTINs.',
+        'gstin-add-err',
+      );
+      return;
+    }
     const clean = newGstin.trim().toUpperCase();
     if (clean.length !== 15) {
       reportError('Enter a 15-digit GST number for the new state branch.', 'gstin-add-err');
@@ -286,8 +296,10 @@ export function CompanySwitcherDialog({
                 return (
                   <ListItem
                     key={company.company_id}
-                    label={company.brand_name}
-                    description={`${company.state_code} · ${company.gstin || 'No GSTIN yet'}`}
+                    label={company.brand_name || company.company_id}
+                    description={`${company.state_code} · ${company.gstin || 'No GSTIN yet'}${
+                      company.is_sample ? ' · Sample company' : ''
+                    }`}
                     isSelected={isActive}
                     onClick={() => {
                       if (!isActive) {
@@ -295,7 +307,10 @@ export function CompanySwitcherDialog({
                       }
                     }}
                     endContent={
-                      isActive ? <Badge label="Active" variant="success" /> : undefined
+                      <HStack gap={1.5} vAlign="center">
+                        {isActive && <Badge label="Active" variant="success" />}
+                        {company.is_sample && <Badge label="Sample" variant="neutral" />}
+                      </HStack>
                     }
                   />
                 );
@@ -313,12 +328,14 @@ export function CompanySwitcherDialog({
               label="Add state GSTIN"
               variant="secondary"
               size="sm"
+              isDisabled={activeCompanyIsSample}
               onClick={() => setShowAddGstin((prev) => !prev)}
             />
           </HStack>
           <Text type="supporting" color="secondary">
-            Switch the active state GSTIN in one click — Lemon updates your filing state and GSTIN
-            automatically.
+            {activeCompanyIsSample
+              ? 'The sample company keeps its demo GSTIN. Switch to your own business to add state GSTINs.'
+              : 'Switch the active state GSTIN in one click — Lemon updates your filing state and GSTIN automatically.'}
           </Text>
           {gstins.length === 0 ? (
             <Text color="secondary">No GSTINs registered for this company yet.</Text>
@@ -349,7 +366,7 @@ export function CompanySwitcherDialog({
             </List>
           )}
 
-          {showAddGstin && (
+          {showAddGstin && !activeCompanyIsSample && (
             <VStack gap={3}>
               <FormLayout>
                 <TextInput

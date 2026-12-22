@@ -324,6 +324,7 @@ export interface CompanyRecord {
   prior_fy_turnover_inr: string;
   fy_start_month: number;
   is_active: boolean;
+  is_sample: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -366,6 +367,7 @@ export interface WorkspaceBackupDownloadResult {
   zipSha256: string;
   dbSha256: string;
   schemaVersion: string;
+  encrypted?: boolean;
   error?: string;
 }
 
@@ -377,7 +379,31 @@ export interface WorkspaceRestoreResponse {
   schema_version?: number;
   integrity_check?: string;
   counts?: Record<string, number>;
+  needs_password?: boolean;
   error?: string;
+}
+
+export interface ResetPreviewResponse {
+  company_id?: string;
+  company_name: string;
+  bills: number;
+  bill_files: number;
+  sales_months: number;
+  gstr2b_runs?: number;
+  chat_messages: number;
+  tds_entries?: number;
+}
+
+export interface AutoBackupRecord {
+  name: string;
+  reason_code: string;
+  reason: string;
+  created_at: string;
+  size_bytes: number;
+}
+
+export interface AutoBackupsResponse {
+  backups: AutoBackupRecord[];
 }
 
 export interface VendorWhatsAppNudge {
@@ -414,6 +440,9 @@ export interface Posting {
 export interface WorkspaceStateResponse {
   safe_end_state: SafeEndState;
   seeded: boolean;
+  is_sample_company: boolean;
+  sample_entries_count: number;
+  notice: string;
   active_company_id?: string;
   available_return_periods?: string[];
   brand_profile: BrandProfile;

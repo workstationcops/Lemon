@@ -1,5 +1,6 @@
 import type {
   AgentTraceStep,
+  AutoBackupsResponse,
   CAAuditPackDownloadResult,
   CompanyCreatePayload,
   CompanyGSTINCreatePayload,
@@ -7,12 +8,14 @@ import type {
   CompanyRecord,
   OpeningCreditLedgerRecord,
   OpeningCreditLedgerUpdatePayload,
+  ResetPreviewResponse,
   SafeEndState,
   UnifiedFilingPreparePayload,
   UnifiedFilingPrepareResponse,
   WorkspaceBackupDownloadResult,
   WorkspaceCompaniesResponse,
   WorkspaceRestoreResponse,
+  WorkspaceStateResponse,
 } from './types';
 
 export interface ApiResult<T = Record<string, unknown>> {
@@ -549,15 +552,61 @@ export async function activateCompanyGstin(
   );
 }
 
-export async function downloadWorkspaceBackup(): Promise<WorkspaceBackupDownloadResult> {
-  const send = async (token: string) =>
-    fetch('/api/v1/workspace/backup', {
+export async function leaveSample(): Promise<ApiResult<WorkspaceStateResponse>> {
+  return apiPost<WorkspaceStateResponse>('/api/v1/workspace/leave-sample', {});
+}
+
+export async function getResetPreview(): Promise<ApiResult<ResetPreviewResponse>> {
+  return apiGet<ResetPreviewResponse>('/api/v1/workspace/reset-preview');
+}
+
+export async function resetWorkspace(payload: {
+  confirm: true;
+}): Promise<ApiResult<WorkspaceStateResponse>> {
+  return apiPost<WorkspaceStateResponse>('/api/v1/workspace/reset', payload);
+}
+
+export async function listAutoBackups(): Promise<ApiResult<AutoBackupsResponse>> {
+  return apiGet<AutoBackupsResponse>('/api/v1/workspace/backups');
+}
+
+export async function restoreAutoBackup(
+  name: string,
+  payload: {confirm: true},
+): Promise<
+  ApiResult<{status?: string; workspace?: WorkspaceStateResponse; error?: string}>
+> {
+  return apiPost<{status?: string; workspace?: WorkspaceStateResponse; error?: string}>(
+    `/api/v1/workspace/backups/${encodeURIComponent(name)}/restore`,
+    payload,
+  );
+}
+
+export async function removeSampleEntries(payload: {
+  confirm: true;
+}): Promise<ApiResult<WorkspaceStateResponse>> {
+  return apiPost<WorkspaceStateResponse>('/api/v1/workspace/sample-entries/remove', payload);
+}
+
+export async function downloadWorkspaceBackup(
+  password = '',
+): Promise<WorkspaceBackupDownloadResult> {
+  const send = async (token: string) => {
+    const headers: Record<string, string> = {
+      Accept: 'application/zip, application/json',
+      ...(token ? {[CSRF_HEADER]: token} : {}),
+    };
+    let body: string | undefined;
+    if (password) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify({password});
+    }
+    return fetch('/api/v1/workspace/backup', {
       method: 'POST',
-      headers: {
-        Accept: 'application/zip, application/json',
-        ...(token ? {[CSRF_HEADER]: token} : {}),
-      },
+      headers,
+      ...(body !== undefined ? {body} : {}),
     });
+  };
 
   try {
     let res = await send(await ensureCsrfToken());
@@ -589,6 +638,7 @@ export async function downloadWorkspaceBackup(): Promise<WorkspaceBackupDownload
     const zipSha256 = (res.headers.get('X-Lemon-Backup-SHA256') || '').trim();
     const dbSha256 = (res.headers.get('X-Lemon-DB-SHA256') || '').trim();
     const schemaVersion = (res.headers.get('X-Lemon-Schema-Version') || '').trim();
+    const encrypted = (res.headers.get('X-Lemon-Encrypted') || '').toLowerCase() === 'true';
 
     const blob = await res.blob();
     const objectUrl = URL.createObjectURL(blob);
@@ -607,6 +657,7 @@ export async function downloadWorkspaceBackup(): Promise<WorkspaceBackupDownload
       zipSha256,
       dbSha256,
       schemaVersion,
+      encrypted,
     };
   } catch {
     return {
@@ -624,11 +675,15 @@ export async function downloadWorkspaceBackup(): Promise<WorkspaceBackupDownload
 export async function restoreWorkspaceBackup(
   file: File,
   expectedSha256 = '',
+  password = '',
 ): Promise<ApiResult<WorkspaceRestoreResponse>> {
   const formData = new FormData();
   formData.append('file', file);
   if (expectedSha256.trim()) {
     formData.append('expected_sha256', expectedSha256.trim());
+  }
+  if (password) {
+    formData.append('password', password);
   }
   return apiUpload<WorkspaceRestoreResponse>('/api/v1/workspace/restore', formData);
 }

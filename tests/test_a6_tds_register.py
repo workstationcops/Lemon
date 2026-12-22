@@ -684,11 +684,11 @@ class TestA6TDSEngine(unittest.TestCase):
 
 class TestA6SQLitePersistence(unittest.TestCase):
     def test_migration_v5_to_v6_creates_tables_and_snapshot(self) -> None:
-        self.assertEqual(LATEST_SCHEMA_VERSION, 6)
+        self.assertEqual(LATEST_SCHEMA_VERSION, 7)
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "mig_v6.db"
             store = WorkspaceStore(db)
-            self.assertEqual(store.schema_version, 6)
+            self.assertEqual(store.schema_version, LATEST_SCHEMA_VERSION)
             conn = sqlite3.connect(str(db))
             try:
                 conn.execute("DROP TABLE tds_register_entries")

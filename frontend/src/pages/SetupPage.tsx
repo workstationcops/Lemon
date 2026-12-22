@@ -33,6 +33,12 @@ import {
   apiPost,
   downloadCompleteCAAuditPack,
   downloadWorkspaceBackup,
+  getResetPreview,
+  leaveSample,
+  listAutoBackups,
+  removeSampleEntries,
+  resetWorkspace,
+  restoreAutoBackup,
   restoreWorkspaceBackup,
   triggerTextDownload,
 } from '../lib/api';
@@ -44,9 +50,11 @@ import {
   isCorporateEntity,
 } from '../lib/constants';
 import type {
+  AutoBackupRecord,
   BrandProfile,
   CAAuditPackDownloadResult,
   EntityType,
+  ResetPreviewResponse,
   SetupSection,
   WorkspaceBackupDownloadResult,
   WorkspaceCompaniesResponse,
@@ -151,11 +159,24 @@ export function SetupPage({
   const [isBusy, setIsBusy] = useState(false);
   const [isBackupBusy, setIsBackupBusy] = useState(false);
   const [backupResult, setBackupResult] = useState<WorkspaceBackupDownloadResult | null>(null);
+  const [backupPassword, setBackupPassword] = useState('');
   const [restoreChecksum, setRestoreChecksum] = useState('');
+  const [restorePassword, setRestorePassword] = useState('');
+  const [restoreNeedsPassword, setRestoreNeedsPassword] = useState(false);
   const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
   const [isRestoreBusy, setIsRestoreBusy] = useState(false);
   const [restoreResult, setRestoreResult] = useState<WorkspaceRestoreResponse | null>(null);
   const [restoreError, setRestoreError] = useState('');
+  const [autoBackups, setAutoBackups] = useState<AutoBackupRecord[]>([]);
+  const [isAutoBackupsLoading, setIsAutoBackupsLoading] = useState(false);
+  const [pendingAutoRestore, setPendingAutoRestore] = useState<AutoBackupRecord | null>(null);
+  const [isAutoRestoreBusy, setIsAutoRestoreBusy] = useState(false);
+  const [resetPreview, setResetPreview] = useState<ResetPreviewResponse | null>(null);
+  const [isResetBusy, setIsResetBusy] = useState(false);
+  const [isLeavingSample, setIsLeavingSample] = useState(false);
+  const [isRemovingSampleEntries, setIsRemovingSampleEntries] = useState(false);
+  const [confirmRemoveSampleEntries, setConfirmRemoveSampleEntries] = useState(false);
+  const [actionNotice, setActionNotice] = useState('');
 
   useEffect(() => {
     setBrandName(profile.brand_name);
@@ -180,6 +201,44 @@ export function SetupPage({
     setAuditPeriod(activeReturnPeriod || getCurrentReturnPeriod());
   }, [activeReturnPeriod]);
 
+  useEffect(() => {
+    void refreshAutoBackups();
+  }, [workspace.active_company_id]);
+
+  async function refreshAutoBackups() {
+    setIsAutoBackupsLoading(true);
+    const res = await listAutoBackups();
+    setIsAutoBackupsLoading(false);
+    if (res.ok && res.data.backups) {
+      setAutoBackups(res.data.backups);
+    }
+  }
+
+  function formatBackupBytes(bytes: number): string {
+    if (bytes < 1024) {
+      return `${bytes} B`;
+    }
+    if (bytes < 1024 * 1024) {
+      return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function resetPreviewSummary(preview: ResetPreviewResponse): string {
+    const parts = [
+      `${preview.bills} ${preview.bills === 1 ? 'bill' : 'bills'}`,
+      `${preview.bill_files} ${preview.bill_files === 1 ? 'bill file' : 'bill files'}`,
+      `${preview.sales_months} ${preview.sales_months === 1 ? 'month' : 'months'} of sales`,
+      `${preview.chat_messages} chat ${preview.chat_messages === 1 ? 'message' : 'messages'}`,
+    ];
+    if ((preview.tds_entries ?? 0) > 0) {
+      parts.push(
+        `${preview.tds_entries} TDS ${preview.tds_entries === 1 ? 'entry' : 'entries'}`,
+      );
+    }
+    return parts.join(', ');
+  }
+
   async function validateGstinInline(raw: string) {
     const clean = raw.trim().toUpperCase();
     setGstin(clean);
@@ -203,13 +262,16 @@ export function SetupPage({
       return;
     }
     setIsBusy(true);
-    const res = await apiPost<{error?: string}>('/api/v1/workspace/profile', {
-      brand_name: brandName.trim(),
-      brand_state: brandState,
-      brand_gstin: gstin.trim().toUpperCase(),
-      entity_type: entityType,
-      prior_fy_turnover_inr: turnover,
-    });
+    const res = await apiPost<WorkspaceStateResponse & {error?: string}>(
+      '/api/v1/workspace/profile',
+      {
+        brand_name: brandName.trim(),
+        brand_state: brandState,
+        brand_gstin: gstin.trim().toUpperCase(),
+        entity_type: entityType,
+        prior_fy_turnover_inr: turnover,
+      },
+    );
     setIsBusy(false);
     if (!res.ok) {
       showToast({
@@ -219,15 +281,14 @@ export function SetupPage({
       });
       return;
     }
+    setActionNotice(res.data.notice || '');
     showToast({body: 'Business details saved.', type: 'info', uniqueID: 'prof-save-ok'});
     await onMutated();
   }
 
   async function downloadCAPack(format: 'tally_xml' | 'zoho_csv' | 'gstr2b_csv' | 'gstr3b_json') {
-    const isSample = workspace.seeded;
-    const activeGstin = isSample
-      ? profile.brand_gstin || '27AABCL1234C1Z4'
-      : profile.brand_gstin.trim();
+    const isSample = workspace.is_sample_company;
+    const activeGstin = profile.brand_gstin.trim();
     if (!isSample && !activeGstin && (format === 'gstr2b_csv' || format === 'gstr3b_json')) {
       showToast({
         body: 'Add your 15-digit GSTIN in Your Business first before exporting GST portal files.',
@@ -321,24 +382,136 @@ export function SetupPage({
 
   async function seedSampleBrand() {
     setIsBusy(true);
-    await apiPost('/api/v1/workspace/seed-sample', {});
+    const res = await apiPost<WorkspaceStateResponse & {error?: string}>(
+      '/api/v1/workspace/seed-sample',
+      {},
+    );
     setIsBusy(false);
-    showToast({body: 'Sample clothing brand loaded.', type: 'info', uniqueID: 'setup-seed'});
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not load the sample clothing brand right now.',
+        type: 'error',
+        uniqueID: 'setup-seed-err',
+      });
+      return;
+    }
+    showToast({
+      body: 'Sample clothing brand loaded in its own company — your own books are untouched.',
+      type: 'info',
+      uniqueID: 'setup-seed',
+    });
+    await onWorkspaceReplaced();
+    await refreshAutoBackups();
+  }
+
+  async function handleLeaveSample() {
+    setIsLeavingSample(true);
+    const res = await leaveSample();
+    setIsLeavingSample(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not switch back to your own business right now.',
+        type: 'error',
+        uniqueID: 'setup-leave-sample-err',
+      });
+      return;
+    }
+    showToast({
+      body: 'Back to your own business. Your books are exactly where you left them.',
+      type: 'info',
+      uniqueID: 'setup-leave-sample',
+    });
     await onWorkspaceReplaced();
   }
 
-  async function resetWorkspace() {
+  async function beginResetWorkspace() {
     setIsBusy(true);
-    await apiPost('/api/v1/workspace/reset', {});
+    const res = await getResetPreview();
     setIsBusy(false);
-    showToast({body: 'Workspace cleared cleanly.', type: 'info', uniqueID: 'setup-reset'});
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not check what would be cleared right now.',
+        type: 'error',
+        uniqueID: 'setup-reset-preview-err',
+      });
+      return;
+    }
+    setResetPreview(res.data);
+  }
+
+  async function confirmResetWorkspace() {
+    setIsResetBusy(true);
+    const res = await resetWorkspace({confirm: true});
+    setIsResetBusy(false);
+    setResetPreview(null);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not reset the workspace. Nothing was changed.',
+        type: 'error',
+        uniqueID: 'setup-reset-err',
+      });
+      return;
+    }
+    showToast({
+      body: 'Cleared this company’s saved books. An automatic backup was saved first.',
+      type: 'info',
+      uniqueID: 'setup-reset',
+    });
     await onWorkspaceReplaced();
+    await refreshAutoBackups();
+  }
+
+  async function handleRemoveSampleEntries() {
+    setIsRemovingSampleEntries(true);
+    const res = await removeSampleEntries({confirm: true});
+    setIsRemovingSampleEntries(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not remove the old sample entries right now.',
+        type: 'error',
+        uniqueID: 'setup-remove-sample-err',
+      });
+      return;
+    }
+    showToast({
+      body: 'Removed only the old sample entries. Your own books are untouched.',
+      type: 'info',
+      uniqueID: 'setup-remove-sample',
+    });
+    await onWorkspaceReplaced();
+    await refreshAutoBackups();
+  }
+
+  async function confirmAutoRestore() {
+    if (!pendingAutoRestore) {
+      return;
+    }
+    const backupName = pendingAutoRestore.name;
+    setIsAutoRestoreBusy(true);
+    const res = await restoreAutoBackup(backupName, {confirm: true});
+    setIsAutoRestoreBusy(false);
+    setPendingAutoRestore(null);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not restore that automatic backup. Nothing was changed.',
+        type: 'error',
+        uniqueID: 'auto-restore-err',
+      });
+      return;
+    }
+    showToast({
+      body: `Restored automatic backup ${backupName}. Your previous books were backed up first.`,
+      type: 'info',
+      uniqueID: 'auto-restore-ok',
+    });
+    await onWorkspaceReplaced();
+    await refreshAutoBackups();
   }
 
   async function handleDownloadBackup() {
     setIsBackupBusy(true);
     setBackupResult(null);
-    const res = await downloadWorkspaceBackup();
+    const res = await downloadWorkspaceBackup(backupPassword);
     setIsBackupBusy(false);
     if (!res.ok) {
       showToast({
@@ -349,6 +522,7 @@ export function SetupPage({
       return;
     }
     setBackupResult(res);
+    setBackupPassword('');
     showToast({
       body: `Downloaded ${res.filename}.`,
       type: 'info',
@@ -363,27 +537,41 @@ export function SetupPage({
     setIsRestoreBusy(true);
     setRestoreError('');
     setRestoreResult(null);
-    const res = await restoreWorkspaceBackup(pendingRestoreFile, restoreChecksum);
+    const res = await restoreWorkspaceBackup(
+      pendingRestoreFile,
+      restoreChecksum,
+      restorePassword,
+    );
     setIsRestoreBusy(false);
     if (!res.ok || res.data.status !== 'restored') {
+      const needsPassword = Boolean(res.data.needs_password);
       const message =
         res.error ||
         res.data.error ||
-        'Could not restore that backup. Check the ZIP file and try again.';
+        (needsPassword
+          ? 'This backup is password-protected. Enter its password and try again.'
+          : 'Could not restore that backup. Check the backup file and try again.');
       setRestoreError(message);
-      setPendingRestoreFile(null);
+      setRestoreNeedsPassword(needsPassword);
+      if (!needsPassword) {
+        setPendingRestoreFile(null);
+        setRestorePassword('');
+      }
       showToast({body: message, type: 'error', uniqueID: 'restore-err'});
       return;
     }
     setRestoreResult(res.data);
     setPendingRestoreFile(null);
     setRestoreChecksum('');
+    setRestorePassword('');
+    setRestoreNeedsPassword(false);
     showToast({
       body: 'Workspace restored cleanly from backup.',
       type: 'info',
       uniqueID: 'restore-ok',
     });
     await onWorkspaceReplaced();
+    await refreshAutoBackups();
   }
 
   function renderPanelContent() {
@@ -655,8 +843,16 @@ export function SetupPage({
         <VStack gap={3}>
           <Heading level={4}>Backup & Restore Workspace</Heading>
           <Text color="secondary">
-            {'Save a verified offline ZIP copy of all companies, bills, sales, and audit history — or restore from an earlier backup.'}
+            {'Save a verified offline backup copy of all companies, bills, sales, and audit history — add a password to encrypt it — or restore from an earlier backup.'}
           </Text>
+          <TextInput
+            label="Backup password (optional — encrypts the downloaded file)"
+            type="password"
+            isOptional
+            placeholder="Leave blank for a normal backup, or set a password"
+            value={backupPassword}
+            onChange={setBackupPassword}
+          />
           <TextInput
             label="Expected SHA-256 checksum (optional)"
             isOptional
@@ -681,13 +877,15 @@ export function SetupPage({
           <input
             ref={restoreInputRef}
             type="file"
-            accept=".zip"
+            accept=".zip,.lemonbak"
             hidden
             onChange={(e) => {
               const file = e.target.files?.[0];
               if (file) {
                 setRestoreError('');
                 setRestoreResult(null);
+                setRestorePassword('');
+                setRestoreNeedsPassword(false);
                 setPendingRestoreFile(file);
               }
               e.target.value = '';
@@ -699,11 +897,37 @@ export function SetupPage({
                 status="success"
                 collapsible={false}
                 title={`Downloaded ${backupResult.filename}`}
-                description="Verified offline ZIP copy saved to your computer."
+                description={
+                  backupResult.encrypted
+                    ? 'Password-protected backup saved to your computer. Keep the password safe — Lemon never stores it.'
+                    : 'Verified offline backup copy saved to your computer.'
+                }
               />
               <CADetailsDisclosure
-                details={`Filename: ${backupResult.filename} | ZIP SHA-256: ${backupResult.zipSha256} | DB SHA-256: ${backupResult.dbSha256} | Schema version: ${backupResult.schemaVersion}`}
+                details={`Filename: ${backupResult.filename} | SHA-256: ${backupResult.zipSha256} | DB SHA-256: ${backupResult.dbSha256} | Schema version: ${backupResult.schemaVersion}${backupResult.encrypted ? ' | Encrypted: yes' : ''}`}
               />
+            </VStack>
+          )}
+          {restoreNeedsPassword && (
+            <VStack gap={2}>
+              <TextInput
+                label="Password for this protected backup"
+                type="password"
+                placeholder="Enter the password for this encrypted backup"
+                value={restorePassword}
+                onChange={setRestorePassword}
+              />
+              {pendingRestoreFile && (
+                <HStack>
+                  <Button
+                    label="Restore with password"
+                    variant="primary"
+                    size="sm"
+                    isLoading={isRestoreBusy}
+                    onClick={() => void confirmRestoreBackup()}
+                  />
+                </HStack>
+              )}
             </VStack>
           )}
           {restoreError && (
@@ -740,41 +964,180 @@ export function SetupPage({
         <Divider />
 
         <VStack gap={3}>
+          <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+            <Heading level={4}>Automatic backups</Heading>
+            <Button
+              label="Refresh list"
+              variant="ghost"
+              size="sm"
+              isLoading={isAutoBackupsLoading}
+              onClick={() => void refreshAutoBackups()}
+            />
+          </HStack>
+          <Text color="secondary">
+            Lemon saves an automatic backup before a reset, restore or sample refresh. Newest
+            backups are kept so you can roll back safely.
+          </Text>
+          {autoBackups.length === 0 ? (
+            <Text color="secondary">
+              {isAutoBackupsLoading
+                ? 'Checking automatic backups…'
+                : 'No automatic backups yet.'}
+            </Text>
+          ) : (
+            <List density="compact" hasDividers edge="flush">
+              {autoBackups.map((backup) => (
+                <ListItem
+                  key={backup.name}
+                  label={backup.reason}
+                  description={`${new Date(backup.created_at).toLocaleString()} · ${formatBackupBytes(
+                    backup.size_bytes,
+                  )}`}
+                  endContent={
+                    <Button
+                      label="Restore"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setPendingAutoRestore(backup)}
+                    />
+                  }
+                />
+              ))}
+            </List>
+          )}
+          <CADetailsDisclosure details={`Backup file names: ${autoBackups.map((b) => b.name).join(', ') || 'none'}`} />
+        </VStack>
+
+        <Divider />
+
+        <VStack gap={3}>
           <Heading level={4}>Sample brand &amp; workspace reset</Heading>
           <Text color="secondary">
-            Load a sample clothing brand with realistic orders, GST bills, and reminders — or reset
-            your local workspace to start fresh.
+            The sample clothing brand lives in its own separate company, so trying it never touches
+            your own bills or sales. Resetting this company saves an automatic backup first and
+            keeps its name, GSTIN and audit history.
           </Text>
           <HStack gap={2} wrap="wrap">
-            <Button
-              label="Try sample clothing brand"
-              variant="secondary"
-              isLoading={isBusy}
-              onClick={() => void seedSampleBrand()}
-            />
+            {workspace.is_sample_company ? (
+              <Button
+                label="Back to my business"
+                variant="secondary"
+                isLoading={isLeavingSample}
+                onClick={() => void handleLeaveSample()}
+              />
+            ) : (
+              <Button
+                label="Try sample clothing brand"
+                variant="secondary"
+                isLoading={isBusy}
+                onClick={() => void seedSampleBrand()}
+              />
+            )}
             <Button
               label="Reset workspace"
               variant="destructive"
               isLoading={isBusy}
-              onClick={() => void resetWorkspace()}
+              onClick={() => void beginResetWorkspace()}
             />
+            {(workspace.sample_entries_count ?? 0) > 0 && (
+              <Button
+                label="Remove the sample entries"
+                variant="secondary"
+                isLoading={isRemovingSampleEntries}
+                onClick={() => setConfirmRemoveSampleEntries(true)}
+              />
+            )}
           </HStack>
+          {(workspace.sample_entries_count ?? 0) > 0 && (
+            <Text color="secondary">
+              {workspace.sample_entries_count} old sample{' '}
+              {workspace.sample_entries_count === 1 ? 'entry is' : 'entries are'} mixed into your
+              real business books. Removing them keeps your own rows untouched.
+            </Text>
+          )}
         </VStack>
 
         <AlertDialog
-          isOpen={pendingRestoreFile !== null}
+          isOpen={pendingRestoreFile !== null && !restoreNeedsPassword}
           onOpenChange={(open) => {
             if (!open && !isRestoreBusy) {
               setPendingRestoreFile(null);
+              setRestorePassword('');
+              setRestoreNeedsPassword(false);
             }
           }}
           title="Restore this workspace backup?"
-          description="This replaces your current local books with the backup file. All companies, bills, and history in the backup will be restored."
+          description="This replaces your current local books with the backup file. An automatic backup of your current books is saved first. If the backup is password-protected, Lemon will ask for its password."
           actionLabel="Restore workspace"
           cancelLabel="Keep current books"
           actionVariant="destructive"
           isActionLoading={isRestoreBusy}
           onAction={() => void confirmRestoreBackup()}
+        />
+
+        <AlertDialog
+          isOpen={pendingAutoRestore !== null}
+          onOpenChange={(open) => {
+            if (!open && !isAutoRestoreBusy) {
+              setPendingAutoRestore(null);
+            }
+          }}
+          title="Restore this automatic backup?"
+          description={
+            pendingAutoRestore
+              ? `This replaces your current local books with the automatic backup from ${new Date(
+                  pendingAutoRestore.created_at,
+                ).toLocaleString()} (${pendingAutoRestore.reason}). An automatic backup of your current books is saved first.`
+              : ''
+          }
+          actionLabel="Restore automatic backup"
+          cancelLabel="Keep current books"
+          actionVariant="destructive"
+          isActionLoading={isAutoRestoreBusy}
+          onAction={() => void confirmAutoRestore()}
+        />
+
+        <AlertDialog
+          isOpen={resetPreview !== null}
+          onOpenChange={(open) => {
+            if (!open && !isResetBusy) {
+              setResetPreview(null);
+            }
+          }}
+          title={`Reset saved books for ${resetPreview?.company_name || 'this company'}?`}
+          description={
+            resetPreview
+              ? `This clears ${resetPreviewSummary(resetPreview)} from ${
+                  resetPreview.company_name || 'this company'
+                }. Your company name, GSTIN and audit history stay. An automatic backup is saved first.`
+              : ''
+          }
+          actionLabel="Reset & save backup"
+          cancelLabel="Keep my books"
+          actionVariant="destructive"
+          isActionLoading={isResetBusy}
+          onAction={() => void confirmResetWorkspace()}
+        />
+
+        <AlertDialog
+          isOpen={confirmRemoveSampleEntries}
+          onOpenChange={(open) => {
+            if (!open && !isRemovingSampleEntries) {
+              setConfirmRemoveSampleEntries(false);
+            }
+          }}
+          title="Remove the old sample entries?"
+          description={`This removes ${workspace.sample_entries_count ?? 0} sample ${
+            (workspace.sample_entries_count ?? 0) === 1 ? 'entry' : 'entries'
+          } from this company only. An automatic backup is saved first, and your own bills, sales and audit history stay intact.`}
+          actionLabel="Remove sample entries"
+          cancelLabel="Keep everything"
+          actionVariant="destructive"
+          isActionLoading={isRemovingSampleEntries}
+          onAction={() => {
+            setConfirmRemoveSampleEntries(false);
+            void handleRemoveSampleEntries();
+          }}
         />
       </VStack>
     );
@@ -837,6 +1200,14 @@ export function SetupPage({
                     onClick={() => setMobileShowContent(false)}
                   />
                 </HStack>
+              )}
+              {(workspace.notice || actionNotice) && (
+                <Banner
+                  status="info"
+                  collapsible={false}
+                  title="Good to know"
+                  description={workspace.notice || actionNotice}
+                />
               )}
               {renderPanelContent()}
             </VStack>

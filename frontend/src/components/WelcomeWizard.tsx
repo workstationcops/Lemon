@@ -44,11 +44,7 @@ export function WelcomeWizard({
 }: WelcomeWizardProps) {
   const showToast = useToast();
   const [step, setStep] = useState(0);
-  const [brandName, setBrandName] = useState(
-    initialProfile.brand_name === 'Lemon Apparel Studio Pvt. Ltd.'
-      ? ''
-      : initialProfile.brand_name,
-  );
+  const [brandName, setBrandName] = useState(initialProfile.brand_name || '');
   const [brandState, setBrandState] = useState(initialProfile.brand_state || 'MH');
   const [entityType, setEntityType] = useState<EntityType>(
     initialProfile.entity_type || 'private_limited',
@@ -134,7 +130,7 @@ export function WelcomeWizard({
       return;
     }
     showToast({
-      body: 'Loaded sample clothing brand workspace.',
+      body: 'Loaded the sample clothing brand in its own company. Your own books are untouched.',
       type: 'info',
       uniqueID: 'seed-ok',
     });
@@ -283,7 +279,7 @@ export function WelcomeWizard({
                   <TextInput
                     label="Your GST number (GSTIN)"
                     isOptional
-                    placeholder="e.g. 27AABCL1234C1Z4"
+                    placeholder="e.g. 27AABCP3322K1ZI"
                     value={gstin}
                     onChange={(val) => void validateGstinLive(val)}
                     status={
