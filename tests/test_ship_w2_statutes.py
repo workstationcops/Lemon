@@ -344,7 +344,7 @@ class TestW2LateSupplierGSTR2B(unittest.TestCase):
 
         r_prep = self.client.post(
             "/api/v1/filing/prepare/122026",
-            json={"as_of_date": "2027-01-05"},
+            json={"as_of_date": "2027-01-05", "nil_return_confirmed": True},
         )
         body = r_prep.json()
         codes = {e["code"] for e in body.get("exceptions", [])}
