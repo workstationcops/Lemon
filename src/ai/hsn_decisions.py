@@ -248,15 +248,22 @@ def _default_catalog_path() -> Path:
     return get_resource_root() / "datasets" / "hsn_master_d2c.json"
 
 
-def _decimal_from_raw(value: Any, default: str = "0") -> Decimal:
-    raw = value if value is not None else default
+def _parse_required_decimal(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
     try:
-        parsed = raw if isinstance(raw, Decimal) else Decimal(str(raw))
+        parsed = value if isinstance(value, Decimal) else Decimal(str(value))
     except (InvalidOperation, ValueError):
-        return Decimal(default)
+        return None
     if not parsed.is_finite():
-        return Decimal(default)
+        return None
     return parsed
+
+
+def _parse_optional_decimal(value: Any, fallback: Decimal) -> Decimal | None:
+    if value is None:
+        return fallback
+    return _parse_required_decimal(value)
 
 
 @lru_cache(maxsize=2)
@@ -274,18 +281,36 @@ def _load_hsn_master_records_cached(path_str: str) -> dict[str, CatalogHSNRecord
         code = str(raw_entry.get("code", "")).strip()
         if not code:
             continue
+        rate_rule = str(raw_entry.get("rate_rule", "flat")).strip() or "flat"
+        flat_rate = _parse_required_decimal(raw_entry.get("flat_rate"))
+        if flat_rate is None:
+            continue
+        if rate_rule.startswith("value_threshold"):
+            low_rate = _parse_required_decimal(raw_entry.get("low_rate"))
+            high_rate = _parse_required_decimal(raw_entry.get("high_rate"))
+            threshold_pretax = _parse_required_decimal(
+                raw_entry.get("threshold_pretax")
+            )
+            if low_rate is None or high_rate is None or threshold_pretax is None:
+                continue
+        else:
+            low_rate = _parse_optional_decimal(raw_entry.get("low_rate"), flat_rate)
+            high_rate = _parse_optional_decimal(raw_entry.get("high_rate"), flat_rate)
+            threshold_pretax = _parse_optional_decimal(
+                raw_entry.get("threshold_pretax"), Decimal("0.00")
+            )
+            if low_rate is None or high_rate is None or threshold_pretax is None:
+                continue
         records[code] = CatalogHSNRecord(
             code=code,
             chapter=str(raw_entry.get("chapter", "")).strip(),
             category=str(raw_entry.get("category", "")).strip(),
             description=str(raw_entry.get("description", "")).strip(),
-            rate_rule=str(raw_entry.get("rate_rule", "flat")).strip() or "flat",
-            flat_rate=_decimal_from_raw(raw_entry.get("flat_rate")),
-            low_rate=_decimal_from_raw(raw_entry.get("low_rate")),
-            high_rate=_decimal_from_raw(raw_entry.get("high_rate")),
-            threshold_pretax=_decimal_from_raw(
-                raw_entry.get("threshold_pretax"), "0.00"
-            ),
+            rate_rule=rate_rule,
+            flat_rate=flat_rate,
+            low_rate=low_rate,
+            high_rate=high_rate,
+            threshold_pretax=threshold_pretax,
             is_service=bool(raw_entry.get("is_service", False)),
         )
     return records

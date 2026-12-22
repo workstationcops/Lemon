@@ -26,6 +26,7 @@ __all__ = [
     "SalesReconRequest",
     "RCMCheckRequest",
     "HSNRateSchedule",
+    "HSNRateCheck",
     "HSNEntry",
     "GSTINValidationResult",
     "MultiSlabItemInput",
@@ -239,6 +240,15 @@ class HSNRateSchedule(BaseModel):
     notification_ref: str = ""
 
 
+class HSNRateCheck(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    words: tuple[str, ...] = ()
+    unless_words: tuple[str, ...] = ()
+    rate: Decimal
+    question: str
+
+
 class HSNEntry(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -257,6 +267,9 @@ class HSNEntry(BaseModel):
     effective_to: date | None = None
     notification_ref: str = "Notification No. 09/2025-CT(R)"
     rate_schedules: tuple[HSNRateSchedule, ...] = ()
+    keywords: tuple[str, ...] = ()
+    rate_checks: tuple[HSNRateCheck, ...] = ()
+    source_note: str = ""
 
 
 class GSTINValidationResult(BaseModel):
