@@ -1280,8 +1280,8 @@ class TestA5aUnifiedFilingCompilerAPI(unittest.TestCase):
             for grp in b_body["gstr1_payload"]["b2b"]
             for inv in grp["inv"]
         ]
-        self.assertTrue(all(doc.startswith("#9000") or doc == "" for doc in b_doc_nos))
-        self.assertFalse(any(doc.startswith("#200") for doc in b_doc_nos))
+        self.assertTrue(all(doc.startswith("INV-9000") or doc == "" for doc in b_doc_nos))
+        self.assertFalse(any(doc.startswith("INV-200") for doc in b_doc_nos))
         self.assertTrue(b_body["schema_validation"]["gstr1_valid"])
         self.assertTrue(b_body["schema_validation"]["gstr3b_valid"])
 

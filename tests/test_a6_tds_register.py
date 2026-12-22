@@ -684,7 +684,7 @@ class TestA6TDSEngine(unittest.TestCase):
 
 class TestA6SQLitePersistence(unittest.TestCase):
     def test_migration_v5_to_v6_creates_tables_and_snapshot(self) -> None:
-        self.assertEqual(LATEST_SCHEMA_VERSION, 7)
+        self.assertGreaterEqual(LATEST_SCHEMA_VERSION, 6)
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "mig_v6.db"
             store = WorkspaceStore(db)

@@ -147,13 +147,21 @@ export async function routeUploadedFile(
       fd.append('file', file);
       fd.append('brand_name', profile.brand_name);
       fd.append('bank_name', 'Bank Statement');
-      fd.append('opening_balance', '0.00');
       const res = await apiUpload<{
         rows_processed?: number;
         matched_count?: number;
         computed_closing_balance?: string;
         plain_english_summary?: string;
       }>('/api/v1/banking/upload-csv', fd);
+      if (res.error && !res.data.rows_processed) {
+        return {
+          kind: 'bank_csv',
+          title: `Could not read ${file.name}`,
+          message: res.error,
+          status: 'error',
+          caDetails: res.error,
+        };
+      }
       return {
         kind: 'bank_csv',
         title: `Checked bank statement (${file.name})`,

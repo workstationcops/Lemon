@@ -11,7 +11,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.schemas.common import MAX_SAFE_MONEY, SafeEndState, TaxSupplyType, default_return_period, default_today_ist
-from src.schemas.gst import Posting, ReconciliationException
+from src.schemas.gst import GSPOutwardSupplyLine, Posting, ReconciliationException
 
 __all__ = [
     "SalesChannel",
@@ -41,6 +41,7 @@ __all__ = [
     "FlipkartSettlementParseResult",
     "MarketplaceCSVImportRequest",
     "MarketplaceCSVImportResponse",
+    "MarketplaceSalesRunRecord",
 ]
 
 
@@ -577,6 +578,22 @@ class MarketplaceCSVImportRequest(BaseModel):
     default_dispatch_state: str = ""
     reconcile: bool = True
     persist_audit: bool = False
+    save_to_workspace: bool = True
+
+
+class MarketplaceSalesRunRecord(BaseModel):
+    """Saved marketplace CSV import / reconciliation run persisted in SQLite."""
+
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    company_id: str = "default"
+    return_period: str
+    channel: str
+    summary: dict[str, Any] = Field(default_factory=dict)
+    outward_lines: tuple[GSPOutwardSupplyLine, ...] = ()
+    outward_lines_count: int = 0
+    created_at: str = ""
 
 
 class MarketplaceCSVImportResponse(BaseModel):

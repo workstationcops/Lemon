@@ -5,19 +5,50 @@ Pure deterministic stdlib sqlite3 persistence: zero AI imports and exact Decimal
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from src.db.base import RATE_PRECISION, ZERO, _new_id, _now_iso
 from src.db.base import DatabaseCore
-from src.db.migrations import date_to_indian_fy, date_to_return_period, normalize_return_period
+from src.db.migrations import (
+    date_to_indian_fy,
+    date_to_return_period,
+    normalize_return_period,
+)
 from src.engine.gst import _q
-from src.ingest.shopify_csv import normalize_state_code
-from src.schemas import GSTR2BReconResult, OpeningCreditLedgerRecord, SKUHsnOverrideRecord, SKUHsnOverrideUpsertRequest, SalesReconSummary, WorkspaceGSTR2BSnapshot, WorkspaceSalesSnapshot, default_today_ist
+from src.engine.payment_match import OrderReferenceIndex
+from src.engine.reconcile_sales import reconcile_d2c_sales
+from src.ingest.shopify_csv import normalize_order_id, normalize_state_code
+from src.schemas import (
+    BankReconResult,
+    BankReconRunRecord,
+    GSTR2BReconResult,
+    GSPOutwardSupplyLine,
+    MarketplaceSalesRunRecord,
+    MultiChannelReconResult,
+    OpeningCreditLedgerRecord,
+    RazorpaySettlement,
+    SKUHsnOverrideRecord,
+    SKUHsnOverrideUpsertRequest,
+    SafeEndState,
+    SalesReconSummary,
+    ShiprocketShipment,
+    ShopifyOrder,
+    WorkspaceGSTR2BSnapshot,
+    WorkspaceSalesSnapshot,
+    default_today_ist,
+)
+
+
+def _period_sort_key(period: str) -> tuple[int, int]:
+    if len(period) == 6 and period.isdigit():
+        return (int(period[2:]), int(period[:2]))
+    return (0, 0)
 
 
 def _normalize_cn_financial_year(financial_year: str) -> tuple[str, str]:
@@ -291,62 +322,59 @@ class FilingRepository:
 
 
 
-    def save_sales_recon(
+    def _insert_sales_recon_with_conn(
         self,
+        conn: sqlite3.Connection,
         summary: SalesReconSummary,
         *,
-        seller_state: str,
+        cid: str,
+        period: str,
         recon_date: date,
-        return_period: str | None = None,
-        company_id: str | None = None,
-        actor: str = "founder",
+        seller_state: str,
+        actor: str,
+        now: str,
     ) -> WorkspaceSalesSnapshot:
-        now = _now_iso()
         run_id = _new_id("SAL")
-        period = normalize_return_period(return_period) or date_to_return_period(recon_date)
         bank_net = ZERO
         for posting in summary.trial_balance:
             if posting.account == "Bank_Account":
                 bank_net += posting.dr - posting.cr
         bank_received = _q(bank_net)
-
-        with self._db._write_tx() as conn:
-            cid = self._db._resolve_company_id(conn, company_id)
-            conn.execute(
-                """
-                INSERT INTO sales_recon_runs (
-                    run_id, company_id, return_period, recon_date, seller_state, safe_end_state,
-                    net_gst_sales_total, cod_pending_total, bank_received_total,
-                    summary_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    cid,
-                    period,
-                    recon_date.isoformat(),
-                    normalize_state_code(seller_state),
-                    summary.safe_end_state.value,
-                    str(_q(summary.net_gst_sales_total)),
-                    str(_q(summary.cod_pending_total)),
-                    str(bank_received),
-                    summary.model_dump_json(),
-                    now,
-                ),
-            )
-            self._db._insert_audit(
-                conn,
-                company_id=cid,
-                entity_type="sales_recon",
-                entity_id=run_id,
-                action="sales_recon_saved",
-                actor=actor,
-                detail=(
-                    f"Saved sales recon ({recon_date.isoformat()}, {period}): net GST sales Rs "
-                    f"{summary.net_gst_sales_total}, COD pending Rs {summary.cod_pending_total}."
-                ),
-                created_at=now,
-            )
+        conn.execute(
+            """
+            INSERT INTO sales_recon_runs (
+                run_id, company_id, return_period, recon_date, seller_state, safe_end_state,
+                net_gst_sales_total, cod_pending_total, bank_received_total,
+                summary_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                cid,
+                period,
+                recon_date.isoformat(),
+                normalize_state_code(seller_state),
+                summary.safe_end_state.value,
+                str(_q(summary.net_gst_sales_total)),
+                str(_q(summary.cod_pending_total)),
+                str(bank_received),
+                summary.model_dump_json(),
+                now,
+            ),
+        )
+        self._db._insert_audit(
+            conn,
+            company_id=cid,
+            entity_type="sales_recon",
+            entity_id=run_id,
+            action="sales_recon_saved",
+            actor=actor,
+            detail=(
+                f"Saved sales recon ({recon_date.isoformat()}, {period}): net GST sales Rs "
+                f"{summary.net_gst_sales_total}, COD pending Rs {summary.cod_pending_total}."
+            ),
+            created_at=now,
+        )
         return WorkspaceSalesSnapshot(
             run_id=run_id,
             recon_date=recon_date,
@@ -363,6 +391,623 @@ class FilingRepository:
             company_id=cid,
             return_period=period,
         )
+
+    def save_sales_recon(
+        self,
+        summary: SalesReconSummary,
+        *,
+        seller_state: str,
+        recon_date: date,
+        return_period: str | None = None,
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> WorkspaceSalesSnapshot:
+        now = _now_iso()
+        period = normalize_return_period(return_period) or date_to_return_period(recon_date)
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            return self._insert_sales_recon_with_conn(
+                conn,
+                summary,
+                cid=cid,
+                period=period,
+                recon_date=recon_date,
+                seller_state=seller_state,
+                actor=actor,
+                now=now,
+            )
+
+    def merge_sales_orders_and_reconcile(
+        self,
+        *,
+        orders: list[ShopifyOrder],
+        shipments: list[ShiprocketShipment],
+        settlements: list[RazorpaySettlement],
+        seller_state: str,
+        recon_date: date,
+        explicit_return_period: str | None = None,
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> tuple[str, list[str], dict[str, int], dict[str, SalesReconSummary]]:
+        """Upsert uploaded sales rows by order key and re-reconcile every affected month."""
+        norm_explicit = normalize_return_period(explicit_return_period)
+        fallback_period = norm_explicit or date_to_return_period(recon_date)
+        upload_entries: dict[str, tuple[str, ShopifyOrder]] = {}
+        for idx, order in enumerate(orders, start=1):
+            key = normalize_order_id(order.order_id) or f"ORDER-{idx:04d}"
+            if (
+                order.order_date_valid
+                and not order.date_parse_error
+                and order.order_date >= date(2017, 7, 1)
+            ):
+                period = date_to_return_period(order.order_date)
+            else:
+                period = fallback_period
+            upload_entries[key] = (period, order)
+        uploaded_periods = [period for period, _ in upload_entries.values()]
+        uploaded_primary = (
+            max(uploaded_periods, key=_period_sort_key)
+            if uploaded_periods
+            else fallback_period
+        )
+        now = _now_iso()
+        summaries: dict[str, SalesReconSummary] = {}
+        orders_merged: dict[str, int] = {}
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            existing_rows = conn.execute(
+                "SELECT return_period, order_key, order_json FROM sales_orders WHERE company_id = ?",
+                (cid,),
+            ).fetchall()
+            order_period_by_key: dict[str, str] = {}
+            merged_orders_by_key: dict[str, ShopifyOrder] = {}
+            for row in existing_rows:
+                key = str(row["order_key"])
+                order_period_by_key[key] = str(row["return_period"])
+                try:
+                    merged_orders_by_key[key] = ShopifyOrder.model_validate_json(
+                        str(row["order_json"])
+                    )
+                except ValueError:
+                    continue
+
+            affected_periods: set[str] = set()
+            for key, (period, order) in upload_entries.items():
+                conn.execute(
+                    "DELETE FROM sales_orders WHERE company_id = ? AND order_key = ? AND return_period != ?",
+                    (cid, key, period),
+                )
+                conn.execute(
+                    "DELETE FROM sales_shipments WHERE company_id = ? AND order_key = ? AND return_period != ?",
+                    (cid, key, period),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO sales_orders (
+                        company_id, return_period, order_key, order_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(company_id, return_period, order_key) DO UPDATE SET
+                        order_json = excluded.order_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (cid, period, key, order.model_dump_json(), now),
+                )
+                order_period_by_key[key] = period
+                merged_orders_by_key[key] = order
+                affected_periods.add(period)
+
+            ref_index = OrderReferenceIndex(list(merged_orders_by_key.values()))
+            for idx, ship in enumerate(shipments, start=1):
+                key = normalize_order_id(ship.order_id)
+                if not key:
+                    awb_key = ship.awb.strip().upper()
+                    key = awb_key or f"AWB-{idx:04d}"
+                ship_period: str | None = order_period_by_key.get(key)
+                if ship_period is None:
+                    dates = [
+                        dt
+                        for dt in (
+                            ship.dispatch_date,
+                            ship.rto_delivered_date,
+                            ship.remittance_date,
+                        )
+                        if dt is not None and dt >= date(2017, 7, 1)
+                    ]
+                    ship_period = (
+                        date_to_return_period(max(dates))
+                        if dates
+                        else uploaded_primary
+                    )
+                conn.execute(
+                    "DELETE FROM sales_shipments WHERE company_id = ? AND order_key = ? AND return_period != ?",
+                    (cid, key, ship_period),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO sales_shipments (
+                        company_id, return_period, order_key, shipment_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(company_id, return_period, order_key) DO UPDATE SET
+                        shipment_json = excluded.shipment_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (cid, ship_period, key, ship.model_dump_json(), now),
+                )
+                affected_periods.add(ship_period)
+
+            for idx, settlement in enumerate(settlements, start=1):
+                match = ref_index.match(settlement)
+                entity_clean = settlement.entity_id.strip().upper()
+                if entity_clean:
+                    entity_key = entity_clean
+                else:
+                    order_key_norm = normalize_order_id(settlement.order_id)
+                    utr_key = settlement.settlement_utr.strip().upper()
+                    entity_key = (
+                        f"{order_key_norm}|{utr_key}|{settlement.gross_amount}"
+                        if (order_key_norm or utr_key)
+                        else f"SETTLE-{idx:04d}"
+                    )
+                settlement_period: str | None = (
+                    order_period_by_key.get(match.order_key) if match.order_key else None
+                )
+                if settlement_period is None:
+                    if (
+                        settlement.settlement_date is not None
+                        and settlement.settlement_date >= date(2017, 7, 1)
+                    ):
+                        settlement_period = date_to_return_period(settlement.settlement_date)
+                    else:
+                        settlement_period = uploaded_primary
+                conn.execute(
+                    "DELETE FROM sales_settlements WHERE company_id = ? AND entity_key = ? AND return_period != ?",
+                    (cid, entity_key, settlement_period),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO sales_settlements (
+                        company_id, return_period, entity_key, settlement_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(company_id, return_period, entity_key) DO UPDATE SET
+                        settlement_json = excluded.settlement_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (cid, settlement_period, entity_key, settlement.model_dump_json(), now),
+                )
+                affected_periods.add(settlement_period)
+
+            override_rows = conn.execute(
+                "SELECT * FROM sku_hsn_overrides WHERE company_id = ?", (cid,)
+            ).fetchall()
+            overrides_map = {
+                str(row["sku_norm"]): _row_to_sku_override(row) for row in override_rows
+            }
+            fy_start = self._db._read_company_fy_start(conn, cid)
+
+            def _allocate_cn_on_conn(cn_date: date, prefix: str = "CN") -> str:
+                fy = date_to_indian_fy(cn_date, fy_start_month=fy_start)
+                return self._allocate_cn_rows(conn, cid, fy, 1, prefix)[0]
+
+            sorted_periods = sorted(affected_periods, key=_period_sort_key)
+            for period in sorted_periods:
+                order_rows = conn.execute(
+                    """
+                    SELECT order_json FROM sales_orders
+                    WHERE company_id = ? AND return_period = ?
+                    ORDER BY order_key ASC
+                    """,
+                    (cid, period),
+                ).fetchall()
+                shipment_rows = conn.execute(
+                    """
+                    SELECT shipment_json FROM sales_shipments
+                    WHERE company_id = ? AND return_period = ?
+                    ORDER BY order_key ASC
+                    """,
+                    (cid, period),
+                ).fetchall()
+                settlement_rows = conn.execute(
+                    """
+                    SELECT settlement_json FROM sales_settlements
+                    WHERE company_id = ? AND return_period = ?
+                    ORDER BY entity_key ASC
+                    """,
+                    (cid, period),
+                ).fetchall()
+                period_orders = [
+                    ShopifyOrder.model_validate_json(str(row["order_json"]))
+                    for row in order_rows
+                ]
+                period_shipments = [
+                    ShiprocketShipment.model_validate_json(str(row["shipment_json"]))
+                    for row in shipment_rows
+                ]
+                period_settlements = [
+                    RazorpaySettlement.model_validate_json(str(row["settlement_json"]))
+                    for row in settlement_rows
+                ]
+                summary = reconcile_d2c_sales(
+                    orders=period_orders,
+                    shipments=period_shipments,
+                    settlements=period_settlements,
+                    seller_state=seller_state,
+                    recon_date=recon_date,
+                    cn_number_allocator=_allocate_cn_on_conn,
+                    sku_overrides=overrides_map,
+                )
+                self._insert_sales_recon_with_conn(
+                    conn,
+                    summary,
+                    cid=cid,
+                    period=period,
+                    recon_date=recon_date,
+                    seller_state=seller_state,
+                    actor=actor,
+                    now=_now_iso(),
+                )
+                summaries[period] = summary
+                orders_merged[period] = len(period_orders)
+
+        if sorted_periods:
+            primary = (
+                norm_explicit
+                if norm_explicit and norm_explicit in summaries
+                else sorted_periods[-1]
+            )
+        else:
+            primary = norm_explicit or fallback_period
+        return primary, sorted_periods, orders_merged, summaries
+
+    def save_bank_recon_run(
+        self,
+        result: BankReconResult,
+        *,
+        opening_balance: Decimal,
+        return_period: str | None = None,
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> BankReconRunRecord:
+        period = normalize_return_period(return_period) or date_to_return_period(
+            default_today_ist()
+        )
+        run_id = _new_id("BNK")
+        now = _now_iso()
+        opening = _q(opening_balance)
+        closing = _q(result.computed_closing_balance)
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            conn.execute(
+                """
+                INSERT INTO bank_recon_runs (
+                    run_id, company_id, return_period, bank_name,
+                    opening_balance, closing_balance, summary_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    cid,
+                    period,
+                    result.bank_name.strip() or "Bank",
+                    str(opening),
+                    str(closing),
+                    result.model_dump_json(),
+                    now,
+                ),
+            )
+            self._db._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="bank_recon",
+                entity_id=run_id,
+                action="bank_recon_run_saved",
+                actor=actor,
+                detail=(
+                    f"Saved bank recon ({period}): {result.bank_name} opening Rs {opening}, "
+                    f"closing Rs {closing}, state {result.safe_end_state.value}."
+                ),
+                created_at=now,
+            )
+        return BankReconRunRecord(
+            run_id=run_id,
+            company_id=cid,
+            return_period=period,
+            bank_name=result.bank_name.strip() or "Bank",
+            opening_balance=opening,
+            closing_balance=closing,
+            safe_end_state=result.safe_end_state,
+            rows_processed=result.rows_processed,
+            matched_count=result.matched_count,
+            books_balanced=result.books_balanced,
+            result=result,
+            created_at=now,
+        )
+
+    def list_bank_recon_runs(
+        self,
+        *,
+        company_id: str | None = None,
+        return_period: str = "",
+        limit: int = 20,
+    ) -> list[BankReconRunRecord]:
+        period = normalize_return_period(return_period)
+        safe_limit = max(1, min(int(limit), 100))
+        with self._db._connect() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            if period:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM bank_recon_runs
+                    WHERE company_id = ? AND return_period = ?
+                    ORDER BY rowid DESC LIMIT ?
+                    """,
+                    (cid, period, safe_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM bank_recon_runs
+                    WHERE company_id = ?
+                    ORDER BY rowid DESC LIMIT ?
+                    """,
+                    (cid, safe_limit),
+                ).fetchall()
+        records: list[BankReconRunRecord] = []
+        for row in rows:
+            result: BankReconResult | None
+            try:
+                result = BankReconResult.model_validate_json(str(row["summary_json"]))
+            except ValueError:
+                result = None
+            records.append(
+                BankReconRunRecord(
+                    run_id=str(row["run_id"]),
+                    company_id=str(row["company_id"]),
+                    return_period=str(row["return_period"]),
+                    bank_name=str(row["bank_name"]),
+                    opening_balance=_q(Decimal(str(row["opening_balance"]))),
+                    closing_balance=_q(Decimal(str(row["closing_balance"]))),
+                    safe_end_state=(
+                        result.safe_end_state
+                        if result is not None
+                        else SafeEndState.NEEDS_REVIEW
+                    ),
+                    rows_processed=result.rows_processed if result is not None else 0,
+                    matched_count=result.matched_count if result is not None else 0,
+                    books_balanced=result.books_balanced if result is not None else False,
+                    result=result,
+                    created_at=str(row["created_at"]),
+                )
+            )
+        return records
+
+    def save_marketplace_sales_run(
+        self,
+        *,
+        channel: str,
+        return_period: str,
+        summary: MultiChannelReconResult,
+        outward_lines: Sequence[GSPOutwardSupplyLine],
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> MarketplaceSalesRunRecord:
+        period = normalize_return_period(return_period)
+        if not period:
+            raise ValueError("return_period must be MMYYYY (e.g. '042026').")
+        channel_clean = channel.strip().lower()
+        if not channel_clean:
+            raise ValueError("channel cannot be blank.")
+        run_id = _new_id("MKT")
+        now = _now_iso()
+        lines_tuple = tuple(outward_lines)
+        lines_json = json.dumps(
+            [line.model_dump(mode="json") for line in lines_tuple],
+            ensure_ascii=False,
+        )
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            conn.execute(
+                """
+                INSERT INTO marketplace_sales_runs (
+                    run_id, company_id, return_period, channel,
+                    summary_json, outward_lines_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    cid,
+                    period,
+                    channel_clean,
+                    summary.model_dump_json(),
+                    lines_json,
+                    now,
+                ),
+            )
+            self._db._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="marketplace_sales",
+                entity_id=run_id,
+                action="marketplace_sales_run_saved",
+                actor=actor,
+                detail=(
+                    f"Saved {channel_clean} sales run ({period}): Rs "
+                    f"{summary.net_sales_revenue_inr} net sales, {len(lines_tuple)} outward "
+                    f"line(s), state {summary.safe_end_state.value}."
+                ),
+                created_at=now,
+            )
+        return MarketplaceSalesRunRecord(
+            run_id=run_id,
+            company_id=cid,
+            return_period=period,
+            channel=channel_clean,
+            summary=summary.model_dump(mode="json"),
+            outward_lines=lines_tuple,
+            outward_lines_count=len(lines_tuple),
+            created_at=now,
+        )
+
+    def list_marketplace_sales_runs(
+        self,
+        *,
+        company_id: str | None = None,
+        return_period: str = "",
+        channel: str = "",
+        limit: int = 50,
+    ) -> list[MarketplaceSalesRunRecord]:
+        period = normalize_return_period(return_period)
+        safe_limit = max(1, min(int(limit), 200))
+        channel_clean = channel.strip().lower()
+        with self._db._connect() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            if period and channel_clean:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM marketplace_sales_runs
+                    WHERE company_id = ? AND return_period = ? AND channel = ?
+                    ORDER BY rowid DESC LIMIT ?
+                    """,
+                    (cid, period, channel_clean, safe_limit),
+                ).fetchall()
+            elif period:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM marketplace_sales_runs
+                    WHERE company_id = ? AND return_period = ?
+                    ORDER BY rowid DESC LIMIT ?
+                    """,
+                    (cid, period, safe_limit),
+                ).fetchall()
+            elif channel_clean:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM marketplace_sales_runs
+                    WHERE company_id = ? AND channel = ?
+                    ORDER BY rowid DESC LIMIT ?
+                    """,
+                    (cid, channel_clean, safe_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM marketplace_sales_runs
+                    WHERE company_id = ?
+                    ORDER BY rowid DESC LIMIT ?
+                    """,
+                    (cid, safe_limit),
+                ).fetchall()
+        records: list[MarketplaceSalesRunRecord] = []
+        for row in rows:
+            try:
+                summary_obj = json.loads(str(row["summary_json"]))
+            except json.JSONDecodeError:
+                summary_obj = {}
+            if not isinstance(summary_obj, dict):
+                summary_obj = {}
+            parsed_lines: list[GSPOutwardSupplyLine] = []
+            try:
+                raw_lines = json.loads(str(row["outward_lines_json"]))
+            except json.JSONDecodeError:
+                raw_lines = []
+            if isinstance(raw_lines, list):
+                for item in raw_lines:
+                    try:
+                        parsed_lines.append(GSPOutwardSupplyLine.model_validate(item))
+                    except ValueError:
+                        continue
+            records.append(
+                MarketplaceSalesRunRecord(
+                    run_id=str(row["run_id"]),
+                    company_id=str(row["company_id"]),
+                    return_period=str(row["return_period"]),
+                    channel=str(row["channel"]),
+                    summary=summary_obj,
+                    outward_lines=tuple(parsed_lines),
+                    outward_lines_count=len(parsed_lines),
+                    created_at=str(row["created_at"]),
+                )
+            )
+        return records
+
+    def get_period_marketplace_outward_lines(
+        self,
+        return_period: str,
+        *,
+        company_id: str | None = None,
+    ) -> list[GSPOutwardSupplyLine]:
+        period = normalize_return_period(return_period)
+        if not period:
+            return []
+        with self._db._connect() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            rows = conn.execute(
+                """
+                SELECT channel, outward_lines_json FROM marketplace_sales_runs
+                WHERE company_id = ? AND return_period = ?
+                ORDER BY rowid ASC
+                """,
+                (cid, period),
+            ).fetchall()
+        latest_by_channel: dict[str, str] = {}
+        channel_order: list[str] = []
+        for row in rows:
+            ch = str(row["channel"])
+            if ch not in latest_by_channel:
+                channel_order.append(ch)
+            latest_by_channel[ch] = str(row["outward_lines_json"])
+        lines: list[GSPOutwardSupplyLine] = []
+        for ch in channel_order:
+            try:
+                raw_lines = json.loads(latest_by_channel[ch])
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(raw_lines, list):
+                continue
+            for item in raw_lines:
+                try:
+                    lines.append(GSPOutwardSupplyLine.model_validate(item))
+                except ValueError:
+                    continue
+        return lines
+
+    def get_reset_aux_counts(self, *, company_id: str | None = None) -> dict[str, int]:
+        with self._db._connect() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            counts: dict[str, int] = {}
+            for key, sql in (
+                ("sales_orders", "SELECT COUNT(*) FROM sales_orders WHERE company_id = ?"),
+                ("bank_runs", "SELECT COUNT(*) FROM bank_recon_runs WHERE company_id = ?"),
+                (
+                    "marketplace_runs",
+                    "SELECT COUNT(*) FROM marketplace_sales_runs WHERE company_id = ?",
+                ),
+            ):
+                row = conn.execute(sql, (cid,)).fetchone()
+                counts[key] = int(row[0]) if row is not None else 0
+            return counts
+
+    def collect_aux_table_counts(self, conn: sqlite3.Connection) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for table, sql in (
+            ("sales_orders", "SELECT COUNT(*) FROM sales_orders"),
+            ("sales_shipments", "SELECT COUNT(*) FROM sales_shipments"),
+            ("sales_settlements", "SELECT COUNT(*) FROM sales_settlements"),
+            ("bank_recon_runs", "SELECT COUNT(*) FROM bank_recon_runs"),
+            ("marketplace_sales_runs", "SELECT COUNT(*) FROM marketplace_sales_runs"),
+        ):
+            row = conn.execute(sql).fetchone()
+            counts[table] = int(row[0]) if row is not None else 0
+        return counts
+
+    def clear_company_aux_runs(self, company_id: str) -> None:
+        with self._db._write_tx() as conn:
+            conn.execute("DELETE FROM sales_orders WHERE company_id = ?", (company_id,))
+            conn.execute("DELETE FROM sales_shipments WHERE company_id = ?", (company_id,))
+            conn.execute("DELETE FROM sales_settlements WHERE company_id = ?", (company_id,))
+            conn.execute("DELETE FROM bank_recon_runs WHERE company_id = ?", (company_id,))
+            conn.execute(
+                "DELETE FROM marketplace_sales_runs WHERE company_id = ?", (company_id,)
+            )
 
 
 

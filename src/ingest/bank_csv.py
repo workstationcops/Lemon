@@ -5,8 +5,9 @@ from __future__ import annotations
 import csv
 import json
 import re
+from collections.abc import Sequence
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from io import StringIO
 from src.paths import get_resource_root
 from typing import Any
@@ -770,6 +771,18 @@ def parse_bank_statement_csv(csv_text: str) -> tuple[list[BankStatementRow], lis
     if not rows and not errors:
         errors.append("Bank statement CSV contained zero transaction rows.")
     return rows, errors
+
+
+def infer_opening_balance(rows: Sequence[BankStatementRow]) -> Decimal | None:
+    """Infer the statement opening balance from the first row carrying a running balance."""
+    for row in rows:
+        if row.balance is None:
+            continue
+        opening = row.balance - row.credit + row.debit
+        if not opening.is_finite():
+            return None
+        return opening.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return None
 
 
 def load_sample_bank_bundle() -> dict[str, Any]:

@@ -588,9 +588,9 @@ def _scenario_safety_6_version_6_upgrade() -> Any:
             totals_match = bills_after == bills_before and len(bills_after) == 3
             passed = (
                 version_before == 6
-                and LATEST_SCHEMA_VERSION == 7
-                and upgraded.schema_version == 7
-                and get_schema_version(old) == 7
+                and LATEST_SCHEMA_VERSION >= 7
+                and upgraded.schema_version == LATEST_SCHEMA_VERSION
+                and get_schema_version(old) == LATEST_SCHEMA_VERSION
                 and totals_match
                 and upgraded.last_migration_snapshot is not None
                 and get_schema_version(upgraded.last_migration_snapshot) == 6
@@ -605,11 +605,11 @@ def _scenario_safety_6_version_6_upgrade() -> Any:
         metrics = {"error": f"{type(exc).__name__}: {exc}"}
     return _outcome(
         "SAFETY-6",
-        "A version 6 database upgrades to version 7 with the same bills and totals",
+        "A version 6 database upgrades to the latest schema with the same bills and totals",
         passed,
-        "Built a version 6 database from the first six migrations, upgraded it to 7 with a v6 snapshot and identical bill rows/totals."
+        "Built a version 6 database from the first six migrations, upgraded it to the latest schema with a v6 snapshot and identical bill rows/totals."
         if passed
-        else "Version 6 to 7 upgrade changed bills or failed to snapshot.",
+        else "Version 6 upgrade changed bills or failed to snapshot.",
         metrics,
     )
 

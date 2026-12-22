@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from numbers import Real
@@ -21,8 +22,15 @@ from numbers import Real
 from src.paths import get_resource_root
 from typing import Any
 
-from src.engine.gst import FIVE_CRORE_INR, VALID_STATE_CODES, validate_gstin, validate_hsn_digits
+from src.engine.gst import (
+    FIVE_CRORE_INR,
+    GST_STATE_PREFIX_MAP,
+    VALID_STATE_CODES,
+    validate_gstin,
+    validate_hsn_digits,
+)
 from src.engine.ledger import Ledger
+from src.engine.reconcile_sales import VALID_GST_RATE_SLABS
 from src.ingest.shopify_csv import normalize_state_code
 from src.schema import (
     ChannelLineAuditResult,
@@ -30,10 +38,12 @@ from src.schema import (
     EInvoicePreFlightRequest,
     EInvoicePreFlightResult,
     EInvoiceSupplyCategory,
+    GSPOutwardSupplyLine,
     ISDBranchAllocation,
     ISDDistributionMethod,
     ISDGstr6Request,
     ISDGstr6Result,
+    MultiChannelOrderLine,
     MultiChannelReconRequest,
     MultiChannelReconResult,
     Posting,
@@ -937,6 +947,82 @@ def reconcile_multichannel_and_tcs(
         exceptions=tuple(exceptions),
         plain_english_summary=summary,
     )
+
+
+_STATE_TO_GST_PREFIX: dict[str, str] = {
+    code: prefix for prefix, (code, _name) in GST_STATE_PREFIX_MAP.items()
+}
+
+
+def build_marketplace_outward_supply_lines(
+    lines: Sequence[MultiChannelOrderLine],
+    *,
+    return_period: str,
+    recon_date: date,
+) -> list[GSPOutwardSupplyLine]:
+    """Generate legal GSTR-1 outward supply lines from reconciled marketplace buckets."""
+    outward: list[GSPOutwardSupplyLine] = []
+    output_idx = 0
+    for line in lines:
+        net_taxable = _q(line.gross_taxable_value - line.returns_taxable_value)
+        if net_taxable <= ZERO:
+            continue
+        net_gst = _q(line.net_gst_amount)
+        raw_pct = _q((net_gst * HUNDRED) / net_taxable)
+        chosen_slab: Decimal | None = None
+        best_diff: Decimal | None = None
+        for slab in sorted(VALID_GST_RATE_SLABS):
+            diff = abs(raw_pct - slab)
+            if best_diff is None or diff < best_diff:
+                best_diff = diff
+                chosen_slab = slab
+        if chosen_slab is None or best_diff is None or best_diff > Decimal("0.25"):
+            continue
+        output_idx += 1
+        disp_state = normalize_state_code(line.dispatch_warehouse_state)
+        buyer_state = normalize_state_code(line.buyer_state)
+        intra = disp_state == buyer_state
+        cgst = ZERO
+        sgst = ZERO
+        igst = ZERO
+        if intra:
+            cgst = _q(net_gst / TWO)
+            sgst = cgst
+            if _q(cgst + sgst) > net_gst and cgst >= PAISE:
+                cgst = _q(cgst - PAISE)
+                sgst = cgst
+        else:
+            igst = net_gst
+        channel_code = {
+            "amazon_in": "AMZ",
+            "flipkart": "FLK",
+        }.get(line.channel.value, line.channel.value[:3].upper() or "MKT")
+        doc_no = f"{channel_code}-{return_period}-{output_idx:02d}"[:16]
+        recipient_gstin = line.buyer_gstin.strip().upper()
+        outward.append(
+            GSPOutwardSupplyLine(
+                doc_no=doc_no,
+                invoice_number=doc_no,
+                doc_date=recon_date,
+                supply_kind="b2b" if recipient_gstin else "b2c",
+                recipient_gstin=recipient_gstin,
+                place_of_supply=_STATE_TO_GST_PREFIX.get(buyer_state, "27"),
+                hsn_code="",
+                uqc="PCS",
+                quantity=ONE,
+                taxable_value=net_taxable,
+                cgst=cgst,
+                sgst=sgst,
+                igst=igst,
+                cess=ZERO,
+                reverse_charge=False,
+                inv_typ="R",
+                orig_doc_no="",
+                cdnur_typ="",
+                gst_rate_pct=_q(chosen_slab),
+            )
+        )
+    return outward
 
 
 # ---------------------------------------------------------------------------

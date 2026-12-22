@@ -79,7 +79,7 @@ function statusLabel(state: SafeEndState | null): string {
 export function BankingConnectSection({profile, isSampleMode, onUpdated}: BankingConnectSectionProps) {
   const showToast = useToast();
   const [bankName, setBankName] = useState(isSampleMode ? 'HDFC Bank' : '');
-  const [openingBalance, setOpeningBalance] = useState('0.00');
+  const [openingBalance, setOpeningBalance] = useState('');
   const [summary, setSummary] = useState('');
   const [caDetail, setCaDetail] = useState('');
   const [resultState, setResultState] = useState<SafeEndState | null>(null);
@@ -88,6 +88,7 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
 
   useEffect(() => {
     setBankName(isSampleMode ? 'HDFC Bank' : '');
+    setOpeningBalance('');
     setSummary('');
     setCaDetail('');
     setResultState(null);
@@ -102,7 +103,10 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
     fd.append('file', file);
     fd.append('brand_name', profile.brand_name);
     fd.append('bank_name', bankName.trim() || 'Bank');
-    fd.append('opening_balance', openingBalance.trim() || '0.00');
+    const typedOpening = openingBalance.trim();
+    if (typedOpening) {
+      fd.append('opening_balance', typedOpening);
+    }
     const res = await apiUpload<BankCsvResult>('/api/v1/banking/upload-csv', fd);
     setIsBusy(false);
     setResultState(res.safeEndState);
@@ -140,13 +144,15 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
       statement_csv?: string;
     }>('/api/v1/banking/sample-bundle');
     if (sample.ok && sample.data.statement_csv) {
+      const sampleOpening = sample.data.bank_meta?.opening_balance;
+      const sampleClosing = sample.data.bank_meta?.closing_balance;
       const res = await apiPost<BankCsvResult>('/api/v1/banking/reconcile', {
         brand_name: profile.brand_name,
         bank_name: sample.data.bank_meta?.bank_name || bankName,
         account_masked: sample.data.bank_meta?.account_masked || 'XXXXXX4821',
         rail: 'csv_statement_upload',
-        opening_balance: sample.data.bank_meta?.opening_balance || '0.00',
-        closing_balance: sample.data.bank_meta?.closing_balance || '0.00',
+        ...(sampleOpening ? {opening_balance: sampleOpening} : {}),
+        ...(sampleClosing ? {closing_balance: sampleClosing} : {}),
         statement_csv: sample.data.statement_csv,
         persist_audit: true,
       });
@@ -190,10 +196,10 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
           />
           <TextInput
             label="Opening balance (₹)"
-            placeholder="0.00 (or -50000.00 for CC/OD)"
+            placeholder="Leave blank to auto-read from statement"
             value={openingBalance}
             onChange={setOpeningBalance}
-            width={160}
+            width={200}
           />
           <Button
             label="Upload bank CSV"

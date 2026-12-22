@@ -444,6 +444,7 @@ export interface WorkspaceStateResponse {
   sample_entries_count: number;
   notice: string;
   active_company_id?: string;
+  active_return_period?: string;
   available_return_periods?: string[];
   brand_profile: BrandProfile;
   total_bills: number;
@@ -596,4 +597,113 @@ export interface SecretDeleteResponse {
   key?: string;
   removed?: boolean;
   error?: string;
+}
+
+export interface HsnOverrideRecord {
+  override_id: string;
+  company_id?: string;
+  sku: string;
+  hsn_code: string;
+  description?: string;
+  uqc?: string;
+  custom_gst_rate?: string | null;
+  effective_from?: string | null;
+  effective_to?: string | null;
+  notes?: string;
+  updated_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface HsnOverrideUpsertPayload {
+  sku: string;
+  hsn_code: string;
+  description?: string;
+  uqc?: string;
+  custom_gst_rate?: string;
+  notes?: string;
+  company_id?: string;
+}
+
+export interface HsnOverridesListResponse {
+  count?: number;
+  overrides?: HsnOverrideRecord[];
+  error?: string;
+}
+
+export interface HsnOverrideSaveResponse {
+  status?: string;
+  override?: HsnOverrideRecord;
+  error?: string;
+}
+
+export interface MarketplaceExceptionItem {
+  source?: string;
+  code?: string;
+  severity?: SafeEndState;
+  narration?: string;
+}
+
+export interface MarketplaceImportReconciliation {
+  net_sales_revenue_inr?: string;
+  total_statutory_tcs_inr?: string;
+  stock_transfer_value_inr?: string;
+  books_balanced?: boolean;
+  lines_processed?: number;
+}
+
+export interface MarketplaceImportResponse {
+  safe_end_state?: SafeEndState;
+  channel?: string;
+  rows_parsed?: number;
+  lines_generated?: unknown[];
+  reconciliation?: MarketplaceImportReconciliation | null;
+  warnings?: string[];
+  exceptions?: MarketplaceExceptionItem[];
+  plain_english_summary?: string;
+  error?: string;
+}
+
+export interface MarketplaceImportPayload {
+  channel: 'amazon_in' | 'flipkart';
+  tax_report_csv: string;
+  settlement_csv?: string;
+  brand_name?: string;
+}
+
+export interface BankReconRunRecord {
+  run_id: string;
+  company_id?: string;
+  return_period: string;
+  bank_name: string;
+  opening_balance: string;
+  closing_balance: string;
+  safe_end_state?: SafeEndState;
+  rows_processed?: number;
+  matched_count?: number;
+  created_at?: string;
+}
+
+export interface BankReconRunsResponse {
+  count?: number;
+  runs?: BankReconRunRecord[];
+  error?: string;
+}
+
+export interface WorkspaceSalesSaveResponse {
+  status?: string;
+  safe_end_state?: SafeEndState;
+  summary?: {
+    net_gst_sales_total?: string;
+    cod_pending_total?: string;
+    bank_received_total?: string;
+    plain_english_summary?: string;
+  };
+  return_period?: string;
+  affected_periods?: string[];
+  orders_merged_by_period?: Record<string, number>;
+  error?: string;
+  error_code?: string;
+  row?: number | null;
+  column?: string;
 }

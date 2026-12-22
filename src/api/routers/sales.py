@@ -22,6 +22,7 @@ from src.engine.gst import (
 )
 from src.engine.invoices import generate_rule46_invoice
 from src.engine.multichannel import (
+    build_marketplace_outward_supply_lines,
     compute_isd_gstr6_distribution,
     generate_einvoice_irn_preflight,
     load_sample_multichannel_bundle,
@@ -716,6 +717,24 @@ def multichannel_import_csv_endpoint(
     else:
         summary = "Marketplace CSV import requires review."
 
+    if (
+        payload.save_to_workspace
+        and final_state != SafeEndState.HARD_INTEGRITY_BLOCK
+        and reconciliation is not None
+        and lines
+    ):
+        outward_lines = build_marketplace_outward_supply_lines(
+            lines,
+            return_period=payload.return_period,
+            recon_date=payload.recon_date,
+        )
+        get_workspace_store().save_marketplace_sales_run(
+            channel=payload.channel.value,
+            return_period=payload.return_period,
+            summary=reconciliation,
+            outward_lines=outward_lines,
+        )
+
     if payload.persist_audit and final_state == SafeEndState.AUTO_VERIFIED:
         get_workspace_store().record_audit_event(
             entity_type="marketplace_csv_import",
@@ -740,3 +759,36 @@ def multichannel_import_csv_endpoint(
         plain_english_summary=summary,
     )
     return _safe_response(response)
+
+
+@router.get("/api/v1/multichannel/runs")
+def multichannel_runs_endpoint(
+    company_id: str | None = None,
+    return_period: str = "",
+    channel: str = "",
+    limit: int = 50,
+) -> JSONResponse:
+    """List saved marketplace CSV import & reconciliation runs newest-first."""
+    try:
+        runs = get_workspace_store().list_marketplace_sales_runs(
+            company_id=company_id,
+            return_period=return_period,
+            channel=channel,
+            limit=limit,
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "count": len(runs),
+            "runs": [run.model_dump(mode="json") for run in runs],
+        },
+    )
