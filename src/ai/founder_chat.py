@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
 from src.ai.decisions import DecisionsClient
+from src.ai import guard
 from src.ai.gateway import AIGateway
 from src.ai.intent_decisions import (
     FounderIntentRoute,
@@ -538,7 +539,9 @@ def answer_founder_question(
     )
 
     try:
-        resp = gw.complete(user_prompt, system=system_prompt, json_mode=False)
+        resp = gw.complete(
+            user_prompt, system=system_prompt, json_mode=False, feature="founder_chat"
+        )
         clean_reply = resp.text.strip()
         if not clean_reply or clean_reply.startswith("[OFFLINE_STUB]"):
             return GroundedChatReply(
@@ -579,10 +582,11 @@ def answer_founder_question(
             ai_cost_inr=cost_dec,
             suggested_questions=DEFAULT_SUGGESTIONS,
         )
-    except Exception:
-        # Fail closed cleanly to verified deterministic plain-English answer.
+    except Exception as exc:
+        # Fail closed cleanly to verified deterministic plain-English answer, and say why.
+        why = f"\n\n{exc.message_for('help')}" if isinstance(exc, guard.AIError) else ""
         return GroundedChatReply(
-            content=det_text,
+            content=det_text + why,
             mode="deterministic_grounded",
             citations=citations,
             ai_cost_inr=route_cost,

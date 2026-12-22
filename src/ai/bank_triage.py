@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 FEATURE = "BANK_TRIAGE"
 SCHEMA_VERSION = "bank-triage-decisions-v1"
 
-DEFAULT_BUDGET_INR = Decimal("1.00")
+DEFAULT_BUDGET_INR = Decimal("50.00")  # per calendar month
 BUDGET_ENV_VAR = "BANK_TRIAGE_DECISIONS_BUDGET_INR"
 
 HIGH_CONFIDENCE_MIN = Decimal("0.80")

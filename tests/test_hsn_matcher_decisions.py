@@ -502,7 +502,7 @@ class TestDualGateBoundaries(_HSNMatcherTestCase):
     def test_constants_match_contract(self) -> None:
         self.assertEqual(HSN_MATCHER_FEATURE, "HSN_MATCHER")
         self.assertEqual(HSN_MATCHER_SCHEMA_VERSION, "hsn-matcher-decisions-v1")
-        self.assertEqual(HSN_MATCHER_DEFAULT_BUDGET_INR, Decimal("1.00"))
+        self.assertEqual(HSN_MATCHER_DEFAULT_BUDGET_INR, Decimal("50.00"))
         self.assertEqual(HSN_MIN_PROBABILITY, Decimal("0.85"))
         self.assertEqual(HSN_MIN_MARGIN, Decimal("0.15"))
         self.assertEqual(NEEDS_CA_HSN_REVIEW, "needs_ca_hsn_review")

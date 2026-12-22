@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from src.api.routers.ai_settings import router as ai_settings_router
 from src.api.routers.banking import router as banking_router
 from src.api.routers.bills import router as bills_router
 from src.api.routers.browser import router as browser_router
@@ -28,6 +29,7 @@ ALL_ROUTERS: tuple[APIRouter, ...] = (
     tds_router,
     roc_router,
     browser_router,
+    ai_settings_router,
 )
 
 __all__ = ["ALL_ROUTERS"]

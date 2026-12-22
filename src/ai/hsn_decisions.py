@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 HSN_MATCHER_FEATURE = "HSN_MATCHER"
 HSN_MATCHER_SCHEMA_VERSION = "hsn-matcher-decisions-v1"
-HSN_MATCHER_DEFAULT_BUDGET_INR = Decimal("1.00")
+HSN_MATCHER_DEFAULT_BUDGET_INR = Decimal("50.00")  # per calendar month
 HSN_MATCHER_BUDGET_ENV_VAR = "HSN_MATCHER_DECISIONS_BUDGET_INR"
 
 HSN_MIN_PROBABILITY = Decimal("0.85")

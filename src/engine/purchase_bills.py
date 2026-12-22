@@ -905,6 +905,9 @@ def verify_and_book_purchase_bill(
     else:
         summary = f"Verified & booked Rs {total_amount} expense (Rs 0.00 GST credit)."
 
+    if draft.ai_note and safe_end_state != SafeEndState.AUTO_VERIFIED:
+        summary = f"{draft.ai_note} {summary}"
+
     return PurchaseBillResult(
         bill_id=bill_id,
         safe_end_state=safe_end_state,

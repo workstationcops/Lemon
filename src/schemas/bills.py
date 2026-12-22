@@ -81,6 +81,7 @@ class PurchaseBillDraft(BaseModel):
     expense_bucket_hint: str = ""
     tax_classifier_needs_review: bool = False
     tax_classifier_reason: str = ""
+    ai_note: str = ""  # plain words when AI reading could not run for this bill
 
 
 class PurchaseBillExtractRequest(BaseModel):

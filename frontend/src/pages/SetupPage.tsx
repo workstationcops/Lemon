@@ -70,6 +70,11 @@ const BankingConnectSection = lazy(() =>
     default: m.BankingConnectSection,
   })),
 );
+const AISection = lazy(() =>
+  import('../features/setup/AISection').then((m) => ({
+    default: m.AISection,
+  })),
+);
 const MarketplacesConnectSection = lazy(() =>
   import('../features/setup/MarketplacesConnectSection').then((m) => ({
     default: m.MarketplacesConnectSection,
@@ -478,6 +483,7 @@ export function SetupPage({
             <ShopifyConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
             <BankingConnectSection profile={profile} isSampleMode={workspace.seeded} onUpdated={onMutated} />
             <MarketplacesConnectSection profile={profile} />
+            <AISection />
           </VStack>
         </Suspense>
       );

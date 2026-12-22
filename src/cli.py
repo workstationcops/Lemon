@@ -174,7 +174,12 @@ def _run_secrets_cli(argv: Sequence[str]) -> int:
         print(f"Config file: {secret_store.resolve_user_config_path()}")
         statuses = secret_store.list_secret_statuses(allow_keyring=allow_keyring)
         for entry in statuses:
-            if entry.configured:
+            if entry.retired:
+                print(
+                    f"  {entry.key}: no longer used. Remove it with: lemon secrets delete "
+                    f"{entry.key}"
+                )
+            elif entry.configured:
                 print(
                     f"  {entry.key}: configured ({entry.source}) {entry.masked_preview}"
                 )
@@ -200,6 +205,11 @@ def _run_secrets_cli(argv: Sequence[str]) -> int:
         print(
             f"Saved {result.key} in {result.backend} ({result.masked_preview})."
         )
+        if result.key == "GEMINI_API_KEY" and not secret_store.read_ai_state().enabled:
+            print(
+                "AI is still off. To switch it on, run: lemon ai on "
+                "(or open Setup in Lemon)."
+            )
         return 0
 
     if command == "delete":
@@ -237,33 +247,81 @@ def _run_secrets_cli(argv: Sequence[str]) -> int:
     return 2
 
 
-def _run_ai_cli(argv: Sequence[str]) -> int:
-    """Show whether optional AI is on or off without making any network call."""
+def _build_ai_parser() -> argparse.ArgumentParser:
+    """Build the `lemon ai` subcommand parser."""
     parser = argparse.ArgumentParser(
         prog=f"{_prog()} ai",
-        description="Check whether optional AI features are on or off.",
+        description="Switch Lemon's AI reading on or off and set its monthly budget.",
     )
     subparsers = parser.add_subparsers(dest="ai_command")
-    subparsers.add_parser("status", help="Show AI mode and whether a Gemini key is saved.")
+    subparsers.add_parser("status", help="Show whether AI is on and this month's spend.")
+    on_parser = subparsers.add_parser("on", help="Switch AI on after reading what is sent.")
+    on_parser.add_argument(
+        "--yes", action="store_true", help="Agree to the notice without being asked."
+    )
+    subparsers.add_parser("off", help="Switch AI off. Lemon then works fully by hand.")
+    budget_parser = subparsers.add_parser("budget", help="Set the monthly AI budget.")
+    budget_parser.add_argument("rupees", help="Monthly budget in rupees, e.g. 1000.")
+    return parser
+
+
+def _print_ai_status() -> None:
+    from src.ai import guard
+
+    status = guard.ai_status()
+    print("AI is on." if status["enabled"] else "AI is off: Lemon works fully by hand.")
+    key = f"saved {status['key_preview']}" if status["key_saved"] else "not saved"
+    print(f"Gemini key: {key}")
+    print(f"Model: {status['model_label']}")
+    print(
+        f"{status['month_label']}: Rs {status['spent_this_month_inr']} spent of "
+        f"Rs {status['monthly_budget_inr']} ({status['calls_this_month']} AI calls)."
+    )
+    if status["paused"]:
+        print(status["pause_reason"])
+
+
+def _run_ai_cli(argv: Sequence[str]) -> int:
+    """Execute `lemon ai ...` subcommands."""
+    parser = _build_ai_parser()
     args = parser.parse_args(list(argv))
-    if getattr(args, "ai_command", None) != "status":
+    command = getattr(args, "ai_command", None)
+    if not command:
         parser.print_help()
         return 2
 
-    from src.ai.gateway import AIGateway
-
-    gateway = AIGateway()
-    key_configured = bool(gateway.api_key)
-    if gateway.offline_mode:
-        reason = (
-            "No Gemini key is saved."
-            if not key_configured
-            else "LEMON_OFFLINE_MODE=1 is set."
-        )
-        print(f"AI: off (offline at Rs 0). {reason}")
-    else:
-        print(f"AI: on (model {gateway.model}).")
-    print(f"Gemini key: {'configured' if key_configured else 'not configured'}")
+    try:
+        if command == "status":
+            _print_ai_status()
+        elif command == "off":
+            secret_store.update_ai_settings(enabled=False)
+            print("AI is off. Lemon works fully by hand.")
+        elif command == "budget":
+            secret_store.update_ai_settings(monthly_budget_inr=str(args.rupees))
+            print(f"Monthly AI budget saved: Rs {secret_store.read_ai_budget()}.")
+        else:
+            if not secret_store.read_ai_state().key_saved:
+                print(
+                    "Save your Gemini key first: lemon secrets set GEMINI_API_KEY",
+                    file=sys.stderr,
+                )
+                return 2
+            print("Before AI is switched on, here is what Lemon sends:")
+            for sentence in secret_store.what_is_sent():
+                print(f"  - {sentence}")
+            if not args.yes:
+                try:
+                    typed = input("Type yes to agree and switch AI on: ")
+                except EOFError:
+                    typed = ""
+                if typed.strip().lower() != "yes":
+                    print("Nothing changed. AI stays as it was.")
+                    return 1
+            secret_store.update_ai_settings(consent=True, enabled=True)
+            print("AI is on.")
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 

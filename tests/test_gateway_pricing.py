@@ -17,12 +17,11 @@ from unittest.mock import patch
 
 import httpx
 
+from src.ai import guard
 from src.ai.gateway import (
     DEFAULT_CHAT_MODEL,
     DEFAULT_USD_TO_INR_RATE,
-    INPUT_USD_PER_1M,
     MODEL_PRICING_USD_PER_1M,
-    OUTPUT_USD_PER_1M,
     AIGateway,
     _extract_gemini_text,
     _extract_gemini_usage,
@@ -50,9 +49,15 @@ def _gemini_response(
     parts: list[dict[str, Any]],
     *,
     usage: Any = None,
+    finish_reason: str = "STOP",
 ) -> httpx.Response:
     payload: dict[str, Any] = {
-        "candidates": [{"content": {"parts": parts}}],
+        "candidates": [
+            {
+                "content": {"parts": parts},
+                "finishReason": finish_reason,
+            }
+        ],
     }
     if usage is not None:
         payload["usageMetadata"] = usage
@@ -85,6 +90,7 @@ class TestGatewayPricing(unittest.TestCase):
 
     def test_clear_model_pricing_catalog_and_resolver(self) -> None:
         expected = {
+            "gemini-helium": (Decimal("1.50"), Decimal("7.50")),
             "gemini-2.5-flash-lite": (Decimal("0.10"), Decimal("0.40")),
             "gemini-2.5-flash": (Decimal("0.30"), Decimal("2.50")),
             "gemini-3.5-flash-lite": (Decimal("0.30"), Decimal("2.50")),
@@ -105,9 +111,10 @@ class TestGatewayPricing(unittest.TestCase):
                 self.assertEqual(resolve_model_pricing(model), (inp, outp, True))
                 self.assertEqual(get_model_pricing_usd_per_1m(model), (inp, outp))
 
-        # Backward-compatible fallback constants remain intact.
-        self.assertEqual(INPUT_USD_PER_1M, 0.30)
-        self.assertEqual(OUTPUT_USD_PER_1M, 2.50)
+        self.assertEqual(
+            resolve_model_pricing("gemini-helium"),
+            (Decimal("1.50"), Decimal("7.50"), True),
+        )
 
     def test_edge_model_normalization_and_longest_prefix_matching(self) -> None:
         self.assertEqual(
@@ -133,15 +140,14 @@ class TestGatewayPricing(unittest.TestCase):
         )
 
     def test_edge_unknown_models_fall_back_without_crashing(self) -> None:
+        # An unknown model is charged at the most expensive known price, never cheaper.
+        max_pricing = (Decimal("4.00"), Decimal("20.00"), False)
         for model in ("command-a-03-2025", "unknown-custom-model", "", "   "):
             with self.subTest(model=model):
-                self.assertEqual(
-                    resolve_model_pricing(model),
-                    (Decimal("0.30"), Decimal("2.50"), False),
-                )
+                self.assertEqual(resolve_model_pricing(model), max_pricing)
                 self.assertEqual(
                     get_model_pricing_usd_per_1m(model),
-                    (Decimal("0.30"), Decimal("2.50")),
+                    (Decimal("4.00"), Decimal("20.00")),
                 )
 
     def test_clear_exact_decimal_inr_cost_calculation(self) -> None:
@@ -206,17 +212,21 @@ class TestGatewayPricing(unittest.TestCase):
                 http_transport=httpx.MockTransport(handler),
             )
             gw.api_key = _DUMMY_KEY
-            self.assertEqual(DEFAULT_CHAT_MODEL, "gemini-4-hydrogen")
-            self.assertEqual(gw.model, "gemini-4-hydrogen")
+            self.assertEqual(DEFAULT_CHAT_MODEL, "gemini-helium")
+            self.assertEqual(gw.model, "gemini-helium")
 
             resp = gw.complete("Hello", json_mode=True)
 
             self.assertEqual(len(requests), 1)
             self.assertIn(
-                "/models/gemini-4-hydrogen:generateContent",
+                "/models/gemini-helium:generateContent",
                 str(requests[0].url),
             )
-            self.assertEqual(resp.model, "gemini-4-hydrogen")
+            self.assertEqual(
+                json.loads(requests[0].content)["generationConfig"]["thinkingConfig"],
+                {"thinkingLevel": "XHIGH"},
+            )
+            self.assertEqual(resp.model, "gemini-helium")
             self.assertEqual(resp.text, "Hello founder")
             self.assertEqual(resp.prompt_tokens, 1000)
             self.assertEqual(resp.output_tokens, 500)
@@ -230,7 +240,7 @@ class TestGatewayPricing(unittest.TestCase):
             ]
             self.assertEqual(len(records), 1)
             rec = records[0]
-            self.assertEqual(rec["model"], "gemini-4-hydrogen")
+            self.assertEqual(rec["model"], "gemini-helium")
             self.assertEqual(rec["prompt_tokens"], 1000)
             self.assertEqual(rec["output_tokens"], 500)
             self.assertEqual(rec["cost_inr"], 0.44625)
@@ -271,7 +281,7 @@ class TestGatewayPricing(unittest.TestCase):
             sent = json.loads(requests[0].content.decode("utf-8"))
             parts = sent["contents"][0]["parts"]
             self.assertEqual(parts[0]["inlineData"]["mimeType"], "image/png")
-            self.assertEqual(resp.model, "gemini-4-hydrogen")
+            self.assertEqual(resp.model, "gemini-helium")
             self.assertEqual(resp.text, '{"vendor": "Acme"}')
             self.assertNotIn("reason silently", resp.text)
             self.assertEqual(json.loads(resp.text), {"vendor": "Acme"})
@@ -282,7 +292,7 @@ class TestGatewayPricing(unittest.TestCase):
             record = json.loads(
                 ledger.read_text(encoding="utf-8").splitlines()[0]
             )
-            self.assertEqual(record["model"], "gemini-4-hydrogen")
+            self.assertEqual(record["model"], "gemini-helium")
             self.assertEqual(record["output_tokens"], 1000)
             self.assertEqual(record["cost_inr"], 0.8925)
             self.assertIs(record["pricing_known"], True)
@@ -324,7 +334,7 @@ class TestGatewayPricing(unittest.TestCase):
             gw = _make_live_gateway(tmp, httpx.MockTransport(handler))
             verdict = gw.review_harness_dossier(dossier)
             self.assertEqual(verdict.verdict, "PASS")
-            self.assertEqual(verdict.mode, "live_gemini-4-hydrogen")
+            self.assertEqual(verdict.mode, "live_gemini-helium")
             self.assertEqual(verdict.summary, "Clean")
             self.assertEqual(verdict.findings, ())
             self.assertEqual(verdict.cost_inr, 0.44625)
@@ -339,7 +349,12 @@ class TestGatewayPricing(unittest.TestCase):
             return httpx.Response(
                 200,
                 json={
-                    "choices": [{"message": {"content": "Fallback answer"}}],
+                    "choices": [
+                        {
+                            "message": {"content": "Fallback answer"},
+                            "finish_reason": "stop",
+                        }
+                    ],
                     "usage": {"prompt_tokens": 10000, "completion_tokens": 2000},
                 },
             )
@@ -372,26 +387,29 @@ class TestGatewayPricing(unittest.TestCase):
 
             resp = gw.complete("Hello fallback")
 
-            self.assertEqual(len(requests), 2)
+            # Gemini 503 is retried up to 3 tries, then the typed fallback is called once.
+            self.assertEqual(len(requests), 4)
             self.assertEqual(
-                str(requests[1].url),
+                str(requests[-1].url),
                 "https://fallback.invalid/v1/chat/completions",
             )
             self.assertEqual(
-                requests[1].headers.get("authorization"),
+                requests[-1].headers.get("authorization"),
                 "Bearer dummy-fallback-key",
             )
             self.assertEqual(resp.model, "command-a-03-2025")
             self.assertEqual(resp.text, "Fallback answer")
             self.assertEqual(resp.prompt_tokens, 10000)
             self.assertEqual(resp.output_tokens, 2000)
-            self.assertEqual(resp.cost_inr, 0.68)
+            # Unknown fallback model is charged at the most expensive known price.
+            self.assertEqual(resp.cost_inr, 6.8)
 
             record = json.loads(ledger.read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(record["model"], "command-a-03-2025")
-            self.assertEqual(record["cost_inr"], 0.68)
-            self.assertEqual(record["input_usd_per_1m"], 0.3)
-            self.assertEqual(record["output_usd_per_1m"], 2.5)
+            self.assertEqual(record["cost_inr"], 6.8)
+            self.assertEqual(record["input_usd_per_1m"], 4.0)
+            self.assertEqual(record["output_usd_per_1m"], 20.0)
+            self.assertEqual(record["price"], "unknown")
             self.assertIs(record["pricing_known"], False)
 
     def test_adversarial_malformed_usage_thought_only_and_invalid_fx(self) -> None:
@@ -489,14 +507,12 @@ class TestGatewayPricing(unittest.TestCase):
                 httpx.MockTransport(handler),
                 ledger_name="adversarial_ledger.jsonl",
             )
-            first = gw.complete("thought only")
+            with self.assertRaises(guard.AIError) as thought_ctx:
+                gw.complete("thought only")
+            self.assertEqual(thought_ctx.exception.reason, guard.FAILED)
             second = gw.complete("negative usage")
             third = gw.complete("string usage")
 
-            self.assertEqual(first.text, "")
-            self.assertEqual(first.prompt_tokens, 0)
-            self.assertEqual(first.output_tokens, 0)
-            self.assertEqual(first.cost_inr, 0.0)
             self.assertEqual(second.prompt_tokens, 0)
             self.assertEqual(second.output_tokens, 0)
             self.assertEqual(second.cost_inr, 0.0)
@@ -512,6 +528,7 @@ class TestGatewayPricing(unittest.TestCase):
                 if line.strip()
             ]
             self.assertEqual(len(records), 3)
+            self.assertEqual(records[0]["status"], guard.FAILED)
             self.assertTrue(all(r["pricing_known"] is True for r in records))
 
             # Invalid FX strings never crash __init__ and fall back to 85.00.
@@ -635,7 +652,7 @@ class TestGatewayPricing(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             gw = _make_live_gateway(tmp, httpx.MockTransport(handler))
-            self.assertEqual(gw.model, "gemini-4-hydrogen")
+            self.assertEqual(gw.model, "gemini-helium")
             self.assertEqual(gw.thinking_level, "")
 
             gw.complete("hello")
@@ -651,7 +668,7 @@ class TestGatewayPricing(unittest.TestCase):
                 gen_cfg = sent["generationConfig"]
                 self.assertNotIn("temperature", gen_cfg)
                 self.assertEqual(
-                    gen_cfg.get("thinkingConfig"), {"thinkingLevel": "LOW"}
+                    gen_cfg.get("thinkingConfig"), {"thinkingLevel": "XHIGH"}
                 )
             first_sent = json.loads(requests[0].content.decode("utf-8"))
             self.assertNotIn(
@@ -786,14 +803,16 @@ class TestGatewayPricing(unittest.TestCase):
         multimodal_sig = inspect.signature(AIGateway.complete_multimodal)
         self.assertEqual(multimodal_sig.parameters["timeout_s"].default, 120.0)
 
-    def test_env_example_defaults_to_gemini_4_hydrogen(self) -> None:
+    def test_env_example_defaults_to_gemini_helium_with_ai_budgets(self) -> None:
         env_example = Path(__file__).resolve().parents[1] / ".env.example"
         lines = env_example.read_text(encoding="utf-8").splitlines()
-        self.assertIn("AI_MODEL_CHAT=gemini-4-hydrogen", lines)
+        self.assertIn("AI_MODEL_CHAT=gemini-helium", lines)
         self.assertNotIn("AI_MODEL_CHAT=gemini-3.5-flash-lite", lines)
-        self.assertIn("AI_THINKING_LEVEL=LOW", lines)
-        model_idx = lines.index("AI_MODEL_CHAT=gemini-4-hydrogen")
-        self.assertEqual(lines[model_idx + 1], "AI_THINKING_LEVEL=LOW")
+        self.assertIn("AI_THINKING_LEVEL=XHIGH", lines)
+        self.assertIn("LEMON_AI_MONTHLY_BUDGET_INR=1000.00", lines)
+        self.assertIn("LEMON_DECISIONS_BUDGET_INR=50.00", lines)
+        model_idx = lines.index("AI_MODEL_CHAT=gemini-helium")
+        self.assertEqual(lines[model_idx + 1], "AI_THINKING_LEVEL=XHIGH")
 
 
 if __name__ == "__main__":

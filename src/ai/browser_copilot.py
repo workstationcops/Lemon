@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from src.ai.decisions import DecisionsClient
+from src.ai import guard
 from src.ai.gateway import AIGateway
 from src.ai.intent_decisions import check_browser_safety
 from src.schema import (
@@ -645,6 +646,18 @@ def answer_portal_step_question(
         page_context=page_context,
         client=decisions_client,
     )
+    if verdict.reason.startswith("ai_"):
+        # The safety check could not run, so give only the built-in steps for this page.
+        return BrowserHelperAskResponse(
+            session_id=session.session_id,
+            step_title=current.title,
+            answer=(
+                f"{verdict.plain_english_message} "
+                f"{current.plain_english_instruction} {current.dead_end_tip}"
+            ).strip(),
+            mode="ai_paused",
+            ai_cost_inr=Decimal("0.00"),
+        )
     if verdict.blocked:
         return BrowserHelperAskResponse(
             session_id=session.session_id,
@@ -697,7 +710,9 @@ def answer_portal_step_question(
         f"Founder Question: {question}"
     )
     try:
-        resp = gw.complete(user_prompt, system=system_prompt, timeout_s=15.0)
+        resp = gw.complete(
+            user_prompt, system=system_prompt, timeout_s=60.0, feature="browser_helper"
+        )
         cost = Decimal(str(resp.cost_inr)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         return BrowserHelperAskResponse(
             session_id=session.session_id,
@@ -706,12 +721,13 @@ def answer_portal_step_question(
             mode=f"live_{resp.model}",
             ai_cost_inr=cost,
         )
-    except Exception:
+    except Exception as exc:
+        why = exc.message_for("help") if isinstance(exc, guard.AIError) else ""
         return BrowserHelperAskResponse(
             session_id=session.session_id,
             step_title=current.title,
             answer=(
-                f"{current.plain_english_instruction} {current.dead_end_tip}".strip()
+                f"{why} {current.plain_english_instruction} {current.dead_end_tip}".strip()
             ),
             mode="grounded_fallback",
             ai_cost_inr=Decimal("0.00"),

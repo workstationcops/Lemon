@@ -296,6 +296,12 @@ from src.schemas.founder import (
     FounderAssistResponse,
 )
 
+from src.schemas.ai_settings import (
+    AIKeyCheckResponse,
+    AISettingsUpdateRequest,
+    AIStatusResponse,
+)
+
 __all__ = [
     "IST_TIMEZONE",
     "default_today_ist",
@@ -545,4 +551,7 @@ __all__ = [
     "FounderAssistRequest",
     "FounderAssistResponse",
     "SecretUpdateRequest",
+    "AIKeyCheckResponse",
+    "AISettingsUpdateRequest",
+    "AIStatusResponse",
 ]

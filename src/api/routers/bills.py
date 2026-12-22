@@ -986,8 +986,12 @@ def _run_gmail_sync(
                 filtered_state = (
                     SafeEndState.NEEDS_REVIEW
                     if (
-                        not decision.is_relevant_gst_invoice
-                        and "PROMPT_INJECTION_SUSPECTED" in decision_warnings
+                        # A bill the AI could not read is not a finished, verified skip.
+                        draft.extractor_mode == "gemini_error_fallback"
+                        or (
+                            not decision.is_relevant_gst_invoice
+                            and "PROMPT_INJECTION_SUSPECTED" in decision_warnings
+                        )
                     )
                     else SafeEndState.AUTO_VERIFIED
                 )
