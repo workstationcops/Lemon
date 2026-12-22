@@ -37,6 +37,12 @@ const BrowserCopilotPanel = lazy(() =>
   })),
 );
 
+const HSNOverridesSection = lazy(() =>
+  import('../features/setup/HSNOverridesSection').then((m) => ({
+    default: m.HSNOverridesSection,
+  })),
+);
+
 interface HelpersTabProps {
   profile: BrandProfile;
   isSampleMode: boolean;
@@ -91,7 +97,8 @@ const HELPER_ROWS: Array<{id: HelperId; title: string; summary: string}> = [
   {
     id: 'scale',
     title: 'Multi-channel & high-growth tools',
-    summary: 'Amazon, Flipkart, Blinkit, Zepto payouts, branch tax splits, and E-Invoices.',
+    summary:
+      'Amazon, Flipkart, Blinkit, Zepto payouts, branch tax splits, E-Invoices, and product HSN codes.',
   },
 ];
 
@@ -942,6 +949,10 @@ export function HelpersTab({
               </VStack>
             </Card>
           )}
+          <Divider />
+          <Suspense fallback={<RouteLoader label="Loading HSN overrides…" />}>
+            <HSNOverridesSection />
+          </Suspense>
           <Divider />
           <Button
             label="Manage marketplaces & bank CSVs in Setup"

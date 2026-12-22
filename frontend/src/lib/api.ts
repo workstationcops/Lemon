@@ -17,6 +17,12 @@ import type {
   SecretSaveResponse,
   UnifiedFilingPreparePayload,
   UnifiedFilingPrepareResponse,
+  BankReconRunsResponse,
+  HsnOverrideSaveResponse,
+  HsnOverridesListResponse,
+  HsnOverrideUpsertPayload,
+  MarketplaceImportPayload,
+  MarketplaceImportResponse,
   WorkspaceBackupDownloadResult,
   WorkspaceCompaniesResponse,
   WorkspaceRestoreResponse,
@@ -789,4 +795,40 @@ export async function saveGeminiKey(value: string): Promise<ApiResult<SecretSave
 
 export async function deleteGeminiKey(): Promise<ApiResult<SecretDeleteResponse>> {
   return apiDelete<SecretDeleteResponse>('/api/v1/workspace/secrets/GEMINI_API_KEY');
+}
+
+export async function listHsnOverrides(
+  companyId?: string,
+): Promise<ApiResult<HsnOverridesListResponse>> {
+  const query = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+  return apiGet<HsnOverridesListResponse>(`/api/v1/hsn/overrides${query}`);
+}
+
+export async function saveHsnOverride(
+  payload: HsnOverrideUpsertPayload,
+): Promise<ApiResult<HsnOverrideSaveResponse>> {
+  return apiPost<HsnOverrideSaveResponse>('/api/v1/hsn/overrides', payload);
+}
+
+export async function deleteHsnOverride(
+  sku: string,
+  companyId?: string,
+): Promise<ApiResult<{status?: string; sku?: string; error?: string}>> {
+  const query = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+  return apiDelete<{status?: string; sku?: string; error?: string}>(
+    `/api/v1/hsn/overrides/${encodeURIComponent(sku)}${query}`,
+  );
+}
+
+export async function importMarketplaceCsv(
+  payload: MarketplaceImportPayload,
+): Promise<ApiResult<MarketplaceImportResponse>> {
+  return apiPost<MarketplaceImportResponse>('/api/v1/multichannel/import-csv', payload);
+}
+
+export async function listBankReconRuns(
+  returnPeriod?: string,
+): Promise<ApiResult<BankReconRunsResponse>> {
+  const query = returnPeriod ? `?return_period=${encodeURIComponent(returnPeriod)}` : '';
+  return apiGet<BankReconRunsResponse>(`/api/v1/banking/runs${query}`);
 }

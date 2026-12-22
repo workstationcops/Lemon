@@ -196,6 +196,7 @@ from src.schemas.banking import (
     BankReconRequest,
     BankMatchLine,
     BankReconResult,
+    BankReconRunRecord,
     Policy121CheckRequest,
     Policy121CheckResult,
     PodBrandWorkItem,
@@ -233,6 +234,7 @@ from src.schemas.multichannel import (
     FlipkartSettlementParseResult,
     MarketplaceCSVImportRequest,
     MarketplaceCSVImportResponse,
+    MarketplaceSalesRunRecord,
 )
 
 from src.schemas.roc import (
@@ -470,6 +472,7 @@ __all__ = [
     "BankReconRequest",
     "BankMatchLine",
     "BankReconResult",
+    "BankReconRunRecord",
     "Policy121CheckRequest",
     "Policy121CheckResult",
     "PodBrandWorkItem",
@@ -504,6 +507,7 @@ __all__ = [
     "FlipkartSettlementParseResult",
     "MarketplaceCSVImportRequest",
     "MarketplaceCSVImportResponse",
+    "MarketplaceSalesRunRecord",
     "ROCFormStatus",
     "DINStatus",
     "PractitionerRole",

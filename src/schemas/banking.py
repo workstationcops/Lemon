@@ -29,6 +29,7 @@ __all__ = [
     "BankReconRequest",
     "BankMatchLine",
     "BankReconResult",
+    "BankReconRunRecord",
     "Policy121CheckRequest",
     "Policy121CheckResult",
     "PodBrandWorkItem",
@@ -268,6 +269,25 @@ class BankReconResult(BaseModel):
     exceptions: tuple[ReconciliationException, ...] = ()
     suspense_suggestions: tuple[BankSuspenseSuggestion, ...] = ()
     plain_english_summary: str = ""
+
+
+class BankReconRunRecord(BaseModel):
+    """Saved bank statement reconciliation run persisted in SQLite."""
+
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    company_id: str = "default"
+    return_period: str
+    bank_name: str
+    opening_balance: Decimal = Field(default=Decimal("0.00"))
+    closing_balance: Decimal = Field(default=Decimal("0.00"))
+    safe_end_state: SafeEndState = SafeEndState.NEEDS_REVIEW
+    rows_processed: int = 0
+    matched_count: int = 0
+    books_balanced: bool = True
+    result: BankReconResult | None = None
+    created_at: str = ""
 
 
 class Policy121CheckRequest(BaseModel):

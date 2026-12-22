@@ -30,7 +30,7 @@ from src.db.integrations_repo import IntegrationsRepository
 from src.db.migrations import DEFAULT_COMPANY_ID
 from src.db.tds_repo import TDSRepository, _row_to_tds_entry_record
 from src.db.workspace_repo import WorkspaceRepository
-from src.schemas import BrandProfile, BrandProfileUpdateRequest, BrowserSessionState, ChatCitation, ChatMessageRecord, CompanyCreateRequest, CompanyGSTINCreateRequest, CompanyGSTINRecord, CompanyRecord, GSTR2BReconResult, OpeningCreditLedgerRecord, PurchaseBillDraft, PurchaseBillResult, SKUHsnOverrideRecord, SKUHsnOverrideUpsertRequest, SalesReconSummary, StoredPurchaseBill, TDSCheckResult, TDSRegisterCreateRequest, TDSRegisterEntryRecord, TDSSection, TDSVendorFYSummary, WorkspaceBillApproveRequest, WorkspaceGSTR2BSnapshot, WorkspaceSalesSnapshot, WorkspaceStateResponse
+from src.schemas import BankReconResult, BankReconRunRecord, BrandProfile, BrandProfileUpdateRequest, BrowserSessionState, ChatCitation, ChatMessageRecord, CompanyCreateRequest, CompanyGSTINCreateRequest, CompanyGSTINRecord, CompanyRecord, GSTR2BReconResult, GSPOutwardSupplyLine, MarketplaceSalesRunRecord, MultiChannelReconResult, OpeningCreditLedgerRecord, PurchaseBillDraft, PurchaseBillResult, RazorpaySettlement, SKUHsnOverrideRecord, SKUHsnOverrideUpsertRequest, SalesReconSummary, ShiprocketShipment, ShopifyOrder, StoredPurchaseBill, TDSCheckResult, TDSRegisterCreateRequest, TDSRegisterEntryRecord, TDSSection, TDSVendorFYSummary, WorkspaceBillApproveRequest, WorkspaceGSTR2BSnapshot, WorkspaceSalesSnapshot, WorkspaceStateResponse
 from typing import Any
 
 __all__ = [
@@ -193,14 +193,33 @@ class WorkspaceStore:
         return self.bills.delete_purchase_bill(bill_id, company_id=company_id, actor=actor)
     def save_sales_recon(self, summary: SalesReconSummary, *, seller_state: str, recon_date: date, return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> WorkspaceSalesSnapshot:
         return self.filing.save_sales_recon(summary, seller_state=seller_state, recon_date=recon_date, return_period=return_period, company_id=company_id, actor=actor)
+    def merge_sales_orders_and_reconcile(self, *, orders: list[ShopifyOrder], shipments: list[ShiprocketShipment], settlements: list[RazorpaySettlement], seller_state: str, recon_date: date, explicit_return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> tuple[str, list[str], dict[str, int], dict[str, SalesReconSummary]]:
+        return self.filing.merge_sales_orders_and_reconcile(orders=orders, shipments=shipments, settlements=settlements, seller_state=seller_state, recon_date=recon_date, explicit_return_period=explicit_return_period, company_id=company_id, actor=actor)
+    def save_bank_recon_run(self, result: BankReconResult, *, opening_balance: Decimal, return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> BankReconRunRecord:
+        return self.filing.save_bank_recon_run(result, opening_balance=opening_balance, return_period=return_period, company_id=company_id, actor=actor)
+    def list_bank_recon_runs(self, *, company_id: str | None=None, return_period: str='', limit: int=20) -> list[BankReconRunRecord]:
+        return self.filing.list_bank_recon_runs(company_id=company_id, return_period=return_period, limit=limit)
+    def save_marketplace_sales_run(self, *, channel: str, return_period: str, summary: MultiChannelReconResult, outward_lines: list[GSPOutwardSupplyLine] | tuple[GSPOutwardSupplyLine, ...], company_id: str | None=None, actor: str='founder') -> MarketplaceSalesRunRecord:
+        return self.filing.save_marketplace_sales_run(channel=channel, return_period=return_period, summary=summary, outward_lines=outward_lines, company_id=company_id, actor=actor)
+    def list_marketplace_sales_runs(self, *, company_id: str | None=None, return_period: str='', channel: str='', limit: int=50) -> list[MarketplaceSalesRunRecord]:
+        return self.filing.list_marketplace_sales_runs(company_id=company_id, return_period=return_period, channel=channel, limit=limit)
+    def get_period_marketplace_outward_lines(self, return_period: str, *, company_id: str | None=None) -> list[GSPOutwardSupplyLine]:
+        return self.filing.get_period_marketplace_outward_lines(return_period, company_id=company_id)
+    def clear_company_aux_runs(self, company_id: str) -> None:
+        self.filing.clear_company_aux_runs(company_id)
     def save_gstr2b_recon(self, gstr2b_json: str, recon: GSTR2BReconResult, *, return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> WorkspaceGSTR2BSnapshot:
         return self.filing.save_gstr2b_recon(gstr2b_json, recon, return_period=return_period, company_id=company_id, actor=actor)
     def append_chat_exchange(self, user_text: str, assistant_text: str, *, mode: str='deterministic_grounded', citations: tuple[ChatCitation, ...]=(), ai_cost_inr: Decimal=ZERO, company_id: str | None=None) -> tuple[ChatMessageRecord, ChatMessageRecord]:
         return self.integrations.append_chat_exchange(user_text, assistant_text, mode=mode, citations=citations, ai_cost_inr=ai_cost_inr, company_id=company_id)
     def reset_preview(self, *, company_id: str | None=None) -> dict[str, Any]:
-        return self.workspace.reset_preview(company_id=company_id)
+        preview = self.workspace.reset_preview(company_id=company_id)
+        cid = str(preview.get("company_id", DEFAULT_COMPANY_ID))
+        preview.update(self.filing.get_reset_aux_counts(company_id=cid))
+        return preview
     def reset_workspace(self, *, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:
-        return self.workspace.reset_workspace(company_id=company_id, actor=actor)
+        ws = self.workspace.reset_workspace(company_id=company_id, actor=actor)
+        self.filing.clear_company_aux_runs(ws.active_company_id)
+        return ws
     def seed_workspace(self, *, brand_profile: BrandProfile, bills: list[PurchaseBillDraft], sales_summary: SalesReconSummary, sales_recon_date: date, gstr2b_json: str, booking_date: date | None=None, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:
         return self.workspace.seed_workspace(brand_profile=brand_profile, bills=bills, sales_summary=sales_summary, sales_recon_date=sales_recon_date, gstr2b_json=gstr2b_json, booking_date=booking_date, company_id=company_id, actor=actor)
     def seed_sample_workspace(self, *, brand_profile: BrandProfile, bills: list[PurchaseBillDraft], sales_summary: SalesReconSummary, sales_recon_date: date, gstr2b_json: str, booking_date: date | None=None, actor: str='founder') -> WorkspaceStateResponse:
@@ -244,7 +263,9 @@ class WorkspaceStore:
     def get_workspace_state(self, *, company_id: str | None=None, return_period: str | None=None) -> WorkspaceStateResponse:
         return self.workspace.get_workspace_state(company_id=company_id, return_period=return_period)
     def _collect_db_counts(self, conn: sqlite3.Connection) -> dict[str, int]:
-        return self.workspace._collect_db_counts(conn)
+        counts = self.workspace._collect_db_counts(conn)
+        counts.update(self.filing.collect_aux_table_counts(conn))
+        return counts
     def create_backup_zip(self, destination_zip: Path | None=None, *, actor: str='founder') -> tuple[bytes, dict[str, Any]]:
         return self.workspace.create_backup_zip(destination_zip, actor=actor)
     def restore_from_backup_zip(self, zip_bytes: bytes, *, expected_sha256: str='', actor: str='founder') -> dict[str, Any]:

@@ -131,6 +131,7 @@ class ShopifyOrderLine(BaseModel):
     unit_price: Decimal = Field(default=Decimal("0.00"))
     line_discount: Decimal = Field(default=Decimal("0.00"))
     hsn_code: str = ""
+    tax_rate_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
 
 
 class ShopifyOrder(BaseModel):
@@ -206,6 +207,7 @@ class CreditNote(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     credit_note_no: str
+    invoice_number: str = ""
     credit_note_date: date
     original_order_id: str
     awb: str = ""
@@ -485,6 +487,7 @@ class GSPOutwardSupplyLine(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     doc_no: str = Field(..., min_length=1, max_length=64)
+    invoice_number: str = ""
     supply_kind: str = "b2c"  # "b2b" | "b2c" | "cdnr_credit_note" | expanded GSTN kinds
     recipient_gstin: str = ""
     place_of_supply: str = "27"

@@ -6,7 +6,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {useToast} from '@astryxdesign/core/Toast';
 import {apiPost} from '../lib/api';
-import type {BrandProfile} from '../lib/types';
+import type {BrandProfile, WorkspaceSalesSaveResponse} from '../lib/types';
 
 export interface SalesPairSeed {
   slot: 'shopify' | 'shiprocket' | 'razorpay';
@@ -20,6 +20,31 @@ interface SalesPairDialogProps {
   profile: BrandProfile;
   onClose: () => void;
   onCompleted: (summaryText: string) => void;
+}
+
+const MONTH_LABELS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function formatReturnPeriod(period: string): string {
+  const match = /^(\d{2})(\d{4})$/.exec(period.trim());
+  if (!match) {
+    return period;
+  }
+  const monthIndex = Number.parseInt(match[1], 10) - 1;
+  const month = MONTH_LABELS[monthIndex];
+  return month ? `${month} ${match[2]}` : period;
 }
 
 export function SalesPairDialog({
@@ -85,15 +110,7 @@ export function SalesPairDialog({
       return;
     }
     setIsSaving(true);
-    const res = await apiPost<{
-      summary?: {
-        net_gst_sales_total?: string;
-        cod_pending_total?: string;
-        bank_received_total?: string;
-        plain_english_summary?: string;
-      };
-      error?: string;
-    }>('/api/v1/workspace/sales/save', {
+    const res = await apiPost<WorkspaceSalesSaveResponse>('/api/v1/workspace/sales/save', {
       seller_state: profile.brand_state,
       shopify_csv: shopifyCsv,
       shiprocket_csv: shiprocketCsv,
@@ -101,13 +118,37 @@ export function SalesPairDialog({
     });
     setIsSaving(false);
     if (res.error && !res.data.summary) {
-      showToast({body: res.error, type: 'error', uniqueID: 'sales-run-err'});
+      const details = [
+        res.data.error_code ? `[${res.data.error_code}]` : '',
+        res.data.row ? `Row ${res.data.row}` : '',
+        res.data.column ? `Column ${res.data.column}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      showToast({
+        body: details ? `${res.error} ${details}` : res.error,
+        type: 'error',
+        uniqueID: 'sales-run-err',
+      });
       return;
     }
     const s = res.data.summary;
-    const msg =
-      s?.plain_english_summary ||
-      `Checked sales (₹${s?.net_gst_sales_total ?? '0.00'}) and bank payouts (₹${s?.bank_received_total ?? '0.00'}).`;
+    const affected =
+      res.data.affected_periods && res.data.affected_periods.length > 0
+        ? res.data.affected_periods
+        : res.data.return_period
+          ? [res.data.return_period]
+          : [];
+    const periodsText = affected.map(formatReturnPeriod).join(' & ');
+    const mergedCounts = Object.values(res.data.orders_merged_by_period || {}).reduce(
+      (total, count) => total + (Number.isFinite(count) ? count : 0),
+      0,
+    );
+    const periodNote = periodsText
+      ? `Saved orders into ${periodsText} — merged by order number${mergedCounts > 0 ? ` (${mergedCounts} order${mergedCounts === 1 ? '' : 's'} total)` : ''}. `
+      : '';
+    const fallback = `Checked sales (₹${s?.net_gst_sales_total ?? '0.00'}) and bank payouts (₹${s?.bank_received_total ?? '0.00'}).`;
+    const msg = `${periodNote}${s?.plain_english_summary || fallback}`;
     onCompleted(msg);
     onClose();
   }
@@ -121,7 +162,7 @@ export function SalesPairDialog({
         />
         <Text color="secondary">
           Add your Shopify orders export and (optionally) your shipping and payment gateway CSVs.
-          Lemon checks every rupee and flags missing cash on delivery automatically.
+          Lemon splits orders by order month and merges repeat uploads by order number.
         </Text>
 
         <VStack gap={3}>

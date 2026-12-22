@@ -32,7 +32,7 @@ from src.db.sample_company import (
 logger = logging.getLogger("lemon.db")
 
 DEFAULT_COMPANY_ID = "default"
-LATEST_SCHEMA_VERSION = 7
+LATEST_SCHEMA_VERSION = 8
 
 _MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
 
@@ -899,6 +899,103 @@ def _migrate_v7_separate_sample_company(conn: sqlite3.Connection) -> None:
             )
 
 
+def _migrate_v8_sales_orders_bank_and_marketplace_runs(conn: sqlite3.Connection) -> None:
+    """Persist per-order sales rows, bank recon runs, and marketplace sales runs."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sales_orders (
+            company_id TEXT NOT NULL,
+            return_period TEXT NOT NULL,
+            order_key TEXT NOT NULL,
+            order_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, return_period, order_key)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sales_shipments (
+            company_id TEXT NOT NULL,
+            return_period TEXT NOT NULL,
+            order_key TEXT NOT NULL,
+            shipment_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, return_period, order_key)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sales_settlements (
+            company_id TEXT NOT NULL,
+            return_period TEXT NOT NULL,
+            entity_key TEXT NOT NULL,
+            settlement_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, return_period, entity_key)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS bank_recon_runs (
+            run_id TEXT PRIMARY KEY,
+            company_id TEXT NOT NULL,
+            return_period TEXT NOT NULL,
+            bank_name TEXT NOT NULL,
+            opening_balance TEXT NOT NULL,
+            closing_balance TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS marketplace_sales_runs (
+            run_id TEXT PRIMARY KEY,
+            company_id TEXT NOT NULL,
+            return_period TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            outward_lines_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_sales_orders_company_period
+        ON sales_orders (company_id, return_period)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_sales_shipments_company_period
+        ON sales_shipments (company_id, return_period)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_sales_settlements_company_period
+        ON sales_settlements (company_id, return_period)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_bank_recon_runs_company_period
+        ON bank_recon_runs (company_id, return_period)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_marketplace_sales_runs_company_period
+        ON marketplace_sales_runs (company_id, return_period)
+        """
+    )
+
+
 @dataclass(frozen=True)
 class MigrationSpec:
     version: int
@@ -941,6 +1038,11 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version=7,
         name="separate_sample_company",
         apply=_migrate_v7_separate_sample_company,
+    ),
+    MigrationSpec(
+        version=8,
+        name="sales_orders_bank_recon_and_marketplace_runs",
+        apply=_migrate_v8_sales_orders_bank_and_marketplace_runs,
     ),
 )
 

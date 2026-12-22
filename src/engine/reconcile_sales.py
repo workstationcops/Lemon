@@ -14,10 +14,12 @@ Implements exact Decimal double-entry clearing for Indian D2C brands:
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from src.engine.gst import (
     GST_STATE_PREFIX_MAP,
@@ -53,6 +55,18 @@ PAISE = Decimal("0.01")
 TWO = Decimal("2")
 ONE = Decimal("1")
 ROUNDING_TOLERANCE = Decimal("0.05")
+HUNDRED = Decimal("100")
+VALID_GST_RATE_SLABS: frozenset[Decimal] = frozenset(
+    {
+        Decimal("0"),
+        Decimal("5"),
+        Decimal("12"),
+        Decimal("18"),
+        Decimal("28"),
+        Decimal("40"),
+    }
+)
+_LEGAL_INVOICE_RE = re.compile(r"^[A-Za-z0-9/-]{1,16}$")
 
 VALID_CANONICAL_STATES = set(INDIAN_STATE_CODES.values())
 CANCELLED_FINANCIAL_STATUSES = {"voided"}
@@ -68,6 +82,29 @@ def _q(amount: Decimal) -> Decimal:
 
 def _norm_id(raw_id: str) -> str:
     return raw_id.strip().lstrip("#").strip().upper()
+
+
+def sanitize_gst_invoice_number(raw: str) -> str:
+    """Normalize a document number to GSTN-legal ``^[A-Za-z0-9/-]{1,16}$`` deterministically."""
+    original = raw or ""
+    text = original.strip().lstrip("#").strip()
+    cleaned = re.sub(r"[^A-Za-z0-9/-]+", "-", text)
+    cleaned = re.sub(r"-+", "-", cleaned).strip("-/")
+    if cleaned and cleaned.isdigit():
+        cleaned = f"INV-{cleaned}"
+    if not cleaned:
+        cleaned = "INV"
+    cleaned = cleaned.upper()
+    if len(cleaned) > 16:
+        digest = hashlib.sha256(original.encode("utf-8")).hexdigest().upper()[:4]
+        prefix = cleaned[: 16 - len(digest) - 1].rstrip("-/") or "INV"
+        cleaned = f"{prefix}-{digest}"
+        if len(cleaned) > 16:
+            cleaned = cleaned[:16]
+    if not _LEGAL_INVOICE_RE.fullmatch(cleaned):
+        digest = hashlib.sha256(original.encode("utf-8")).hexdigest().upper()[:8]
+        cleaned = f"INV-{digest}"[:16]
+    return cleaned
 
 
 def _indian_fy_code(dt: date) -> str:
@@ -209,41 +246,14 @@ def _resolve_line_hsn_rate_source(
     return None, None, ""
 
 
-def _audit_shopify_order_tax(
+def _order_line_grosses(
     order: ShopifyOrder,
-    sku_overrides: dict[str, SKUHsnOverrideRecord] | None,
-) -> list[ReconciliationException]:
-    """Audit Shopify collected tax against HSN effective-date rate slabs using exact Decimal."""
-    if not order.lines:
-        if order.taxes == ZERO and order.total > ZERO:
-            return [
-                ReconciliationException(
-                    source="shopify",
-                    code="ZERO_TAX_ON_TAXABLE_GOODS",
-                    severity=SafeEndState.NEEDS_REVIEW,
-                    bucket=TriageBucket.C,
-                    amount_diff=order.total,
-                    narration=(
-                        f"Order {order.order_id} is priced at Rs {order.total} with Rs 0.00 GST "
-                        "collected and no HSN annotation. Verify whether goods are 0% exempt or "
-                        "GST was under-collected."
-                    ),
-                    metadata={
-                        "order_id": order.order_id,
-                        "collected_tax": str(_q(order.taxes)),
-                        "expected_tax": str(ZERO),
-                        "hsn_codes": [],
-                    },
-                )
-            ]
-        return []
-
-    tax_inclusive = _is_tax_inclusive(order)
+    *,
+    tax_inclusive: bool,
+) -> tuple[list[Decimal], list[bool]]:
+    """Compute gross line values after line discount and pro-rata order-level discount."""
     line_grosses: list[Decimal] = []
-    line_resolved: list[bool] = []
     fallback_flags: list[bool] = []
-    line_hsns: list[str] = []
-
     for line in order.lines:
         qty = line.quantity if line.quantity > ZERO else ONE
         used_fallback = False
@@ -267,14 +277,6 @@ def _audit_shopify_order_tax(
         line_grosses.append(gross)
         fallback_flags.append(used_fallback)
 
-        entry, custom_rate, hsn_display = _resolve_line_hsn_rate_source(
-            line, order, sku_overrides
-        )
-        resolved = entry is not None or custom_rate is not None
-        line_resolved.append(resolved)
-        line_hsns.append(hsn_display)
-
-    # Apply pro-rata order-level discount when not already captured by line discounts.
     if order.discount_amount > ZERO:
         line_discount_total = ZERO
         for line in order.lines:
@@ -316,6 +318,398 @@ def _audit_shopify_order_tax(
                 max(ZERO, _q(gross - share))
                 for gross, share in zip(line_grosses, shares, strict=True)
             ]
+    return line_grosses, fallback_flags
+
+
+def _single_order_tax_line_rate(order: ShopifyOrder) -> Decimal | None:
+    """Return one unambiguous Shopify tax-line fractional rate, else None."""
+    distinct: set[Decimal] = set()
+    for tax_line in order.tax_lines:
+        if tax_line.rate_pct is not None and tax_line.rate_pct >= ZERO:
+            distinct.add(
+                (tax_line.rate_pct / HUNDRED).quantize(
+                    Decimal("0.0001"), rounding=ROUND_HALF_UP
+                )
+            )
+    if len(distinct) == 1:
+        return next(iter(distinct))
+    return None
+
+
+def _rate_from_tax_lines_for_line(
+    order: ShopifyOrder,
+    gross: Decimal,
+    *,
+    tax_inclusive: bool,
+) -> Decimal | None:
+    """Match a line's gross to a unique Shopify tax-line rate by expected tax amount."""
+    matches: set[Decimal] = set()
+    for tax_line in order.tax_lines:
+        if tax_line.rate_pct is None or tax_line.rate_pct < ZERO:
+            continue
+        rate = (tax_line.rate_pct / HUNDRED).quantize(
+            Decimal("0.0001"), rounding=ROUND_HALF_UP
+        )
+        if tax_inclusive:
+            expected_tax = _q(gross - _q(gross / (ONE + rate)))
+        else:
+            expected_tax = _q(gross * rate)
+        if abs(expected_tax - _q(tax_line.amount)) <= ROUNDING_TOLERANCE:
+            matches.add(rate)
+    if len(matches) == 1:
+        return next(iter(matches))
+    return None
+
+
+def _resolve_line_rate_for_outward(
+    line: ShopifyOrderLine,
+    order: ShopifyOrder,
+    sku_overrides: dict[str, SKUHsnOverrideRecord] | None,
+    *,
+    gross: Decimal,
+    tax_inclusive: bool,
+) -> tuple[Decimal | None, HSNEntry | None, str]:
+    """Resolve a single order line's exact fractional GST rate and HSN display."""
+    entry, custom_rate, hsn_display = _resolve_line_hsn_rate_source(
+        line, order, sku_overrides
+    )
+    display = hsn_display or line.hsn_code.strip() or (entry.code if entry is not None else "")
+    if custom_rate is not None:
+        return custom_rate, entry, display
+    if line.tax_rate_pct is not None:
+        return (
+            (line.tax_rate_pct / HUNDRED).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP),
+            entry,
+            display,
+        )
+    if entry is not None:
+        qty = line.quantity if line.quantity > ZERO else ONE
+        if entry.rate_rule in THRESHOLD_RATE_RULES:
+            if tax_inclusive:
+                unit_paid = gross / qty
+                max_low_inclusive = _q(entry.threshold_pretax * (ONE + entry.low_rate))
+                rate = entry.low_rate if unit_paid <= max_low_inclusive else entry.high_rate
+            else:
+                unit_pretax = gross / qty
+                rate = (
+                    entry.low_rate
+                    if unit_pretax <= entry.threshold_pretax
+                    else entry.high_rate
+                )
+        else:
+            rate = entry.flat_rate
+        return rate, entry, display
+    matched_rate = _rate_from_tax_lines_for_line(
+        order, gross, tax_inclusive=tax_inclusive
+    )
+    if matched_rate is not None:
+        return matched_rate, None, display
+    fallback_rate = _single_order_tax_line_rate(order)
+    if fallback_rate is not None:
+        return fallback_rate, None, display
+    return None, None, display
+
+
+def _illegal_slab_exception(
+    order: ShopifyOrder,
+    rate_pct: Decimal,
+) -> ReconciliationException:
+    return ReconciliationException(
+        source="shopify",
+        code="ILLEGAL_GST_RATE_SLAB",
+        severity=SafeEndState.NEEDS_REVIEW,
+        bucket=TriageBucket.C,
+        amount_diff=_q(order.taxes),
+        narration=(
+            f"Order {order.order_id} implies GST rate {rate_pct}% which is not a valid Indian "
+            "GST slab (0, 5, 12, 18, 28, or 40%). Tax of Rs "
+            f"{_q(order.taxes)} is quarantined in Sales_Tax_Suspense and not emitted to "
+            "GSTR-1/GSTR-3B until the line-item tax rates are fixed."
+        ),
+        metadata={
+            "order_id": order.order_id,
+            "implied_rate_pct": str(rate_pct),
+            "valid_slabs": [str(slab) for slab in sorted(VALID_GST_RATE_SLABS)],
+            "collected_tax": str(_q(order.taxes)),
+        },
+    )
+
+
+def _build_outward_lines_for_order(
+    order: ShopifyOrder,
+    *,
+    doc_no: str,
+    recipient_gstin: str,
+    place_of_supply: str,
+    order_hsn: str,
+    order_uqc: str,
+    order_qty: Decimal,
+    order_taxable_value: Decimal,
+    order_cgst: Decimal,
+    order_sgst: Decimal,
+    order_igst: Decimal,
+    supply_is_intra: bool,
+    sku_overrides: dict[str, SKUHsnOverrideRecord] | None,
+) -> tuple[list[GSPOutwardSupplyLine], ReconciliationException | None]:
+    """Emit one outward GST line per distinct valid GST rate slab for an order."""
+    tax_inclusive = _is_tax_inclusive(order)
+    groups: dict[Decimal, dict[str, Any]] = {}
+
+    if order.lines:
+        line_grosses, _fallback = _order_line_grosses(order, tax_inclusive=tax_inclusive)
+        unresolved = False
+        for line, gross in zip(order.lines, line_grosses, strict=True):
+            rate, entry, display = _resolve_line_rate_for_outward(
+                line,
+                order,
+                sku_overrides,
+                gross=gross,
+                tax_inclusive=tax_inclusive,
+            )
+            if rate is None:
+                unresolved = True
+                continue
+            qty = line.quantity if line.quantity > ZERO else ONE
+            if gross > ZERO:
+                if tax_inclusive:
+                    taxable = _q(gross / (ONE + rate))
+                    line_tax = _q(gross - taxable)
+                else:
+                    taxable = _q(gross)
+                    line_tax = _q(gross * rate)
+            else:
+                taxable = ZERO
+                line_tax = ZERO
+            bucket = groups.setdefault(
+                rate,
+                {
+                    "taxable": ZERO,
+                    "tax": ZERO,
+                    "gross": ZERO,
+                    "qty": ZERO,
+                    "hsn": "",
+                    "uqc": "",
+                },
+            )
+            bucket["taxable"] = _q(Decimal(bucket["taxable"]) + taxable)
+            bucket["tax"] = _q(Decimal(bucket["tax"]) + line_tax)
+            bucket["gross"] = _q(Decimal(bucket["gross"]) + gross)
+            bucket["qty"] = _q(Decimal(bucket["qty"]) + qty)
+            if not str(bucket["hsn"]) and display:
+                bucket["hsn"] = display
+            if not str(bucket["uqc"]) and entry is not None and entry.uqc.strip():
+                bucket["uqc"] = entry.uqc.strip().upper()
+        if unresolved:
+            groups = {}
+
+    if groups and order.shipping > ZERO:
+        principal_key = max(
+            groups,
+            key=lambda r: (Decimal(groups[r]["gross"]), -r),
+        )
+        principal_bucket = groups[principal_key]
+        if tax_inclusive:
+            ship_taxable = _q(order.shipping / (ONE + principal_key))
+            ship_tax = _q(order.shipping - ship_taxable)
+        else:
+            ship_taxable = _q(order.shipping)
+            ship_tax = _q(order.shipping * principal_key)
+        principal_bucket["taxable"] = _q(
+            Decimal(principal_bucket["taxable"]) + ship_taxable
+        )
+        principal_bucket["tax"] = _q(Decimal(principal_bucket["tax"]) + ship_tax)
+        principal_bucket["gross"] = _q(
+            Decimal(principal_bucket["gross"]) + order.shipping
+        )
+
+    order_tax_heads_total = _q(order_cgst + order_sgst + order_igst)
+
+    if not groups:
+        if order_taxable_value <= ZERO:
+            if order.taxes > ZERO:
+                implied_pct = Decimal("0.00")
+                return [], _illegal_slab_exception(order, implied_pct)
+            implied_pct = Decimal("0.00")
+        else:
+            implied_pct = _q(order_tax_heads_total * HUNDRED / order_taxable_value)
+        if implied_pct not in VALID_GST_RATE_SLABS:
+            return [], _illegal_slab_exception(order, implied_pct)
+        fallback_bucket: dict[str, Any] = {
+            "taxable": order_taxable_value,
+            "tax": order_tax_heads_total,
+            "gross": order.total,
+            "qty": order_qty,
+            "hsn": order_hsn,
+            "uqc": order_uqc,
+            "rate_pct": implied_pct,
+        }
+        groups = {implied_pct / HUNDRED: fallback_bucket}
+
+    rate_pcts: dict[Decimal, Decimal] = {}
+    for rate in groups:
+        pct = (rate * HUNDRED).quantize(PAISE, rounding=ROUND_HALF_UP)
+        if pct not in VALID_GST_RATE_SLABS:
+            return [], _illegal_slab_exception(order, pct)
+        rate_pcts[rate] = pct
+
+    ordered_rates = sorted(groups.keys())
+    if len(ordered_rates) == 1:
+        only_rate = ordered_rates[0]
+        bucket = groups[only_rate]
+        line_kwargs = {
+            "taxable_value": order_taxable_value,
+            "cgst": order_cgst,
+            "sgst": order_sgst,
+            "igst": order_igst,
+        }
+        pct = bucket.get("rate_pct", rate_pcts[only_rate])
+        hsn = str(bucket["hsn"] or order_hsn)
+        uqc = str(bucket["uqc"] or order_uqc).upper() or "PCS"
+        qty = Decimal(bucket["qty"]) if Decimal(bucket["qty"]) > ZERO else order_qty
+        return [
+            GSPOutwardSupplyLine(
+                doc_no=doc_no,
+                invoice_number=doc_no,
+                doc_date=order.order_date,
+                supply_kind="b2b" if recipient_gstin else "b2c",
+                recipient_gstin=recipient_gstin,
+                place_of_supply=place_of_supply,
+                hsn_code=hsn,
+                uqc=uqc,
+                quantity=qty,
+                taxable_value=line_kwargs["taxable_value"],
+                cgst=line_kwargs["cgst"],
+                sgst=line_kwargs["sgst"],
+                igst=line_kwargs["igst"],
+                cess=ZERO,
+                reverse_charge=False,
+                inv_typ="R",
+                orig_doc_no="",
+                cdnur_typ="",
+                gst_rate_pct=Decimal(pct),
+            )
+        ], None
+
+    # Multiple resolved rates: allocate exact order taxable/tax totals across groups.
+    sum_taxable = _q(sum((Decimal(groups[r]["taxable"]) for r in ordered_rates), ZERO))
+    sum_tax = _q(sum((Decimal(groups[r]["tax"]) for r in ordered_rates), ZERO))
+    principal_rate = max(
+        ordered_rates,
+        key=lambda r: (Decimal(groups[r]["gross"]), -r),
+    )
+    taxable_by_rate: dict[Decimal, Decimal] = {
+        r: Decimal(groups[r]["taxable"]) for r in ordered_rates
+    }
+    residual_taxable = _q(order_taxable_value - sum_taxable)
+    if residual_taxable != ZERO:
+        taxable_by_rate[principal_rate] = max(
+            ZERO, _q(taxable_by_rate[principal_rate] + residual_taxable)
+        )
+
+    def _allocate(total: Decimal, key: str) -> dict[Decimal, Decimal]:
+        if total == ZERO:
+            return {r: ZERO for r in ordered_rates}
+        if sum_tax > ZERO:
+            weights = {r: Decimal(groups[r]["tax"]) for r in ordered_rates}
+        elif sum_taxable > ZERO:
+            weights = {r: Decimal(groups[r]["taxable"]) for r in ordered_rates}
+        else:
+            weights = {r: ONE for r in ordered_rates}
+        weight_total = sum(weights.values(), ZERO)
+        if weight_total <= ZERO:
+            weights = {r: ONE for r in ordered_rates}
+            weight_total = Decimal(len(ordered_rates))
+        alloc = {
+            r: _q(total * weights[r] / weight_total) for r in ordered_rates
+        }
+        allocated = _q(sum(alloc.values(), ZERO))
+        residual = _q(total - allocated)
+        if residual != ZERO:
+            alloc[principal_rate] = _q(alloc[principal_rate] + residual)
+        return alloc
+
+    if supply_is_intra:
+        cgst_alloc = _allocate(order_cgst, "cgst")
+        sgst_alloc = _allocate(order_sgst, "sgst")
+        igst_alloc = {r: ZERO for r in ordered_rates}
+    else:
+        cgst_alloc = {r: ZERO for r in ordered_rates}
+        sgst_alloc = {r: ZERO for r in ordered_rates}
+        igst_alloc = _allocate(order_igst, "igst")
+
+    output: list[GSPOutwardSupplyLine] = []
+    for rate in ordered_rates:
+        bucket = groups[rate]
+        hsn = str(bucket["hsn"] or order_hsn)
+        uqc = str(bucket["uqc"] or order_uqc).upper() or "PCS"
+        qty = Decimal(bucket["qty"]) if Decimal(bucket["qty"]) > ZERO else order_qty
+        output.append(
+            GSPOutwardSupplyLine(
+                doc_no=doc_no,
+                invoice_number=doc_no,
+                doc_date=order.order_date,
+                supply_kind="b2b" if recipient_gstin else "b2c",
+                recipient_gstin=recipient_gstin,
+                place_of_supply=place_of_supply,
+                hsn_code=hsn,
+                uqc=uqc,
+                quantity=qty,
+                taxable_value=taxable_by_rate[rate],
+                cgst=cgst_alloc[rate],
+                sgst=sgst_alloc[rate],
+                igst=igst_alloc[rate],
+                cess=ZERO,
+                reverse_charge=False,
+                inv_typ="R",
+                orig_doc_no="",
+                cdnur_typ="",
+                gst_rate_pct=rate_pcts[rate],
+            )
+        )
+    return output, None
+
+
+def _audit_shopify_order_tax(
+    order: ShopifyOrder,
+    sku_overrides: dict[str, SKUHsnOverrideRecord] | None,
+) -> list[ReconciliationException]:
+    """Audit Shopify collected tax against HSN effective-date rate slabs using exact Decimal."""
+    if not order.lines:
+        if order.taxes == ZERO and order.total > ZERO:
+            return [
+                ReconciliationException(
+                    source="shopify",
+                    code="ZERO_TAX_ON_TAXABLE_GOODS",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=order.total,
+                    narration=(
+                        f"Order {order.order_id} is priced at Rs {order.total} with Rs 0.00 GST "
+                        "collected and no HSN annotation. Verify whether goods are 0% exempt or "
+                        "GST was under-collected."
+                    ),
+                    metadata={
+                        "order_id": order.order_id,
+                        "collected_tax": str(_q(order.taxes)),
+                        "expected_tax": str(ZERO),
+                        "hsn_codes": [],
+                    },
+                )
+            ]
+        return []
+
+    tax_inclusive = _is_tax_inclusive(order)
+    line_grosses, _fallback_flags = _order_line_grosses(order, tax_inclusive=tax_inclusive)
+    line_resolved: list[bool] = []
+    line_hsns: list[str] = []
+
+    for line in order.lines:
+        entry, custom_rate, hsn_display = _resolve_line_hsn_rate_source(
+            line, order, sku_overrides
+        )
+        resolved = entry is not None or custom_rate is not None
+        line_resolved.append(resolved)
+        line_hsns.append(hsn_display)
 
     expected_total_tax = ZERO
     resolved_rates: list[Decimal] = []
@@ -1052,21 +1446,6 @@ def reconcile_d2c_sales(
             prepaid_orders += 1
 
         effective_seller = seller_code if seller_code in VALID_CANONICAL_STATES else "MH"
-        suspense_tax = ZERO
-        if buyer_state_missing:
-            supply_type = TaxSupplyType.INTRA_STATE
-            taxable_value = _q(order.total - order.taxes)
-            suspense_tax = _q(order.taxes)
-            cgst = ZERO
-            sgst = ZERO
-            igst = ZERO
-        else:
-            supply_type, taxable_value, cgst, sgst, igst = _split_gst_and_taxable(
-                order_total=order.total,
-                raw_tax=order.taxes,
-                seller_code=effective_seller,
-                buyer_code=effective_buyer_state,
-            )
 
         # Resolve primary HSN/UQC/quantity for GSTR-1 Table 12 & Credit Notes (never fabricate HSNs).
         order_hsn = ""
@@ -1092,31 +1471,52 @@ def reconcile_d2c_sales(
             elif hsn_display:
                 order_hsn = hsn_display
 
-        if not buyer_state_missing:
-            recipient_gstin = order.buyer_gstin.strip().upper()
-            outward_supply_lines.append(
-                GSPOutwardSupplyLine.model_construct(
-                    doc_no=order.order_id,
-                    doc_date=order.order_date,
-                    supply_kind="b2b" if recipient_gstin else "b2c",
-                    recipient_gstin=recipient_gstin,
-                    place_of_supply=STATE_CODE_TO_GST_PREFIX.get(
-                        effective_buyer_state, "27"
-                    ),
-                    hsn_code=order_hsn,
-                    uqc=order_uqc,
-                    quantity=order_qty,
-                    taxable_value=taxable_value,
-                    cgst=cgst,
-                    sgst=sgst,
-                    igst=igst,
-                    cess=ZERO,
-                    reverse_charge=False,
-                    inv_typ="R",
-                    orig_doc_no="",
-                    cdnur_typ="",
-                )
+        legal_invoice_no = sanitize_gst_invoice_number(order.order_id)
+        suspense_tax = ZERO
+        rate_quarantined = False
+        if buyer_state_missing:
+            supply_type = TaxSupplyType.INTRA_STATE
+            taxable_value = _q(order.total - order.taxes)
+            suspense_tax = _q(order.taxes)
+            cgst = ZERO
+            sgst = ZERO
+            igst = ZERO
+        else:
+            supply_type, taxable_value, cgst, sgst, igst = _split_gst_and_taxable(
+                order_total=order.total,
+                raw_tax=order.taxes,
+                seller_code=effective_seller,
+                buyer_code=effective_buyer_state,
             )
+            recipient_gstin = order.buyer_gstin.strip().upper()
+            breakdown_lines, slab_exception = _build_outward_lines_for_order(
+                order,
+                doc_no=legal_invoice_no,
+                recipient_gstin=recipient_gstin,
+                place_of_supply=STATE_CODE_TO_GST_PREFIX.get(
+                    effective_buyer_state, "27"
+                ),
+                order_hsn=order_hsn,
+                order_uqc=order_uqc,
+                order_qty=order_qty,
+                order_taxable_value=taxable_value,
+                order_cgst=cgst,
+                order_sgst=sgst,
+                order_igst=igst,
+                supply_is_intra=effective_seller == effective_buyer_state,
+                sku_overrides=sku_overrides,
+            )
+            if slab_exception is not None:
+                rate_quarantined = True
+                exceptions.append(slab_exception)
+                suspense_tax = _q(order.taxes)
+                taxable_value = _q(order.total - order.taxes)
+                cgst = ZERO
+                sgst = ZERO
+                igst = ZERO
+            else:
+                outward_supply_lines.extend(breakdown_lines)
+        tax_suspended = buyer_state_missing or rate_quarantined
 
         # 1. Book original GST sales invoice voucher (strict Dr == Cr and CGST == SGST).
         sale_entries: list[tuple[str, Decimal]] = []
@@ -1125,7 +1525,7 @@ def reconcile_d2c_sales(
         if cod_part > ZERO:
             sale_entries.append(("Shiprocket_COD_Clearing_Asset", cod_part))
         sale_entries.append(("Sales_Revenue", -taxable_value))
-        if buyer_state_missing:
+        if tax_suspended:
             if suspense_tax > ZERO:
                 sale_entries.append(("Sales_Tax_Suspense", -suspense_tax))
         else:
@@ -1222,6 +1622,7 @@ def reconcile_d2c_sales(
                 cn_no = _allocate_cn_no(cn_date)
                 cn = CreditNote(
                     credit_note_no=cn_no,
+                    invoice_number=legal_invoice_no,
                     credit_note_date=cn_date,
                     original_order_id=order.order_id,
                     awb=ship.awb,
@@ -1245,7 +1646,7 @@ def reconcile_d2c_sales(
                 cn_entries: list[tuple[str, Decimal]] = [
                     ("Sales_Returns_RTO", taxable_value),
                 ]
-                if buyer_state_missing:
+                if tax_suspended:
                     if suspense_tax > ZERO:
                         cn_entries.append(("Sales_Tax_Suspense", suspense_tax))
                 else:
@@ -1522,14 +1923,14 @@ def reconcile_d2c_sales(
             if partial_return_total > ZERO:
                 raw_cn_tax = _q((order.taxes * partial_return_total) / order.total)
                 cn_suspense_tax = ZERO
-                if buyer_state_missing:
+                if tax_suspended:
                     cn_cgst = ZERO
                     cn_sgst = ZERO
                     cn_igst = ZERO
                     cn_suspense_tax = raw_cn_tax
                     cn_taxable = _q(partial_return_total - raw_cn_tax)
                     cn_supply_type = supply_type
-                    cn_buyer_state = ""
+                    cn_buyer_state = "" if buyer_state_missing else effective_buyer_state
                 else:
                     (
                         cn_supply_type,
@@ -1549,6 +1950,7 @@ def reconcile_d2c_sales(
                 cn_no = _allocate_cn_no(cn_date)
                 cn = CreditNote(
                     credit_note_no=cn_no,
+                    invoice_number=legal_invoice_no,
                     credit_note_date=cn_date,
                     original_order_id=order.order_id,
                     awb=ship.awb if ship is not None else "",
@@ -1572,7 +1974,7 @@ def reconcile_d2c_sales(
                 partial_cn_entries: list[tuple[str, Decimal]] = [
                     ("Sales_Returns_RTO", cn_taxable),
                 ]
-                if buyer_state_missing:
+                if tax_suspended:
                     if cn_suspense_tax > ZERO:
                         partial_cn_entries.append(("Sales_Tax_Suspense", cn_suspense_tax))
                 else:

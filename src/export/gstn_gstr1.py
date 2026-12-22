@@ -781,26 +781,66 @@ def build_gstn_gstr1_payload(
         4: "Debit Note",
         5: "Credit Note",
     }
-    doc_det: list[dict[str, Any]] = []
-    for doc_num in (1, 4, 5):
-        docs_rows: list[dict[str, Any]] = []
-        num_idx = 1
-        for prefix in sorted(doc_series[doc_num]):
-            values = sorted(doc_series[doc_num][prefix])
-            totnum = len(values)
-            cancel = sum(1 for v in values if v.strip().upper() in cancelled_set)
-            net_issue = totnum - cancel
-            docs_rows.append(
+    trailing_int_re = re.compile(r"^(.*?)(\d+)$")
+
+    def _doc_range_rows(values: list[str]) -> list[dict[str, Any]]:
+        numeric: list[tuple[int, str]] = []
+        non_numeric: list[str] = []
+        for doc in sorted(values):
+            match = trailing_int_re.match(doc)
+            if match is None:
+                non_numeric.append(doc)
+            else:
+                numeric.append((int(match.group(2)), doc))
+        numeric.sort(key=lambda pair: (pair[0], pair[1]))
+        rows: list[dict[str, Any]] = []
+        run: list[tuple[int, str]] = []
+
+        def _flush_run() -> None:
+            if not run:
+                return
+            run_docs = [doc for _, doc in run]
+            totnum = len(run_docs)
+            cancel = sum(1 for v in run_docs if v.strip().upper() in cancelled_set)
+            rows.append(
                 {
-                    "num": num_idx,
-                    "from": values[0] if values else "",
-                    "to": values[-1] if values else "",
+                    "from": run_docs[0],
+                    "to": run_docs[-1],
                     "totnum": totnum,
                     "cancel": cancel,
-                    "net_issue": net_issue,
+                    "net_issue": totnum - cancel,
                 }
             )
-            num_idx += 1
+            run.clear()
+
+        for suffix, doc in numeric:
+            if run and suffix != run[-1][0] + 1:
+                _flush_run()
+            run.append((suffix, doc))
+        _flush_run()
+        for doc in non_numeric:
+            cancel = 1 if doc.strip().upper() in cancelled_set else 0
+            rows.append(
+                {
+                    "from": doc,
+                    "to": doc,
+                    "totnum": 1,
+                    "cancel": cancel,
+                    "net_issue": 1 - cancel,
+                }
+            )
+        rows.sort(key=lambda row: (str(row["from"]), str(row["to"])))
+        return rows
+
+    doc_det: list[dict[str, Any]] = []
+    for doc_num in (1, 4, 5):
+        all_rows: list[dict[str, Any]] = []
+        for prefix in sorted(doc_series[doc_num]):
+            all_rows.extend(_doc_range_rows(doc_series[doc_num][prefix]))
+        all_rows.sort(key=lambda row: (str(row["from"]), str(row["to"])))
+        docs_rows: list[dict[str, Any]] = []
+        for idx, row in enumerate(all_rows, start=1):
+            docs_rows.append({"num": idx, **row})
         doc_det.append(
             {
                 "doc_num": doc_num,

@@ -41,9 +41,10 @@ from src.ingest.gstr2b_json import (
 from src.ingest.purchase_bills import (
     ALLOWED_UPLOAD_MIMES,
 )
-from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
-from src.ingest.shiprocket_csv import parse_shiprocket_csv
-from src.ingest.shopify_csv import parse_shopify_orders
+from src.ingest.razorpay_csv import read_razorpay_settlements
+from src.ingest.sales_files import SalesFileError
+from src.ingest.shiprocket_csv import read_shiprocket_shipments
+from src.ingest.shopify_csv import read_shopify_orders
 from src.schema import (
     BackupDownloadRequest,
     BrandProfileUpdateRequest,
@@ -575,9 +576,9 @@ def seed_sample_workspace_endpoint() -> JSONResponse:
     shiprocket_csv = (SAMPLE_DIR / "shiprocket_shipments.csv").read_text(encoding="utf-8")
     razorpay_csv = (SAMPLE_DIR / "razorpay_settlements.csv").read_text(encoding="utf-8")
 
-    orders = parse_shopify_orders(shopify_csv, default_date=recon_dt)
-    shipments = parse_shiprocket_csv(shiprocket_csv, default_date=recon_dt)
-    settlements = parse_razorpay_settlement_csv(razorpay_csv, default_date=recon_dt)
+    orders = read_shopify_orders(shopify_csv)
+    shipments = read_shiprocket_shipments(shiprocket_csv)
+    settlements = read_razorpay_settlements(razorpay_csv)
     sales_summary = reconcile_d2c_sales(
         orders=orders,
         shipments=shipments,
@@ -860,17 +861,25 @@ def refresh_bill_fx_endpoint(bill_id: str) -> JSONResponse:
 
 @router.post("/api/v1/workspace/sales/save")
 def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
-    """Reconcile D2C sales CSVs and persist summary in SQLite."""
+    """Split Shopify orders by IST order month, merge by order number, and persist summary."""
     store = get_workspace_store()
     effective_recon_date = payload.recon_date or date.today()
     try:
         normalize_return_period(payload.return_period)
-        sku_overrides = store.get_sku_hsn_override_map(company_id=payload.company_id)
-        orders = parse_shopify_orders(payload.shopify_csv, default_date=payload.recon_date)
-        shipments = parse_shiprocket_csv(payload.shiprocket_csv, default_date=payload.recon_date)
-        settlements = parse_razorpay_settlement_csv(
-            payload.razorpay_csv,
-            default_date=payload.recon_date,
+        orders = read_shopify_orders(payload.shopify_csv)
+        shipments = read_shiprocket_shipments(payload.shiprocket_csv)
+        settlements = read_razorpay_settlements(payload.razorpay_csv)
+    except SalesFileError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": "hard_integrity_block",
+                "error": str(exc),
+                "error_code": exc.code,
+                "row": exc.row,
+                "column": exc.column,
+            },
         )
     except ValueError as exc:
         return JSONResponse(
@@ -881,26 +890,50 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
                 "error": str(exc),
             },
         )
-    summary = reconcile_d2c_sales(
-        orders=orders,
-        shipments=shipments,
-        settlements=settlements,
-        seller_state=payload.seller_state,
-        recon_date=effective_recon_date,
-        cn_number_allocator=store.make_credit_note_allocator(company_id=payload.company_id),
-        sku_overrides=sku_overrides,
-    )
-    store.save_sales_recon(
-        summary,
-        seller_state=payload.seller_state,
-        recon_date=effective_recon_date,
-        return_period=payload.return_period,
-        company_id=payload.company_id,
-    )
+    try:
+        primary_period, affected_periods, orders_merged, summaries = (
+            store.merge_sales_orders_and_reconcile(
+                orders=orders,
+                shipments=shipments,
+                settlements=settlements,
+                seller_state=payload.seller_state,
+                recon_date=effective_recon_date,
+                explicit_return_period=payload.return_period,
+                company_id=payload.company_id,
+            )
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": "hard_integrity_block",
+                "error": str(exc),
+            },
+        )
+    summary = summaries.get(primary_period)
+    if summary is None:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": "hard_integrity_block",
+                "error": "No sales orders were saved for the uploaded files.",
+            },
+        )
     ws = store.get_workspace_state(
         company_id=payload.company_id,
-        return_period=payload.return_period,
+        return_period=primary_period,
     )
+    extra = {
+        "affected_periods": affected_periods,
+        "orders_merged_by_period": orders_merged,
+        "return_period": primary_period,
+        "summaries_by_period": {
+            period: item.model_dump(mode="json")
+            for period, item in summaries.items()
+        },
+    }
     if summary.safe_end_state == SafeEndState.AUTO_VERIFIED:
         return JSONResponse(
             status_code=200,
@@ -909,6 +942,7 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
                 "safe_end_state": summary.safe_end_state.value,
                 "summary": summary.model_dump(mode="json"),
                 "workspace": ws.model_dump(mode="json"),
+                **extra,
             },
         )
     return JSONResponse(
@@ -918,6 +952,7 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
             "safe_end_state": summary.safe_end_state.value,
             "summary": summary.model_dump(mode="json"),
             "workspace": ws.model_dump(mode="json"),
+            **extra,
         },
     )
 

@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from src.api.deps import SAMPLE_DIR
 from src.api.main import app, set_workspace_store
 from src.db.auto_backups import list_auto_backups, prune_auto_backups
-from src.db.migrations import MIGRATIONS, get_schema_version
+from src.db.migrations import MIGRATIONS, LATEST_SCHEMA_VERSION, get_schema_version
 from src.db.store import WorkspaceStore
 from src.engine.reconcile_sales import reconcile_d2c_sales
 from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
@@ -731,7 +731,7 @@ class TestUpgradeFromVersion6(unittest.TestCase):
         self.assertEqual(len(bills), 6)
 
         store = WorkspaceStore(self.old)
-        self.assertEqual(get_schema_version(self.old), 7)
+        self.assertEqual(get_schema_version(self.old), LATEST_SCHEMA_VERSION)
         self.assertEqual(rows_of(self.old, _BOOK_TOTALS), bills)
         self.assertEqual(rows_of(self.old, "SELECT * FROM audit_events ORDER BY seq_order"), audit)
         state = store.get_workspace_state()
