@@ -43,9 +43,10 @@ from src.ingest.marketplace_csv import (
     parse_flipkart_sales_csv,
     parse_flipkart_settlement_csv,
 )
-from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
-from src.ingest.shiprocket_csv import parse_shiprocket_csv
-from src.ingest.shopify_csv import parse_shopify_orders
+from src.ingest.razorpay_csv import read_razorpay_settlements
+from src.ingest.sales_files import SalesFileError
+from src.ingest.shiprocket_csv import read_shiprocket_shipments
+from src.ingest.shopify_csv import read_shopify_orders
 from src.schema import (
     EInvoicePreFlightRequest,
     GSTCheckRequest,
@@ -129,12 +130,22 @@ def audit_rcm_check(payload: RCMCheckRequest) -> JSONResponse:
 @router.post("/api/v1/reconcile/sales")
 def reconcile_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
     """Reconcile Shopify Orders, Shiprocket COD/RTO, and Razorpay Settlement CSVs."""
-    orders = parse_shopify_orders(payload.shopify_csv, default_date=payload.recon_date)
-    shipments = parse_shiprocket_csv(payload.shiprocket_csv, default_date=payload.recon_date)
-    settlements = parse_razorpay_settlement_csv(
-        payload.razorpay_csv,
-        default_date=payload.recon_date,
-    )
+    try:
+        orders = read_shopify_orders(payload.shopify_csv)
+        shipments = read_shiprocket_shipments(payload.shiprocket_csv)
+        settlements = read_razorpay_settlements(payload.razorpay_csv)
+    except SalesFileError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+                "error_code": exc.code,
+                "row": exc.row,
+                "column": exc.column,
+            },
+        )
     summary = reconcile_d2c_sales(
         orders=orders,
         shipments=shipments,

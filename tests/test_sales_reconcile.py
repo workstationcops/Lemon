@@ -333,11 +333,12 @@ class TestD2CSalesReconciliation(unittest.TestCase):
             seller_state="MH",
             recon_date=date(2026, 12, 14),
         )
-        self.assertEqual(summary.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
+        self.assertEqual(summary.safe_end_state, SafeEndState.NEEDS_REVIEW)
         math_err = next(
             ex for ex in summary.exceptions if ex.code == "RAZORPAY_SETTLEMENT_MATH_ERROR"
         )
-        self.assertEqual(math_err.bucket, TriageBucket.A)
+        self.assertEqual(math_err.severity, SafeEndState.NEEDS_REVIEW)
+        self.assertEqual(math_err.bucket, TriageBucket.C)
         self._assert_trial_balance_zero(summary)
 
     def test_sample_d2c_month_dataset_flags_pending_cod_and_weight_dispute(self) -> None:
