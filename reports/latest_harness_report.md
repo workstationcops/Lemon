@@ -1,9 +1,9 @@
 # Lemon Automated Feature Acceptance & Judge Report
 
 - **Overall Judge Verdict:** `PASS`
-- **Judge Mode:** `live_gemini-3.5-flash-lite`
-- **Judge Cost:** `Rs 0.6204`
-- **Summary:** All 66 scenarios across 13 features passed with balanced books (Dr == Cr) and strict safe end-states. Founder alerts are clear, actionable, and in plain English.
+- **Judge Mode:** `offline_rubric_judge`
+- **Judge Cost:** `Rs 0.0000`
+- **Summary:** Offline rubric audit verified 96 end-to-end feature scenario(s) with 0 defects (the live Gemini judge runs automatically once AI is switched on with `lemon ai on`).
 
 ## Scenarios Checked
 
@@ -28,7 +28,7 @@
 - **Detail:** Once Order #1005 COD & weight dispute resolved, Bank reached Rs 9,023.41 and clearing accounts hit Rs 0.00.
 - **Numbers Verified:** `bank_account_dr=9023.41, cod_remitted=3998.00, cod_pending=0.00, open_alerts=0, trial_balance_dr=11313.23, trial_balance_cr=11313.23`
 
-### [PASS] F02-S3 — App API Boundary: 422 needs_review, 200 auto_verified & 422 hard_integrity_block
+### [PASS] F02-S3 — App API Boundary: 422 needs_review, 200 auto_verified & 422 needs_review math error
 - **Feature:** `F02` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Live FastAPI endpoint verified all 3 safe end-states and exact JSON trial balances.
 - **Numbers Verified:** `review_http=422, clean_http=200, block_http=422`
@@ -74,9 +74,12 @@
 - **Alerts Verified:**
   - Sole Proprietor > Rs 1 Cr Rule (Finance Act 2020): Even if you are exempt from the Rs 10 Cr digital tax audit, prior-FY turnover > Rs 1 Crore makes Section 194C TDS mandatory!
   - Meta India Action Required: Deposit Rs 3000.00 TDS by 2027-04-30 and upload Form 16A after Q4 FY 26-27 filing to recover Rs 3000.00 as Meta ad credits.
+  - Income-tax Act, 2025 (w.e.f. 1 April 2026): Section 393 (formerly 194C) applies; report in Form 140 (replaces legacy Form 26Q).
   - Rs 1,00,000 FY Limit Crossed (Total Rs 110000.00): Under Sec 194C, TDS also applies retroactively to your earlier FY bills (Rs 75000.00). Catch-up TDS due on prior untaxed bills: Rs 1500.00 (Total TDS to deposit now: Rs 2200.00).
+  - Income-tax Act, 2025 (w.e.f. 1 April 2026): Section 393 (formerly 194C) applies; report in Form 140 (replaces legacy Form 26Q).
   - Section 195 non-resident withholding review required: verify India DTAA (Business Profits Art. 7 vs Royalty/FTS Art. 12), collect TRC + Form 10F + No-PE declaration, obtain Form 15CA/15CB (mandatory CA Form 15CB if taxable FY remittance > Rs 5,00,000), and report in Form 27Q (NOT Form 26Q).
   - TRC + Form 10F + No-PE declaration are NOT yet on file; obtain them before remitting to support treaty withholding.
+  - Income-tax Act, 2025 (w.e.f. 1 April 2026): Section 393 (formerly 195) applies; report in Form 140 (replaces legacy Form 27Q).
   - Trapped Service ITC Warning (CGST Sec 54(3) + Rule 89(5)): Rs 53333.33 of your 18% Input Services GST credit (Meta Ads, Shiprocket, Razorpay, SaaS) CANNOT be claimed as a cash refund. It stays locked in your GST Credit Ledger unless offset against higher-rate (18%) future sales.
 
 ### [PASS] F03-S3 — Rule 46 Invoice, XSS/Overflow Safety & Full F03 API/UI Payload Verification
@@ -86,8 +89,8 @@
 
 ### [PASS] F03-A3a — Exact CGST==SGST Apparel Invariant, Effective-Date HSN Engine & Per-Company SKU Overrides
 - **Feature:** `F03` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified exact CGST==SGST odd-paise invariant, pre-Sept-22-2025 vs GST 2.0 rates, 110-entry catalog with unlisted split-rate guards, v3 SKU overrides, and REST endpoints.
-- **Numbers Verified:** `catalog_entries=110, odd_paise_cgst_sgst=0.03==0.03, pre_gst2_rate=0.12, gst2_rate=0.05, shampoo_2025_08_15=0.18, custom_340130_rate=0.18`
+- **Detail:** Verified exact CGST==SGST odd-paise invariant, pre-Sept-22-2025 vs GST 2.0 rates, 122-entry catalog with unlisted split-rate guards, v3 SKU overrides, and REST endpoints.
+- **Numbers Verified:** `catalog_entries=122, odd_paise_cgst_sgst=0.03==0.03, pre_gst2_rate=0.12, gst2_rate=0.05, shampoo_2025_08_15=0.18, custom_340130_rate=0.18`
 
 ### [PASS] F03-A6 — Full Indian D2C TDS Register (194C/O/H/J/I/Q/195), SQLite FY Catch-Up & Formula-Safe Form 26Q Export
 - **Feature:** `F03` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -96,6 +99,7 @@
 - **Alerts Verified:**
   - Section 195 non-resident withholding review required: verify India DTAA (Business Profits Art. 7 vs Royalty/FTS Art. 12), collect TRC + Form 10F + No-PE declaration, obtain Form 15CA/15CB (mandatory CA Form 15CB if taxable FY remittance > Rs 5,00,000), and report in Form 27Q (NOT Form 26Q).
   - TRC + Form 10F + No-PE declaration are NOT yet on file; obtain them before remitting to support treaty withholding.
+  - Income-tax Act, 2025 (w.e.f. 1 April 2026): Section 393 (formerly 195) applies; report in Form 140 (replaces legacy Form 27Q).
 
 ### [PASS] F04-S1 — 6 Scattered Purchase Bills, Goods vs Services ITC, Sec 17(5) & Approval Flow
 - **Feature:** `F04` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -115,7 +119,7 @@
 - **Detail:** Confirmed broken math/GSTIN never bypassable, other-state CGST blocked, and duplicate bills never double-posted.
 - **Numbers Verified:** `broken_posted=False, other_state_blocked_itc=50.00, dup_batch_goods_itc=50.00`
 - **Alerts Verified:**
-  - Bill math is broken: Taxable Rs 10000.00 + GST Rs 500.00 = Rs 10500.00, which differs from Total Rs 9000.00 by Rs 1500.00.
+  - Taxable Rs 10000.00 + GST Rs 500.00 + other charges Rs 0.00 = Rs 10500.00, but the bill total is Rs 9000.00. Rs 1500.00 is unexplained. If the bill has charges without GST (insurance, TCS), enter them as other charges.
 
 ### [PASS] F04-S3 — F04 API Endpoints, Disallowed File & Overflow Guards & Cockpit UI Presence
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -148,7 +152,7 @@
 - **Numbers Verified:** `safe_table_4a5=10930.00, rcm_table_4a3=596.70, at_risk_itc=1500.00, sec17_5_blocked_4d1=210.00, only_in_2b_extra=540.00, nudges=2`
 - **Alerts Verified:**
   - Value mismatch on FBIN-2627-8841 (Facebook India Online Services Pvt. Ltd.): Books Rs 4500.00 vs GSTR-2B Rs 3600.00 (variance Rs 900.00). Safe claim capped at Rs 3600.00.
-  - GSTR-2B marked 'SG/2627/442' (Spice Garden Restaurant & Cafe) as Eligible ('Y'), but Lemon blocked Rs 210.00 under Section 17(5) / state rules and routed it to GSTR-3B Table 4(D)(1).
+  - GSTR-2B marked 'SG/2627/442' (Spice Garden Restaurant & Cafe) as Eligible ('Y'), but Lemon blocked Rs 210.00 under Section 17(5) / state rules: full ITC is shown in GSTR-3B Table 4(A)(5) and permanently reversed in Table 4(B)(1) (CBIC Circular 170/02/2022) — do NOT claim.
   - Invoice SGP/2627/089 from Shree Ganesh Packaging Works is MISSING in GSTR-2B! Rs 600.00 GST credit cannot be claimed under Rule 36(4) until the supplier files GSTR-1.
   - Missed bill found in GSTR-2B! Invoice RZP/2627/7712 from Razorpay Software Pvt. Ltd. carries Rs 540.00 ITC that is missing from your Purchase Bill Vault.
 
@@ -188,12 +192,12 @@
 ### [PASS] F06-A1 — Sprint A1 Period Partitioning, Vendor Uniqueness, 24-Thread Concurrency & ZIP Backup/Restore
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified PRAGMA user_version>=2, Nov/Dec GSTR-2B period isolation, 2-vendor INV-001 uniqueness, 24-thread BEGIN IMMEDIATE concurrency, and SHA-256 ZIP backup/restore.
-- **Numbers Verified:** `schema_version=6, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
+- **Numbers Verified:** `schema_version=8, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
 
 ### [PASS] FOUNDER-UX — Calm Founder OS Inbox, Welcome Trigger & Plain-English Intent Routing
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified empty welcome trigger, plain-English To-Do inbox & deterministic Ask Lemon intent routing.
-- **Numbers Verified:** `empty_onboarding=True, seeded_pending=6, price_over_tax_risk=267.46, rcm_igst_18=596.70`
+- **Numbers Verified:** `empty_onboarding=True, seeded_pending=8, price_over_tax_risk=267.46, rcm_igst_18=596.70`
 
 ### [PASS] F07-S1 — Udyam NIC 2008 Advisor (Trader NIC Trap & TM Savings) + CBIC 03/2025 REG-01 Pre-Flight
 - **Feature:** `F07` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -251,13 +255,13 @@
 - **Detail:** Verified sample-catalog, audit, apply-diffs, Policy 1.2.1 UI & SQLite audit log.
 - **Numbers Verified:** `sample_http=200, audit_http=422, apply_http=200, applied_count=8`
 
-### [PASS] F09-S1 — F09 IMS Deemed-Accept Guard, Sec 17(5) 4(D)(1) & Rule 88A Cash RCM
+### [PASS] F09-S1 — F09 IMS Deemed-Accept Guard, Sec 17(5) 4(B)(1) Reversal & Rule 88A Cash RCM
 - **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified IMS->2B recomputation, deemed-accept protection, and exact GSTR-3B cash.
-- **Numbers Verified:** `net_2b_itc=6830.00, sec17_5_4d1=210.00, cash_rcm=596.70, total_cash=7070.00`
+- **Detail:** Verified IMS->2B recomputation, deemed-accept protection, Circular 170 4(B)(1) reversal, and exact GSTR-3B cash.
+- **Numbers Verified:** `net_2b_itc=6830.00, sec17_5_4b1_reversal=210.00, cash_rcm=596.70, total_cash=7070.00`
 - **Alerts Verified:**
-  - Blocked GSTR-3B staging until unrecognized IMS-05 bill rejected.
-  - Kept Sec 17(5) Rs 210 in Table 4(D)(1) and Foreign RCM Rs 596.70 in Cash.
+  - Held GSTR-3B for review while the IMS-05 bill was unrecognized.
+  - Showed Sec 17(5) Rs 210 full credit in 4(A)(5), reversed in 4(B)(1) per Circular 170, and kept Foreign RCM Rs 596.70 in Cash.
 
 ### [PASS] F09-S2 — F09 Rule 26(1) Director DSC Mandate, Form GSTR-1A & Rule 88D DRC-01C Block
 - **Feature:** `F09` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
@@ -266,10 +270,10 @@
 - **Alerts Verified:**
   - Blocked Pvt Ltd EVC OTP, generated GSTR-1A amendment, and blocked excess ITC.
 
-### [PASS] F09-S3 — F09 GSP REST APIs, Offline Sandbox Staging, SQLite Audit Trail & Live UI
+### [PASS] F09-S3 — F09 Return Preparation APIs, Offline GSTR Files, No Filing Path & Live UI
 - **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified sample-bundle, prepare-returns, Rs 0 GSP sandbox staging & live F09 UI.
-- **Numbers Verified:** `sample_http=200, prep_http=200, stage_http=200`
+- **Detail:** Verified sample-bundle, prepare-returns offline JSON, no filing endpoint & live F09 UI.
+- **Numbers Verified:** `sample_http=200, prep_http=200, removed_filing_http=404`
 
 ### [PASS] F09-A5a — F09-A5a Official GSTN GSTR-1/3B Compiler, Opening Credit Ledger & Idempotent Tally Masters
 - **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -282,7 +286,7 @@
 ### [PASS] F09-A5b — F09-A5b Monthly Filing UI Wiring: Real Company Sales + SaaS RCM, Opening Credit Ledger & Official Downloads
 - **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified real-company monthly filing UI wiring, exact sales/RCM/credit-ledger numbers, official GSTR-1/GSTR-3B offline JSON, balanced Tally XML and rebuilt static bundle endpoints.
-- **Numbers Verified:** `prep_http=200, outward_lines=3, rcm_igst=596.70, total_cash_payable=20900.00, tally_xml_ok=True, static_bundle_ok=True`
+- **Numbers Verified:** `prep_http=422, outward_lines=3, rcm_igst=596.70, total_cash_payable=20900.00, tally_xml_ok=True, static_bundle_ok=True`
 - **Alerts Verified:**
   - Real non-sample company compiled GSTR-1/GSTR-3B from SQLite without outward_lines/rcm_taxable_value payload hacks.
   - Opening Electronic Credit Ledger, Foreign SaaS RCM, official offline JSON and Tally downloads verified.
@@ -371,9 +375,9 @@
 - **Numbers Verified:** `roc_http=200, kyc_http=200, handoff_http=200, audit_events_count=3`
 
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
-- **Feature:** `F13` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
+- **Feature:** `F13` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=14, manifest_checksums=14, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=fdcd2822734ad61e`
+- **Numbers Verified:** `pack_http=200, files_count=15, manifest_checksums=15, original_bills_count=1, tally_vouchers=4, trial_balance_dr=146761.23, zip_sha256_prefix=938497d40181eb85`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -387,8 +391,8 @@
 
 ### [PASS] C3-PACKAGING-SECURITY — Lazy Frontend Bundle (<400 KB), Keyring Secrets, and Windows Desktop Packaging
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified lazy-split entry JS 30 KB (< 400 KB, 29 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
-- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=30441, lazy_js_chunks=29, secrets_ok=True, env_example_ok=True, packaging_ok=True`
+- **Detail:** Verified lazy-split entry JS 40 KB (< 400 KB, 31 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
+- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=40137, lazy_js_chunks=31, secrets_ok=True, env_example_ok=True, packaging_ok=True`
 
 ### [PASS] D1-DECISIONS-GATEWAY — Calibrated Gemini Decisions Gateway: Validators, Untrusted Framing, Cache, Budget & Dual Gate
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -420,14 +424,170 @@
 - **Detail:** Verified Block 5 founder intent routing (Hinglish GST route, ambiguous clarify, zero duplicate Decisions calls), subtle browser OTP safety block on helper and action endpoints, and Block 6 GSTR-2B near-match advisory suggestions with auto_claim_allowed=False and verified ITC totals unchanged.
 - **Numbers Verified:** `founder_gst_route_ok=True, ambiguous_clarify_ok=True, chat_zero_duplicate_ok=True, browser_ask_helper_ok=True, browser_action_block_ok=True, gstr2b_reconcile_suggestion_ok=True, gstr2b_upload_suggestion_ok=True, suggestions_attached=1, verified_itc_preserved=True, mock_http_calls=6`
 
-## Judge Findings
+### [PASS] AI-SWITCH-CONSENT-ON — AI stays off without consent and really calls Gemini only after consent + switch on
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Without consent the settings API returned HTTP 422 and the gateway stayed offline; with saved key + consent + on, the next gateway call hit the mock transport exactly once.
+- **Numbers Verified:** `refused_status=422, consent_required=True, offline_stayed_off=True, enabled_after_consent=True, mock_calls=1`
 
-- {'feature': 'F01', 'scenario': 'F01-S1', 'findings': ['Coupon Cliff alert quantifies Rs 267.46 over-collection risk under CGST Sec 76.', 'MRP Dead Zone alert recommends repricing to Rs 2625.00 or >= Rs 2950.01.']}
-- {'feature': 'F02', 'scenario': 'F02-S1', 'findings': ['Weight dispute and pending COD alerts include specific order IDs and amounts.']}
-- {'feature': 'F02', 'scenario': 'F02-S4', 'findings': ['Cancelled order alert specifies Rs 1050.00 open amount and refund action.', 'Partial-COD alert flags Rs 2000.00 exceeding Rs 1050.00 order total.']}
-- {'feature': 'F03', 'scenario': 'F03-S2', 'findings': ['Meta India TDS alert breaks down Rs 3000.00 deposit and Rs 1500.00 catch-up.', 'Trapped ITC alert quantifies Rs 53333.33 locked credit under Rule 89(5).']}
-- {'feature': 'F04', 'scenario': 'F04-S1', 'findings': ['Sec 17(5) alert blocks Rs 210.00 food GST credit with approval option.', 'Foreign RCM alert specifies Rs 596.70 IGST and Table 3.1(d) claim.']}
-- {'feature': 'F05', 'scenario': 'F05-S1', 'findings': ['GSTR-2B variance alert quantifies Rs 900.00 difference and safe Rs 3600.00 claim.', 'Missing invoice alert specifies Rs 600.00 ITC and Rule 36(4) dependency.']}
-- {'feature': 'F07', 'scenario': 'F07-S2', 'findings': ['Coupon Cliff alert quantifies Rs 26746.00/mo leak and Rs 2625.00 MRP fix.', 'Trademark conflict alert specifies ZARA phonetic hit and KoraVibe fee.']}
-- {'feature': 'F12', 'scenario': 'F12-S1', 'findings': ['TCS variance alert quantifies Rs 500.00 difference and 0.5% calculation.', "APOB alert flags unregistered 'HR' warehouse GSTIN requirement."]}
-- {'feature': 'F13', 'scenario': 'F13-S1', 'findings': ['ROC late fee alert breaks down Rs 4600.00 AOC-4 and Rs 1600.00 MGT-7A fees.', 'MSME-1 alert specifies Rs 185000.00 threshold and Sec 43B(h) tax risk.']}
+### [PASS] AI-HELIUM-EXACT-COST — Gemini Helium 10k input + 5k output tokens at Rs 85/USD costs Rs 4.4625 (Rs 4.46)
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified Gemini Helium USD 1.50/7.50 per 1M tokens with thinking tokens billed as output: 10,000 input + 5,000 output = USD 0.0525 = Rs 4.4625, which rounds to Rs 4.46, logged to the monthly ledger.
+- **Numbers Verified:** `pricing=(Decimal('1.50'), Decimal('7.50'), True), direct_cost_inr=4.4625, gateway_cost_inr=4.4625, rounded_inr=4.46, ledger_rows=1`
+
+### [PASS] AI-RETRY-503-THEN-200 — A busy 503 response is retried once and succeeds with injectable sleep
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Mock Gemini returned HTTP 503 once then HTTP 200; the gateway retried after one injectable backoff sleep and returned the recovered answer.
+- **Numbers Verified:** `http_calls=2, injected_sleeps=1, first_delay_s=1.0, reply=recovered`
+
+### [PASS] AI-MAX-TOKENS-CUTOFF — A MAX_TOKENS partial answer is refused as cut_off and its cost is still logged
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** A MAX_TOKENS response raised the typed cut_off error instead of reaching the founder, and its Rs 4.46 (exact Rs 4.4625) cost was still recorded.
+- **Numbers Verified:** `reason=cut_off, ledger_status=cut_off, logged_cost_inr=4.4625, ledger_rows=1`
+
+### [PASS] AI-MONTHLY-BUDGET-IST — Last month's AI spend does not count and reaching this month's budget gives the plain message
+- **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Rs 5,000 spent 40 days ago did not count toward this Indian calendar month; after this month's Rs 1,000 budget was used, the next call made no network request and returned: AI reading is paused: this month's AI budget of Rs 1,000 is used up. Raise it in Setup, or check this bill yourself.
+- **Numbers Verified:** `last_month_ignored=True, blocked_reason=budget_reached, budget_message=AI reading is paused: this month's AI budget of Rs 1,000 is used up. Raise it in Setup, or check this bill yourself., status_paused=True, remaining_inr=0.00`
+- **Alerts Verified:**
+  - AI reading is paused: this month's AI budget of Rs 1,000 is used up. Raise it in Setup, or check this bill yourself.
+
+### [PASS] B1-ROUNDING-GOA — Tally round-off bill & approved Goa hotel book cleanly with zero wrong credit
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Saved Rs 1,180.00 rounded invoice auto-verified with Rs 56.22 ITC; Goa hotel blocked Rs 720.00 other-state credit and booked Rs 4,720.00 expense on approval.
+- **Numbers Verified:** `rounding_diff=-0.41, rounding_goods_itc=56.22, goa_blocked_itc=720.00, goa_total=4720.00`
+
+### [PASS] B1-DOMESTIC-RCM-3B — Lawyer, landlord & GTA reverse-charge reach GSTR-3B Table 3.1(d) exactly once
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Legal Rs 9,000 + commercial rent Rs 10,800 + GTA Rs 1,000 = Table 3.1(d) CGST Rs 10,400 / SGST Rs 10,400 on Rs 1,30,000 taxable.
+- **Numbers Verified:** `rcm_taxable=130000.00, rcm_cgst=10400.00, rcm_sgst=10400.00, rcm_igst=0.00, gstr3b_isup_rev_cgst=10400.00, gstr3b_isup_rev_sgst=10400.00`
+
+### [PASS] B1-LATE-FUTURE — Time-barred 2021 bill gets zero credit & 2027 future bill is hard-blocked
+- **Feature:** `F04` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
+- **Detail:** 2021 bill approved as plain Rs 1,050.00 expense with Sec 16(4) deadline 2022-11-30; 2027 future date hard-blocked and never booked.
+- **Numbers Verified:** `late_deadline=2022-11-30, late_blocked_itc=50.00, late_goods_itc=0.00, future_http=422, future_posted=False`
+- **Alerts Verified:**
+  - The bill date 2027-12-05 is in the future. Check the date on the bill.
+
+### [PASS] F03-HSN-RATES — Official GST 2.0 HSN Rates: Nil Notebooks, Split Headings & Everyday Product Words
+- **Feature:** `F03` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified official GST 2.0 rates through lookup_hsn, compute_d2c_gst and match_hsn_products for notebooks, diaries, gym gear, sports goods, pet food, apparel slabs, face cream, shampoo and cotton bedsheets.
+- **Numbers Verified:** `notebook@200.00=0.00, diary@236.00=0.18, dumbbells@999.00=0.18, yoga mat@999.00=0.18, cricket bat@999.00=0.05, dog food@999.00=0.18, t-shirt@999.00=0.05, t-shirt@2999.00=0.18, face cream@499.00=0.18, shampoo@399.00=0.05, cotton bedsheet@1200.00=0.05`
+
+### [PASS] R1-RELEASE-VERSION-LOG-QUIT — Single Version, Masked Rotating Log, Quit Lemon CSRF/Callback & Alternate Loopback Ports
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified single version 0.14.0, masked rotating lemon.log with no console streams, CSRF-protected quit callback, and loopback ports 8001-8020 with foreign-origin blocking.
+- **Numbers Verified:** `version=0.14.0, log_masked=True, quit_without_csrf_http=403, foreign_origin_http=403, quit_with_csrf_http=200, shutdown_callback_fired=True, alt_loopback_ports_ok=True`
+
+### [PASS] R1-LIVE-GSP-REMOVED-README-HONEST — Live Filing Endpoint Removed, Offline GSTR-3B Preparation Intact & Honest README
+- **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified /api/v1/gsp/stage-or-file returns 404, gsp_client.py is absent, offline GSTR-3B preparation still works, and README/UI make no live-filing claims.
+- **Numbers Verified:** `removed_filing_http=404, gsp_client_absent=True, prepare_http=200, gstr3b_cash_payable=7070.00, readme_honest=True, monthly_filing_ui_honest=True`
+
+### [PASS] SAFETY-1 — Sample exploration leaves every row of the real company byte-for-byte untouched
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Real company with 3 bills, sales and audit history stayed identical across sample seed, reload and leave.
+- **Numbers Verified:** `real_id=default, sample_id=sample-7eef44fc-baeb-4491-8d91-96896020c0af, real_rows_identical=True`
+
+### [PASS] SAFETY-2 — Confirmed reset saves a backup containing all 3 bills and restores them; no confirmation changes nothing
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Reset required explicit confirmation, saved before_reset backup with 3 bills, and restored all books.
+- **Numbers Verified:** `backup_count=1, restored_total_bills=3`
+
+### [PASS] SAFETY-3 — Saving a real GSTIN while the sample is active opens a separate empty company
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Real GSTIN went to a brand-new empty company with exactly one GSTIN while the sample stayed unchanged.
+- **Numbers Verified:** `sample_id=sample-8201655c-84fb-4b1f-b210-4758483838d8, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
+
+### [PASS] SAFETY-4 — A new company gets exactly the GSTIN typed and never the demo GSTIN
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Second company had only the typed GSTIN; a company without a GSTIN stayed empty until one was added.
+- **Numbers Verified:** `second_gstins=29AAGCB1234D1Z3, default_gstins_count=0, third_gstins=27AABCP3322K1ZI`
+
+### [PASS] SAFETY-5 — Password-protected backup hides the books, opens only with the right password and rejects tampering
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Encrypted backup had LEMONBKP header, hid the brand name, opened with the right password, rejected wrong/tampered bytes and restored cleanly.
+- **Numbers Verified:** `magic_ok=True, right_password_opens=True, wrong_password_refused=True, tampered_refused=True, restore_total_bills=3, company_id=default`
+
+### [PASS] SAFETY-6 — A version 6 database upgrades to the latest schema with the same bills and totals
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Built a version 6 database from the first six migrations, upgraded it to the latest schema with a v6 snapshot and identical bill rows/totals.
+- **Numbers Verified:** `version_before=6, version_after=8, bills_preserved=3`
+
+### [PASS] F02-SALES-REAL — Real Razorpay files match by payment reference, normalise GST-inclusive fee and accept semicolons
+- **Feature:** `F02` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Cases 1, 3 and 13 passed through POST /api/v1/reconcile/sales with exact totals.
+- **Numbers Verified:** `ref_http=200, ref_prepaid_settled_net_total=3150.00, fee_http=200, fee_gateway_fees_total=21.00, fee_gateway_gst_itc_total=3.78, fee_prepaid_settled_net_total=1025.22, semicolon_http=200, semicolon_total_orders=1`
+
+### [PASS] F02-SALES-BAD — Damaged, empty or wrong sales files are refused with 422 and plain-English errors
+- **Feature:** `F02` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
+- **Detail:** Cases 8-12 returned exact 422 error codes and row/column metadata.
+- **Numbers Verified:** `empty_code=EMPTY_FILE, binary_code=NOT_A_CSV, wrong_code=WRONG_FILE, header_only_code=NO_ORDERS, bad_value_code=BAD_VALUE, bad_value_row=2, bad_value_column=Total`
+- **Alerts Verified:**
+  - The Shopify orders file is empty. Export it again and upload the new file.
+  - This looks like an Excel or zip file, not a CSV. In Shopify choose 'Plain CSV file' (or save the sheet as CSV) and upload that.
+  - This does not look like a Shopify orders file. Check that you picked the right file.
+  - The Shopify orders file has no orders in it. Choose the right dates in Shopify and export again.
+  - Row 2 of the Shopify orders file: 'abc' in the column 'Total' is not a number. Fix it or export the file again.
+
+### [PASS] W2-CHAT-UI-ASK-LEMON — Ask Lemon quotes real GST payable vs total sales, routes concrete questions and honest GSTIN copy
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Seeded SQLite workspace: Ask Lemon quoted Rs 435.48 sales GST payable vs Rs 9,144.90 total sales, reported Razorpay payouts, routed concrete tax questions without dead-end clarify, kept vague prompts clarifying, gave real due dates, honest GSTIN wording and zero F05 tab references.
+- **Numbers Verified:** `gst_payable_quote=True, total_sales_quote=True, sales_never_labeled_payable=True, payouts_reported=True, concrete_questions_routed=True, vague_still_clarifies=True, due_dates_real=True, gstin_honest=True, zero_dead_f_codes=True`
+
+### [PASS] W2-CHAT-UI-FRONTEND-POLISH — Helium grounding preserves founder amounts and frontend copy/navigation/scroll fixes hold
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Mocked live Helium reply quoting the founder's Rs 40,000 question was returned verbatim as gemini_grounded; Gmail/GSTIN copy, upload error tone, auto-scroll, summary grid, Setup centring, history navigation and rebuilt static bundle all verified.
+- **Numbers Verified:** `helium_grounded_question_amount=True, gmail_panel_plain_copy=True, honest_gstin_wording=True, history_back_forward=True, upload_error_tone_and_scroll=True, summary_cards_and_setup_alignment=True, built_bundle_copy=True`
+
+### [PASS] W2-HONEST-FILING — All open sales exceptions surface in filing status & To-Do with exact order IDs
+- **Feature:** `F09` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** 2 of 5 orders included; missing state, USD order & partial-COD order explained in filing and every open sales exception appeared in To-Do with order IDs and non-zero risk.
+- **Numbers Verified:** `prep_http=422, orders_included=2, orders_total=5, excluded_reasons=3, inbox_sales_codes=4, money_at_risk=11206.19`
+- **Alerts Verified:**
+  - Order #1002 is missing a valid Indian delivery state (''). GST tax of Rs 50.00 is quarantined in Sales_Tax_Suspense (not posted to Output CGST/SGST/IGST) until the buyer's state is fixed.
+  - Order #1003 is billed in USD (not INR). Foreign-currency export orders need LUT/IGST export handling outside domestic GST tables.
+  - Partial-COD order #1004 (Rs 2100.00) has no Shiprocket record, so the exact Prepaid vs COD split is unknown.
+
+### [PASS] W2-NIL-BAD-BILL-EXPORTS — Empty month needs Nil confirmation; one bad bill never blocks Tally or CA Audit Pack
+- **Feature:** `F13` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** Empty Nov marked needs_review until Nil confirmed; Dec kept the good bill, left out W2-BAD with clear notes, and exported Tally XML + CA Audit Pack ZIP cleanly.
+- **Numbers Verified:** `empty_http=422, nil_http=200, prep_http=422, excluded_bills=1, tally_http=200, audit_pack_http=200, audit_pack_state=needs_review`
+- **Alerts Verified:**
+  - Bill W2-BAD (Broken Vendor Pvt Ltd, invoice BAD/1, Rs 1200.00) was left out of this return: BILL_ARITHMETIC_MISMATCH — Taxable Rs 1000.00 + GST Rs 50.00 + other charges Rs 0.00 = Rs 1050.00, but the bill total is Rs 1200.00. Rs 150.00 is unexplained. If the bill has charges without GST (insurance, TCS), enter them as other charges. Fix it in To-Do and prepare again.
+
+### [PASS] W2-MISTYPED-GSTIN-B2CS — Mistyped customer GSTIN is filed safely as B2CS with review note, never a hard block
+- **Feature:** `F09` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** Mistyped GSTIN order moved to B2CS with needs_review warning; GSTR-1/3B schemas stayed valid.
+- **Numbers Verified:** `prep_http=422, gstr1_valid=True, gstr3b_valid=True, b2cs_txval=3000.00`
+- **Alerts Verified:**
+  - Order INV-2 has an invalid customer GSTIN '27AABCF1234C1Z9' (GSTIN checksum failed (last character is '9', expected 'A'). Check for a typo in the customer or vendor GST number.). It was filed safely as B2C (B2CS) without B2B credit; fix or confirm the buyer GSTIN in Shopify before filing.
+
+### [PASS] W2-BILL-AI-FX-UI — Bill AI reads RCM/round-off/other charges with actual model name, uploads apply real FX, UI edits all fields
+- **Feature:** `F04` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** USD upload locked Rs 92.50 Rule 34(2) FX immediately; Gemini extraction populated RCM/round-off/other charges/buyer-GSTIN and recorded gemini-helium; To-Do and Monthly Filing UI wires all fields and exclusions.
+- **Numbers Verified:** `upload_http=422, upload_fx_rate=92.50, upload_taxable_inr=925.00, extractor_mode=live_gemini-helium, reverse_charge_printed=True, round_off=-0.41, other_charges=10.00, buyer_gstin_on_bill=False`
+
+### [PASS] W2-SALES-MONTHS-RATES — Shopify months split, merges by order number, per-rate GST lines & legal invoice numbers
+- **Feature:** `F02` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Split Nov/Dec/Jan uploads into separate months, merged Dec orders to 2, emitted 5% + 18% outward lines for mixed cart with legal invoice numbers and valid GSTR-1 Table 13 ranges.
+- **Numbers Verified:** `multi_month_http=200, affected_periods=['112026', '122026', '012027'], dec_merged_orders=2, dec_http=200, dec_rates=['18.00', '5.00'], dec_outward_lines=4, doc_rows=3`
+
+### [PASS] W2-BANK-MARKETPLACE-PERSIST — Bank statement auto opening balance, saved runs & marketplace CSV persistence
+- **Feature:** `F12` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** HDFC CSV auto-inferred opening balance Rs 250000.00 with clean running balances and saved a bank run; garbage CSV refused 422; Amazon + Flipkart CSVs persisted runs and legal outward lines.
+- **Numbers Verified:** `bank_http=422, bank_runs=1, bank_opening=250000.00, amazon_http=200, flipkart_http=200, marketplace_runs=2, marketplace_outward_lines=2`
+
+### [PASS] W2-STATUTES-TALLY-LATE-2B — Tally XML Month Filter, Real Invoice Dates, Metadata, Stable GUIDs & Late Supplier GSTR-2B Match
+- **Feature:** `F05` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified Dec-only Tally XML with bill dates, supplier invoice reference/GSTIN and cross-day stable GUIDs; Oct bill auto-matched Dec GSTR-2B to Rs 5,000 with no false ONLY_IN_2B alert.
+- **Numbers Verified:** `tally_ok=True, late_2b_ok=True`
+
+### [PASS] W2-STATUTES-TDS-4B1-IMS — TDS Sec 393/Form 140 by Date, GSTR-3B 4(B)(1) Per Circular 170 & IMS Credit Note Pending
+- **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified pre/post 1-Apr-2026 TDS regimes, Circular 170 full 4(A)(5) credit + 4(B)(1) reversal with unchanged net ITC, and IMS Credit Note Pending allowed within the time limit.
+- **Numbers Verified:** `tds_ok=True, gstr3b_4b1_ok=True, ims_cn_pending_ok=True`
+
+### [PASS] W2-STATUTES-ROC-GSTIN — ROC Small Company Rs 10 Cr / Rs 100 Cr Thresholds & Honest GSTIN Format Wording
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified Rs 8 Cr / Rs 80 Cr private limited is Small Company eligible for MGT-7A, over-limit company uses MGT-7, and GSTIN checksum wording never claims portal verification.
+- **Numbers Verified:** `roc_ok=True, gstin_honest_ok=True`
