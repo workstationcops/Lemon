@@ -70,16 +70,72 @@ interface AppProps {
   onChangeColorMode: (mode: 'light' | 'dark') => void;
 }
 
+const NAV_DESTINATIONS: NavDestination[] = ['ask', 'todo', 'money', 'setup'];
+const MONEY_TABS: MoneyTab[] = ['this_month', 'filing', 'helpers'];
+const SETUP_SECTIONS: SetupSection[] = ['business', 'connections', 'ca', 'preferences'];
+
+function readLemonUrlState(): {
+  nav: NavDestination;
+  moneyTab: MoneyTab;
+  setupSection: SetupSection;
+} {
+  if (typeof window === 'undefined') {
+    return {nav: 'ask', moneyTab: 'this_month', setupSection: 'business'};
+  }
+  const params = new URLSearchParams(window.location.search);
+  const hashParts = window.location.hash.replace(/^#\/?/, '').split('/');
+  const navRaw = params.get('nav') || hashParts[0] || 'ask';
+  const nav = (NAV_DESTINATIONS as string[]).includes(navRaw)
+    ? (navRaw as NavDestination)
+    : 'ask';
+  const tabRaw =
+    params.get('tab') || (nav === 'money' ? hashParts[1] : '') || 'this_month';
+  const moneyTab = (MONEY_TABS as string[]).includes(tabRaw)
+    ? (tabRaw as MoneyTab)
+    : 'this_month';
+  const sectionRaw =
+    params.get('section') || (nav === 'setup' ? hashParts[1] : '') || 'business';
+  const setupSection = (SETUP_SECTIONS as string[]).includes(sectionRaw)
+    ? (sectionRaw as SetupSection)
+    : 'business';
+  return {nav, moneyTab, setupSection};
+}
+
+function buildLemonUrl(
+  nav: NavDestination,
+  moneyTab: MoneyTab,
+  setupSection: SetupSection,
+): string {
+  const params = new URLSearchParams();
+  if (nav !== 'ask') {
+    params.set('nav', nav);
+  }
+  if (nav === 'money' && moneyTab !== 'this_month') {
+    params.set('tab', moneyTab);
+  }
+  if (nav === 'setup' && setupSection !== 'business') {
+    params.set('section', setupSection);
+  }
+  const query = params.toString();
+  return `${window.location.pathname}${query ? `?${query}` : ''}`;
+}
+
 export function App({colorMode, onChangeColorMode}: AppProps) {
   const showToast = useToast();
   const [inbox, setInbox] = useState<FounderInboxResponse | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceStateResponse | null>(null);
   const [companiesData, setCompaniesData] = useState<WorkspaceCompaniesResponse | null>(null);
   const [companySwitcherOpen, setCompanySwitcherOpen] = useState(false);
-  const [activeNav, setActiveNav] = useState<NavDestination>('ask');
-  const [moneyTab, setMoneyTab] = useState<MoneyTab>('this_month');
+  const [activeNav, setActiveNav] = useState<NavDestination>(
+    () => readLemonUrlState().nav,
+  );
+  const [moneyTab, setMoneyTab] = useState<MoneyTab>(
+    () => readLemonUrlState().moneyTab,
+  );
   const [activeHelper, setActiveHelper] = useState<HelperId | null>(null);
-  const [setupSection, setSetupSection] = useState<SetupSection>('business');
+  const [setupSection, setSetupSection] = useState<SetupSection>(
+    () => readLemonUrlState().setupSection,
+  );
   const [activeReturnPeriod, setActiveReturnPeriod] = useState<string>(() =>
     getCurrentReturnPeriod(),
   );
@@ -176,6 +232,29 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       window.history.replaceState({}, '', window.location.pathname);
     }
   }, [showToast]);
+
+  useEffect(() => {
+    const targetUrl = buildLemonUrl(activeNav, moneyTab, setupSection);
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentUrl !== targetUrl) {
+      window.history.pushState(
+        {nav: activeNav, moneyTab, setupSection},
+        '',
+        targetUrl,
+      );
+    }
+  }, [activeNav, moneyTab, setupSection]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = readLemonUrlState();
+      setActiveNav(next.nav);
+      setMoneyTab(next.moneyTab);
+      setSetupSection(next.setupSection);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   async function handleAsk(question: string) {
     const clean = question.trim();
@@ -306,6 +385,14 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
           },
         ]);
       } else {
+        const safeEndState =
+          outcome.kind === 'bill' && outcome.bill
+            ? outcome.bill.safe_end_state
+            : outcome.status === 'success'
+              ? 'auto_verified'
+              : outcome.status === 'warning'
+                ? 'needs_review'
+                : 'hard_integrity_block';
         setTurns((prev) => [
           ...prev,
           {
@@ -313,7 +400,12 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             role: 'assistant',
             content: `${outcome.title}. ${outcome.message}`,
             cardType: 'file_result',
-            cardData: {status: outcome.status, title: outcome.title},
+            cardData: {
+              status: outcome.status,
+              title: outcome.title,
+              message: outcome.message,
+              safe_end_state: safeEndState,
+            },
             caDetails: outcome.caDetails,
           },
         ]);

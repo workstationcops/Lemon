@@ -341,7 +341,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
               status="info"
               collapsible={false}
               title="Private direct connection from this computer"
-              description="Connects straight from this computer over TLS (port 993) in read-only mode (BODY.PEEK[]), with zero third-party cloud proxy. Your App Password is never saved to SQLite or browser storage."
+              description="Connects straight from this computer over TLS (port 993) in read-only mode — never deletes or marks your emails read — with zero third-party cloud proxy. Your App Password is never saved to SQLite or browser storage."
             />
 
             {imapStatus?.plain_english_status && (
@@ -468,7 +468,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
                   status="info"
                   collapsible={false}
                   title="One-time setup needed to connect real Gmail"
-                  description="Add a free COMPOSIO_API_KEY to your local .env file and restart Lemon — then 1-click Google sign-in will pull invoice PDFs automatically. Until then, you can drop bill PDFs or photos right into Ask Lemon or Money & Tax."
+                  description="Save a free COMPOSIO_API_KEY securely in Setup secrets (or run `lemon secrets set COMPOSIO_API_KEY` on this computer) and restart Lemon — then 1-click Google sign-in will pull invoice PDFs automatically. Until then, you can drop bill PDFs or photos right into Ask Lemon or Money & Tax."
                 />
                 {status.setup_steps && status.setup_steps.length > 0 && (
                   <List density="compact" hasDividers>
