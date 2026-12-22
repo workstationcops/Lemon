@@ -105,7 +105,10 @@ export function CompanySwitcherDialog({
     }
     onStatus(
       res.data.valid
-        ? {type: 'success', message: `Valid GSTIN (${res.data.state_name || 'Verified'}).`}
+        ? {
+            type: 'success',
+            message: `GSTIN format looks right (${res.data.state_name || res.data.state_code || 'state checked'}).`,
+          }
         : {type: 'error', message: res.data.error || 'Invalid GSTIN checksum.'},
     );
   }

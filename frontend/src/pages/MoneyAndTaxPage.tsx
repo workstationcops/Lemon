@@ -252,8 +252,13 @@ export function MoneyAndTaxPage({
           {activeTab === 'this_month' && (
             <VStack gap={6} maxWidth={960}>
               {/* 3 restrained summary figures */}
-              <Grid columns={{minWidth: 200}} gap={4}>
-                <Section variant="muted" padding={4}>
+              <Grid
+                columns={{minWidth: 180, max: 3, repeat: 'fit'}}
+                gap={3}
+                width="100%"
+                align="stretch"
+                justify="stretch">
+                <Section variant="muted" padding={4} height="100%" minHeight={104}>
                   <VStack gap={1}>
                     <Text type="supporting" color="secondary">
                       Money settled to bank
@@ -264,7 +269,7 @@ export function MoneyAndTaxPage({
                   </VStack>
                 </Section>
 
-                <Section variant="muted" padding={4}>
+                <Section variant="muted" padding={4} height="100%" minHeight={104}>
                   <VStack gap={1}>
                     <Text type="supporting" color="secondary">
                       Safe tax credit
@@ -275,7 +280,7 @@ export function MoneyAndTaxPage({
                   </VStack>
                 </Section>
 
-                <Section variant="muted" padding={4}>
+                <Section variant="muted" padding={4} height="100%" minHeight={104}>
                   <VStack gap={1}>
                     <Text type="supporting" color="secondary">
                       Needs attention

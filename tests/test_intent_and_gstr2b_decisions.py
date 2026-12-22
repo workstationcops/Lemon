@@ -541,7 +541,8 @@ class TestFounderIntentRouter(unittest.TestCase):
                     ),
                 )
                 self.assertIn("Monthly GST breakdown", gst_reply.content)
-                self.assertIn("Net GST Sales Payable", gst_reply.content)
+                self.assertIn("GST payable", gst_reply.content)
+                self.assertNotIn("Net GST Sales Payable", gst_reply.content)
             finally:
                 set_workspace_store(None)
 

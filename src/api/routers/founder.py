@@ -13,8 +13,17 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse, StreamingResponse
 
 
-from src.ai.founder_chat import DEFAULT_SUGGESTIONS, answer_founder_question
-from src.ai.intent_decisions import DEFAULT_CLARIFYING_QUESTION, route_founder_intent
+from src.ai.founder_chat import (
+    DEFAULT_SUGGESTIONS,
+    STATUTORY_DEADLINE_GUIDE,
+    answer_founder_question,
+    is_deadline_question,
+)
+from src.ai.intent_decisions import (
+    DEFAULT_CLARIFYING_QUESTION,
+    is_vague_founder_prompt,
+    route_founder_intent,
+)
 from src.engine.founder_inbox import build_founder_inbox
 from src.engine.gst import (
     compute_apparel_gst,
@@ -33,6 +42,18 @@ from src.schema import (
     MultiSlabCheckRequest,
     MultiSlabItemInput,
     SafeEndState,
+    WorkspaceStateResponse,
+)
+
+# Known synthetic ship-audit placeholder that must fail closed in chat replies rather than
+# being described as a real supplier registered in a state.
+_PLACEHOLDER_GSTINS = frozenset({"27AABCF1234C1ZA"})
+_NON_PRODUCT_ADVISORY_RE = re.compile(
+    r"\b(rent|landlord|lease|warehouse|income\s+tax|itr|gstin|suspend\w*|composition|"
+    r"lawyer|advocate|legal|reverse\s+charge|rcm|tds)\b|"
+    r"\b(?:claim\w*|credit|itc|input\s+tax).{0,30}\b(?:macbook|laptop|computer|capital\s+goods)\b|"
+    r"\b(?:macbook|laptop|computer|capital\s+goods).{0,30}\b(?:claim\w*|credit|itc|input)\b",
+    re.IGNORECASE,
 )
 
 
@@ -59,7 +80,13 @@ def ask_founder_chat_endpoint(payload: ChatAskRequest) -> JSONResponse:
         return _bill_upload_error("Please enter a plain-English question first.")
     store = get_workspace_store()
     ws = store.get_workspace_state()
-    reply = answer_founder_question(ws, clean_question)
+    sales_gst_payable, prepaid_settled_net_total = _latest_sales_tax_context(store, ws)
+    reply = answer_founder_question(
+        ws,
+        clean_question,
+        sales_gst_payable=sales_gst_payable,
+        prepaid_settled_net_total=prepaid_settled_net_total,
+    )
     user_msg, asst_msg = store.append_chat_exchange(
         clean_question,
         reply.content,
@@ -245,6 +272,76 @@ def _extract_gmail_search_keyword(clean_q: str) -> str:
     return " ".join(tokens[:4])[:80]
 
 
+def _latest_sales_tax_context(
+    store: Any, ws: WorkspaceStateResponse
+) -> tuple[Decimal | None, Decimal | None]:
+    """Derive exact sales GST payable and Razorpay prepaid net from saved sales lines."""
+    sales = ws.latest_sales_recon
+    if sales is None:
+        return None, None
+    period = sales.return_period or ws.active_return_period
+    if not period:
+        period = f"{sales.recon_date.month:02d}{sales.recon_date.year:04d}"
+    getter = getattr(store, "get_latest_sales_summary", None)
+    if not callable(getter):
+        return None, None
+    try:
+        latest = getter(return_period=period)
+    except Exception:
+        return None, None
+    if latest is None:
+        return None, None
+    summary, _recon_date, _run_id = latest
+    if summary.net_gst_sales_total != sales.net_gst_sales_total:
+        return None, None
+    zero = Decimal("0.00")
+    outward_tax = sum(
+        (line.cgst + line.sgst + line.igst for line in summary.outward_lines), zero
+    )
+    credit_tax = sum(
+        (note.cgst + note.sgst + note.igst for note in summary.credit_notes), zero
+    )
+    line_tax = (outward_tax - credit_tax).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    ledger_tax = sum(
+        (
+            posting.cr - posting.dr
+            for posting in summary.trial_balance
+            if posting.account in {"Output_CGST", "Output_SGST", "Output_IGST"}
+        ),
+        zero,
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if summary.trial_balance and ledger_tax != line_tax:
+        return None, None
+    prepaid = summary.prepaid_settled_net_total.quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    return line_tax, prepaid
+
+
+def _asks_to_file_gst_return(q_lower: str) -> bool:
+    if re.search(r"\b(income\s+tax|itr)\b", q_lower):
+        return False
+    return bool(
+        re.search(
+            r"\b(gstr[- ]?[13][ab]?|file\s+.*gst|gst\s+return|submit\s+.*gst|"
+            r"prepare\s+.*gst|file\s+.*return|monthly\s+filing|close\s+this\s+month)\b",
+            q_lower,
+        )
+    )
+
+
+def _looks_like_product_rate_question(q_lower: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(hsn(?:\s+code)?|gst\s+rate\s+(?:on|for|of)|tax\s+rate\s+(?:on|for)|"
+            r"rate\s+of\s+gst\s+on|gst\s+slab|what\s+is\s+the\s+gst\s+rate(?:\s+on)?)\b",
+            q_lower,
+        )
+    ) and not bool(_NON_PRODUCT_ADVISORY_RE.search(q_lower))
+
+
 def _execute_founder_assist(
     payload: FounderAssistRequest,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
@@ -269,7 +366,15 @@ def _execute_founder_assist(
     _emit_step("understand", "done", "Understood your request", clean_q[:100])
 
     route = route_founder_intent(clean_q)
-    if route.used_decisions and route.needs_clarification:
+    should_clarify = (
+        route.used_decisions
+        and route.needs_clarification
+        and route.reason == "clarify_selected"
+        and is_vague_founder_prompt(clean_q)
+    )
+    if not should_clarify and not route.accepted and is_vague_founder_prompt(clean_q):
+        should_clarify = True
+    if should_clarify:
         clarify_text = route.clarifying_question or DEFAULT_CLARIFYING_QUESTION
         _emit_step("clarify", "warning", "Need one quick clarification", clarify_text[:100])
         store.append_chat_exchange(
@@ -292,6 +397,34 @@ def _execute_founder_assist(
         )
     routed_intent = route.intent if route.accepted else None
 
+    # 0. Statutory due-date / deadline question (always states real dates)
+    if is_deadline_question(clean_q):
+        _emit_step(
+            "deadlines",
+            "done",
+            "Checked statutory GST/TDS due dates",
+            "GSTR-1 11th · GSTR-3B 20th · QRMP 22nd/24th · TDS 7th",
+        )
+        store.append_chat_exchange(
+            clean_q, STATUTORY_DEADLINE_GUIDE, mode="deterministic_deadlines"
+        )
+        return FounderAssistResponse(
+            safe_end_state=SafeEndState.AUTO_VERIFIED,
+            reply=STATUTORY_DEADLINE_GUIDE,
+            mode="deterministic_deadlines",
+            card_type="",
+            card_data={},
+            ca_details=(
+                "CGST Act due dates: GSTR-1 11th, GSTR-3B 20th (QRMP 22nd/24th), "
+                "TDS deposit 7th (March 30th April), late fee Rs 50/day (Nil Rs 20/day) + 18% p.a."
+            ),
+            suggested_followups=(
+                "File my GST return now",
+                "What needs my approval right now?",
+            ),
+            pending_approval_count=ws.pending_approval_count,
+        )
+
     # 1. Explicit 15-character GSTIN check
     gstin_match = re.search(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", clean_q.upper())
     if gstin_match and (
@@ -304,20 +437,39 @@ def _execute_founder_assist(
         gstin_val = gstin_match.group(0)
         _emit_step("gstin", "running", f"Checking GSTIN {gstin_val}", "Running Mod-36 checksum & state code validation")
         g_res = validate_gstin(gstin_val)
-        _emit_step("gstin", "done", f"Validated GSTIN {gstin_val}", g_res.state_name or g_res.state_code or "Checked")
-        reply_txt = (
-            f"Yes, {gstin_val} is a valid GST number registered in {g_res.state_name or g_res.state_code}."
-            if g_res.valid
-            else f"{gstin_val} does not look valid ({g_res.error}). Ask your supplier to double-check it."
-        )
+        is_placeholder = gstin_val in _PLACEHOLDER_GSTINS
+        format_ok = bool(g_res.valid) and not is_placeholder
+        if format_ok:
+            state_label = g_res.state_name or g_res.state_code or "state checked"
+            _emit_step("gstin", "done", f"Checked GSTIN format {gstin_val}", state_label)
+            reply_txt = (
+                f"{gstin_val}: GSTIN format looks right ({state_label}) — check gst.gov.in "
+                "to confirm it is active before claiming input tax credit."
+            )
+        else:
+            if is_placeholder:
+                fail_reason = "checksum fails for this placeholder GSTIN"
+            else:
+                fail_reason = g_res.error or "checksum or structure validation failed"
+            _emit_step("gstin", "warning", f"GSTIN check failed {gstin_val}", fail_reason)
+            reply_txt = (
+                f"{gstin_val} is NOT a valid GSTIN ({fail_reason}). Ask your supplier to "
+                "double-check the 15-character GST number before booking any bill."
+            )
         store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_gstin_check")
+        card_data = g_res.model_dump(mode="json")
+        card_data["valid"] = format_ok
         return FounderAssistResponse(
-            safe_end_state=SafeEndState.AUTO_VERIFIED if g_res.valid else SafeEndState.NEEDS_REVIEW,
+            safe_end_state=SafeEndState.AUTO_VERIFIED if format_ok else SafeEndState.NEEDS_REVIEW,
             reply=reply_txt,
             mode="deterministic_gstin_check",
             card_type="gstin_check",
-            card_data=g_res.model_dump(mode="json"),
-            ca_details=f"GSTN Mod-36 checksum validation for {gstin_val} ({g_res.state_code}).",
+            card_data=card_data,
+            ca_details=(
+                f"GSTN Mod-36 structure/checksum check for {gstin_val}: "
+                f"{'format looks right' if format_ok else 'invalid / checksum failed'} "
+                f"(state code {g_res.state_code or 'unknown'}). Portal activation is not verified."
+            ),
             pending_approval_count=ws.pending_approval_count,
         )
 
@@ -366,27 +518,19 @@ def _execute_founder_assist(
             )
 
     # 3. Price / Discount / Coupon Cliff check
-    has_price_keyword = any(
-        k in q_lower
-        for k in (
-            "discount",
-            "off",
-            "coupon",
-            "cliff",
-            "dead zone",
-            "mrp",
-            "price",
-            "jacket",
-            "hoodie",
-            "tee",
-            "kurta",
-            "shirt",
-            "apparel",
+    has_price_keyword = bool(
+        re.search(
+            r"\b(discount\w*|coupon\w*|cliff|dead\s+zone|mrp|price\w*|jacket\w*|"
+            r"hoodie\w*|t-?shirts?|tees?|kurta\w*|shirts?|apparel|"
+            r"\d+(?:\.\d+)?\s*%\s*off|percent\s+off)\b",
+            q_lower,
         )
     )
-    has_price_intent = routed_intent in {None, "product_gst_rate_hsn"} and (
-        routed_intent == "product_gst_rate_hsn" or has_price_keyword
-    )
+    has_price_intent = routed_intent in {
+        None,
+        "product_gst_rate_hsn",
+        "gst_credit_and_payable",
+    } and (routed_intent == "product_gst_rate_hsn" or has_price_keyword)
     if has_price_intent:
         extracted = _extract_price_and_discount(clean_q)
         if extracted is not None:
@@ -582,9 +726,9 @@ def _execute_founder_assist(
             )
 
     # 4. Product HSN / Tax Rate lookup
-    if routed_intent == "product_gst_rate_hsn" or (
-        routed_intent is None
-        and any(k in q_lower for k in ("hsn", "tax rate for", "gst rate on", "gst on ", "slab for"))
+    if (routed_intent == "product_gst_rate_hsn" and not _NON_PRODUCT_ADVISORY_RE.search(q_lower)) or (
+        routed_intent in {None, "gst_credit_and_payable"}
+        and _looks_like_product_rate_question(q_lower)
     ):
         kw = re.sub(
             r"\b(what|is|the|hsn|code|gst|tax|rate|slab|for|on|of|a|an|in|india|"
@@ -812,13 +956,24 @@ def _execute_founder_assist(
     )
     if routed_intent == "monthly_gst_filing" or (
         routed_intent is None
-        and any(k in q_lower for k in ("close this month", "file gst", "monthly filing", "gstr-3b", "gstr-1"))
+        and _asks_to_file_gst_return(q_lower)
         and not has_vendor_filing_question
     ):
-        _emit_step("filing", "done", "Prepared Monthly Filing workflow", "")
+        _emit_step(
+            "filing",
+            "done",
+            "Prepared Monthly Filing workflow",
+            "GSTR-1 by 11th · GSTR-3B by 20th (QRMP 22nd/24th)",
+        )
         reply_txt = (
-            "Let's close your month in 3 calm steps: check your sales & bills, review supplier bills "
-            "before the 14th, and prepare your return or send it to your CA."
+            "Let's close your month in calm steps with real dates:\n"
+            "- 1. Reconcile sales, RTO credit notes, bank payouts and COD cash in Money & Tax.\n"
+            "- 2. Review pending supplier bills and match GSTR-2B credit before claiming ITC.\n"
+            "- 3. File GSTR-1 by the 11th of the following month (monthly), or by the 13th after "
+            "the quarter under QRMP.\n"
+            "- 4. File GSTR-3B by the 20th of the following month (or the 22nd/24th after the "
+            "quarter under QRMP) and pay any tax due.\n"
+            "TDS deposit is due by the 7th of the next month (March TDS by 30th April)."
         )
         store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_shortcut")
         return FounderAssistResponse(
@@ -989,7 +1144,7 @@ def _execute_founder_assist(
                 ca_details=(
                     (
                         f"Direct read-only TLS IMAP sync ({sync_res.query_used}) over port 993 "
-                        "with BODY.PEEK[] and GST & company screening."
+                        "in read-only mode (never deletes or marks emails read) with GST & company screening."
                     )
                     if sync_res.mode == "live_imap"
                     else (
@@ -1035,10 +1190,12 @@ def _execute_founder_assist(
         else:
             reply_txt = (
                 "Automatically fetching email bills works two ways in Setup: (1) Direct Local IMAP "
-                "— connect straight from this computer over TLS port 993 with a 16-character App "
-                "Password and no cloud proxy, or (2) 1-Click Google via Composio — add a free "
-                "COMPOSIO_API_KEY to your local .env file and sign in with Google. Until then, you "
-                "can drop any bill PDF, photo, or CSV directly into this chat."
+                "— connect straight from this computer over TLS port 993 in read-only mode (never "
+                "deletes or marks emails read) with a 16-character App Password and no cloud proxy, "
+                "or (2) 1-Click Google via Composio — save a free COMPOSIO_API_KEY securely in "
+                "Setup secrets (or run 'lemon secrets set COMPOSIO_API_KEY' on this computer) and "
+                "sign in with Google. Until then, you can drop any bill PDF, photo, or CSV directly "
+                "into this chat."
             )
             imap_status = get_imap_client().get_status()
             g_data = {
@@ -1057,7 +1214,7 @@ def _execute_founder_assist(
             card_type="gmail_connect",
             card_data=g_data,
             ca_details=(
-                "Direct read-only TLS IMAP sync (BODY.PEEK[], port 993; no cloud proxy)."
+                "Direct read-only TLS IMAP sync (port 993; never deletes or marks emails read; no cloud proxy)."
                 if g_status.provider == "imap"
                 else (
                     "Read-only Composio Gmail allowlist (GMAIL_FETCH_EMAILS, GMAIL_GET_ATTACHMENT, GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID only)."
@@ -1075,7 +1232,14 @@ def _execute_founder_assist(
         f"Checking {ws.brand_profile.brand_name} workspace",
         f"{ws.total_bills} saved bill(s) · {ws.pending_approval_count} awaiting review",
     )
-    reply = answer_founder_question(ws, clean_q, precomputed_route=route)
+    sales_gst_payable, prepaid_settled_net_total = _latest_sales_tax_context(store, ws)
+    reply = answer_founder_question(
+        ws,
+        clean_q,
+        precomputed_route=route,
+        sales_gst_payable=sales_gst_payable,
+        prepaid_settled_net_total=prepaid_settled_net_total,
+    )
     _emit_step(
         "ws_read",
         "done",

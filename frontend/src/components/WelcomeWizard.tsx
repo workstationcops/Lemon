@@ -57,7 +57,11 @@ export function WelcomeWizard({
   } | null>(null);
   const [turnover, setTurnover] = useState('1200000.00');
   const [nameError, setNameError] = useState('');
-  const [uploadedSummary, setUploadedSummary] = useState('');
+  const [uploadedFeedback, setUploadedFeedback] = useState<{
+    status: 'success' | 'warning' | 'error';
+    title: string;
+    description: string;
+  } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -80,7 +84,7 @@ export function WelcomeWizard({
       }
       setGstinNote({
         type: 'success',
-        message: `Verified GST number (${res.data.state_name || res.data.state_code}).`,
+        message: `GSTIN format looks right (${res.data.state_name || res.data.state_code || 'state checked'}).`,
       });
     } else {
       setGstinNote({
@@ -153,9 +157,53 @@ export function WelcomeWizard({
     const outcome = await routeUploadedFile(file, savedProfile);
     setIsUploading(false);
     if (outcome.kind === 'sales_csv_pair_needed') {
-      setUploadedSummary(`Attached ${outcome.filename}. Finish setup to match it in Money & Tax.`);
+      setUploadedFeedback({
+        status: 'warning',
+        title: 'Pair this sales file to check it',
+        description: `Attached ${outcome.filename}. Finish setup to match it in Money & Tax.`,
+      });
+    } else if (outcome.kind === 'unsupported') {
+      setUploadedFeedback({
+        status: 'error',
+        title: 'Could not read file',
+        description: `${outcome.title} — ${outcome.message}`,
+      });
     } else {
-      setUploadedSummary(`${outcome.title} — ${outcome.message}`);
+      const safeEndState =
+        outcome.kind === 'bill' && outcome.bill
+          ? outcome.bill.safe_end_state
+          : outcome.status === 'success'
+            ? 'auto_verified'
+            : outcome.status === 'warning'
+              ? 'needs_review'
+              : 'hard_integrity_block';
+      const combinedText = `${outcome.title} ${outcome.message}`;
+      const hasBillError =
+        safeEndState === 'hard_integrity_block' ||
+        safeEndState === 'needs_review' ||
+        outcome.status === 'error' ||
+        /bill math is broken|could not|failed|broken/i.test(combinedText);
+      const isWarning =
+        safeEndState === 'needs_review' ||
+        outcome.status === 'warning' ||
+        /needs attention|review|to-do/i.test(combinedText);
+      const status: 'success' | 'warning' | 'error' =
+        safeEndState === 'hard_integrity_block' || outcome.status === 'error'
+          ? 'error'
+          : hasBillError || isWarning
+            ? 'warning'
+            : 'success';
+      const title =
+        status === 'error'
+          ? 'Could not read file'
+          : status === 'warning'
+            ? 'Bill needs attention'
+            : outcome.title || 'File saved cleanly';
+      setUploadedFeedback({
+        status,
+        title,
+        description: `${outcome.title} — ${outcome.message}`,
+      });
     }
   }
 
@@ -322,16 +370,20 @@ export function WelcomeWizard({
                   type="file"
                   accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.json"
                   hidden
-                  onChange={(e) => void handleFirstFile(e.target.files?.[0])}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    void handleFirstFile(file);
+                  }}
                 />
               </HStack>
 
-              {uploadedSummary && (
+              {uploadedFeedback && (
                 <Banner
-                  status="success"
+                  status={uploadedFeedback.status}
                   collapsible={false}
-                  title="File checked"
-                  description={uploadedSummary}
+                  title={uploadedFeedback.title}
+                  description={uploadedFeedback.description}
                 />
               )}
 

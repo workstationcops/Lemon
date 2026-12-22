@@ -252,12 +252,15 @@ export function SetupPage({
       setGstinCheck(null);
       return;
     }
-    const res = await apiGet<{valid?: boolean; state_name?: string; error?: string}>(
+    const res = await apiGet<{valid?: boolean; state_name?: string; state_code?: string; error?: string}>(
       `/api/v1/gst/validate-gstin/${encodeURIComponent(clean)}`,
     );
     setGstinCheck(
       res.data.valid
-        ? {type: 'success', message: `Valid GSTIN (${res.data.state_name || 'Verified'}).`}
+        ? {
+            type: 'success',
+            message: `GSTIN format looks right (${res.data.state_name || res.data.state_code || 'state checked'}).`,
+          }
         : {type: 'error', message: res.data.error || 'Invalid GSTIN checksum.'},
     );
   }
@@ -583,7 +586,7 @@ export function SetupPage({
   function renderPanelContent() {
     if (activeSection === 'business') {
       return (
-        <VStack gap={5} maxWidth={640}>
+        <VStack gap={5} width="100%">
           <VStack gap={1}>
             <Heading level={2}>Your Business</Heading>
             <Text color="secondary">
@@ -659,7 +662,7 @@ export function SetupPage({
     if (activeSection === 'connections') {
       return (
         <Suspense fallback={<RouteLoader label="Loading connections…" />}>
-          <VStack gap={4} maxWidth={720}>
+          <VStack gap={4} width="100%">
             <VStack gap={1}>
               <Heading level={2}>Connected Accounts</Heading>
               <Text color="secondary">
@@ -679,7 +682,7 @@ export function SetupPage({
 
     if (activeSection === 'ca') {
       return (
-        <VStack gap={5} maxWidth={680}>
+        <VStack gap={5} width="100%">
           <VStack gap={1}>
             <Heading level={2}>My CA / CS</Heading>
             <Text color="secondary">
@@ -830,7 +833,7 @@ export function SetupPage({
     }
 
     return (
-      <VStack gap={5} maxWidth={640}>
+      <VStack gap={5} width="100%">
         <VStack gap={1}>
           <Heading level={2}>Backup, Appearance & Sample</Heading>
           <Text color="secondary">
@@ -1182,47 +1185,51 @@ export function SetupPage({
       }
       content={
         <LayoutContent role="main" padding={5} isScrollable>
-          {showMobileList ? (
-            <VStack gap={4}>
-              <Heading level={1}>Setup</Heading>
-              <List density="spacious" hasDividers edge="flush">
-                {NAV_SECTIONS.map((sec) => (
-                  <ListItem
-                    key={sec.id}
-                    label={sec.label}
-                    startContent={<Icon icon={sec.icon} size="sm" />}
-                    onClick={() => {
-                      onChangeSection(sec.id);
-                      setMobileShowContent(true);
-                    }}
-                  />
-                ))}
-              </List>
-            </VStack>
-          ) : (
-            <VStack gap={4}>
-              {isNarrow && (
-                <HStack>
-                  <Button
-                    label="All setup sections"
-                    variant="ghost"
-                    size="sm"
-                    icon={<Icon icon={ArrowLeftIcon} size="sm" />}
-                    onClick={() => setMobileShowContent(false)}
-                  />
-                </HStack>
+          <VStack width="100%" hAlign="center">
+            <VStack gap={4} width="100%" maxWidth={720}>
+              {showMobileList ? (
+                <VStack gap={4} width="100%">
+                  <Heading level={1}>Setup</Heading>
+                  <List density="spacious" hasDividers edge="flush">
+                    {NAV_SECTIONS.map((sec) => (
+                      <ListItem
+                        key={sec.id}
+                        label={sec.label}
+                        startContent={<Icon icon={sec.icon} size="sm" />}
+                        onClick={() => {
+                          onChangeSection(sec.id);
+                          setMobileShowContent(true);
+                        }}
+                      />
+                    ))}
+                  </List>
+                </VStack>
+              ) : (
+                <VStack gap={4} width="100%">
+                  {isNarrow && (
+                    <HStack>
+                      <Button
+                        label="All setup sections"
+                        variant="ghost"
+                        size="sm"
+                        icon={<Icon icon={ArrowLeftIcon} size="sm" />}
+                        onClick={() => setMobileShowContent(false)}
+                      />
+                    </HStack>
+                  )}
+                  {(workspace.notice || actionNotice) && (
+                    <Banner
+                      status="info"
+                      collapsible={false}
+                      title="Good to know"
+                      description={workspace.notice || actionNotice}
+                    />
+                  )}
+                  {renderPanelContent()}
+                </VStack>
               )}
-              {(workspace.notice || actionNotice) && (
-                <Banner
-                  status="info"
-                  collapsible={false}
-                  title="Good to know"
-                  description={workspace.notice || actionNotice}
-                />
-              )}
-              {renderPanelContent()}
             </VStack>
-          )}
+          </VStack>
         </LayoutContent>
       }
     />

@@ -1,4 +1,4 @@
-import {Suspense, lazy, useRef, useState} from 'react';
+import {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {
@@ -87,7 +87,19 @@ export function AskLemonPage({
   const [artifactOpen, setArtifactOpen] = useState<'browser_copilot' | null>(null);
   const inputRef = useRef<ChatComposerInputHandle>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const turnEndRef = useRef<HTMLElement | null>(null);
   const panelResizable = useResizable({defaultSize: 400, minWidth: 320, maxWidth: 560});
+  const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
+  const lastTurnId = lastTurn?.id ?? '';
+  const lastTurnContentLength = lastTurn?.content.length ?? 0;
+  const lastTurnStreaming = Boolean(lastTurn?.isStreaming);
+
+  useEffect(() => {
+    if (!lastTurnId) {
+      return;
+    }
+    turnEndRef.current?.scrollIntoView({behavior: 'smooth', block: 'end'});
+  }, [lastTurnId, lastTurnContentLength, lastTurnStreaming]);
 
   async function downloadCAPack(format: 'tally_xml' | 'zoho_csv' | 'gstr2b_csv' | 'gstr3b_json') {
     const activeGstin = isSampleMode
@@ -314,10 +326,40 @@ export function AskLemonPage({
     }
 
     if (type === 'file_result') {
-      const status = (data.status as 'success' | 'warning' | 'error') || 'success';
+      const rawStatus = String(data.status ?? '');
+      const safeEndState = String(data.safe_end_state ?? '');
+      const titleText = String(data.title ?? '').trim();
+      const messageText = String(data.message ?? '');
+      const combined = `${titleText} ${messageText}`;
+      const looksFailed =
+        rawStatus === 'error' ||
+        safeEndState === 'hard_integrity_block' ||
+        /bill math is broken|could not read|failed|error/i.test(combined);
+      const looksWarning =
+        rawStatus === 'warning' ||
+        safeEndState === 'needs_review' ||
+        /needs attention|review|to-do|pending/i.test(combined);
+      const variant: 'success' | 'warning' | 'error' = looksFailed
+        ? 'error'
+        : looksWarning
+          ? 'warning'
+          : 'success';
+      const label =
+        variant === 'error'
+          ? 'Could not read file'
+          : variant === 'warning'
+            ? 'Bill needs attention'
+            : titleText && !/^file checked$/i.test(titleText)
+              ? titleText
+              : 'File saved cleanly';
       return (
-        <HStack gap={2} vAlign="center">
-          <StatusDot variant={status} label={String(data.title ?? 'File checked')} />
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <StatusDot variant={variant} label={label} />
+          {messageText && variant !== 'success' && (
+            <Text type="supporting" color="secondary">
+              {messageText}
+            </Text>
+          )}
           <Button
             label="See in To-Do"
             variant="ghost"
@@ -642,6 +684,7 @@ export function AskLemonPage({
                           </ChatMessageBubble>
                         </ChatMessage>
                       ))}
+                      <VStack ref={turnEndRef} gap={0} />
                     </ChatMessageList>
                   </ChatLayout>
                 </StackItem>

@@ -223,7 +223,7 @@ class TestF06SQLiteAndChat(unittest.TestCase):
                 r_live = answer_founder_question(
                     seeded_ws, "How much GST credit is safe?", gateway=live_gw
                 )
-                self.assertEqual(r_live.mode, "live_gemini-2.5-flash")
+                self.assertEqual(r_live.mode, "gemini_grounded")
                 self.assertIn("10,930.00", r_live.content)
 
             with patch.object(live_gw, "complete", side_effect=RuntimeError("network timeout")):
