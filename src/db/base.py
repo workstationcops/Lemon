@@ -12,7 +12,7 @@ import uuid
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -49,6 +49,21 @@ def _new_id(prefix: str) -> str:
 
 def _new_uuid_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4()}"
+
+
+def _stored_draft(draft_json: str, updated_at: str) -> PurchaseBillDraft:
+    """Parse a stored draft and backfill received_on from its updated_at ISO date."""
+    draft = PurchaseBillDraft.model_validate_json(draft_json)
+    if draft.received_on is not None:
+        return draft
+    raw_updated = (updated_at or "").strip()
+    if len(raw_updated) < 10:
+        return draft
+    try:
+        received = date.fromisoformat(raw_updated[:10])
+    except ValueError:
+        return draft
+    return draft.model_copy(update={"received_on": received})
 
 
 class DatabaseCore:
@@ -375,7 +390,7 @@ class DatabaseCore:
             ).fetchall()
         out: list[tuple[int, PurchaseBillDraft, str, str, str, str]] = []
         for row in rows:
-            draft = PurchaseBillDraft.model_validate_json(str(row["draft_json"]))
+            draft = _stored_draft(str(row["draft_json"]), str(row["updated_at"]))
             out.append(
                 (
                     int(row["sort_order"]),

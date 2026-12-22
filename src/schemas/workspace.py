@@ -10,7 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.schemas.common import EntityType, MAX_SAFE_MONEY, SafeEndState
 from src.schemas.gst import Posting, ReconciliationException
-from src.schemas.bills import PurchaseBillDraft, PurchaseBillResult
+from src.schemas.bills import (
+    ExpenseCategory,
+    PurchaseBillDraft,
+    PurchaseBillResult,
+    ReverseChargeKind,
+)
 from src.schemas.gstr2b import VendorWhatsAppNudge
 
 __all__ = [
@@ -246,11 +251,28 @@ class WorkspaceBillApproveRequest(BaseModel):
         default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
     clear_invoice_date: bool = False
+    place_of_supply: str | None = None
+    hsn_or_sac: str | None = None
+    description: str | None = None
+    currency: str | None = None
+    usd_amount: Decimal | None = Field(
+        default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
+    )
     taxable_value: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
     cgst: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
     sgst: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
     igst: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
     total_amount: Decimal | None = Field(default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    round_off: Decimal | None = Field(
+        default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
+    )
+    other_charges: Decimal | None = Field(
+        default=None, ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
+    )
+    founder_category: ExpenseCategory | None = None
+    rcm_choice: ReverseChargeKind | None = None
+    claim_credit: bool | None = None
+    buyer_gstin_on_bill: bool | None = None
     fx_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("100000.00"))
     fx_rate_source: str | None = None
     fx_rate_date: date | None = None

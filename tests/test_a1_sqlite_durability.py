@@ -395,7 +395,7 @@ class TestA1SQLiteDurability(unittest.TestCase):
             )
             res_prev, ws_fy = store.save_purchase_bill(prior_fy_alpha, booking_date=date(2026, 3, 20))
             self.assertEqual(ws_fy.total_bills, 3)
-            self.assertEqual(ws_fy.auto_verified_bills_count, 3)
+            self.assertEqual(ws_fy.auto_verified_bills_count, 2)
             self.assertNotEqual(res_prev.bill_id, res_a.bill_id)
 
     def test_24_thread_concurrent_bill_updates_lose_zero_fields(self) -> None:

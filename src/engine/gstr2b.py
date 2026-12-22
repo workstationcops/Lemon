@@ -33,6 +33,7 @@ from src.schema import (
     PurchaseBillDraft,
     PurchaseBillResult,
     ReconciliationException,
+    ReverseChargeKind,
     SafeEndState,
     TriageBucket,
     VendorWhatsAppNudge,
@@ -720,7 +721,7 @@ def reconcile_gstr2b(
             mismatch_cnt += 1
             continue
 
-        # 2. Foreign SaaS RCM bills settle in Table 3.1(d) & 4(A)(3), NOT supplier GSTR-2B
+        # 2. Reverse-charge bills settle in Table 3.1(d) & 4(A)(3), NOT supplier GSTR-2B
         if bill.is_rcm:
             rcm_cnt += 1
             rcm_2b_idx: int | None = None
@@ -729,54 +730,86 @@ def reconcile_gstr2b(
             rcm_section = (
                 gstr2b_doc.invoices[rcm_2b_idx].section if rcm_2b_idx is not None else "b2b"
             )
+            rcm_igst = _q(bill.rcm_igst_payable)
+            rcm_cgst = _q(bill.rcm_cgst_payable)
+            rcm_sgst = _q(bill.rcm_sgst_payable)
+            rcm_tax = _q(rcm_igst + rcm_cgst + rcm_sgst)
+            is_legacy_or_import = bill.rcm_kind == ReverseChargeKind.NONE or (
+                bill.rcm_kind == ReverseChargeKind.IMPORT_OF_SERVICES
+            )
+            if is_legacy_or_import:
+                supplier_gstin = "FOREIGN_SAAS"
+                if bill.posted_to_ledger:
+                    posted_action = (
+                        f"Self-assessed 18% RCM IGST (Rs {rcm_igst}) paid in "
+                        "Table 3.1(d) and claimed in Table 4(A)(3) — does not appear in GSTR-2B."
+                    )
+                else:
+                    pending_narration = (
+                        f"Confirm FX rate on Foreign SaaS bill '{bill.invoice_no}' "
+                        f"({bill.vendor_name}) before booking Table 4(A)(3) RCM ITC."
+                    )
+                    pending_action = (
+                        "Approve Foreign SaaS FX rate in Bill Vault to claim in Table 4(A)(3)."
+                    )
+            else:
+                supplier_gstin = bill.vendor_gstin.strip().upper() or "UNREGISTERED"
+                posted_action = (
+                    f"You pay this Rs {rcm_tax} GST yourself (reverse charge, Table 3.1(d)) "
+                    "and claim it in Table 4(A)(3)."
+                )
+                pending_narration = (
+                    f"Confirm reverse charge on bill '{bill.invoice_no or bill.bill_id}' "
+                    f"({bill.vendor_name}) first."
+                )
+                pending_action = pending_narration
             if bill.posted_to_ledger:
                 _add_heads(
                     heads_4a3,
-                    {"igst": _q(bill.rcm_igst_payable), "cgst": ZERO, "sgst": ZERO, "cess": ZERO},
+                    {
+                        "igst": rcm_igst,
+                        "cgst": rcm_cgst,
+                        "sgst": rcm_sgst,
+                        "cess": ZERO,
+                    },
                 )
                 items.append(
                     GSTR2BMatchItem(
                         status=GSTR2BMatchStatus.RCM_SELF_ASSESSED,
-                        supplier_gstin="FOREIGN_SAAS",
+                        supplier_gstin=supplier_gstin,
                         supplier_name=bill.vendor_name,
                         invoice_no=bill.invoice_no or bill.bill_id,
                         invoice_date=bill.invoice_date,
                         books_taxable=bill.taxable_value,
-                        books_tax=bill.rcm_igst_payable,
+                        books_tax=rcm_tax,
                         safe_claimable_itc=ZERO,
-                        action_required=(
-                            f"Self-assessed 18% RCM IGST (Rs {bill.rcm_igst_payable}) paid in "
-                            "Table 3.1(d) and claimed in Table 4(A)(3) — does not appear in GSTR-2B."
-                        ),
+                        action_required=posted_action,
                         section=rcm_section,
                         gstr3b_table="4(A)(3)",
                     )
                 )
             else:
-                at_risk_total += bill.rcm_igst_payable
+                at_risk_total += rcm_tax
                 _add_ex(
                     exceptions,
                     code="RCM_BILL_PENDING_APPROVAL",
                     severity=SafeEndState.NEEDS_REVIEW,
                     bucket=TriageBucket.C,
-                    amount_diff=bill.rcm_igst_payable,
-                    narration=(
-                        f"Confirm FX rate on Foreign SaaS bill '{bill.invoice_no}' "
-                        f"({bill.vendor_name}) before booking Table 4(A)(3) RCM ITC."
-                    ),
+                    amount_diff=rcm_tax,
+                    narration=pending_narration,
                     ref=bill.bill_id,
                 )
                 items.append(
                     GSTR2BMatchItem(
                         status=GSTR2BMatchStatus.RCM_SELF_ASSESSED,
-                        supplier_gstin="FOREIGN_SAAS",
+                        supplier_gstin=supplier_gstin,
                         supplier_name=bill.vendor_name,
                         invoice_no=bill.invoice_no or bill.bill_id,
                         invoice_date=bill.invoice_date,
                         books_taxable=bill.taxable_value,
-                        books_tax=bill.rcm_igst_payable,
-                        at_risk_itc=bill.rcm_igst_payable,
-                        action_required="Approve Foreign SaaS FX rate in Bill Vault to claim in Table 4(A)(3).",
+                        books_tax=rcm_tax,
+                        at_risk_itc=rcm_tax,
+                        action_required=pending_action,
                         section=rcm_section,
                         gstr3b_table="4(A)(3)",
                     )

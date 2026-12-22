@@ -26,6 +26,11 @@ from src.engine.gst import (
     validate_gstin,
 )
 from src.engine.ledger import Ledger
+from src.engine.reverse_charge import (
+    ReverseChargeFinding,
+    detect_reverse_charge,
+    reverse_charge_tax,
+)
 from src.ingest.shopify_csv import normalize_state_code
 from src.schema import (
     ExpenseCategory,
@@ -34,6 +39,7 @@ from src.schema import (
     PurchaseBillDraft,
     PurchaseBillResult,
     ReconciliationException,
+    ReverseChargeKind,
     SafeEndState,
     TriageBucket,
     default_today_ist,
@@ -45,6 +51,8 @@ HUNDRED = Decimal("100")
 RATE_18 = Decimal("0.18")
 CONFIDENCE_AUTO_APPROVE_THRESHOLD = Decimal("0.90")
 ROUNDING_TOLERANCE = Decimal("0.05")
+RUPEE_ROUNDING = Decimal("1.00")
+MAX_PRINTED_ROUND_OFF = Decimal("10.00")
 RATE_TOLERANCE_PCT = Decimal("1.50")
 TDS_194C_SINGLE_THRESHOLD = Decimal("30000.00")
 
@@ -111,6 +119,31 @@ EXPENSE_ACCOUNT_MAP: dict[ExpenseCategory, str] = {
 GOODS_CATEGORIES = frozenset(
     {ExpenseCategory.INVENTORY_GOODS, ExpenseCategory.PACKAGING_GOODS}
 )
+CONFIRMED_CATEGORIES = frozenset(
+    {
+        ExpenseCategory.INVENTORY_GOODS,
+        ExpenseCategory.PACKAGING_GOODS,
+        ExpenseCategory.META_ADS_SERVICE,
+        ExpenseCategory.LOGISTICS_SERVICE,
+        ExpenseCategory.PAYMENT_GATEWAY_SERVICE,
+    }
+)
+RCM_SKIP_DETECTION_CATEGORIES = frozenset(
+    {
+        ExpenseCategory.INVENTORY_GOODS,
+        ExpenseCategory.PACKAGING_GOODS,
+        ExpenseCategory.META_ADS_SERVICE,
+        ExpenseCategory.PAYMENT_GATEWAY_SERVICE,
+    }
+)
+SELF_INVOICE_RCM_KINDS = frozenset(
+    {
+        ReverseChargeKind.LEGAL,
+        ReverseChargeKind.COMMERCIAL_RENT,
+        ReverseChargeKind.RESIDENTIAL_RENT,
+        ReverseChargeKind.SECURITY,
+    }
+)
 GOODS_HSN_PREFIXES = (
     "19",
     "21",
@@ -156,11 +189,29 @@ def _add_ex(
     )
 
 
+def itc_claim_deadline(invoice_date: date) -> date:
+    """Return the Section 16(4) ITC claim deadline (30 November after the invoice FY)."""
+    if invoice_date.month >= 4:
+        return date(invoice_date.year + 1, 11, 30)
+    return date(invoice_date.year, 11, 30)
+
+
+def _confirmed_category(draft: PurchaseBillDraft) -> ExpenseCategory | None:
+    raw = (
+        draft.founder_category
+        if draft.founder_category is not None
+        else (draft.category_hint if draft.founder_approved else None)
+    )
+    return raw if raw in CONFIRMED_CATEGORIES else None
+
+
 def _classify_bill(
     draft: PurchaseBillDraft,
     vendor_gstin_valid: bool,
-) -> tuple[ExpenseCategory, bool, bool]:
-    """Deterministically classify expense bucket, RCM status, and Sec 17(5) ITC block."""
+    warnings: list[str],
+) -> tuple[ExpenseCategory, bool]:
+    """Deterministically classify expense bucket and Sec 17(5) ITC block."""
+    _ = vendor_gstin_valid
     haystack = " ".join(
         [
             draft.vendor_name,
@@ -169,64 +220,76 @@ def _classify_bill(
         ]
     )
     hsn = re.sub(r"[^0-9]", "", draft.hsn_or_sac or "")
-    currency = (draft.currency or "INR").strip().upper()
+    if hsn in BLOCKED_SAC_CODES:
+        return ExpenseCategory.BLOCKED_SEC_17_5, True
 
-    # 1. Explicit Sec 17(5) hint or blocked SAC code takes highest compliance priority
+    founder_cat = draft.founder_category
+    if founder_cat in CONFIRMED_CATEGORIES:
+        if BLOCKED_KEYWORD_RE.search(haystack):
+            warnings.append(
+                "You marked this as a business cost. GST on food, drinks or personal use cannot be claimed."
+            )
+        return founder_cat, False
+    if founder_cat == ExpenseCategory.BLOCKED_SEC_17_5:
+        return ExpenseCategory.BLOCKED_SEC_17_5, True
     if (
         draft.sec_17_5_hint
         or draft.category_hint == ExpenseCategory.BLOCKED_SEC_17_5
-        or hsn in BLOCKED_SAC_CODES
     ):
-        return ExpenseCategory.BLOCKED_SEC_17_5, False, True
+        return ExpenseCategory.BLOCKED_SEC_17_5, True
+    if founder_cat == ExpenseCategory.OTHER_OVERHEAD:
+        if BLOCKED_KEYWORD_RE.search(haystack):
+            return ExpenseCategory.BLOCKED_SEC_17_5, True
+        return ExpenseCategory.OTHER_OVERHEAD, False
 
-    # 2. Foreign SaaS Reverse Charge (only when vendor has no valid Indian GSTIN)
-    is_foreign_vendor = bool(FOREIGN_SAAS_VENDOR_RE.search(haystack))
-    if not vendor_gstin_valid and (
-        draft.is_rcm_hint
-        or draft.category_hint == ExpenseCategory.FOREIGN_SAAS_RCM
-        or currency == "USD"
-        or draft.usd_amount > ZERO
-        or is_foreign_vendor
-    ):
-        return ExpenseCategory.FOREIGN_SAAS_RCM, True, False
+    approved_hint_confirmed = (
+        draft.founder_approved
+        and draft.founder_category is None
+        and draft.category_hint in CONFIRMED_CATEGORIES
+    )
 
-    # 3. Authoritative HSN / SAC codes win over free-text keywords (e.g. 481910 food-grade cartons)
+    # Authoritative HSN / SAC codes win over free-text keywords (e.g. 481910 cartons)
     if hsn.startswith(("998365", "998361")):
-        return ExpenseCategory.META_ADS_SERVICE, False, False
+        return ExpenseCategory.META_ADS_SERVICE, False
     if hsn.startswith(("996812", "996511", "9968")):
-        return ExpenseCategory.LOGISTICS_SERVICE, False, False
+        return ExpenseCategory.LOGISTICS_SERVICE, False
     if hsn.startswith(("997159", "997158", "9971")):
-        return ExpenseCategory.PAYMENT_GATEWAY_SERVICE, False, False
+        return ExpenseCategory.PAYMENT_GATEWAY_SERVICE, False
     if hsn.startswith(("4819", "3923", "4821")):
-        return ExpenseCategory.PACKAGING_GOODS, False, False
+        return ExpenseCategory.PACKAGING_GOODS, False
     if hsn.startswith(GOODS_HSN_PREFIXES):
-        return ExpenseCategory.INVENTORY_GOODS, False, False
+        return ExpenseCategory.INVENTORY_GOODS, False
 
-    # 4. Sec 17(5) hospitality/personal keyword block MUST beat weak category hints (e.g. OTHER_OVERHEAD)
+    # Sec 17(5) hospitality/personal keyword block beats weak hints/keywords
     if BLOCKED_KEYWORD_RE.search(haystack):
-        return ExpenseCategory.BLOCKED_SEC_17_5, False, True
+        if approved_hint_confirmed:
+            warnings.append(
+                "You marked this as a business cost. GST on food, drinks or personal use cannot be claimed."
+            )
+        else:
+            return ExpenseCategory.BLOCKED_SEC_17_5, True
 
-    # 5. Respect explicit domestic category hint if provided (except weak OTHER_OVERHEAD before keywords)
+    # Respect explicit domestic category hint if provided (except weak OTHER_OVERHEAD)
     if draft.category_hint and draft.category_hint not in {
         ExpenseCategory.FOREIGN_SAAS_RCM,
         ExpenseCategory.BLOCKED_SEC_17_5,
         ExpenseCategory.OTHER_OVERHEAD,
     }:
-        return draft.category_hint, False, False
+        return draft.category_hint, False
 
-    # 6. Keyword fallbacks when no definitive Goods/Service HSN/SAC matched
+    # Keyword fallbacks when no definitive Goods/Service HSN/SAC matched
     if META_INDIA_RE.search(haystack):
-        return ExpenseCategory.META_ADS_SERVICE, False, False
+        return ExpenseCategory.META_ADS_SERVICE, False
     if LOGISTICS_RE.search(haystack):
-        return ExpenseCategory.LOGISTICS_SERVICE, False, False
+        return ExpenseCategory.LOGISTICS_SERVICE, False
     if GATEWAY_RE.search(haystack):
-        return ExpenseCategory.PAYMENT_GATEWAY_SERVICE, False, False
+        return ExpenseCategory.PAYMENT_GATEWAY_SERVICE, False
     if PACKAGING_RE.search(haystack):
-        return ExpenseCategory.PACKAGING_GOODS, False, False
+        return ExpenseCategory.PACKAGING_GOODS, False
     if INVENTORY_RE.search(haystack):
-        return ExpenseCategory.INVENTORY_GOODS, False, False
+        return ExpenseCategory.INVENTORY_GOODS, False
 
-    return draft.category_hint or ExpenseCategory.OTHER_OVERHEAD, False, False
+    return draft.category_hint or ExpenseCategory.OTHER_OVERHEAD, False
 
 
 def verify_and_book_purchase_bill(
@@ -236,6 +299,7 @@ def verify_and_book_purchase_bill(
     brand_gstin: str = "",
     booking_date: date | None = None,
     ledger: Ledger | None = None,
+    today: date | None = None,
     _skip_ledger_post: bool = False,
 ) -> PurchaseBillResult:
     """Verify one extracted purchase bill deterministically and post to Ledger if auto-verified."""
@@ -247,6 +311,7 @@ def verify_and_book_purchase_bill(
     norm_vendor_gstin = draft.vendor_gstin.strip().upper()
     norm_invoice_no = draft.invoice_no.strip()
     clean_hsn = re.sub(r"[^0-9]", "", draft.hsn_or_sac or "")
+    resolved_today = today or default_today_ist()
 
     exceptions: list[ReconciliationException] = []
     warnings: list[str] = []
@@ -266,6 +331,11 @@ def verify_and_book_purchase_bill(
     has_bad_number = any(
         (not _is_safe_decimal(val, MAX_SAFE_MONEY) or val < ZERO) for val in numeric_fields
     )
+    if any(
+        not _is_safe_decimal(val, MAX_SAFE_MONEY)
+        for val in (draft.round_off, draft.other_charges)
+    ):
+        has_bad_number = True
     if draft.confidence > ONE:
         has_bad_number = True
 
@@ -329,6 +399,20 @@ def verify_and_book_purchase_bill(
             bill_id=bill_id,
         )
 
+    if draft.invoice_date is not None and draft.invoice_date > resolved_today:
+        _add_ex(
+            exceptions,
+            code="FUTURE_INVOICE_DATE",
+            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+            bucket=TriageBucket.C,
+            amount_diff=ZERO,
+            narration=(
+                f"The bill date {draft.invoice_date.isoformat()} is in the future. "
+                "Check the date on the bill."
+            ),
+            bill_id=bill_id,
+        )
+
     # Step 2: GSTIN Mod-36 checksum & self-GSTIN check
     vendor_gstin_valid = False
     vendor_state = ""
@@ -336,18 +420,19 @@ def verify_and_book_purchase_bill(
         gstin_res = validate_gstin(norm_vendor_gstin)
         vendor_gstin_valid = gstin_res.valid
         if not gstin_res.valid:
-            _add_ex(
-                exceptions,
-                code="INVALID_VENDOR_GSTIN",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.C,
-                amount_diff=draft.total_amount,
-                narration=(
-                    f"Vendor GSTIN '{norm_vendor_gstin}' failed the official 15-digit Mod-36 "
-                    f"checksum ({gstin_res.error}). Correct the typo before claiming credit."
-                ),
-                bill_id=bill_id,
-            )
+            if draft.claim_credit:
+                _add_ex(
+                    exceptions,
+                    code="INVALID_VENDOR_GSTIN",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.C,
+                    amount_diff=draft.total_amount,
+                    narration=(
+                        f"Vendor GSTIN '{norm_vendor_gstin}' failed the official 15-digit Mod-36 "
+                        f"checksum ({gstin_res.error}). Correct the typo before claiming credit."
+                    ),
+                    bill_id=bill_id,
+                )
         else:
             vendor_state = gstin_res.state_code
             if norm_brand_gstin and norm_vendor_gstin == norm_brand_gstin:
@@ -368,45 +453,258 @@ def verify_and_book_purchase_bill(
         if pos_norm in VALID_STATE_CODES:
             vendor_state = pos_norm
 
-    # Step 3: Deterministic classification (Sec 17(5), Foreign SaaS RCM, Goods/Services)
-    category, is_rcm, sec_17_5_blocked = _classify_bill(draft, vendor_gstin_valid)
-
     taxable_value = _q(draft.taxable_value)
     cgst = _q(draft.cgst)
     sgst = _q(draft.sgst)
     igst = _q(draft.igst)
+    printed_cgst = cgst
+    printed_sgst = sgst
+    printed_igst = igst
     total_amount = _q(draft.total_amount)
     usd_amount = _q(draft.usd_amount)
     fx_rate = _q(draft.fx_rate)
-    rcm_igst_payable = ZERO
-    rounding_diff = ZERO
+    round_off = _q(draft.round_off)
+    other_charges = _q(draft.other_charges)
+    printed_tax = _q(cgst + sgst + igst)
+    base_without_gst = _q(taxable_value + other_charges + round_off)
+    if base_without_gst > ZERO and abs(_q(total_amount - base_without_gst)) <= RUPEE_ROUNDING:
+        gst_charged = ZERO
+    else:
+        gst_charged = printed_tax
 
-    # Step 4: Tax head integrity & exact arithmetic checks
-    if igst > ZERO and (cgst > ZERO or sgst > ZERO):
+    # Step 3: Deterministic classification and reverse-charge decision
+    confirmed_category = _confirmed_category(draft)
+    category, sec_17_5_blocked = _classify_bill(draft, vendor_gstin_valid, warnings)
+
+    rcm_kind = ReverseChargeKind.NONE
+    is_rcm = False
+    foreign_rcm = False
+    domestic_rcm_applied = False
+    rcm_pending_answer = False
+    rcm_finding: ReverseChargeFinding | None = None
+    rcm_cgst_payable = ZERO
+    rcm_sgst_payable = ZERO
+    rcm_igst_payable = ZERO
+    rcm_rate_pct = ZERO
+    rcm_tax_total = ZERO
+    printed_reverse_charge = draft.reverse_charge_printed
+
+    if not sec_17_5_blocked:
+        if draft.rcm_choice is not None:
+            if draft.rcm_choice == ReverseChargeKind.NONE:
+                rcm_kind = ReverseChargeKind.NONE
+            elif draft.rcm_choice == ReverseChargeKind.IMPORT_OF_SERVICES:
+                foreign_rcm = True
+                rcm_kind = ReverseChargeKind.IMPORT_OF_SERVICES
+            else:
+                rcm_kind = draft.rcm_choice
+        else:
+            foreign_haystack = " ".join(
+                [draft.vendor_name, draft.description, draft.filename]
+            )
+            currency = (draft.currency or "INR").strip().upper()
+            foreign_path = (not vendor_gstin_valid) and (
+                currency == "USD"
+                or usd_amount > ZERO
+                or bool(FOREIGN_SAAS_VENDOR_RE.search(foreign_haystack))
+                or draft.category_hint == ExpenseCategory.FOREIGN_SAAS_RCM
+            )
+            if foreign_path:
+                foreign_rcm = True
+                rcm_kind = ReverseChargeKind.IMPORT_OF_SERVICES
+            else:
+                if confirmed_category not in RCM_SKIP_DETECTION_CATEGORIES:
+                    rcm_finding = detect_reverse_charge(
+                        vendor_name=draft.vendor_name,
+                        description=draft.description,
+                        sac=clean_hsn,
+                        vendor_registered=vendor_gstin_valid,
+                        gst_charged=gst_charged,
+                        invoice_date=draft.invoice_date,
+                        reverse_charge_printed=printed_reverse_charge,
+                        expense_bucket_hint=draft.expense_bucket_hint,
+                    )
+                    if rcm_finding is not None:
+                        rcm_kind = rcm_finding.kind
+                if (
+                    rcm_kind == ReverseChargeKind.NONE
+                    and draft.is_rcm_hint
+                    and not vendor_gstin_valid
+                ):
+                    foreign_rcm = True
+                    rcm_kind = ReverseChargeKind.IMPORT_OF_SERVICES
+
+    if rcm_kind not in {ReverseChargeKind.NONE, ReverseChargeKind.IMPORT_OF_SERVICES}:
+        if rcm_finding is not None and rcm_finding.needs_answer and draft.rcm_choice is None:
+            rcm_pending_answer = True
+            _add_ex(
+                exceptions,
+                code="REVERSE_CHARGE_ANSWER_NEEDED",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=ZERO,
+                narration=rcm_finding.question,
+                bill_id=bill_id,
+            )
+        elif not foreign_rcm:
+            domestic_rcm_applied = True
+            is_rcm = True
+            if taxable_value == ZERO and gst_charged == ZERO and total_amount > ZERO:
+                taxable_value = total_amount
+            if rcm_kind == ReverseChargeKind.OTHER:
+                rcm_rate_pct = ZERO
+                rcm_cgst_payable = cgst
+                rcm_sgst_payable = sgst
+                rcm_igst_payable = igst
+                if _q(cgst + sgst + igst) == ZERO:
+                    _add_ex(
+                        exceptions,
+                        code="RCM_RATE_UNKNOWN",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=ZERO,
+                        narration=(
+                            "This bill says reverse charge applies. Enter the GST amounts "
+                            "so Lemon can report them."
+                        ),
+                        bill_id=bill_id,
+                    )
+            else:
+                tax_info = reverse_charge_tax(
+                    rcm_kind,
+                    taxable_value,
+                    supplier_state=vendor_state,
+                    brand_state=norm_brand_state,
+                )
+                if tax_info is not None:
+                    rcm_rate_pct = tax_info.rate_pct
+                    rcm_cgst_payable = tax_info.cgst
+                    rcm_sgst_payable = tax_info.sgst
+                    rcm_igst_payable = tax_info.igst
+            rcm_tax_total = _q(rcm_cgst_payable + rcm_sgst_payable + rcm_igst_payable)
+            cgst = rcm_cgst_payable
+            sgst = rcm_sgst_payable
+            igst = rcm_igst_payable
+            category = (
+                confirmed_category
+                if confirmed_category is not None
+                else (
+                    ExpenseCategory.LOGISTICS_SERVICE
+                    if rcm_kind == ReverseChargeKind.GOODS_TRANSPORT
+                    else ExpenseCategory.OTHER_OVERHEAD
+                )
+            )
+            if rcm_finding is not None and draft.rcm_choice is None and not draft.founder_approved:
+                _add_ex(
+                    exceptions,
+                    code="REVERSE_CHARGE_CHECK",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=rcm_tax_total,
+                    narration=(
+                        f"{rcm_finding.question} GST to pay: Rs {rcm_tax_total} "
+                        f"on Rs {taxable_value}."
+                    ),
+                    bill_id=bill_id,
+                )
+            eligible_services_itc = rcm_tax_total
+        if not norm_vendor_gstin and rcm_kind in SELF_INVOICE_RCM_KINDS:
+            warnings.append(
+                "Make a self-invoice for this bill within 30 days (your CA can help)."
+            )
+
+    # Step 4: Tax head integrity & domestic amount checks
+    if printed_igst > ZERO and (printed_cgst > ZERO or printed_sgst > ZERO):
         _add_ex(
             exceptions,
             code="MIXED_CGST_IGST_ILLEGAL",
             severity=SafeEndState.HARD_INTEGRITY_BLOCK,
             bucket=TriageBucket.C,
-            amount_diff=cgst + sgst + igst,
+            amount_diff=printed_cgst + printed_sgst + printed_igst,
             narration="A single GST bill cannot charge both IGST and CGST/SGST together.",
             bill_id=bill_id,
         )
-
-    if cgst != sgst:
+    if printed_cgst != printed_sgst:
         _add_ex(
             exceptions,
             code="CGST_SGST_MISMATCH",
             severity=SafeEndState.HARD_INTEGRITY_BLOCK,
             bucket=TriageBucket.C,
-            amount_diff=abs(cgst - sgst),
+            amount_diff=abs(printed_cgst - printed_sgst),
             narration=(
-                f"CGST (Rs {cgst}) and SGST (Rs {sgst}) must be equal to the exact paisa."
+                f"CGST (Rs {printed_cgst}) and SGST (Rs {printed_sgst}) must be equal to the exact paisa."
             ),
             bill_id=bill_id,
         )
 
-    if is_rcm:
+    rounding_diff = ZERO
+    eligible_goods_itc = ZERO
+    eligible_services_itc = ZERO
+    blocked_itc = ZERO
+    itc_block_reason = ""
+    claim_deadline: date | None = None
+
+    def _check_domestic_amounts() -> Decimal:
+        if total_amount <= ZERO:
+            _add_ex(
+                exceptions,
+                code="ZERO_OR_NEGATIVE_TOTAL",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.C,
+                amount_diff=ZERO,
+                narration=f"Bill '{bill_id}' has zero total amount and cannot be booked.",
+                bill_id=bill_id,
+            )
+            return ZERO
+        total_excl_gst = _q(
+            taxable_value
+            + (gst_charged if domestic_rcm_applied else printed_tax)
+            + other_charges
+        )
+        diff = _q(total_amount - total_excl_gst)
+        if round_off != ZERO:
+            if abs(_q(diff - round_off)) <= ROUNDING_TOLERANCE:
+                if abs(round_off) > MAX_PRINTED_ROUND_OFF and not draft.founder_approved:
+                    _add_ex(
+                        exceptions,
+                        code="LARGE_ROUND_OFF",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=abs(round_off),
+                        narration=(
+                            f"Printed round-off Rs {round_off} is more than Rs 10.00. "
+                            "Check the bill total."
+                        ),
+                        bill_id=bill_id,
+                    )
+                return diff
+        else:
+            if abs(diff) <= RUPEE_ROUNDING:
+                if abs(diff) > ROUNDING_TOLERANCE:
+                    warnings.append(f"Total rounded by Rs {abs(diff)}.")
+                return diff
+        gap = abs(diff)
+        _add_ex(
+            exceptions,
+            code="BILL_ARITHMETIC_MISMATCH",
+            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+            bucket=TriageBucket.C,
+            amount_diff=gap,
+            narration=(
+                f"Taxable Rs {taxable_value} + GST Rs "
+                f"{gst_charged if domestic_rcm_applied else printed_tax} + other charges Rs "
+                f"{other_charges} = Rs {total_excl_gst}, but the bill total is Rs "
+                f"{total_amount}. Rs {gap} is unexplained. If the bill has charges "
+                "without GST (insurance, TCS), enter them as other charges."
+            ),
+            bill_id=bill_id,
+        )
+        return ZERO
+
+    if foreign_rcm:
+        is_rcm = True
+        category = ExpenseCategory.FOREIGN_SAAS_RCM
+        rcm_rate_pct = Decimal("18.00")
         if cgst > ZERO or sgst > ZERO:
             _add_ex(
                 exceptions,
@@ -451,7 +749,10 @@ def verify_and_book_purchase_bill(
                         bill_id=bill_id,
                     )
                 else:
-                    if taxable_value > ZERO and abs(taxable_value - expected_inr) > ROUNDING_TOLERANCE:
+                    if (
+                        taxable_value > ZERO
+                        and abs(taxable_value - expected_inr) > ROUNDING_TOLERANCE
+                    ):
                         _add_ex(
                             exceptions,
                             code="BILL_ARITHMETIC_MISMATCH",
@@ -464,7 +765,10 @@ def verify_and_book_purchase_bill(
                             ),
                             bill_id=bill_id,
                         )
-                    if total_amount > ZERO and abs(total_amount - expected_inr) > ROUNDING_TOLERANCE:
+                    if (
+                        total_amount > ZERO
+                        and abs(total_amount - expected_inr) > ROUNDING_TOLERANCE
+                    ):
                         _add_ex(
                             exceptions,
                             code="BILL_ARITHMETIC_MISMATCH",
@@ -511,8 +815,13 @@ def verify_and_book_purchase_bill(
                         bill_id=bill_id,
                     )
                 if total_amount > ZERO:
-                    matches_vendor_net = abs(total_amount - taxable_value) <= ROUNDING_TOLERANCE
-                    matches_gross = igst > ZERO and abs(total_amount - (taxable_value + igst)) <= ROUNDING_TOLERANCE
+                    matches_vendor_net = (
+                        abs(total_amount - taxable_value) <= ROUNDING_TOLERANCE
+                    )
+                    matches_gross = (
+                        igst > ZERO
+                        and abs(total_amount - (taxable_value + igst)) <= ROUNDING_TOLERANCE
+                    )
                     if not (matches_vendor_net or matches_gross):
                         _add_ex(
                             exceptions,
@@ -530,92 +839,7 @@ def verify_and_book_purchase_bill(
                 igst = rcm_igst_payable
                 if total_amount == ZERO:
                     total_amount = taxable_value
-    else:
-        # Domestic bill
-        tax_sum = cgst + sgst + igst
-        if not norm_vendor_gstin and tax_sum > ZERO:
-            _add_ex(
-                exceptions,
-                code="GST_CHARGED_WITHOUT_VENDOR_GSTIN",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.C,
-                amount_diff=tax_sum,
-                narration=(
-                    f"Bill charges Rs {tax_sum} GST without a vendor GSTIN. "
-                    "You cannot claim ITC without the supplier's valid 15-digit GSTIN."
-                ),
-                bill_id=bill_id,
-            )
-
-        if taxable_value == ZERO and tax_sum == ZERO and total_amount > ZERO:
-            taxable_value = total_amount
-
-        if total_amount <= ZERO:
-            _add_ex(
-                exceptions,
-                code="ZERO_OR_NEGATIVE_TOTAL",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.C,
-                amount_diff=ZERO,
-                narration=f"Bill '{bill_id}' has zero total amount and cannot be booked.",
-                bill_id=bill_id,
-            )
-        else:
-            computed_total = taxable_value + tax_sum
-            rounding_diff = total_amount - computed_total
-            if abs(rounding_diff) > ROUNDING_TOLERANCE:
-                _add_ex(
-                    exceptions,
-                    code="BILL_ARITHMETIC_MISMATCH",
-                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                    bucket=TriageBucket.C,
-                    amount_diff=abs(rounding_diff),
-                    narration=(
-                        f"Bill math is broken: Taxable Rs {taxable_value} + GST Rs {tax_sum} = "
-                        f"Rs {computed_total}, which differs from Total Rs {total_amount} by "
-                        f"Rs {abs(rounding_diff)}."
-                    ),
-                    bill_id=bill_id,
-                )
-                rounding_diff = ZERO
-
-    tax_total = cgst + sgst + igst
-
-    # Step 5: ITC eligibility (Goods vs Services vs Sec 17(5) Blocked vs Other-State CGST/SGST)
-    eligible_goods_itc = ZERO
-    eligible_services_itc = ZERO
-    blocked_itc = ZERO
-
-    if sec_17_5_blocked:
-        blocked_itc = tax_total
-        if not draft.founder_approved and tax_total > ZERO:
-            _add_ex(
-                exceptions,
-                code="SEC_17_5_BLOCKED_CREDIT",
-                severity=SafeEndState.NEEDS_REVIEW,
-                bucket=TriageBucket.C,
-                amount_diff=tax_total,
-                narration=(
-                    f"Food/hospitality/personal expense ({draft.vendor_name or bill_id}): "
-                    f"Rs {tax_total} GST is BLOCKED under Section 17(5). Lemon will book the "
-                    "expense cleanly without falsely claiming this GST credit — approve to confirm."
-                ),
-                bill_id=bill_id,
-            )
-        elif not draft.founder_approved and tax_total == ZERO:
-            _add_ex(
-                exceptions,
-                code="SEC_17_5_BLOCKED_CREDIT",
-                severity=SafeEndState.NEEDS_REVIEW,
-                bucket=TriageBucket.C,
-                amount_diff=ZERO,
-                narration=(
-                    f"Food/hospitality bill ({draft.vendor_name or bill_id}) flagged under Section 17(5). "
-                    "Approve to record as a zero-ITC business expense."
-                ),
-                bill_id=bill_id,
-            )
-    elif is_rcm:
+        rcm_tax_total = _q(rcm_igst_payable)
         eligible_services_itc = rcm_igst_payable
         if not draft.founder_approved:
             _add_ex(
@@ -632,29 +856,141 @@ def verify_and_book_purchase_bill(
                 ),
                 bill_id=bill_id,
             )
+    elif domestic_rcm_applied:
+        rounding_diff = _check_domestic_amounts()
+        eligible_services_itc = rcm_tax_total
     else:
-        # Domestic non-blocked ITC check: other-state CGST+SGST is NEVER claimable in brand_state!
+        is_rcm = False
+        itc_tax = gst_charged
+        if taxable_value == ZERO and itc_tax == ZERO and total_amount > ZERO:
+            taxable_value = total_amount
+        if (
+            draft.claim_credit
+            and not norm_vendor_gstin
+            and itc_tax > ZERO
+        ):
+            _add_ex(
+                exceptions,
+                code="GST_CHARGED_WITHOUT_VENDOR_GSTIN",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=itc_tax,
+                narration=(
+                    f"The bill charges Rs {itc_tax} GST but has no supplier GST number. "
+                    "Type the number, or save the bill without GST credit."
+                ),
+                bill_id=bill_id,
+            )
+        rounding_diff = _check_domestic_amounts()
+        if printed_reverse_charge is True and gst_charged > ZERO and not draft.founder_approved:
+            _add_ex(
+                exceptions,
+                code="REVERSE_CHARGE_AND_GST_BOTH",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=gst_charged,
+                narration=(
+                    "The bill says reverse charge applies but also charges GST. Check "
+                    "with your CA whether the supplier should charge GST."
+                ),
+                bill_id=bill_id,
+            )
+        time_barred = False
+        if draft.invoice_date is not None:
+            claim_deadline = itc_claim_deadline(draft.invoice_date)
+            reference_date = draft.received_on or booking_date or resolved_today
+            time_barred = reference_date > claim_deadline
         other_state_cgst = (
             bool(vendor_state)
             and norm_brand_state in VALID_STATE_CODES
             and vendor_state != norm_brand_state
             and (cgst + sgst) > ZERO
         )
-        if other_state_cgst:
-            blocked_itc = cgst + sgst
-            _add_ex(
-                exceptions,
-                code="OTHER_STATE_CGST_SGST_INELIGIBLE",
-                severity=SafeEndState.NEEDS_REVIEW,
-                bucket=TriageBucket.C,
-                amount_diff=blocked_itc,
-                narration=(
-                    f"Vendor GSTIN state is {vendor_state} while your brand is in {norm_brand_state}, "
-                    f"but the vendor charged CGST+SGST (Rs {blocked_itc}). Under Indian GST law, "
-                    "another state's CGST/SGST cannot be claimed as ITC unless they reissue with IGST."
-                ),
-                bill_id=bill_id,
-            )
+        if sec_17_5_blocked:
+            itc_block_reason = "sec_17_5"
+        elif not draft.claim_credit:
+            itc_block_reason = "founder_choice"
+        elif other_state_cgst:
+            itc_block_reason = "other_state"
+        elif draft.buyer_gstin_on_bill is False and itc_tax > ZERO:
+            itc_block_reason = "buyer_gstin_missing"
+        elif time_barred:
+            itc_block_reason = "time_barred"
+        else:
+            itc_block_reason = ""
+
+        if itc_block_reason:
+            blocked_itc = itc_tax
+            if not draft.founder_approved:
+                if itc_block_reason == "sec_17_5":
+                    if itc_tax > ZERO:
+                        _add_ex(
+                            exceptions,
+                            code="SEC_17_5_BLOCKED_CREDIT",
+                            severity=SafeEndState.NEEDS_REVIEW,
+                            bucket=TriageBucket.C,
+                            amount_diff=itc_tax,
+                            narration=(
+                                f"Food/hospitality/personal expense ({draft.vendor_name or bill_id}): "
+                                f"Rs {itc_tax} GST is BLOCKED under Section 17(5). Lemon will book the "
+                                "expense cleanly without falsely claiming this GST credit — approve to confirm."
+                            ),
+                            bill_id=bill_id,
+                        )
+                    else:
+                        _add_ex(
+                            exceptions,
+                            code="SEC_17_5_BLOCKED_CREDIT",
+                            severity=SafeEndState.NEEDS_REVIEW,
+                            bucket=TriageBucket.C,
+                            amount_diff=ZERO,
+                            narration=(
+                                f"Food/hospitality bill ({draft.vendor_name or bill_id}) flagged under Section 17(5). "
+                                "Approve to record as a zero-ITC business expense."
+                            ),
+                            bill_id=bill_id,
+                        )
+                elif itc_block_reason == "other_state":
+                    _add_ex(
+                        exceptions,
+                        code="OTHER_STATE_CGST_SGST_INELIGIBLE",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=blocked_itc,
+                        narration=(
+                            f"Vendor GSTIN state is {vendor_state} while your brand is in {norm_brand_state}, "
+                            f"but the vendor charged CGST+SGST (Rs {blocked_itc}). Under Indian GST law, "
+                            "another state's CGST/SGST cannot be claimed as ITC unless they reissue with IGST."
+                        ),
+                        bill_id=bill_id,
+                    )
+                elif itc_block_reason == "buyer_gstin_missing":
+                    _add_ex(
+                        exceptions,
+                        code="BUYER_GSTIN_MISSING",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=itc_tax,
+                        narration=(
+                            f"Your GST number is not printed on this bill, so its Rs {itc_tax} GST "
+                            "cannot be claimed. Save it as a normal expense, or ask the supplier "
+                            "for a bill with your GST number."
+                        ),
+                        bill_id=bill_id,
+                    )
+                elif itc_block_reason == "time_barred":
+                    _add_ex(
+                        exceptions,
+                        code="ITC_TIME_BARRED",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=itc_tax,
+                        narration=(
+                            f"The last day to claim GST on this bill was {claim_deadline}. "
+                            "It can only be saved as a normal expense."
+                        ),
+                        bill_id=bill_id,
+                    )
         else:
             if (
                 bool(vendor_state)
@@ -675,17 +1011,26 @@ def verify_and_book_purchase_bill(
                     ),
                     bill_id=bill_id,
                 )
-
             if category in GOODS_CATEGORIES:
-                eligible_goods_itc = tax_total
-            elif category == ExpenseCategory.OTHER_OVERHEAD and clean_hsn and not clean_hsn.startswith("99"):
-                eligible_goods_itc = tax_total
+                eligible_goods_itc = itc_tax
+            elif (
+                category == ExpenseCategory.OTHER_OVERHEAD
+                and clean_hsn
+                and not clean_hsn.startswith("99")
+            ):
+                eligible_goods_itc = itc_tax
             else:
-                eligible_services_itc = tax_total
-                if category == ExpenseCategory.OTHER_OVERHEAD and not clean_hsn and tax_total > ZERO:
+                eligible_services_itc = itc_tax
+                if (
+                    category == ExpenseCategory.OTHER_OVERHEAD
+                    and not clean_hsn
+                    and itc_tax > ZERO
+                ):
                     warnings.append(
                         "HSN/SAC missing on overhead bill; parked conservatively under Services ITC."
                     )
+
+    tax_total = _q(cgst + sgst + igst)
 
     # Step 6: Rule 36(2) mandatory documentary checks (NOT bypassable if blank/corrupt!)
     if not draft.vendor_name.strip():
@@ -739,7 +1084,13 @@ def verify_and_book_purchase_bill(
             bill_id=bill_id,
         )
 
-    if not is_rcm and not norm_vendor_gstin and tax_total == ZERO and not draft.founder_approved:
+    if (
+        not is_rcm
+        and not rcm_pending_answer
+        and not norm_vendor_gstin
+        and tax_total == ZERO
+        and not draft.founder_approved
+    ):
         _add_ex(
             exceptions,
             code="UNREGISTERED_VENDOR_NO_ITC",
@@ -813,7 +1164,7 @@ def verify_and_book_purchase_bill(
     if safe_end_state == SafeEndState.AUTO_VERIFIED and not _skip_ledger_post:
         post_dt = booking_date or draft.invoice_date or default_today_ist()
         exp_acct = EXPENSE_ACCOUNT_MAP[category]
-        if is_rcm:
+        if foreign_rcm:
             if taxable_value > ZERO:
                 active_ledger.journal(
                     post_dt,
@@ -830,6 +1181,33 @@ def verify_and_book_purchase_bill(
                     Input_GST_ITC_Services_RCM=rcm_igst_payable,
                     Output_RCM_IGST_Payable=-rcm_igst_payable,
                 )
+        elif domestic_rcm_applied:
+            entries = {
+                exp_acct: _q(taxable_value + other_charges),
+                "Vendor_Accounts_Payable": -total_amount,
+            }
+            if rounding_diff != ZERO:
+                entries["Rounding_Off"] = rounding_diff
+            active_ledger.journal(
+                post_dt,
+                f"Reverse charge bill {bill_id} ({draft.vendor_name.strip()})",
+                **entries,
+            )
+            if rcm_tax_total > ZERO:
+                rcm_entries: dict[str, Decimal] = {
+                    "Input_GST_ITC_Services_RCM": rcm_tax_total,
+                }
+                if rcm_cgst_payable > ZERO:
+                    rcm_entries["Output_RCM_CGST_Payable"] = -rcm_cgst_payable
+                if rcm_sgst_payable > ZERO:
+                    rcm_entries["Output_RCM_SGST_Payable"] = -rcm_sgst_payable
+                if rcm_igst_payable > ZERO:
+                    rcm_entries["Output_RCM_IGST_Payable"] = -rcm_igst_payable
+                active_ledger.journal(
+                    post_dt,
+                    f"Reverse charge GST {bill_id}",
+                    **rcm_entries,
+                )
         elif sec_17_5_blocked:
             active_ledger.journal(
                 post_dt,
@@ -839,22 +1217,21 @@ def verify_and_book_purchase_bill(
                     "Vendor_Accounts_Payable": -total_amount,
                 },
             )
-        elif blocked_itc > ZERO:
-            entries: dict[str, Decimal] = {
-                exp_acct: taxable_value,
-                "Expense_Ineligible_Other_State_GST": blocked_itc,
+        elif itc_block_reason:
+            entries = {
+                exp_acct: _q(taxable_value + gst_charged + other_charges),
                 "Vendor_Accounts_Payable": -total_amount,
             }
             if rounding_diff != ZERO:
                 entries["Rounding_Off"] = rounding_diff
             active_ledger.journal(
                 post_dt,
-                f"Other-state GST bill (ineligible ITC) {bill_id}",
+                f"Purchase bill (no GST credit) {bill_id} ({draft.vendor_name.strip()})",
                 **entries,
             )
         else:
             entries = {
-                exp_acct: taxable_value,
+                exp_acct: _q(taxable_value + other_charges),
                 "Vendor_Accounts_Payable": -total_amount,
             }
             if eligible_goods_itc > ZERO:
@@ -888,18 +1265,24 @@ def verify_and_book_purchase_bill(
             f"Rs {blocked_itc} GST credit safely blocked."
         )
     elif is_rcm:
-        summary = (
-            f"Verified Foreign SaaS RCM bill: Rs {taxable_value} expense, "
-            f"Rs {rcm_igst_payable} Reverse Charge IGST payable & claimable back as Services ITC."
-        )
+        if rcm_kind in {ReverseChargeKind.IMPORT_OF_SERVICES, ReverseChargeKind.NONE}:
+            summary = (
+                f"Verified Foreign SaaS RCM bill: Rs {taxable_value} expense, "
+                f"Rs {rcm_igst_payable} Reverse Charge IGST payable & claimable back as Services ITC."
+            )
+        else:
+            summary = (
+                f"Verified & booked: Rs {_q(taxable_value + other_charges)} expense + "
+                f"Rs {rcm_tax_total} self-paid reverse charge GST credit."
+            )
     elif eligible_goods_itc > ZERO:
         summary = (
-            f"Verified & booked: Rs {taxable_value} expense + Rs {eligible_goods_itc} "
+            f"Verified & booked: Rs {_q(taxable_value + other_charges)} expense + Rs {eligible_goods_itc} "
             "claimable Goods GST credit."
         )
     elif eligible_services_itc > ZERO:
         summary = (
-            f"Verified & booked: Rs {taxable_value} expense + Rs {eligible_services_itc} "
+            f"Verified & booked: Rs {_q(taxable_value + other_charges)} expense + Rs {eligible_services_itc} "
             "claimable Services GST credit."
         )
     else:
@@ -934,9 +1317,17 @@ def verify_and_book_purchase_bill(
         sgst=sgst,
         igst=igst,
         total_amount=total_amount,
+        round_off=round_off,
+        other_charges=other_charges,
         rounding_diff=rounding_diff,
         is_rcm=is_rcm,
-        rcm_igst_payable=rcm_igst_payable,
+        rcm_kind=rcm_kind,
+        rcm_rate_pct=rcm_rate_pct,
+        rcm_igst_payable=_q(rcm_igst_payable),
+        rcm_cgst_payable=_q(rcm_cgst_payable),
+        rcm_sgst_payable=_q(rcm_sgst_payable),
+        itc_block_reason=itc_block_reason,
+        itc_claim_deadline=claim_deadline,
         sec_17_5_blocked=sec_17_5_blocked,
         eligible_goods_itc=eligible_goods_itc,
         eligible_services_itc=eligible_services_itc,
@@ -956,12 +1347,14 @@ def reconcile_purchase_bill_batch(
     brand_state: str = "MH",
     brand_gstin: str = "",
     booking_date: date | None = None,
+    today: date | None = None,
 ) -> PurchaseBillBatchResult:
     """Verify a batch of scattered purchase bills, prevent duplicates, and build Dr==Cr books."""
     ledger = Ledger()
     results: list[PurchaseBillResult] = []
     all_exceptions: list[ReconciliationException] = []
     seen_invoice_keys: set[tuple[str, str, str]] = set()
+    resolved_today = today or default_today_ist()
 
     auto_cnt = 0
     review_cnt = 0
@@ -971,6 +1364,8 @@ def reconcile_purchase_bill_batch(
     verified_goods_itc = ZERO
     verified_services_itc = ZERO
     verified_rcm_igst = ZERO
+    verified_rcm_cgst = ZERO
+    verified_rcm_sgst = ZERO
     pending_review_itc = ZERO
     blocked_sec_17_5_itc = ZERO
     total_ai_cost = ZERO
@@ -1008,6 +1403,7 @@ def reconcile_purchase_bill_batch(
                 brand_gstin=brand_gstin,
                 booking_date=booking_date,
                 ledger=ledger,
+                today=resolved_today,
                 _skip_ledger_post=True,
             )
             dup_ex = ReconciliationException(
@@ -1044,6 +1440,7 @@ def reconcile_purchase_bill_batch(
                 brand_gstin=brand_gstin,
                 booking_date=booking_date,
                 ledger=ledger,
+                today=resolved_today,
             )
             if (
                 res.posted_to_ledger
@@ -1074,6 +1471,8 @@ def reconcile_purchase_bill_batch(
                 verified_goods_itc += res.eligible_goods_itc
                 verified_services_itc += res.eligible_services_itc
                 verified_rcm_igst += res.rcm_igst_payable
+                verified_rcm_cgst += res.rcm_cgst_payable
+                verified_rcm_sgst += res.rcm_sgst_payable
             elif res.safe_end_state == SafeEndState.NEEDS_REVIEW:
                 pending_review_itc += res.eligible_goods_itc + res.eligible_services_itc
 
@@ -1098,6 +1497,8 @@ def reconcile_purchase_bill_batch(
         verified_goods_itc=_q(verified_goods_itc),
         verified_services_itc=_q(verified_services_itc),
         verified_rcm_igst_payable=_q(verified_rcm_igst),
+        verified_rcm_cgst_payable=_q(verified_rcm_cgst),
+        verified_rcm_sgst_payable=_q(verified_rcm_sgst),
         pending_review_itc=_q(pending_review_itc),
         blocked_sec_17_5_itc=_q(blocked_sec_17_5_itc),
         total_ai_cost_inr=total_ai_cost,

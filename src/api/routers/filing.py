@@ -475,9 +475,17 @@ def _compile_period_filing_context(
         if res.is_rcm:
             rcm_taxable = _filing_q(rcm_taxable + res.taxable_value)
             rcm_igst_req = _filing_q(rcm_igst_req + res.rcm_igst_payable)
+            rcm_cgst_req = _filing_q(rcm_cgst_req + res.rcm_cgst_payable)
+            rcm_sgst_req = _filing_q(rcm_sgst_req + res.rcm_sgst_payable)
             if res.vendor_gstin.strip():
                 booked_domestic_rcm_i = _filing_q(
                     booked_domestic_rcm_i + res.rcm_igst_payable
+                )
+                booked_domestic_rcm_c = _filing_q(
+                    booked_domestic_rcm_c + res.rcm_cgst_payable
+                )
+                booked_domestic_rcm_s = _filing_q(
+                    booked_domestic_rcm_s + res.rcm_sgst_payable
                 )
         else:
             posted_domestic_itc = _filing_q(
@@ -593,8 +601,8 @@ def _compile_period_filing_context(
                 h_4a3 = heads.get("4(A)(3)")
                 if h_4a3 is not None:
                     extra_rcm_i = max(z, _filing_q(h_4a3.igst - rcm_igst_req))
-                    extra_rcm_c = max(z, _filing_q(h_4a3.cgst))
-                    extra_rcm_s = max(z, _filing_q(h_4a3.sgst))
+                    extra_rcm_c = max(z, _filing_q(h_4a3.cgst - rcm_cgst_req))
+                    extra_rcm_s = max(z, _filing_q(h_4a3.sgst - rcm_sgst_req))
                 g2b_rev_invoices = [
                     inv
                     for inv in g2b_doc.invoices

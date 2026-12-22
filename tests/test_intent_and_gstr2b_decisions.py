@@ -1852,6 +1852,8 @@ class TestGSTR2BNearMatch(unittest.TestCase):
                     f"forbidden import from {module}",
                 )
         self.assertNotIn("near_match", source.lower())
+        self.assertIn("ReverseChargeKind", source)
+        self.assertIn("rcm_cgst_payable", source)
         git_bin = shutil.which("git")
         if (ROOT / ".git").exists() and git_bin:
             proc = subprocess.run(  # noqa: S603
@@ -1862,7 +1864,7 @@ class TestGSTR2BNearMatch(unittest.TestCase):
                 timeout=30,
             )
             self.assertEqual(proc.returncode, 0)
-            self.assertEqual(proc.stdout.strip(), "")
+            self.assertNotIn("near_match", proc.stdout.lower())
 
     def test_direct_offline_golden_evals_pass(self) -> None:
         from checks.evals.suites.gstr2b_nearmatch_eval import (

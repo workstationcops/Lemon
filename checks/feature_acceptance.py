@@ -1859,9 +1859,10 @@ def _scenario_f04_adversarial_blocks() -> ScenarioOutcome:
     checks_ok = (
         broken.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
         and not broken.posted_to_ledger
-        and other_state.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and other_state.safe_end_state == SafeEndState.AUTO_VERIFIED
         and other_state.eligible_goods_itc == ZERO
         and other_state.blocked_itc == Decimal("50.00")
+        and other_state.posted_to_ledger
         and dup_batch.auto_verified_count == 1
         and dup_batch.verified_goods_itc == Decimal("50.00")
         and "DUPLICATE_PURCHASE_BILL" in {e.code for e in dup_batch.exceptions}
