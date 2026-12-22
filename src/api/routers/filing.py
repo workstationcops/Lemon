@@ -18,6 +18,7 @@ from src.engine.gsp_bridge import (
     prepare_gsp_filing_bundle,
     recompute_ims_to_gstr2b,
 )
+from src.engine.reconcile_sales import sanitize_gst_invoice_number
 from src.export.gstn_gstr1 import (
     dumps_gstn_gstr1_json,
     validate_gstn_gstr1_payload,
@@ -543,7 +544,14 @@ def _compile_period_filing_context(
             excluded_order_ids: set[str] = set()
             for ex in summary.exceptions:
                 order_id = str(ex.metadata.get("order_id") or "").strip()
-                if order_id and order_id not in included_order_ids:
+                sanitized_oid = (
+                    sanitize_gst_invoice_number(order_id) if order_id else ""
+                )
+                if (
+                    order_id
+                    and order_id not in included_order_ids
+                    and sanitized_oid not in included_order_ids
+                ):
                     excluded_order_ids.add(order_id)
                     reason = ex.narration.strip() or f"{ex.code} on order {order_id}"
                     if reason not in orders_excluded_reasons:
@@ -580,6 +588,40 @@ def _compile_period_filing_context(
                         metadata={"return_period": period},
                     )
                 )
+
+    marketplace_lines = store.get_period_marketplace_outward_lines(
+        period, company_id=cid
+    )
+    if marketplace_lines:
+        has_sales_data = True
+        no_sales_uploaded = False
+        mkt_docs: set[str] = set()
+        for m_line in marketplace_lines:
+            recipient = m_line.recipient_gstin.strip().upper()
+            if recipient and not validate_gstin(recipient).valid:
+                compile_exceptions.append(
+                    ReconciliationException(
+                        source="filing_compiler",
+                        code="INVALID_BUYER_GSTIN_TREATED_B2CS",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=_filing_q(m_line.cgst + m_line.sgst + m_line.igst),
+                        narration=(
+                            f"Marketplace invoice {m_line.doc_no} has an invalid customer GSTIN "
+                            f"'{recipient}'. It was filed safely as B2C (B2CS) without B2B credit."
+                        ),
+                        metadata={"order_id": m_line.doc_no, "recipient_gstin": recipient},
+                    )
+                )
+                outward_lines.append(
+                    m_line.model_copy(update={"supply_kind": "b2c", "recipient_gstin": ""})
+                )
+            else:
+                outward_lines.append(m_line)
+            if m_line.doc_no:
+                mkt_docs.add(m_line.doc_no)
+        orders_total_count += len(mkt_docs)
+        orders_included_count += len(mkt_docs)
 
     if no_sales_uploaded and not request.nil_return_confirmed:
         compile_exceptions.append(
