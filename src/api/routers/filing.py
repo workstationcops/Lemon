@@ -293,16 +293,22 @@ def _compile_period_filing_context(
 
     sales_run = store.get_latest_sales_summary(return_period=period, company_id=cid)
     bills = store.get_period_stored_bills(return_period=period, company_id=cid)
+    current_period_bills = [
+        b for b in bills if not b.return_period or b.return_period == period
+    ]
+    prior_period_2b_bills = [
+        b for b in bills if b.return_period and b.return_period != period
+    ]
     has_sales_data = sales_run is not None
     sales_run_id = ""
     g2b_run_id = ""
     eligible_bills = [
         b
-        for b in bills
+        for b in current_period_bills
         if b.result.posted_to_ledger
         and b.result.safe_end_state == SafeEndState.AUTO_VERIFIED
     ]
-    excluded_bills = [b for b in bills if b not in eligible_bills]
+    excluded_bills = [b for b in current_period_bills if b not in eligible_bills]
     excluded_bill_notes: list[str] = []
     for excluded_bill in excluded_bills:
         note = _excluded_bill_note(excluded_bill)
@@ -709,7 +715,9 @@ def _compile_period_filing_context(
             g2b_run_id = _g2b_run_id
             try:
                 g2b_doc = parse_gstr2b_json(raw_gstr2b)
-                period_bill_ids = {b.bill_id for b in eligible_bills}
+                period_bill_ids = {b.bill_id for b in eligible_bills} | {
+                    b.bill_id for b in prior_period_2b_bills
+                }
                 cf_ids = set(request.carry_forward_bill_ids)
                 all_drafts = store.get_saved_drafts(company_id=cid)
                 selected_drafts = [
@@ -1043,7 +1051,7 @@ def _compile_period_filing_context(
         "sales_summary": sales_summary_out,
         "sales_recon_date": sales_recon_date_out,
         "sales_run_id": sales_run_id,
-        "period_bills": bills,
+        "period_bills": current_period_bills,
         "g2b_run_id": g2b_run_id,
         "rcm_bills_count": rcm_bills_count,
         "has_sales_data": has_sales_data,

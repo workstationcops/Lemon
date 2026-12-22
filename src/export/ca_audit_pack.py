@@ -37,6 +37,7 @@ from src.export.tds_register import (
     export_challan_281_csv,
     export_form_26q_working_csv,
     export_form_27q_review_csv,
+    export_form_140_csv,
 )
 from src.schema import (
     BrandProfile,
@@ -569,7 +570,9 @@ def export_gstr3b_audit_summary_json(
                 "table_4_a_1_import_of_goods_itc": "0.00",
                 "table_4_a_4_isd_itc": "0.00",
                 "table_4_a_5_all_other_safe_itc": "0.00",
+                "table_4_a_5_all_other_gross_itc": "0.00",
                 "table_4_b_net_itc_reversal": "0.00",
+                "table_4_b_1_sec_17_5_reversal": "0.00",
                 "table_4_d_1_ineligible_sec_17_5_and_blocked": "0.00",
             },
             "reconciliation_kpis": {
@@ -846,9 +849,14 @@ def build_complete_ca_audit_pack_zip(
             ),
         )
 
-    bills = list(period_bills or [])
+    raw_period_bills = list(period_bills or [])
+    bills = [
+        b
+        for b in raw_period_bills
+        if not b.return_period or b.return_period == period
+    ]
     batch = purchase_batch
-    if batch is None:
+    if batch is None or len(bills) != len(raw_period_bills):
         batch = reconcile_purchase_bill_batch(
             [b.draft for b in bills],
             brand_state=profile.brand_state,
@@ -931,6 +939,9 @@ def build_complete_ca_audit_pack_zip(
         list(combined_ledger.vouchers),
         company_name=profile.brand_name,
         company_id=company_id,
+        return_period=period,
+        bill_results=list(batch.bills),
+        brand_gstin=brand_gstin,
     )
     ET.fromstring(tally_xml)
 
@@ -944,6 +955,7 @@ def build_complete_ca_audit_pack_zip(
     tds_26q_csv = export_form_26q_working_csv(tds_quarter)
     tds_challan_csv = export_challan_281_csv(build_challan_281_rows(tds_period))
     tds_27q_csv = export_form_27q_review_csv(tds_quarter)
+    tds_140_csv = export_form_140_csv(tds_quarter)
 
     warnings = _unique_strings(list(prep.warnings) + list(compile_warnings or []))
     exceptions = list(prep.exceptions) + list(compile_exceptions or [])
@@ -1011,6 +1023,10 @@ def build_complete_ca_audit_pack_zip(
             tds_27q_csv.encode("utf-8"),
             "Registers",
         ),
+        f"02_registers/tds_140_working_{period}.csv": (
+            tds_140_csv.encode("utf-8"),
+            "Registers",
+        ),
         f"03_books_and_tally/tally_prime_vouchers_{period}.xml": (
             tally_xml.encode("utf-8"),
             "Books & Tally",
@@ -1034,12 +1050,13 @@ def build_complete_ca_audit_pack_zip(
 
     original_bills_attached_count = 0
     used_attachment_names: set[str] = set()
+    allowed_attachment_ids = {b.bill_id for b in bills}
     sorted_original = sorted(
         list(original_bill_files or []),
         key=lambda item: (str(item[0]), str(item[1])),
     )
     for bill_id, raw_fn, _mime_type, raw_bytes in sorted_original:
-        if not raw_bytes:
+        if not raw_bytes or str(bill_id) not in allowed_attachment_ids:
             continue
         safe_name = _sanitize_attachment_filename(bill_id, raw_fn, used_attachment_names)
         archive_path = f"05_original_bills/{safe_name}"

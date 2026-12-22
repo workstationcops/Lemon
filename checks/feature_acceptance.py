@@ -3868,33 +3868,38 @@ def _scenario_f09_ims_and_cash_rcm_utilization() -> ScenarioOutcome:
         for r in b["ims_records"]
     ]
     prep_ok = prepare_gsp_filing_bundle(GSPFilingPrepareRequest.model_validate(fixed_req))
+    g3b_ok = prep_ok.gstr3b_payload["itc_elg"]
+    g3b_rev = {row["ty"]: row for row in g3b_ok["itc_rev"]}
     passed = (
         prep_risk.ims_summary.no_action_risk_count == 1
         and prep_risk.safe_end_state == SafeEndState.NEEDS_REVIEW
         and "Resolve 1 unrecognized IMS bill" in prep_risk.plain_english_summary
         and prep_ok.ims_summary.recomputed_2b_net_itc == Decimal("6830.00")
         and prep_ok.ims_summary.table_4d1_ineligible_itc == Decimal("210.00")
+        and prep_ok.table_4b1_sec_17_5_reversal == Decimal("210.00")
+        and g3b_rev["RUL"]["camt"] == "105.00"
+        and g3b_rev["RUL"]["samt"] == "105.00"
         and prep_ok.gstr3b_utilization.cash_payable_rcm_igst == Decimal("596.70")
         and prep_ok.gstr3b_utilization.total_cash_payable == Decimal("7070.00")
     )
     return ScenarioOutcome(
         feature_id="F09",
         scenario_id="F09-S1",
-        title="F09 IMS Deemed-Accept Guard, Sec 17(5) 4(D)(1) & Rule 88A Cash RCM",
+        title="F09 IMS Deemed-Accept Guard, Sec 17(5) 4(B)(1) Reversal & Rule 88A Cash RCM",
         passed=passed,
         safe_end_state=prep_ok.safe_end_state.value,
         books_balanced=True,
         metrics={
             "net_2b_itc": str(prep_ok.ims_summary.recomputed_2b_net_itc),
-            "sec17_5_4d1": str(prep_ok.ims_summary.table_4d1_ineligible_itc),
+            "sec17_5_4b1_reversal": str(prep_ok.table_4b1_sec_17_5_reversal),
             "cash_rcm": str(prep_ok.gstr3b_utilization.cash_payable_rcm_igst),
             "total_cash": str(prep_ok.gstr3b_utilization.total_cash_payable),
         },
         alerts=(
             "Held GSTR-3B for review while the IMS-05 bill was unrecognized.",
-            "Kept Sec 17(5) Rs 210 in Table 4(D)(1) and Foreign RCM Rs 596.70 in Cash.",
+            "Showed Sec 17(5) Rs 210 full credit in 4(A)(5), reversed in 4(B)(1) per Circular 170, and kept Foreign RCM Rs 596.70 in Cash.",
         ),
-        detail="Verified IMS->2B recomputation, deemed-accept protection, and exact GSTR-3B cash.",
+        detail="Verified IMS->2B recomputation, deemed-accept protection, Circular 170 4(B)(1) reversal, and exact GSTR-3B cash.",
     )
 
 

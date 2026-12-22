@@ -269,6 +269,68 @@ def export_tds_form_26q_endpoint(
                 )
             },
         )
+    if format in {"form_140_csv", "140_csv"}:
+        return Response(
+            content=result.form_140_csv,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="form_140_{fy_slug}_{q_slug}.csv"'
+                )
+            },
+        )
     return _tds_validation_error(
-        ValueError("Unsupported form-26q format; use 'csv', 'json', or '27q_csv'.")
+        ValueError(
+            "Unsupported form-26q format; use 'csv', 'json', '27q_csv', or 'form_140_csv'."
+        )
+    )
+
+
+@router.get("/api/v1/tds/export/form-140")
+def export_tds_form_140_endpoint(
+    company_id: str | None = None,
+    financial_year: str = "",
+    quarter: str = "",
+    format: str = "csv",
+) -> Response:
+    """Export Income-tax Act 2025 quarterly TDS statement working CSV (Form 140)."""
+    store = get_workspace_store()
+    try:
+        fy = normalize_indian_fy(financial_year)
+        q_label = normalize_tds_quarter(quarter)
+        cid = (
+            company_id.strip()
+            if company_id and company_id.strip()
+            else store.get_active_company_id()
+        )
+        entries = store.list_tds_entries(
+            company_id=company_id,
+            financial_year=fy,
+            quarter=q_label,
+        )
+        totals = store.list_tds_vendor_fy_totals(
+            company_id=company_id,
+            financial_year=fy,
+        )
+    except ValueError as exc:
+        return _tds_validation_error(exc)
+    result = build_tds_register_export(cid, fy, entries, totals, quarter=q_label)
+    fy_slug = fy or "all"
+    q_slug = q_label or "all"
+    if format in {"csv", "form_140_csv", "140_csv"}:
+        return Response(
+            content=result.form_140_csv,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="form_140_{fy_slug}_{q_slug}.csv"'
+                )
+            },
+        )
+    if format == "json":
+        return JSONResponse(
+            status_code=200, content=result.model_dump(mode="json")
+        )
+    return _tds_validation_error(
+        ValueError("Unsupported form-140 format; use 'csv', 'form_140_csv', or 'json'.")
     )

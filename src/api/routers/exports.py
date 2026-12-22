@@ -80,15 +80,29 @@ def _generate_ca_pack_artifact(
     else:
         active_bills = bills
     booking_dt = booking_date or default_today_ist()
+    fallback_period = default_return_period()
+    safe_period = (
+        "".join(ch for ch in (return_period or fallback_period) if ch.isalnum())
+        or fallback_period
+    )
+    candidate_bills = active_bills
+    if export_format == CAPackFormat.TALLY_XML:
+        candidate_bills = [
+            bill
+            for bill in active_bills
+            if bill.invoice_date is not None
+            and f"{bill.invoice_date.month:02d}{bill.invoice_date.year:04d}"
+            == safe_period
+        ]
     initial_batch = reconcile_purchase_bill_batch(
-        active_bills,
+        candidate_bills,
         brand_state=brand_state,
         brand_gstin=brand_gstin,
         booking_date=booking_dt,
     )
     clean_drafts: list[PurchaseBillDraft] = []
     excluded_bill_notes: list[str] = []
-    for draft, bill_result in zip(active_bills, initial_batch.bills, strict=True):
+    for draft, bill_result in zip(candidate_bills, initial_batch.bills, strict=True):
         if (
             bill_result.safe_end_state == SafeEndState.AUTO_VERIFIED
             and bill_result.posted_to_ledger
@@ -133,15 +147,13 @@ def _generate_ca_pack_artifact(
         )
         return None, f"Cannot export CA pack while hard-blocked bills exist: {reason}"
 
-    fallback_period = default_return_period()
-    safe_period = (
-        "".join(ch for ch in (return_period or fallback_period) if ch.isalnum())
-        or fallback_period
-    )
     if export_format == CAPackFormat.TALLY_XML:
         xml_text = export_tally_prime_xml(
             list(batch.vouchers),
             company_name=company_name,
+            return_period=safe_period,
+            bill_results=list(batch.bills),
+            brand_gstin=brand_gstin,
         )
         return {
             "export_format": export_format.value,
@@ -390,7 +402,11 @@ def _execute_ca_audit_pack_export(
     cid = ctx["company_id"]
     period = ctx["period"]
     profile = ctx["profile"]
-    eligible_bills = list(ctx["eligible_bills"])
+    eligible_bills = [
+        b
+        for b in ctx["eligible_bills"]
+        if not b.return_period or b.return_period == period
+    ]
     excluded_bill_notes = list(ctx["excluded_bill_notes"])
 
     initial_batch = reconcile_purchase_bill_batch(

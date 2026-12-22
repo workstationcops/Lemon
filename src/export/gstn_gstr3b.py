@@ -175,11 +175,18 @@ def build_gstn_gstr3b_payload(
     itc_4a4_isd: GSTR2BTaxHeads | None = None,
     itc_4a5_oth: GSTR2BTaxHeads | None = None,
     itc_4b1_rul: GSTR2BTaxHeads | None = None,
+    table_4b1_sec_17_5_reversal: GSTR2BTaxHeads | None = None,
     itc_4b2_oth: GSTR2BTaxHeads | None = None,
     itc_4d1_rul: GSTR2BTaxHeads | None = None,
     itc_4d2_oth: GSTR2BTaxHeads | None = None,
 ) -> dict[str, Any]:
-    """Build the official GSTN GSTR-3B JSON payload with exact per-head Decimal math."""
+    """Build the official GSTN GSTR-3B JSON payload with exact per-head Decimal math.
+
+    Table 4(B)(1) RUL carries permanent Sec 17(5) / rule 38/42/43 reversals per CBIC
+    Circular 170/02/2022-GST while 4(A)(5) OTH includes the full gross credit.
+    """
+    if itc_4b1_rul is None and table_4b1_sec_17_5_reversal is not None:
+        itc_4b1_rul = table_4b1_sec_17_5_reversal
     if inter_sup is None:
         inter: dict[str, list[Any]] = {
             "unreg_details": [],

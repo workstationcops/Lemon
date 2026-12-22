@@ -29,11 +29,36 @@ from src.schema import (
 from src.api.deps import (
     _safe_response,
     _build_approved_sample_drafts,
+    get_workspace_store,
 )
 
 from src.api.routers.bills import _bill_upload_error
 
 router = APIRouter()
+
+
+def _with_prior_period_workspace_bills(
+    bills: list[PurchaseBillDraft],
+    return_period: str,
+) -> list[PurchaseBillDraft]:
+    """Auto-include prior-period saved bills from the active workspace for late GSTR-2B matching."""
+    period = return_period.strip()
+    if len(period) != 6 or not period.isdigit():
+        return list(bills)
+    existing_ids = {b.bill_id for b in bills if b.bill_id.strip()}
+    try:
+        saved = get_workspace_store().get_saved_drafts()
+    except Exception:
+        return list(bills)
+    merged = list(bills)
+    for draft in saved:
+        if draft.bill_id.strip() in existing_ids or draft.invoice_date is None:
+            continue
+        bill_period = f"{draft.invoice_date.month:02d}{draft.invoice_date.year:04d}"
+        if bill_period != period:
+            merged.append(draft)
+            existing_ids.add(draft.bill_id.strip())
+    return merged
 
 
 @router.get("/api/v1/gstr2b/sample")
@@ -68,9 +93,12 @@ def reconcile_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
     if len(payload.gstr2b_json.encode("utf-8", errors="replace")) > MAX_GSTR2B_BYTES:
         return _bill_upload_error("GSTR-2B JSON exceeds 10 MB maximum upload limit.")
     doc = parse_gstr2b_json(payload.gstr2b_json)
+    active_bills = _with_prior_period_workspace_bills(
+        list(payload.bills), doc.return_period
+    )
     recon = reconcile_gstr2b(
         doc,
-        payload.bills,
+        active_bills,
         brand_state=payload.brand_state,
         brand_gstin=payload.brand_gstin,
         booking_date=payload.booking_date,
@@ -118,9 +146,10 @@ async def upload_gstr2b_endpoint(
         drafts = _build_approved_sample_drafts()
 
     doc = parse_gstr2b_json(raw_bytes.decode("utf-8", errors="replace"))
+    active_drafts = _with_prior_period_workspace_bills(drafts, doc.return_period)
     recon = reconcile_gstr2b(
         doc,
-        drafts,
+        active_drafts,
         brand_state=brand_state,
         brand_gstin=brand_gstin,
         booking_date=default_today_ist(),

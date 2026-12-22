@@ -21,6 +21,8 @@ from src.engine.gst import (
     _is_safe_decimal,
     _q,
     compute_apparel_gst,
+    gstin_format_verification_note,
+    validate_gstin,
 )
 from src.ingest.shopify_csv import normalize_state_code
 from src.schema import (
@@ -202,6 +204,19 @@ def _add_ex(
 @lru_cache(maxsize=1)
 def load_udyam_dataset() -> dict[str, Any]:
     return json.loads(UDYAM_DATASET_PATH.read_text(encoding="utf-8"))
+
+
+def gstin_format_status_label(gstin: str) -> str:
+    """Return honest format/checksum wording (never claims GST portal active status)."""
+    result = validate_gstin(gstin)
+    note = getattr(result, "verification_note", "")
+    if note:
+        return str(note)
+    return gstin_format_verification_note(
+        valid=result.valid,
+        state_name=result.state_name,
+        error=result.error,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -388,7 +403,7 @@ def evaluate_udyam_advisor(req: UdyamAdvisorRequest) -> UdyamAdvisorResult:
     steps = [
         "1. Open the official govt portal udyamregistration.gov.in (Rs 0 govt fee — beware of lookalike paid sites).",
         "2. Verify Aadhaar OTP of the Proprietor / Managing Partner / Authorized Director.",
-        f"3. Validate business PAN & GSTIN (automatically pulls prior-year ITR & GST turnover; Apr 2025 {tier.value.title()} cap applies).",
+        f"3. Check business PAN & GSTIN format/checksum — then verify active GSTIN status on gst.gov.in (automatically pulls prior-year ITR & GST turnover; Apr 2025 {tier.value.title()} cap applies).",
         f"4. Select Primary NIC '{primary_nic.nic_5digit}' ({primary_nic.activity_type}: {primary_nic.title})"
         + (
             f" and add Secondary NIC '{secondary_nics[0].nic_5digit}' for D2C storefront retail."
@@ -848,6 +863,7 @@ def evaluate_reg01_preflight(req: Reg01PreFlightRequest) -> Reg01PreFlightResult
 
     portal_note = (
         "GSTN Portal Compliance: Lemon prepares and verifies your CBIC 03/2025 document bundle before submission. "
+        "Lemon only checks GSTIN/PAN format and Mod-36 checksum — verify active GSTIN status on gst.gov.in. "
         "You personally enter CAPTCHAs, mobile/email OTPs, and Aadhaar authentication on gst.gov.in (no portal automation)."
     )
 

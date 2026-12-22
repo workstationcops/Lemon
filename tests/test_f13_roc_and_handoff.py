@@ -55,12 +55,12 @@ class TestF13ROCCompliance(unittest.TestCase):
         self.assertEqual(clean.safe_end_state, SafeEndState.AUTO_VERIFIED)
         self.assertEqual(clean.total_accrued_late_fee_inr, ZERO)
 
-        # Non-small company (> Rs 4 Cr paid-up): MGT-7 + 4 Board Meetings required
+        # Non-small company (> Rs 10 Cr paid-up): MGT-7 + 4 Board Meetings required
         large_co = evaluate_roc_compliance(
             ROCComplianceRequest.model_validate(
                 {
                     **b["presets"]["pvt_ltd_clean_all_filed"],
-                    "paid_up_capital_inr": "50000000.00",
+                    "paid_up_capital_inr": "110000000.00",
                     "board_meetings_held_in_cy": 2,
                 }
             )

@@ -116,11 +116,12 @@ class F09GSPBridgeTests(unittest.TestCase):
             self.assertTrue(r_ok.routing_valid)
             self.assertEqual(exs_ok, [])
 
-    def test_ims_forbidden_pending_cn_rcm_and_excess_cn_4b2(self) -> None:
-        # Pending on original_credit_note or rcm_invoice MUST be hard blocked
+    def test_ims_pending_allowed_on_cn_within_limit_and_forbidden_on_rcm(self) -> None:
+        # Pending on rcm_invoice MUST be hard blocked; Credit Note pending within time limit is allowed.
         req = IMSRecomputeRequest(
             recipient_gstin="27AABCL1234C1Z4",
             return_period="122026",
+            as_of_date=date(2026, 12, 15),
             records=[
                 IMSInvoiceRecord(
                     ims_id="IMS-CN-PEND",
@@ -150,8 +151,38 @@ class F09GSPBridgeTests(unittest.TestCase):
         self.assertEqual(res.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
         self.assertEqual(
             sum(1 for e in res.exceptions if e.code == "IMS_PENDING_FORBIDDEN_ON_CN_OR_RCM"),
-            2,
+            1,
         )
+        self.assertEqual(res.pending_count, 1)
+        self.assertTrue(any("Credit Note Pending" in w for w in res.warnings))
+
+        # Credit Note pending alone is NOT hard-blocked and carries a plain-English reminder.
+        cn_pending = recompute_ims_to_gstr2b(
+            IMSRecomputeRequest(
+                recipient_gstin="27AABCL1234C1Z4",
+                return_period="122026",
+                as_of_date=date(2026, 12, 15),
+                records=[
+                    IMSInvoiceRecord(
+                        ims_id="IMS-CN-PEND-ONLY",
+                        supplier_gstin="24AABCS4321D1ZZ",
+                        supplier_name="Surat Looms",
+                        invoice_no="CN-2",
+                        invoice_date=date(2026, 12, 5),
+                        doc_type=IMSDocumentType.ORIGINAL_CREDIT_NOTE,
+                        taxable_value=Decimal("5000.00"),
+                        igst=Decimal("250.00"),
+                        action=IMSAction.PENDING,
+                    )
+                ],
+            )
+        )
+        self.assertEqual(cn_pending.safe_end_state, SafeEndState.NEEDS_REVIEW)
+        self.assertNotIn(
+            "IMS_PENDING_FORBIDDEN_ON_CN_OR_RCM",
+            {e.code for e in cn_pending.exceptions},
+        )
+        self.assertTrue(any("next tax period" in w for w in cn_pending.warnings))
 
         # Accepted Credit Note larger than invoice must clamp 4(A)(5) >= 0 and push excess to 4(B)(2)
         cn_excess = recompute_ims_to_gstr2b(

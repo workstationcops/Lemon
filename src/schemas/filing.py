@@ -118,6 +118,10 @@ class IMSRecomputeResult(BaseModel):
     table_4b2_cgst_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4b2_sgst_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4b2_itc_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_igst_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_cgst_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_sgst_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_sec_17_5_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4d1_ineligible_itc: Decimal = Field(default=Decimal("0.00"))
     table_4d1_igst: Decimal = Field(default=Decimal("0.00"))
     table_4d1_cgst: Decimal = Field(default=Decimal("0.00"))
@@ -167,6 +171,7 @@ class GSTR3BCashUtilization(BaseModel):
     table_4a3_rcm_itc: Decimal = Field(default=Decimal("0.00"))
     table_4a5_eligible_itc: Decimal = Field(default=Decimal("0.00"))
     table_4b2_itc_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_sec_17_5_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4d1_ineligible_itc: Decimal = Field(default=Decimal("0.00"))
     opening_itc_igst: Decimal = Field(default=Decimal("0.00"))
     opening_itc_cgst: Decimal = Field(default=Decimal("0.00"))
@@ -251,6 +256,7 @@ class GSPFilingPrepareResult(BaseModel):
     gstr1a_payload: dict[str, Any] | None = None
     gstr3b_payload: dict[str, Any] = Field(default_factory=dict)
     gstr3b_utilization: GSTR3BCashUtilization
+    table_4b1_sec_17_5_reversal: Decimal = Field(default=Decimal("0.00"))
     gstr3b_table3_1_hard_locked: bool = True
     rule_88d_compliant: bool = True
     gsp_compliance_note: str = ""

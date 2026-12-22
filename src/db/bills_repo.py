@@ -19,7 +19,7 @@ from src.db.migrations import DEFAULT_COMPANY_ID, date_to_indian_fy, date_to_ret
 from src.db.sample_company import is_sample_company, move_sample_bill_aside
 from src.db.workspace_repo import WorkspaceRepository
 from src.engine.gst import _q
-from src.engine.gstr2b import reconcile_gstr2b
+from src.engine.gstr2b import _norm_relaxed_inv, reconcile_gstr2b
 from src.engine.purchase_bills import reconcile_purchase_bill_batch
 from src.ingest.gstr2b_json import parse_gstr2b_json
 from src.schemas import BrandProfile, ExpenseCategory, PurchaseBillDraft, PurchaseBillResult, SafeEndState, StoredPurchaseBill, WorkspaceBillApproveRequest, WorkspaceStateResponse, default_return_period, default_today_ist
@@ -653,22 +653,100 @@ class BillsRepository:
         return_period: str,
         company_id: str | None = None,
     ) -> list[StoredPurchaseBill]:
-        """Return persisted purchase bills for a company and MMYYYY return period."""
+        """Return persisted purchase bills for a company and MMYYYY return period.
+
+        Also includes eligible prior-period booked bills when they appear on the
+        latest saved GSTR-2B for this period (Sec 16(4) deadline enforced by the engine),
+        so late supplier GSTR-1 filings match automatically during GSTR-3B replay
+        without manual carry-forward IDs.
+        """
         period = normalize_return_period(return_period)
         if not period:
             raise ValueError("return_period must be MMYYYY (e.g. '122026').")
         with self._db._connect() as conn:
             cid = self._db._resolve_company_id(conn, company_id)
-            rows = conn.execute(
+            rows: list[Any] = list(
+                conn.execute(
+                    """
+                    SELECT bill_id, draft_json, result_json, updated_at,
+                           company_id, return_period, invoice_fy, sort_order
+                    FROM purchase_bills
+                    WHERE company_id = ? AND return_period = ?
+                    ORDER BY sort_order ASC
+                    """,
+                    (cid, period),
+                ).fetchall()
+            )
+            extra_rows: list[Any] = []
+            g2b_row = conn.execute(
                 """
-                SELECT bill_id, draft_json, result_json, updated_at,
-                       company_id, return_period, invoice_fy
-                FROM purchase_bills
+                SELECT gstr2b_json FROM gstr2b_recon_runs
                 WHERE company_id = ? AND return_period = ?
-                ORDER BY sort_order ASC
+                ORDER BY rowid DESC LIMIT 1
                 """,
                 (cid, period),
-            ).fetchall()
+            ).fetchone()
+            if g2b_row is not None:
+                try:
+                    doc = parse_gstr2b_json(str(g2b_row["gstr2b_json"] or ""))
+                except Exception:
+                    doc = None
+                if doc is not None:
+                    match_keys = {
+                        (
+                            row.supplier_gstin.strip().upper(),
+                            _norm_relaxed_inv(row.invoice_no),
+                        )
+                        for row in (*doc.invoices, *doc.credit_debit_notes)
+                        if row.invoice_no.strip()
+                    }
+                    if match_keys:
+                        candidates = conn.execute(
+                            """
+                            SELECT bill_id, draft_json, result_json, updated_at,
+                                   company_id, return_period, invoice_fy, sort_order
+                            FROM purchase_bills
+                            WHERE company_id = ? AND return_period != ?
+                            ORDER BY sort_order ASC
+                            """,
+                            (cid, period),
+                        ).fetchall()
+                        for candidate in candidates:
+                            raw_result = str(candidate["result_json"] or "").strip()
+                            if not raw_result or raw_result == "{}":
+                                continue
+                            draft = _stored_draft(
+                                str(candidate["draft_json"]),
+                                str(candidate["updated_at"] or ""),
+                            )
+                            if draft.invoice_date is None:
+                                continue
+                            key = (
+                                draft.vendor_gstin.strip().upper(),
+                                _norm_relaxed_inv(draft.invoice_no),
+                            )
+                            if key not in match_keys:
+                                continue
+                            result = PurchaseBillResult.model_validate_json(raw_result)
+                            if (
+                                not result.posted_to_ledger
+                                or result.is_rcm
+                                or result.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+                            ):
+                                continue
+                            # Prior-period bill already posted in an earlier month: keep it
+                            # matchable for GSTR-2B replay without re-counting its ledger
+                            # postings or RCM again in this period's filing compiler loops.
+                            prior_row = dict(candidate)
+                            prior_row["result_json"] = result.model_copy(
+                                update={"posted_to_ledger": False}
+                            ).model_dump_json()
+                            extra_rows.append(prior_row)
+                        if extra_rows:
+                            rows = list(rows) + extra_rows
+                            rows.sort(
+                                key=lambda r: (int(r["sort_order"]), str(r["bill_id"]))
+                            )
             doc_ids = {
                 str(r["bill_id"])
                 for r in conn.execute(

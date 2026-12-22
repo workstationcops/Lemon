@@ -1160,8 +1160,9 @@ class TestA4GSTR2BAllSections(unittest.TestCase):
         self.assertIn("SEC_17_5_PORTAL_Y_BLOCKED", codes)
         sec_item = [i for i in recon_sec17.items if i.invoice_no == "SG-A4-SEC17"][0]
         self.assertEqual(sec_item.status, GSTR2BMatchStatus.INELIGIBLE_SEC_17_5)
-        self.assertEqual(sec_item.gstr3b_table, "4(D)(1)")
+        self.assertEqual(sec_item.gstr3b_table, "4(B)(1)")
         self.assertEqual(sec_item.section, "b2b")
+        self.assertEqual(recon_sec17.table_4b1_sec_17_5_reversal, Decimal("180.00"))
 
     def test_domestic_rcm_book_bill_consumes_rev_2b_row(self) -> None:
         payload = {

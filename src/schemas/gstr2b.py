@@ -253,6 +253,7 @@ class GSTR2BReconResult(BaseModel):
     unbooked_only_in_2b_itc: Decimal = Field(default=Decimal("0.00"))
     cdnr_net_itc_adjustment: Decimal = Field(default=Decimal("0.00"))
     net_itc_reversal_table_4b: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_sec_17_5_reversal: Decimal = Field(default=Decimal("0.00"))
     items: tuple[GSTR2BMatchItem, ...] = ()
     whatsapp_nudges: tuple[VendorWhatsAppNudge, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()

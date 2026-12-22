@@ -50,6 +50,7 @@ from src.schemas.gst import (
 )
 
 from src.schemas.tds import (
+    TDS_ACT_2025_EFFECTIVE_DATE,
     MetaTDSVendorKind,
     TDSSection,
     TDSDeducteeType,
@@ -60,6 +61,7 @@ from src.schemas.tds import (
     TDSVendorFYSummary,
     Challan281Row,
     TDSRegisterExportResult,
+    tds_statutory_regime_fields,
 )
 
 from src.schemas.bills import (
@@ -361,6 +363,8 @@ __all__ = [
     "TDSVendorFYSummary",
     "Challan281Row",
     "TDSRegisterExportResult",
+    "TDS_ACT_2025_EFFECTIVE_DATE",
+    "tds_statutory_regime_fields",
     "PurchaseBillSource",
     "ExpenseCategory",
     "ReverseChargeKind",
