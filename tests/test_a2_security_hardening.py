@@ -16,6 +16,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src import cli
 from src.ai.bill_extractor import extract_bill_fields_from_text, extract_purchase_bill
 from src.ai.gateway import AIGateway
@@ -26,6 +27,9 @@ from src.engine.purchase_bills import verify_and_book_purchase_bill
 from src.schema import BrandProfileUpdateRequest, PurchaseBillDraft, SafeEndState
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+setUpModule = hold_december_2026
 
 
 class TestA2LocalSecurityCSRF(unittest.TestCase):
@@ -111,6 +115,7 @@ class TestA2LocalSecurityCSRF(unittest.TestCase):
                         "Origin": "http://127.0.0.1:8000",
                         CSRF_HEADER_NAME: token,
                     },
+                    json={"confirm": True},
                 )
                 self.assertEqual(r_ok.status_code, 200)
                 self.assertEqual(store.get_workspace_state().total_bills, 0)
@@ -168,7 +173,10 @@ class TestA2BillExtractorHardening(unittest.TestCase):
                     200,
                     json={
                         "candidates": [
-                            {"content": {"parts": [{"text": json.dumps(payload_dict)}]}}
+                            {
+                                "content": {"parts": [{"text": json.dumps(payload_dict)}]},
+                                "finishReason": "STOP",
+                            }
                         ],
                         "usageMetadata": {"promptTokenCount": 500, "candidatesTokenCount": 120},
                     },
@@ -314,7 +322,11 @@ class TestP104BillsUploadScreening(unittest.TestCase):
                     data={"save_to_workspace": "true"},
                 )
                 self.assertEqual(r_other_buyer.status_code, 422)
-                self.assertIn("27AABCK1111M1ZS", r_other_buyer.json().get("error", ""))
+                self.assertIn(
+                    "This bill is made out to GST number 29AAAAA0000A1Z5, not yours. "
+                    "Ask the supplier to correct it.",
+                    r_other_buyer.json().get("error", ""),
+                )
                 self.assertEqual(store.get_workspace_state().total_bills, 0)
 
                 # 3. Own outward sales invoice (brand GSTIN is seller, not buyer) must be rejected
@@ -399,12 +411,13 @@ class TestA2PackagingAndCLI(unittest.TestCase):
 
         self.assertEqual(cli.main(["--host", "0.0.0.0", "--no-browser"]), 2)  # noqa: S104  # testing wildcard bind rejection
 
-        with patch("src.cli.uvicorn.run") as mock_run:
+        with patch("src.cli._run_server", return_value=True) as mock_run:
             rc = cli.main(["--no-browser", "--port", "8765"])
         self.assertEqual(rc, 0)
-        mock_run.assert_called_once_with(
-            "src.api.main:app", host="127.0.0.1", port=8765, reload=False
-        )
+        mock_run.assert_called_once()
+        sock, host, port = mock_run.call_args.args
+        self.assertEqual((host, port), ("127.0.0.1", 8765))
+        self.assertEqual(sock.fileno(), -1, "the reserved socket is closed afterwards")
 
         bat = ROOT / "Start-Lemon.bat"
         self.assertTrue(bat.exists())

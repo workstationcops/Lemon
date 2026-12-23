@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from src.ai.decisions import DecisionsClient
+from src.ai import guard
 from src.ai.gateway import AIGateway
 from src.ai.intent_decisions import check_browser_safety
 from src.schema import (
@@ -102,7 +103,7 @@ def validate_portal_url(url: str) -> str:
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https" or host not in ALLOWED_PORTAL_HOSTS:
         raise ValueError(
-            f"Blocked non-gov.in or insecure portal URL '{url}'. "
+            f"Blocked non-gov.in or insecure website URL '{url}'. "
             f"Only HTTPS {sorted(ALLOWED_PORTAL_HOSTS)} are permitted."
         )
     return cleaned
@@ -209,8 +210,9 @@ def get_runtime_capabilities() -> BrowserRuntimeCapabilities:
         available_browsers=browsers,
         live_browser_ready=pw_ok and len(browsers) > 0,
         safety_policy=(
-            "Works on official .gov.in portals AND any public HTTPS website you ask; blocks local/private "
-            "SSRF URLs; visible browser window only; ZERO CAPTCHA, OTP, password, Aadhaar, DSC, or payment bypass."
+            "Works on official government websites AND any public HTTPS website you ask; blocks local/private "
+            "addresses; visible browser window only; Lemon never solves picture codes, OTPs, passwords, "
+            "Aadhaar checks, digital signatures or payments."
         ),
     )
 
@@ -323,7 +325,7 @@ class _PlaywrightSessionWorker:
                         if not is_safe_prefill_field(field):
                             notes.append(f"Blocked unsafe field '{field.label}'.")
                             continue
-                        if not field.selector_hints or not field.value:
+                        if not field.selector_hints or not field.value.strip():
                             continue
                         matched = False
                         for selector in field.selector_hints:
@@ -440,9 +442,9 @@ class _PlaywrightSessionWorker:
             res = reply_q.get(timeout=timeout_s)
             if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], set):
                 return res[0], str(res[1])
-            return set(), "Portal selectors differed — use 1-click Copy buttons to paste values cleanly."
+            return set(), "The page layout is different — use the Copy button for each detail."
         except queue.Empty:
-            return set(), "Pre-fill timed out — use 1-click Copy buttons on the right."
+            return set(), "The browser took too long — use the Copy button for each detail."
 
     def read_snapshot(self, timeout_s: float = 15.0) -> BrowserPageSnapshot | None:
         reply_q: queue.Queue[Any] = queue.Queue()
@@ -476,7 +478,7 @@ class _PlaywrightSessionWorker:
             return self.navigate(target, timeout_s=timeout_s)
         if not is_safe_action_target(target):
             raise ValueError(
-                f"Blocked unsafe action target '{target}'. Lemon refuses to automate CAPTCHA, OTP, Aadhaar, password, DSC, or payment clicks."
+                f"Blocked unsafe action target '{target}'. Lemon refuses to automate picture codes, OTPs, Aadhaar checks, passwords, DSC or payments."
             )
         reply_q: queue.Queue[Any] = queue.Queue()
         self._cmd_queue.put(("action", (action_type, target, value), reply_q))
@@ -580,24 +582,26 @@ class BrowserCopilotRuntime:
                 raise ValueError(verdict.plain_english_message)
         if not is_safe_action_target(target):
             raise ValueError(
-                f"Blocked unsafe action target '{target}'. Lemon never clicks or fills CAPTCHA, OTP, password, Aadhaar, DSC, or payment fields."
+                f"Blocked unsafe action target '{target}'. Lemon never clicks or fills picture codes, OTPs, passwords, Aadhaar, DSC or payment fields."
             )
         with self._lock:
             worker = self._workers.get(session_id)
         if worker is None:
-            return False, None, "Action verified as safe; open Live Browser Co-Pilot to execute clicks on live web pages."
+            return False, None, "Action verified as safe; open a live browser window to click on live web pages."
         return worker.perform_action(action_type, target, value)
 
     def prefill_step_fields(
         self, session_id: str, fields: tuple[BrowserPrefillField, ...]
     ) -> tuple[set[str], str]:
-        safe_fields = tuple(f for f in fields if is_safe_prefill_field(f))
-        if not fields:
+        safe_fields = tuple(
+            f for f in fields if f.value.strip() and is_safe_prefill_field(f)
+        )
+        if not safe_fields:
             return set(), ""
         with self._lock:
             worker = self._workers.get(session_id)
         if worker is None:
-            return set(), "Guided Preview mode — copy each verified field cleanly below."
+            return set(), "Preview mode — use Copy below for each detail."
         return worker.prefill(safe_fields)
 
     def close_session(self, session_id: str) -> bool:
@@ -645,6 +649,18 @@ def answer_portal_step_question(
         page_context=page_context,
         client=decisions_client,
     )
+    if verdict.reason.startswith("ai_"):
+        # The safety check could not run, so give only the built-in steps for this page.
+        return BrowserHelperAskResponse(
+            session_id=session.session_id,
+            step_title=current.title,
+            answer=(
+                f"{verdict.plain_english_message} "
+                f"{current.plain_english_instruction} {current.dead_end_tip}"
+            ).strip(),
+            mode="ai_paused",
+            ai_cost_inr=Decimal("0.00"),
+        )
     if verdict.blocked:
         return BrowserHelperAskResponse(
             session_id=session.session_id,
@@ -662,16 +678,11 @@ def answer_portal_step_question(
 
     gw = gateway or AIGateway()
     if gw.offline_mode:
-        fields_text = (
-            ", ".join(f"{f.label}: {f.value}" for f in current.fields_to_fill)
-            or "No form fields on this step."
-        )
-        goal_part = f"Goal: {session.custom_goal}. " if session.custom_goal else ""
-        answer = (
-            f"{goal_part}On '{current.title}': {current.plain_english_instruction} "
-            f"Tip: {current.dead_end_tip} "
-            f"Verified values -> {fields_text}"
-        ).strip()
+        answer = f"{current.plain_english_instruction} {current.dead_end_tip}".strip()
+        valued_fields = [f for f in current.fields_to_fill if f.value.strip()]
+        if valued_fields:
+            fields_text = ", ".join(f"{f.label}: {f.value}" for f in valued_fields)
+            answer = f"{answer} Details for this step: {fields_text}."
         return BrowserHelperAskResponse(
             session_id=session.session_id,
             step_title=current.title,
@@ -681,23 +692,25 @@ def answer_portal_step_question(
         )
 
     system_prompt = (
-        "You are Lemon's calm Indian D2C browser co-pilot. Answer in 3-4 short plain-English sentences. "
-        "Never instruct the founder to bypass CAPTCHA, OTP, Aadhaar, passwords, or DSC checks. "
-        "Quote only values verified in the session/page context below."
+        "You are Lemon's calm Indian D2C website guide. Answer in 3-4 short plain-English sentences. "
+        "Never instruct the founder to bypass picture codes, OTPs, Aadhaar checks, passwords, or DSC checks. "
+        "Quote only values shown for this step and page below."
     )
     user_prompt = (
-        f"Website / Portal: {session.portal_title} ({session.portal_url})\n"
+        f"Website: {session.portal_title} ({session.portal_url})\n"
         f"Founder Goal: {session.custom_goal or 'Standard workflow'}\n"
         f"Current Step: {current.title} ({current.kind.value})\n"
         f"Instruction: {current.plain_english_instruction}\n"
-        f"Dead-End Tip: {current.dead_end_tip}\n"
-        f"Pre-Flight Warnings: {'; '.join(session.preflight_warnings) or 'None'}\n"
+        f"Tip: {current.dead_end_tip}\n"
+        f"Checks before starting: {'; '.join(session.preflight_warnings) or 'None'}\n"
         f"{snap_line}\n"
-        f"Verified Fields: {[(f.label, f.value) for f in current.fields_to_fill]}\n"
+        f"Details for this step: {[(f.label, f.value) for f in current.fields_to_fill if f.value.strip()]}\n"
         f"Founder Question: {question}"
     )
     try:
-        resp = gw.complete(user_prompt, system=system_prompt, timeout_s=15.0)
+        resp = gw.complete(
+            user_prompt, system=system_prompt, timeout_s=60.0, feature="browser_helper"
+        )
         cost = Decimal(str(resp.cost_inr)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         return BrowserHelperAskResponse(
             session_id=session.session_id,
@@ -706,12 +719,13 @@ def answer_portal_step_question(
             mode=f"live_{resp.model}",
             ai_cost_inr=cost,
         )
-    except Exception:
+    except Exception as exc:
+        why = exc.message_for("help") if isinstance(exc, guard.AIError) else ""
         return BrowserHelperAskResponse(
             session_id=session.session_id,
             step_title=current.title,
             answer=(
-                f"{current.plain_english_instruction} {current.dead_end_tip}".strip()
+                f"{why} {current.plain_english_instruction} {current.dead_end_tip}".strip()
             ),
             mode="grounded_fallback",
             ai_cost_inr=Decimal("0.00"),

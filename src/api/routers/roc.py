@@ -1,7 +1,6 @@
 """Domain FastAPI router: roc endpoints."""
 from __future__ import annotations
 
-from datetime import date
 from typing import Any
 
 from fastapi import APIRouter
@@ -39,6 +38,7 @@ from src.schema import (
     SafeEndState,
     TrademarkPreCheckRequest,
     UdyamAdvisorRequest,
+    default_return_period,
 )
 
 
@@ -241,7 +241,7 @@ def roc_ca_handoff_endpoint(payload: CACSHandoffRequest) -> JSONResponse:
         periods = store.list_return_periods()
     except Exception:
         periods = []
-    latest_period = periods[0] if periods else date.today().strftime("%m%Y")
+    latest_period = periods[0] if periods else default_return_period()
     res = res.model_copy(
         update={
             "audit_pack_download_url": f"/api/v1/export/ca-audit-pack/{latest_period}",

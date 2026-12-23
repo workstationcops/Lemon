@@ -15,6 +15,7 @@ from io import StringIO
 from typing import Any
 
 from src.engine.gst import GST_STATE_PREFIX_MAP, VALID_STATE_CODES, validate_gstin
+from src.ingest.sales_files import AmountTooLargeError, too_large_text
 from src.ingest.shopify_csv import (
     IST_TZ,
     normalize_order_id,
@@ -40,6 +41,16 @@ from src.schema import (
 )
 
 ZERO = Decimal("0.00")
+# Columns that hold an amount or a quantity, in any of the four layouts.
+_AMOUNT_FIELDS = frozenset(
+    """quantity invoice_amount taxable_value total_tax cgst sgst utgst igst cess tcs_cgst
+    tcs_sgst tcs_utgst tcs_igst total_amount amount product_sales product_sales_tax selling_fees
+    fba_fees other_transaction_fees gst_on_fees tcs tds shipping_credits shipping_credits_tax
+    gift_wrap_credits giftwrap_credits_tax promotional_rebates promotional_rebates_tax other total
+    final_invoice_amount tds_194o_amount marketplace_fee commission fixed_fee collection_fee
+    shipping_fee reverse_shipping_fee marketplace_fee_gst bank_settlement_value order_item_value
+    tds_194o""".split()
+)
 MAX_MARKETPLACE_CSV_BYTES = 10 * 1024 * 1024
 MONEY_TOLERANCE = Decimal("0.02")
 TAX_COMPONENT_TOLERANCE = Decimal("0.05")
@@ -222,6 +233,38 @@ def _locate_header(
     return delimiter, header_idx, rows, keys, info
 
 
+def _refuse_too_large(raw: str, number: str) -> None:
+    """Also catches forms such as 1e400, which are not accepted as numbers at all."""
+    try:
+        value = Decimal(number)
+    except InvalidOperation:
+        return
+    if value.is_finite() and value.copy_abs() >= MAX_SAFE_MONEY:
+        raise AmountTooLargeError(str(raw).replace("\u00a0", " ").strip())
+
+
+def _bad_amount_text(
+    exc: ValueError,
+    header: list[str],
+    row: list[str],
+    columns: dict[str, int],
+    row_number: int,
+    otherwise: str,
+) -> str:
+    """Say which cell is too large; other bad amounts keep the sentence ``otherwise``."""
+    if not isinstance(exc, AmountTooLargeError):
+        return f"Row {row_number} {otherwise}: {exc}"
+    column = next(
+        (
+            _cell(header, index)
+            for field, index in columns.items()
+            if field in _AMOUNT_FIELDS and _cell(row, index) == exc.value
+        ),
+        "",
+    )
+    return f"Row {row_number}: " + too_large_text(exc.value, column)
+
+
 def _parse_money(raw: str | None, *, default: Decimal = ZERO) -> Decimal:
     """Strictly parse exact Decimal money (accounting parentheses, currency prefixes rejected if bad)."""
     if raw is None:
@@ -236,6 +279,7 @@ def _parse_money(raw: str | None, *, default: Decimal = ZERO) -> Decimal:
         s = s[1:-1].strip()
     s = _CURRENCY_TOKEN_RE.sub("", s)
     s = s.replace(",", "").replace(" ", "")
+    _refuse_too_large(raw, s)
     if not s or s in {"+", "-"} or _NUMERIC_RE.fullmatch(s) is None:
         raise ValueError(f"Invalid marketplace monetary value: {raw!r}")
     try:
@@ -246,8 +290,6 @@ def _parse_money(raw: str | None, *, default: Decimal = ZERO) -> Decimal:
         raise ValueError(f"Non-finite marketplace monetary value: {raw!r}")
     if negative_parentheses:
         value = -abs(value)
-    if abs(value) > MAX_SAFE_MONEY:
-        raise ValueError(f"Marketplace monetary value exceeds MAX_SAFE_MONEY: {raw!r}")
     return value
 
 
@@ -258,6 +300,7 @@ def _parse_quantity(raw: str | None, *, default: Decimal = Decimal("0")) -> Deci
     if not s:
         return default
     s = s.replace(",", "")
+    _refuse_too_large(raw, s)
     if _NUMERIC_RE.fullmatch(s) is None:
         raise ValueError(f"Invalid marketplace quantity: {raw!r}")
     try:
@@ -266,8 +309,6 @@ def _parse_quantity(raw: str | None, *, default: Decimal = Decimal("0")) -> Deci
         raise ValueError(f"Invalid marketplace quantity Decimal: {raw!r}") from exc
     if not value.is_finite():
         raise ValueError(f"Non-finite marketplace quantity: {raw!r}")
-    if abs(value) > MAX_SAFE_MONEY:
-        raise ValueError(f"Marketplace quantity exceeds MAX_SAFE_MONEY: {raw!r}")
     return value
 
 
@@ -394,6 +435,7 @@ _AMZ_MTR_ALIAS_GROUPS: dict[str, frozenset[str]] = {
     "igst": _aliases("IGST Tax", "IGST"),
     "cess": _aliases("Compensatory Cess Tax", "Cess Tax", "Compensatory Cess"),
     "credit_note_no": _aliases("Credit Note No", "Credit Note Number", "Credit Note No."),
+    "credit_note_date": _aliases("Credit Note Date"),
     "tcs_cgst": _aliases("TCS CGST Amount", "TCS CGST"),
     "tcs_sgst": _aliases("TCS SGST Amount", "TCS SGST"),
     "tcs_utgst": _aliases("TCS UTGST Amount", "TCS UTGST"),
@@ -451,9 +493,11 @@ def parse_amazon_mtr_csv(
 
         invoice_date_raw = _cell(row, idx.get("invoice_date"))
         order_date_raw = _cell(row, idx.get("order_date"))
+        credit_note_date_raw = _cell(row, idx.get("credit_note_date"))
         try:
             invoice_date = parse_marketplace_ist_date(invoice_date_raw)
             order_date = parse_marketplace_optional_ist_date(order_date_raw)
+            credit_note_date = parse_marketplace_optional_ist_date(credit_note_date_raw)
         except ValueError as exc:
             msg = f"Row {row_number} has malformed date: {exc}"
             exceptions.append(
@@ -465,6 +509,7 @@ def parse_amazon_mtr_csv(
                         "row_number": row_number,
                         "invoice_date": invoice_date_raw,
                         "order_date": order_date_raw,
+                        "credit_note_date": credit_note_date_raw,
                     },
                 )
             )
@@ -488,7 +533,7 @@ def parse_amazon_mtr_csv(
                 _parse_money(_cell(row, idx.get("tcs_igst"))),
             )
         except ValueError as exc:
-            msg = f"Row {row_number} has malformed amount/quantity: {exc}"
+            msg = _bad_amount_text(exc, rows[header_idx], row, idx, row_number, "has malformed amount/quantity")
             exceptions.append(
                 _hard_exception(
                     source,
@@ -625,8 +670,8 @@ def parse_amazon_mtr_csv(
         buyer_gstin = _cell(row, idx.get("buyer_gstin")).strip().upper()
         if buyer_gstin and not validate_gstin(buyer_gstin).valid:
             msg = (
-                f"Row {row_number}: buyer GSTIN '{buyer_gstin}' failed GSTN Mod-36/state "
-                "validation."
+                f"Row {row_number}: the buyer's GST number {buyer_gstin} is not right. Ask the "
+                "buyer for the correct one."
             )
             exceptions.append(
                 _review_exception(
@@ -684,6 +729,7 @@ def parse_amazon_mtr_csv(
                 invoice_amount=sign * abs(invoice_amount_raw),
                 tcs_amount=row_tcs,
                 credit_note_no=_cell(row, idx.get("credit_note_no")),
+                credit_note_date=credit_note_date,
             )
         )
 
@@ -1011,7 +1057,7 @@ def _parse_amazon_settlement_v2(
                     _hard_exception(
                         source,
                         "INVALID_MARKETPLACE_ROW_AMOUNT",
-                        f"Row {row_number} header total-amount is malformed: {exc}",
+                        _bad_amount_text(exc, rows[header_idx], row, idx, row_number, "header total-amount is malformed"),
                         metadata={"row_number": row_number},
                     )
                 )
@@ -1041,7 +1087,7 @@ def _parse_amazon_settlement_v2(
                 _hard_exception(
                     source,
                     "INVALID_MARKETPLACE_ROW_AMOUNT",
-                    f"Row {row_number} amount is malformed: {exc}",
+                    _bad_amount_text(exc, rows[header_idx], row, idx, row_number, "amount is malformed"),
                     metadata={"row_number": row_number, "amount": amount_raw},
                 )
             )
@@ -1229,7 +1275,7 @@ def _parse_amazon_settlement_wide(
                 _hard_exception(
                     source,
                     "INVALID_MARKETPLACE_ROW_AMOUNT",
-                    f"Row {row_number} has malformed amount: {exc}",
+                    _bad_amount_text(exc, rows[header_idx], row, idx, row_number, "has malformed amount"),
                     metadata={"row_number": row_number},
                 )
             )
@@ -1429,6 +1475,7 @@ _FK_SALES_ALIAS_GROUPS: dict[str, frozenset[str]] = {
         "Buyer Invoice ID", "Invoice ID", "Invoice Number", "Buyer Invoice No"
     ),
     "invoice_date": _aliases("Buyer Invoice Date", "Invoice Date"),
+    "credit_note_date": _aliases("Credit Note Date"),
     "order_date": _aliases("Order Date"),
     "event_type": _aliases("Event Type"),
     "event_sub_type": _aliases("Event Sub Type", "Event Subtype"),
@@ -1597,9 +1644,11 @@ def parse_flipkart_sales_csv(csv_text: str) -> FlipkartSalesParseResult:
 
         invoice_date_raw = _cell(row, idx.get("invoice_date"))
         order_date_raw = _cell(row, idx.get("order_date"))
+        credit_note_date_raw = _cell(row, idx.get("credit_note_date"))
         try:
             invoice_date = parse_marketplace_ist_date(invoice_date_raw)
             order_date = parse_marketplace_optional_ist_date(order_date_raw)
+            credit_note_date = parse_marketplace_optional_ist_date(credit_note_date_raw)
         except ValueError as exc:
             exceptions.append(
                 _hard_exception(
@@ -1610,6 +1659,7 @@ def parse_flipkart_sales_csv(csv_text: str) -> FlipkartSalesParseResult:
                         "row_number": row_number,
                         "invoice_date": invoice_date_raw,
                         "order_date": order_date_raw,
+                        "credit_note_date": credit_note_date_raw,
                     },
                 )
             )
@@ -1652,7 +1702,7 @@ def parse_flipkart_sales_csv(csv_text: str) -> FlipkartSalesParseResult:
                 _hard_exception(
                     source,
                     "INVALID_MARKETPLACE_ROW_AMOUNT",
-                    f"Row {row_number} has malformed amount/quantity: {exc}",
+                    _bad_amount_text(exc, rows[header_idx], row, idx, row_number, "has malformed amount/quantity"),
                     metadata={"row_number": row_number},
                 )
             )
@@ -1739,8 +1789,8 @@ def parse_flipkart_sales_csv(csv_text: str) -> FlipkartSalesParseResult:
         buyer_gstin = _cell(row, idx.get("buyer_gstin")).strip().upper()
         if buyer_gstin and not validate_gstin(buyer_gstin).valid:
             msg = (
-                f"Row {row_number}: buyer GSTIN '{buyer_gstin}' failed GSTN Mod-36/state "
-                "validation."
+                f"Row {row_number}: the buyer's GST number {buyer_gstin} is not right. Ask the "
+                "buyer for the correct one."
             )
             exceptions.append(
                 _review_exception(
@@ -1810,6 +1860,7 @@ def parse_flipkart_sales_csv(csv_text: str) -> FlipkartSalesParseResult:
                 marketplace_fee=row_marketplace_fee,
                 marketplace_fee_gst=row_marketplace_fee_gst,
                 bank_settlement_value=row_bank_settlement,
+                credit_note_date=credit_note_date,
             )
         )
 
@@ -1988,7 +2039,7 @@ def parse_flipkart_settlement_csv(csv_text: str) -> FlipkartSettlementParseResul
                 _hard_exception(
                     source,
                     "INVALID_MARKETPLACE_ROW_AMOUNT",
-                    f"Row {row_number} has malformed amount: {exc}",
+                    _bad_amount_text(exc, rows[header_idx], row, idx, row_number, "has malformed amount"),
                     metadata={"row_number": row_number},
                 )
             )

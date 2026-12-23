@@ -136,6 +136,7 @@ def validate_local_request(request: Request) -> JSONResponse | None:
     if (
         is_testclient
         and not strict_env
+        and request.url.path != "/api/v1/app/quit"
         and not origin
         and not referer
         and not sec_fetch_site

@@ -7,11 +7,11 @@ zip-slip-safe original attachment names, and SHA-256 MANIFEST verification.
 
 from __future__ import annotations
 
-import calendar
 import csv
 import hashlib
 import json
 import re
+from collections.abc import Mapping, Sequence
 from defusedxml import ElementTree as ET
 import zipfile
 from datetime import date, datetime, timezone
@@ -32,18 +32,33 @@ from src.export.ca_pack import (
     export_gstr3b_ca_summary_json,
     export_tally_prime_xml,
 )
+from src.export.month_books import (
+    RETURN_KINDS,
+    RETURNS_CLEARING,
+    MonthBooksError,
+    clearing_account,
+    gst_on_sales,
+    gst_on_sales_in_return,
+    ordered_total,
+    sales_after_returns,
+    month_sales_vouchers,
+)
 from src.export.tds_register import (
     build_challan_281_rows,
     export_challan_281_csv,
     export_form_26q_working_csv,
     export_form_27q_review_csv,
+    export_form_140_csv,
+    export_form_144_csv,
 )
 from src.schema import (
     BrandProfile,
     CAAuditPackFileEntry,
     CAAuditPackMetadata,
+    CreditNote,
     EntityType,
     GSPFilingPrepareResult,
+    GSPOutwardSupplyLine,
     GSTR2BReconResult,
     Posting,
     PurchaseBillBatchResult,
@@ -52,7 +67,6 @@ from src.schema import (
     SalesReconSummary,
     StoredPurchaseBill,
     TDSRegisterEntryRecord,
-    Voucher,
 )
 
 ZERO = Decimal("0.00")
@@ -63,6 +77,11 @@ ROC_SERVICE_POSITIONING = "ROC Deadline Tracker & CA Audit Data Room"
 ROC_SCOPE_NOTICE = (
     "ROC Deadline Tracker & CA Audit Data Room — Offline preparation pack only; "
     "Lemon does NOT perform live MCA V3 or GSTN portal filing."
+)
+
+TALLY_IMPORT_NOTE = (
+    "If this month was imported before, turn on 'Overwrite voucher when a voucher with same "
+    "GUID exists' in Tally's import settings. Then entries do not double."
 )
 
 _SALES_REGISTER_HEADERS = [
@@ -275,10 +294,20 @@ def export_sales_rto_cod_razorpay_register_csv(
     return_period: str,
     sales_run_id: str = "",
     recon_date: date | None = None,
+    period_credit_notes: Sequence[CreditNote] | None = None,
+    marketplace_sales: Mapping[str, Sequence[GSPOutwardSupplyLine]] | None = None,
 ) -> str:
     """Export invoice-level sales + RTO credit notes + COD/Razorpay/Shiprocket recon KPIs."""
     rows: list[list[str]] = []
-    if sales_summary is None:
+    credit_notes = (
+        list(period_credit_notes)
+        if period_credit_notes is not None
+        else (list(sales_summary.credit_notes) if sales_summary is not None else [])
+    )
+    marketplace_lines = [
+        (channel, line) for channel, lines in (marketplace_sales or {}).items() for line in lines
+    ]
+    if sales_summary is None and not credit_notes and not marketplace_lines:
         rows.append(
             _sales_row(
                 "RECON_SUMMARY_NO_SALES",
@@ -294,34 +323,35 @@ def export_sales_rto_cod_razorpay_register_csv(
         )
         return _write_csv(_SALES_REGISTER_HEADERS, rows)
 
-    for line in sales_summary.outward_lines:
-        gross = _q(line.taxable_value + line.cgst + line.sgst + line.igst + line.cess)
-        rows.append(
-            _sales_row(
-                "SALE_INVOICE",
-                return_period=return_period,
-                sales_run_id=sales_run_id,
-                doc_date=line.doc_date.isoformat() if line.doc_date else "",
-                doc_no=line.doc_no,
-                orig_order_id=line.orig_doc_no,
-                supply_kind=line.supply_kind,
-                buyer_gstin=line.recipient_gstin,
-                place_of_supply=line.place_of_supply,
-                hsn_code=line.hsn_code,
-                uqc=line.uqc,
-                quantity=line.quantity,
-                taxable_value=line.taxable_value,
-                cgst=line.cgst,
-                sgst=line.sgst,
-                igst=line.igst,
-                cess=line.cess,
-                gross_or_metric=gross,
-                status_or_code="SALE",
-                notes="reverse_charge=true" if line.reverse_charge else "",
+    if sales_summary is not None:
+        for line in sales_summary.outward_lines:
+            gross = _q(line.taxable_value + line.cgst + line.sgst + line.igst + line.cess)
+            rows.append(
+                _sales_row(
+                    "SALE_INVOICE",
+                    return_period=return_period,
+                    sales_run_id=sales_run_id,
+                    doc_date=line.doc_date.isoformat() if line.doc_date else "",
+                    doc_no=line.doc_no,
+                    orig_order_id=line.orig_doc_no,
+                    supply_kind=line.supply_kind,
+                    buyer_gstin=line.recipient_gstin,
+                    place_of_supply=line.place_of_supply,
+                    hsn_code=line.hsn_code,
+                    uqc=line.uqc,
+                    quantity=line.quantity,
+                    taxable_value=line.taxable_value,
+                    cgst=line.cgst,
+                    sgst=line.sgst,
+                    igst=line.igst,
+                    cess=line.cess,
+                    gross_or_metric=gross,
+                    status_or_code="SALE",
+                    notes="reverse_charge=true" if line.reverse_charge else "",
+                )
             )
-        )
 
-    for cn in sales_summary.credit_notes:
+    for cn in credit_notes:
         gross = _q(cn.taxable_value + cn.cgst + cn.sgst + cn.igst)
         rows.append(
             _sales_row(
@@ -348,6 +378,38 @@ def export_sales_rto_cod_razorpay_register_csv(
             )
         )
 
+    for channel, line in marketplace_lines:
+        returned = line.supply_kind.strip().lower() in RETURN_KINDS
+        rows.append(
+            _sales_row(
+                "MARKETPLACE_CREDIT_NOTE" if returned else "MARKETPLACE_INVOICE",
+                return_period=return_period,
+                doc_date=line.doc_date.isoformat() if line.doc_date else "",
+                doc_no=line.doc_no,
+                orig_order_id=line.orig_doc_no,
+                supply_kind=line.supply_kind,
+                buyer_gstin=line.recipient_gstin,
+                place_of_supply=line.place_of_supply,
+                hsn_code=line.hsn_code,
+                uqc=line.uqc,
+                quantity=line.quantity,
+                taxable_value=line.taxable_value,
+                cgst=line.cgst,
+                sgst=line.sgst,
+                igst=line.igst,
+                cess=line.cess,
+                gross_or_metric=_q(
+                    line.taxable_value + line.cgst + line.sgst + line.igst + line.cess
+                ),
+                status_or_code="CREDIT_NOTE" if returned else "SALE",
+                notes=channel,
+            )
+        )
+
+    if sales_summary is None:
+        return _write_csv(_SALES_REGISTER_HEADERS, rows)
+
+    net_sales = sales_after_returns(sales_summary, credit_notes)
     rows.append(
         _sales_row(
             "RECON_SUMMARY_ORDERS",
@@ -370,11 +432,11 @@ def export_sales_rto_cod_razorpay_register_csv(
             "RECON_SUMMARY_NET_GST_SALES",
             return_period=return_period,
             sales_run_id=sales_run_id,
-            gross_or_metric=sales_summary.net_gst_sales_total,
+            gross_or_metric=net_sales,
             status_or_code="SUMMARY",
             notes=(
-                f"net_gst_sales_total={_money(sales_summary.net_gst_sales_total)};"
-                f"rto_credit_notes_total={_money(sales_summary.rto_credit_notes_total)}"
+                f"net_gst_sales_total={_money(net_sales)};"
+                f"credit_notes_total={_money(ordered_total(sales_summary) - net_sales)}"
             ),
         )
     )
@@ -494,6 +556,32 @@ def export_trial_balance_csv(postings: tuple[Posting, ...]) -> str:
     )
 
 
+def _books_notes(
+    postings: tuple[Posting, ...],
+    marketplace_sales: Mapping[str, Sequence[GSPOutwardSupplyLine]],
+) -> list[str]:
+    """Explain the open accounts that a CA would otherwise ask about."""
+    accounts = {p.account for p in postings}
+    notes = []
+    if RETURNS_CLEARING in accounts:
+        notes.append(
+            f"{RETURNS_CLEARING} holds goods sold in one month and returned in another. "
+            "It closes when both months are in the books."
+        )
+    if "Sales_Tax_Suspense" in accounts:
+        notes.append(
+            "Sales_Tax_Suspense holds the GST of orders that are not in the return yet. "
+            "Lemon's To-Do list names them."
+        )
+    notes += [
+        f"{clearing_account(channel)} is the full invoice value. "
+        f"{channel}'s fees, TCS, TDS and payouts are not booked here."
+        for channel in marketplace_sales
+        if clearing_account(channel) in accounts
+    ]
+    return notes
+
+
 def export_trial_balance_json(
     postings: tuple[Posting, ...],
     *,
@@ -502,6 +590,9 @@ def export_trial_balance_json(
     brand_gstin: str,
     return_period: str,
     vouchers_count: int,
+    gst_in_books: Decimal,
+    gst_in_return: Decimal,
+    notes: Sequence[str] = (),
 ) -> str:
     """Export exact Decimal-string trial balance JSON with Dr == Cr proof."""
     total_dr = sum((p.dr for p in postings), ZERO)
@@ -517,6 +608,9 @@ def export_trial_balance_json(
         "difference_inr": _money(total_dr - total_cr),
         "vouchers_count": vouchers_count,
         "accounts_count": len(postings),
+        "gst_on_sales_in_books_inr": _money(gst_in_books),
+        "gst_on_sales_in_return_inr": _money(gst_in_return),
+        "notes": list(notes),
         "postings": [
             {
                 "account": p.account,
@@ -565,11 +659,14 @@ def export_gstr3b_audit_summary_json(
             ),
             "gstr3b_tables": {
                 "table_3_1_d_inward_rcm_igst_liability": "0.00",
+                "table_4_a_2_import_of_services_itc": "0.00",
                 "table_4_a_3_inward_rcm_itc": "0.00",
                 "table_4_a_1_import_of_goods_itc": "0.00",
                 "table_4_a_4_isd_itc": "0.00",
                 "table_4_a_5_all_other_safe_itc": "0.00",
+                "table_4_a_5_all_other_gross_itc": "0.00",
                 "table_4_b_net_itc_reversal": "0.00",
+                "table_4_b_1_sec_17_5_reversal": "0.00",
                 "table_4_d_1_ineligible_sec_17_5_and_blocked": "0.00",
             },
             "reconciliation_kpis": {
@@ -750,6 +847,7 @@ def build_sha256_manifest_text(
         f"# File Count: {len(files)} audited files (+ MANIFEST.txt)",
         f"# Original Bill Files Attached: {original_bills_attached_count}",
         f"# Scope: {ROC_SCOPE_NOTICE}",
+        f"# Tally: {TALLY_IMPORT_NOTE}",
         f"# Warnings Count: {len(warnings)}",
         f"# Exception Codes: {safe_codes}",
         "",
@@ -804,6 +902,8 @@ def build_complete_ca_audit_pack_zip(
     require_auto_verified: bool = False,
     practitioner_name: str = "",
     generated_at: datetime | None = None,
+    period_credit_notes: Sequence[CreditNote] | None = None,
+    marketplace_sales: Mapping[str, Sequence[GSPOutwardSupplyLine]] | None = None,
 ) -> tuple[bytes, CAAuditPackMetadata]:
     """Build the Complete CA Audit Pack ZIP bytes and verified SHA-256 metadata."""
     _ = as_of_date, opening_credit_ledger
@@ -846,9 +946,14 @@ def build_complete_ca_audit_pack_zip(
             ),
         )
 
-    bills = list(period_bills or [])
+    raw_period_bills = list(period_bills or [])
+    bills = [
+        b
+        for b in raw_period_bills
+        if not b.return_period or b.return_period == period
+    ]
     batch = purchase_batch
-    if batch is None:
+    if batch is None or len(bills) != len(raw_period_bills):
         batch = reconcile_purchase_bill_batch(
             [b.draft for b in bills],
             brand_state=profile.brand_state,
@@ -870,46 +975,19 @@ def build_complete_ca_audit_pack_zip(
     period_start = date(int(period[2:]), int(period[:2]), 1)
     financial_year = indian_fy_for_date(period_start)
     quarter = indian_quarter_for_date(period_start)
-    period_end = date(
-        period_start.year,
-        period_start.month,
-        calendar.monthrange(period_start.year, period_start.month)[1],
-    )
 
-    # Build combined Dr == Cr ledger: consolidated sales trial balance + purchase vouchers.
     combined_ledger = Ledger()
-    if sales_summary is not None and sales_summary.trial_balance:
-        normalized_sales_postings: list[Posting] = []
-        for p in sales_summary.trial_balance:
-            if p.dr < ZERO or p.cr < ZERO:
-                raise CAAuditPackError(
-                    "INVALID_SALES_TRIAL_BALANCE_LINE",
-                    f"Sales trial balance posting '{p.account}' has negative debit or credit.",
-                )
-            net = p.dr - p.cr
-            if net == ZERO:
-                continue
-            if net > ZERO:
-                normalized_sales_postings.append(Posting(account=p.account, dr=net, cr=ZERO))
-            else:
-                normalized_sales_postings.append(Posting(account=p.account, dr=ZERO, cr=-net))
-        sales_dr = sum((p.dr for p in normalized_sales_postings), ZERO)
-        sales_cr = sum((p.cr for p in normalized_sales_postings), ZERO)
-        if sales_dr != sales_cr:
-            raise CAAuditPackError(
-                "UNBALANCED_SALES_TRIAL_BALANCE",
-                f"Sales trial balance is unbalanced: Dr {sales_dr} != Cr {sales_cr}.",
-            )
-        if normalized_sales_postings and sales_dr > ZERO:
-            sales_voucher = Voucher(
-                posting_date=sales_recon_date or period_end,
-                purpose=(
-                    f"Consolidated Sales & Settlement Summary (Period {period}, "
-                    f"Run {sales_run_id or 'LATEST'})"
-                ),
-                lines=tuple(normalized_sales_postings),
-            )
-            combined_ledger.post(sales_voucher)
+    try:
+        sales_vouchers = month_sales_vouchers(
+            period,
+            sales_summary=sales_summary,
+            credit_notes=period_credit_notes or (),
+            marketplace_sales=marketplace_sales or {},
+        )
+    except MonthBooksError as exc:
+        raise CAAuditPackError(exc.code, exc.message) from exc
+    for voucher in sales_vouchers:
+        combined_ledger.post(voucher)
 
     for voucher in batch.vouchers:
         try:
@@ -931,6 +1009,9 @@ def build_complete_ca_audit_pack_zip(
         list(combined_ledger.vouchers),
         company_name=profile.brand_name,
         company_id=company_id,
+        return_period=period,
+        bill_results=list(batch.bills),
+        brand_gstin=brand_gstin,
     )
     ET.fromstring(tally_xml)
 
@@ -944,8 +1025,18 @@ def build_complete_ca_audit_pack_zip(
     tds_26q_csv = export_form_26q_working_csv(tds_quarter)
     tds_challan_csv = export_challan_281_csv(build_challan_281_rows(tds_period))
     tds_27q_csv = export_form_27q_review_csv(tds_quarter)
+    tds_140_csv = export_form_140_csv(tds_quarter)
+    tds_144_csv = export_form_144_csv(tds_quarter)
 
     warnings = _unique_strings(list(prep.warnings) + list(compile_warnings or []))
+    books_gst = gst_on_sales(combined_tb)
+    return_gst = gst_on_sales_in_return(gstr3b_offline_text)
+    if books_gst != return_gst:
+        warnings.append(
+            f"GST on sales is Rs {_money(books_gst)} in the trial balance and "
+            f"Rs {_money(return_gst)} in the return. Your CA should check the difference "
+            "before using the trial balance."
+        )
     exceptions = list(prep.exceptions) + list(compile_exceptions or [])
     gstr1_valid = len(gstr1_errors) == 0
     gstr3b_valid = len(gstr3b_errors) == 0
@@ -992,6 +1083,8 @@ def build_complete_ca_audit_pack_zip(
                 return_period=period,
                 sales_run_id=sales_run_id,
                 recon_date=sales_recon_date,
+                period_credit_notes=period_credit_notes,
+                marketplace_sales=marketplace_sales,
             ).encode("utf-8"),
             "Registers",
         ),
@@ -1011,6 +1104,14 @@ def build_complete_ca_audit_pack_zip(
             tds_27q_csv.encode("utf-8"),
             "Registers",
         ),
+        f"02_registers/tds_140_working_{period}.csv": (
+            tds_140_csv.encode("utf-8"),
+            "Registers",
+        ),
+        f"02_registers/tds_144_non_resident_{period}.csv": (
+            tds_144_csv.encode("utf-8"),
+            "Registers",
+        ),
         f"03_books_and_tally/tally_prime_vouchers_{period}.xml": (
             tally_xml.encode("utf-8"),
             "Books & Tally",
@@ -1027,6 +1128,9 @@ def build_complete_ca_audit_pack_zip(
                 brand_gstin=brand_gstin,
                 return_period=period,
                 vouchers_count=len(combined_ledger.vouchers),
+                gst_in_books=books_gst,
+                gst_in_return=return_gst,
+                notes=_books_notes(combined_tb, marketplace_sales or {}),
             ).encode("utf-8"),
             "Books & Tally",
         ),
@@ -1034,12 +1138,13 @@ def build_complete_ca_audit_pack_zip(
 
     original_bills_attached_count = 0
     used_attachment_names: set[str] = set()
+    allowed_attachment_ids = {b.bill_id for b in bills}
     sorted_original = sorted(
         list(original_bill_files or []),
         key=lambda item: (str(item[0]), str(item[1])),
     )
     for bill_id, raw_fn, _mime_type, raw_bytes in sorted_original:
-        if not raw_bytes:
+        if not raw_bytes or str(bill_id) not in allowed_attachment_ids:
             continue
         safe_name = _sanitize_attachment_filename(bill_id, raw_fn, used_attachment_names)
         archive_path = f"05_original_bills/{safe_name}"

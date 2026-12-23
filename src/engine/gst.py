@@ -15,9 +15,11 @@ import re
 from datetime import date
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from functools import lru_cache
+from pydantic import ConfigDict
 from src.paths import get_resource_root
 
 from src.ingest.shopify_csv import INDIAN_STATE_CODES, normalize_state_code
+from src.engine.hsn_words import keyword_hit, triggered_rate_check
 from src.schema import (
     GSTCheckResult,
     GSTINValidationResult,
@@ -55,6 +57,10 @@ PRE_GST2_DEAD_ZONE_LOW = Decimal("1050.01")
 PRE_GST2_DEAD_ZONE_HIGH = Decimal("1120.00")
 GST_INCEPTION_DATE = date(2017, 7, 1)
 GST_2_0_EFFECTIVE_DATE = date(2025, 9, 22)
+B2CL_INVOICE_THRESHOLD_INR = Decimal("100000.00")
+GST_RATE_SLABS_PCT: frozenset[Decimal] = frozenset(
+    Decimal(x) for x in ("0", "0.25", "1.5", "3", "5", "12", "18", "28", "40")
+)
 THRESHOLD_RATE_RULES = frozenset(
     {"value_threshold_2500", "value_threshold_1000", "value_threshold"}
 )
@@ -63,25 +69,21 @@ FIVE_CRORE_INR = Decimal("50000000")
 VALID_STATE_CODES = set(INDIAN_STATE_CODES.values())
 
 # 4-digit headings whose GST 2.0 rate is uniform across subheadings (split-rate headings like
-# 3305, 3401, 4819, 2202 MUST match at the exact 6-digit/8-digit level to avoid wrong tax slabs!)
+# 3304, 3401, 4819, 2202 MUST match at the exact 6-digit/8-digit level to avoid wrong tax slabs!)
 UNIFORM_4DIGIT_HEADINGS = {
     "6109",
     "6110",
     "6203",
     "6204",
     "6205",
-    "6505",
     "6402",
     "6403",
     "6404",
     "3303",
-    "3304",
-    "1905",
-    "2106",
-    "9968",
-    "9971",
-    "9983",
 }
+SPLIT_4DIGIT_HEADINGS = frozenset(
+    {"3304", "1905", "2106", "6505", "9968", "9971", "9983", "4820", "9506"}
+)
 
 GSTIN_CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 GSTIN_STRUCT_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
@@ -149,6 +151,56 @@ def _q(amount: Decimal) -> Decimal:
         return amount.quantize(PAISE, rounding=ROUND_HALF_UP)
     except InvalidOperation as exc:
         raise ValueError(f"Monetary value out of supported precision range: {amount}") from exc
+
+
+def format_inr(amount: Decimal, *, always_paise: bool = False) -> str:
+    """Indian rupee text: ₹1,23,456.50; paise are left out when zero unless asked for."""
+    whole, paise = f"{abs(_q(amount)):.2f}".split(".")
+    head, tail = whole[:-3], whole[-3:]
+    groups: list[str] = []
+    while head:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    text = ",".join([*groups, tail]) + ("" if paise == "00" and not always_paise else f".{paise}")
+    return f"{'-' if amount < ZERO else ''}₹{text}"
+
+
+def format_pct(rate: Decimal) -> str:
+    """A rate as text (0.05 -> '5%', 0.025 -> '2.5%') without integer truncation."""
+    text = format((rate * HUNDRED).normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
+def _coupon_cliff_hint(
+    unit_paid: Decimal,
+    low_rate: Decimal,
+    high_rate: Decimal,
+    over_tax: Decimal,
+    quantity: Decimal = ONE,
+) -> str:
+    pieces = "" if quantity == ONE else f" on {format(quantity.normalize(), 'f')} pieces"
+    return (
+        "With this discount the price before GST falls to "
+        f"{format_inr(_q(unit_paid / (ONE + low_rate)))}, so GST is {format_pct(low_rate)}, "
+        f"not {format_pct(high_rate)}. If Shopify still charges {format_pct(high_rate)}, "
+        f"you collect {format_inr(over_tax)} too much{pieces}."
+    )
+
+
+def _dead_zone_hint(
+    unit_paid: Decimal,
+    low_rate: Decimal,
+    high_rate: Decimal,
+    max_low_inclusive: Decimal,
+    dead_zone_high: Decimal,
+) -> str:
+    return (
+        f"At {format_inr(unit_paid)} a piece neither GST rate fits cleanly. Charge "
+        f"{format_inr(max_low_inclusive)} or less ({format_pct(low_rate)} GST), or "
+        f"{format_inr(dead_zone_high + PAISE)} or more ({format_pct(high_rate)} GST)."
+    )
 
 
 def _normalize_gst_state(raw_state: str) -> str:
@@ -258,12 +310,40 @@ def resolve_hsn_for_date(entry: HSNEntry, supply_date: date | None = None) -> HS
     return entry
 
 
+def _entry_rate_signature(entry: HSNEntry) -> tuple[tuple[object, ...], ...]:
+    if entry.rate_schedules:
+        return tuple(
+            (
+                schedule.effective_from,
+                schedule.effective_to,
+                schedule.rate_rule,
+                schedule.flat_rate,
+                schedule.low_rate,
+                schedule.high_rate,
+                schedule.threshold_pretax,
+            )
+            for schedule in entry.rate_schedules
+        )
+    return (
+        (
+            entry.effective_from,
+            entry.effective_to,
+            entry.rate_rule,
+            entry.flat_rate,
+            entry.low_rate,
+            entry.high_rate,
+            entry.threshold_pretax,
+        ),
+    )
+
+
 def lookup_hsn(query: str, supply_date: date | None = None) -> HSNEntry | None:
     """Resolve an HSN/SAC entry strictly without dangerous 6-digit sibling collisions.
 
-    - Exact 6-digit code match -> returns entry
+    - Exact 6-digit/8-digit code match -> returns entry
     - 8-digit child of an exact 6-digit catalog entry -> returns entry
-    - Exact 4-digit heading ONLY when the heading has a uniform GST rate across subheadings
+    - Exact 4-digit heading ONLY when the heading is uniform across all entries,
+      has no split-rate warnings, and is not a known split heading
     - Unlisted 6-digit codes (e.g. 340130 body wash vs 340111 soap bar) return None so they
       NEVER silently inherit a sibling's 5% or 40% GST rate!
     - Civil dates before GST inception (2017-07-01) are rejected; None defaults to the
@@ -279,18 +359,25 @@ def lookup_hsn(query: str, supply_date: date | None = None) -> HSNEntry | None:
         if entry.code == cleaned:
             return resolve_hsn_for_date(entry, supply_date=supply_date)
     if len(cleaned) == 8:
+        prefix6 = cleaned[:6]
         for entry in entries:
-            if cleaned.startswith(entry.code):
+            if entry.code == prefix6:
                 return resolve_hsn_for_date(entry, supply_date=supply_date)
-    if len(cleaned) == 4 and cleaned in UNIFORM_4DIGIT_HEADINGS:
-        for entry in entries:
-            if entry.code.startswith(cleaned):
-                return resolve_hsn_for_date(entry, supply_date=supply_date)
+        return None
+    if len(cleaned) == 4:
+        if cleaned in SPLIT_4DIGIT_HEADINGS or cleaned not in UNIFORM_4DIGIT_HEADINGS:
+            return None
+        group = [entry for entry in entries if entry.code.startswith(cleaned)]
+        if not group or any(entry.rate_checks for entry in group):
+            return None
+        if len({_entry_rate_signature(entry) for entry in group}) != 1:
+            return None
+        return resolve_hsn_for_date(group[0], supply_date=supply_date)
     return None
 
 
 def search_hsn_catalog(query: str = "", supply_date: date | None = None) -> list[HSNEntry]:
-    """Search D2C HSN/SAC master entries by code, category, or keyword for an effective date."""
+    """Search D2C HSN/SAC master entries by code, category, description, or everyday words."""
     resolved: list[HSNEntry] = []
     for entry in load_hsn_catalog():
         eff = resolve_hsn_for_date(entry, supply_date=supply_date)
@@ -302,7 +389,10 @@ def search_hsn_catalog(query: str = "", supply_date: date | None = None) -> list
     return [
         e
         for e in resolved
-        if q in e.code.lower() or q in e.category.lower() or q in e.description.lower()
+        if q in e.code.lower()
+        or q in e.category.lower()
+        or q in e.description.lower()
+        or keyword_hit(query, e)
     ]
 
 
@@ -318,45 +408,85 @@ def compute_gstin_checksum_char(first_14: str) -> str:
     return GSTIN_CHARSET[check_idx]
 
 
+class _HonestGSTINValidationResult(GSTINValidationResult):
+    """GSTIN format/checksum result with honest portal-verification wording."""
+
+    model_config = ConfigDict(frozen=True)
+
+    verification_status: str = "format_only"
+    verification_note: str = ""
+
+
+def gstin_format_verification_note(
+    *,
+    valid: bool,
+    state_name: str = "",
+    error: str = "",
+) -> str:
+    if valid:
+        place = state_name or "India"
+        return (
+            f"GSTIN format looks right ({place}) — verify active status on gst.gov.in"
+        )
+    detail = error or "One of its letters or digits is wrong."
+    return f"GSTIN format is not valid: {detail}"
+
+
 def validate_gstin(gstin: str) -> GSTINValidationResult:
-    """Validate a 15-character Indian GSTIN including official GSTN Mod-36 checksum."""
+    """Validate GSTIN structure + Mod-36 checksum only (never claims portal-active status)."""
     code = gstin.strip().upper()
     if len(code) != 15:
-        return GSTINValidationResult(
+        error = f"A GST number has 15 characters, this one has {len(code)}."
+        return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
-            error=f"GSTIN must be exactly 15 characters (got {len(code)}).",
+            error=error,
+            verification_status="format_invalid",
+            verification_note=gstin_format_verification_note(valid=False, error=error),
         )
     if not GSTIN_STRUCT_RE.match(code):
-        return GSTINValidationResult(
+        error = (
+            "This does not look like a GST number. It starts with 2 digits for the state, then "
+            "comes the PAN with 10 characters."
+        )
+        return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
-            error="GSTIN structure is invalid (expected 2-digit state + 10-char PAN + entity + Z + checksum).",
+            error=error,
+            verification_status="format_invalid",
+            verification_note=gstin_format_verification_note(valid=False, error=error),
         )
     state_prefix = code[:2]
     if state_prefix not in GST_STATE_PREFIX_MAP:
-        return GSTINValidationResult(
+        error = f"No state has the number {state_prefix}, the first two digits of this GST number."
+        return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
-            error=f"Unknown GST state prefix '{state_prefix}' in GSTIN.",
+            error=error,
+            verification_status="format_invalid",
+            verification_note=gstin_format_verification_note(valid=False, error=error),
         )
     expected_check = compute_gstin_checksum_char(code[:14])
     if code[14] != expected_check:
-        return GSTINValidationResult(
+        error = "One of its letters or digits is wrong. Compare it with the bill or the certificate."
+        return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
-            error=(
-                f"GSTIN checksum failed (last character is '{code[14]}', expected '{expected_check}'). "
-                "Check for a typo in the customer or vendor GST number."
-            ),
+            error=error,
+            verification_status="format_invalid",
+            verification_note=gstin_format_verification_note(valid=False, error=error),
         )
     state_code, state_name = GST_STATE_PREFIX_MAP[state_prefix]
-    return GSTINValidationResult(
+    return _HonestGSTINValidationResult(
         gstin=code,
         valid=True,
         state_code=state_code,
         state_name=state_name,
         pan=code[2:12],
+        verification_status="format_only",
+        verification_note=gstin_format_verification_note(
+            valid=True, state_name=state_name
+        ),
     )
 
 
@@ -454,10 +584,9 @@ def compute_apparel_gst(
             total_tax=total_tax,
             triage_bucket=TriageBucket.C,
             warnings=(
-                f"MRP Dead Zone (Rs {dead_zone_low} - Rs {dead_zone_high}): inclusive price cannot cleanly "
-                f"satisfy both 5% (<= Rs {threshold_pretax} pre-tax) and "
-                f"{int(high_rate * HUNDRED)}% (> Rs {threshold_pretax} pre-tax) thresholds. "
-                f"Recommend repricing to Rs {max_low_inclusive} or >= Rs {dead_zone_high + PAISE}.",
+                _dead_zone_hint(
+                    paid_amount, low_rate, high_rate, max_low_inclusive, dead_zone_high
+                ),
             ),
             metadata={**meta_base, "dead_zone": True},
         )
@@ -487,11 +616,7 @@ def compute_apparel_gst(
             total_tax=total_tax,
             over_tax_risk=over_tax_risk,
             triage_bucket=TriageBucket.C,
-            warnings=(
-                f"Coupon Cliff Alert: Discount drops pre-tax value to Rs {taxable_value} (5% slab), "
-                f"but static {int(high_rate * HUNDRED)}% Shopify collection yields Rs {shopify_tax} tax "
-                f"vs Rs {total_tax} legal tax (Rs {over_tax_risk} over-collection risk under CGST Sec 76).",
-            ),
+            warnings=(_coupon_cliff_hint(paid_amount, statutory_rate, high_rate, over_tax_risk),),
             metadata={
                 **meta_base,
                 "coupon_cliff": True,
@@ -581,11 +706,8 @@ def _resolve_item_rate(
     dead_zone_high = _q(entry.threshold_pretax * (ONE + entry.high_rate))
 
     if dead_zone_low <= unit_paid <= dead_zone_high:
-        msg = (
-            f"Per-unit price Rs {unit_paid} sits in the GST MRP Dead Zone "
-            f"(Rs {dead_zone_low} to Rs {dead_zone_high}). Reprice to Rs {max_low_inclusive} "
-            f"({int(entry.low_rate * HUNDRED)}% slab) or >= Rs {dead_zone_high + PAISE} "
-            f"({int(entry.high_rate * HUNDRED)}% slab)."
+        msg = _dead_zone_hint(
+            unit_paid, entry.low_rate, entry.high_rate, max_low_inclusive, dead_zone_high
         )
         warnings.append(msg)
         exceptions.append(
@@ -614,11 +736,8 @@ def _resolve_item_rate(
         unit_legal_tax = _q(unit_paid - _q(unit_paid / (ONE + statutory_rate)))
         unit_static_high_tax = _q(unit_paid - _q(unit_paid / (ONE + entry.high_rate)))
         over_tax_risk = max(ZERO, _q((unit_static_high_tax - unit_legal_tax) * quantity))
-        msg = (
-            f"Coupon Cliff Alert on HSN {entry.code}: Discount dropped per-unit price to "
-            f"Rs {unit_paid} ({int(statutory_rate * HUNDRED)}% GST), creating Rs {over_tax_risk} "
-            f"over-collection risk under CGST Sec 76 if Shopify collects static "
-            f"{int(entry.high_rate * HUNDRED)}%."
+        msg = _coupon_cliff_hint(
+            unit_paid, statutory_rate, entry.high_rate, over_tax_risk, quantity
         )
         warnings.append(msg)
         exceptions.append(
@@ -823,6 +942,7 @@ def compute_d2c_gst(
                         f"Item '{item.description}' has invalid quantity ({item.quantity}), "
                         f"MRP (Rs {item.mrp_inclusive}), or discount (Rs {item.discount_amount})."
                     ),
+                    metadata={"description": item.description},
                 )
             )
             continue
@@ -837,6 +957,7 @@ def compute_d2c_gst(
                     bucket=TriageBucket.A,
                     amount_diff=ZERO,
                     narration=f"Line total for '{item.description}' exceeds maximum supported value.",
+                    metadata={"description": item.description},
                 )
             )
             continue
@@ -919,6 +1040,24 @@ def compute_d2c_gst(
             unit_discount=item.discount_amount,
             quantity=item.quantity,
         )
+        if entry is not None:
+            rate_check = triggered_rate_check(item.description, entry)
+            if rate_check is not None:
+                check_msg = rate_check.question
+                item_warns = [*item_warns, check_msg]
+                item_excs = [
+                    *item_excs,
+                    ReconciliationException(
+                        source="gst2_engine",
+                        code="HSN_RATE_CHECK",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=line_paid,
+                        narration=check_msg,
+                        metadata={"hsn_code": entry.code},
+                    ),
+                ]
+                rate = max(rate, rate_check.rate)
         prepared.append(
             (idx, entry, rate, over_tax, line_paid, item_warns, item_excs, hsn_clean, override_uqc)
         )

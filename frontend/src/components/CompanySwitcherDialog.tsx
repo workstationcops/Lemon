@@ -2,7 +2,6 @@ import {useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Divider} from '@astryxdesign/core/Divider';
 import {FormLayout} from '@astryxdesign/core/FormLayout';
 import {Icon} from '@astryxdesign/core/Icon';
@@ -28,6 +27,7 @@ import type {
   EntityType,
   WorkspaceCompaniesResponse,
 } from '../lib/types';
+import {AppDialog} from './AppDialog';
 
 interface CompanySwitcherDialogProps {
   isOpen: boolean;
@@ -77,7 +77,10 @@ export function CompanySwitcherDialog({
   const activeCompanyId = companiesData?.active_company_id || activeProfile.brand_id || 'default';
   const activeCompany = companies.find((company) => company.company_id === activeCompanyId);
   const activeCompanyName = activeCompany?.brand_name || activeProfile.brand_name;
-  const gstins = companiesData?.gstins_by_company?.[activeCompanyId] ?? [];
+  const activeCompanyIsSample = Boolean(activeCompany?.is_sample);
+  const gstins = (companiesData?.gstins_by_company?.[activeCompanyId] ?? []).filter(
+    (rec) => rec.gstin.trim().length > 0,
+  );
 
   async function verifyGstin(
     raw: string,
@@ -102,7 +105,10 @@ export function CompanySwitcherDialog({
     }
     onStatus(
       res.data.valid
-        ? {type: 'success', message: `Valid GSTIN (${res.data.state_name || 'Verified'}).`}
+        ? {
+            type: 'success',
+            message: `GSTIN format looks right (${res.data.state_name || res.data.state_code || 'state checked'}).`,
+          }
         : {type: 'error', message: res.data.error || 'Invalid GSTIN checksum.'},
     );
   }
@@ -155,6 +161,13 @@ export function CompanySwitcherDialog({
   }
 
   async function handleAddGstin() {
+    if (activeCompanyIsSample) {
+      reportError(
+        'The sample company keeps its demo GSTIN. Switch to your own business to add state GSTINs.',
+        'gstin-add-err',
+      );
+      return;
+    }
     const clean = newGstin.trim().toUpperCase();
     if (clean.length !== 15) {
       reportError('Enter a 15-digit GST number for the new state branch.', 'gstin-add-err');
@@ -244,229 +257,230 @@ export function CompanySwitcherDialog({
   }
 
   return (
-    <Dialog
+    <AppDialog
+      title="Companies & State GSTINs"
       isOpen={isOpen}
-      onOpenChange={(open) => !open && onClose()}
-      width={560}
-      padding={5}>
-      <VStack gap={4}>
-        <DialogHeader
-          title="Companies & State GSTINs"
-          onOpenChange={(open) => !open && onClose()}
+      onClose={onClose}
+      width={560}>
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        <StatusDot
+          variant={activeProfile.brand_gstin ? 'success' : 'neutral'}
+          label={activeProfile.brand_state}
         />
+        <Text color="secondary">
+          Active business:{' '}
+          <Text weight="semibold">{activeCompanyName}</Text>
+        </Text>
+      </HStack>
 
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          <StatusDot
-            variant={activeProfile.brand_gstin ? 'success' : 'neutral'}
-            label={activeProfile.brand_state}
-          />
-          <Text color="secondary">
-            Active business:{' '}
-            <Text weight="semibold">{activeCompanyName}</Text>
-          </Text>
-        </HStack>
+      {feedback && (
+        <Banner
+          status={feedback.status}
+          collapsible={false}
+          title={feedback.status === 'error' ? 'Could not finish that change' : 'Workspace updated'}
+          description={feedback.message}
+        />
+      )}
 
-        {feedback && (
-          <Banner
-            status={feedback.status}
-            collapsible={false}
-            title={feedback.status === 'error' ? 'Could not finish that change' : 'Workspace updated'}
-            description={feedback.message}
-          />
-        )}
-
-        <VStack gap={2}>
-          <Heading level={4}>Switch company</Heading>
-          {companies.length === 0 ? (
-            <Text color="secondary">No companies saved yet. Add your first company below.</Text>
-          ) : (
-            <List density="compact" hasDividers edge="flush">
-              {companies.map((company) => {
-                const isActive = company.company_id === activeCompanyId;
-                return (
-                  <ListItem
-                    key={company.company_id}
-                    label={company.brand_name}
-                    description={`${company.state_code} · ${company.gstin || 'No GSTIN yet'}`}
-                    isSelected={isActive}
-                    onClick={() => {
-                      if (!isActive) {
-                        void handleSwitchCompany(company.company_id);
-                      }
-                    }}
-                    endContent={
-                      isActive ? <Badge label="Active" variant="success" /> : undefined
-                    }
-                  />
-                );
-              })}
-            </List>
-          )}
-        </VStack>
-
-        <Divider />
-
-        <VStack gap={2}>
-          <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-            <Heading level={4}>State GSTINs for {activeCompanyName}</Heading>
-            <Button
-              label="Add state GSTIN"
-              variant="secondary"
-              size="sm"
-              onClick={() => setShowAddGstin((prev) => !prev)}
-            />
-          </HStack>
-          <Text type="supporting" color="secondary">
-            Switch the active state GSTIN in one click — Lemon updates your filing state and GSTIN
-            automatically.
-          </Text>
-          {gstins.length === 0 ? (
-            <Text color="secondary">No GSTINs registered for this company yet.</Text>
-          ) : (
-            <List density="compact" hasDividers edge="flush">
-              {gstins.map((rec) => (
+      <VStack gap={2}>
+        <Heading level={4}>Switch company</Heading>
+        {companies.length === 0 ? (
+          <Text color="secondary">No companies saved yet. Add your first company below.</Text>
+        ) : (
+          <List density="compact" hasDividers>
+            {companies.map((company) => {
+              const isActive = company.company_id === activeCompanyId;
+              return (
                 <ListItem
-                  key={rec.gstin_id}
-                  label={rec.label || rec.gstin}
-                  description={`${rec.state_code} · ${rec.gstin}`}
-                  isSelected={rec.is_primary}
+                  key={company.company_id}
+                  label={company.brand_name || company.company_id}
+                  description={`${company.state_code} · ${company.gstin || 'No GSTIN yet'}${
+                    company.is_sample ? ' · Sample company' : ''
+                  }`}
+                  isSelected={isActive}
                   onClick={() => {
-                    if (!rec.is_primary) {
-                      void handleActivateGstin(rec);
+                    if (!isActive) {
+                      void handleSwitchCompany(company.company_id);
                     }
                   }}
                   endContent={
-                    rec.is_primary ? (
-                      <Badge label="Primary" variant="success" />
-                    ) : (
-                      <Text type="supporting" color="secondary">
-                        Use
-                      </Text>
-                    )
+                    <HStack gap={1.5} vAlign="center">
+                      {isActive && <Badge label="Active" variant="success" />}
+                      {company.is_sample && <Badge label="Sample" variant="neutral" />}
+                    </HStack>
                   }
                 />
-              ))}
-            </List>
-          )}
+              );
+            })}
+          </List>
+        )}
+      </VStack>
 
-          {showAddGstin && (
-            <VStack gap={3}>
-              <FormLayout>
-                <TextInput
-                  label="GSTIN (15 digits)"
-                  placeholder="e.g. 06AABCG1234R1ZI"
-                  value={newGstin}
-                  onChange={(value) => void verifyGstin(value, setNewGstin, setNewGstinCheck)}
-                  status={newGstinCheck ?? undefined}
-                />
-                <TextInput
-                  label="Branch label"
-                  placeholder="e.g. Haryana Warehouse"
-                  value={newGstinLabel}
-                  onChange={setNewGstinLabel}
-                />
-              </FormLayout>
-              <HStack>
-                <Button
-                  label="Add & use this GSTIN"
-                  variant="primary"
-                  size="sm"
-                  isLoading={isBusy}
-                  onClick={() => void handleAddGstin()}
-                />
-              </HStack>
-            </VStack>
-          )}
-        </VStack>
+      <Divider />
 
-        <Divider />
-
-        <VStack gap={2}>
-          <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-            <Heading level={4}>Add another company</Heading>
-            <Button
-              label="Add another company"
-              variant="secondary"
-              size="sm"
-              onClick={() => setShowAddCompany((prev) => !prev)}
-            />
-          </HStack>
-          {showAddCompany && (
-            <VStack gap={3}>
-              <FormLayout>
-                <TextInput
-                  label="Brand or company name"
-                  placeholder="e.g. Haryana Threads LLP"
-                  value={newCompanyName}
-                  onChange={setNewCompanyName}
-                />
-                <Selector
-                  label="Home state"
-                  options={INDIAN_STATES}
-                  value={newCompanyState}
-                  onChange={(value) => value && setNewCompanyState(value)}
-                />
-                <TextInput
-                  label="GST number (GSTIN)"
-                  isOptional
-                  placeholder="Leave blank if not GST registered yet"
-                  value={newCompanyGstin}
-                  onChange={(value) =>
-                    void verifyGstin(
-                      value,
-                      setNewCompanyGstin,
-                      setNewCompanyGstinCheck,
-                      (code) => {
-                        if (INDIAN_STATES.some((s) => s.value === code)) {
-                          setNewCompanyState(code);
-                        }
-                      },
-                    )
-                  }
-                  status={newCompanyGstinCheck ?? undefined}
-                />
-                <Selector
-                  label="Business structure"
-                  options={ENTITY_TYPE_OPTIONS.map((option) => ({
-                    value: option.value,
-                    label: option.label,
-                    description: option.description,
-                  }))}
-                  value={newCompanyEntityType}
-                  onChange={(value) => value && setNewCompanyEntityType(value as EntityType)}
-                />
-                <Selector
-                  label="Approximate yearly sales"
-                  options={TURNOVER_PRESETS}
-                  value={newCompanyTurnover}
-                  onChange={(value) => value && setNewCompanyTurnover(value)}
-                />
-              </FormLayout>
-              <HStack>
-                <Button
-                  label="Create & switch to this company"
-                  variant="primary"
-                  size="sm"
-                  isLoading={isBusy}
-                  onClick={() => void handleCreateCompany()}
-                />
-              </HStack>
-            </VStack>
-          )}
-        </VStack>
-
-        <Divider />
-
-        <HStack hAlign="start">
+      <VStack gap={2}>
+        <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+          <Heading level={4}>State GSTINs for {activeCompanyName}</Heading>
           <Button
-            label="Edit active business details"
-            variant="ghost"
+            label="Add state GSTIN"
+            variant="secondary"
             size="sm"
-            icon={<Icon icon={BuildingOffice2Icon} size="sm" />}
-            onClick={handleOpenBusinessSetup}
+            isDisabled={activeCompanyIsSample}
+            onClick={() => setShowAddGstin((prev) => !prev)}
           />
         </HStack>
+        <Text type="supporting" color="secondary">
+          {activeCompanyIsSample
+            ? 'The sample company keeps its demo GSTIN. Switch to your own business to add state GSTINs.'
+            : 'Switch the active state GSTIN in one click — Lemon updates your filing state and GSTIN automatically.'}
+        </Text>
+        {gstins.length === 0 ? (
+          <Text color="secondary">No GSTINs registered for this company yet.</Text>
+        ) : (
+          <List density="compact" hasDividers>
+            {gstins.map((rec) => (
+              <ListItem
+                key={rec.gstin_id}
+                label={rec.label || rec.gstin}
+                description={`${rec.state_code} · ${rec.gstin}`}
+                isSelected={rec.is_primary}
+                onClick={() => {
+                  if (!rec.is_primary) {
+                    void handleActivateGstin(rec);
+                  }
+                }}
+                endContent={
+                  rec.is_primary ? (
+                    <Badge label="Primary" variant="success" />
+                  ) : (
+                    <Text type="supporting" color="secondary">
+                      Use
+                    </Text>
+                  )
+                }
+              />
+            ))}
+          </List>
+        )}
+
+        {showAddGstin && !activeCompanyIsSample && (
+          <VStack gap={3}>
+            <FormLayout>
+              <TextInput
+                label="GSTIN (15 digits)"
+                placeholder="e.g. 06AABCG1234R1ZI"
+                value={newGstin}
+                onChange={(value) => void verifyGstin(value, setNewGstin, setNewGstinCheck)}
+                status={newGstinCheck ?? undefined}
+              />
+              <TextInput
+                label="Branch label"
+                placeholder="e.g. Haryana Warehouse"
+                value={newGstinLabel}
+                onChange={setNewGstinLabel}
+              />
+            </FormLayout>
+            <HStack>
+              <Button
+                label="Add & use this GSTIN"
+                variant="primary"
+                size="sm"
+                isLoading={isBusy}
+                onClick={() => void handleAddGstin()}
+              />
+            </HStack>
+          </VStack>
+        )}
       </VStack>
-    </Dialog>
+
+      <Divider />
+
+      <VStack gap={2}>
+        <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+          <Heading level={4}>Add another company</Heading>
+          <Button
+            label="Add another company"
+            variant="secondary"
+            size="sm"
+            onClick={() => setShowAddCompany((prev) => !prev)}
+          />
+        </HStack>
+        {showAddCompany && (
+          <VStack gap={3}>
+            <FormLayout>
+              <TextInput
+                label="Brand or company name"
+                placeholder="e.g. Haryana Threads LLP"
+                value={newCompanyName}
+                onChange={setNewCompanyName}
+              />
+              <Selector
+                label="Home state"
+                options={INDIAN_STATES}
+                hasSearch
+                value={newCompanyState}
+                onChange={(value) => value && setNewCompanyState(value)}
+              />
+              <TextInput
+                label="GST number (GSTIN)"
+                isOptional
+                placeholder="Leave blank if not GST registered yet"
+                value={newCompanyGstin}
+                onChange={(value) =>
+                  void verifyGstin(
+                    value,
+                    setNewCompanyGstin,
+                    setNewCompanyGstinCheck,
+                    (code) => {
+                      if (INDIAN_STATES.some((s) => s.value === code)) {
+                        setNewCompanyState(code);
+                      }
+                    },
+                  )
+                }
+                status={newCompanyGstinCheck ?? undefined}
+              />
+              <Selector
+                label="Business structure"
+                options={ENTITY_TYPE_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                  description: option.description,
+                }))}
+                value={newCompanyEntityType}
+                onChange={(value) => value && setNewCompanyEntityType(value as EntityType)}
+              />
+              <Selector
+                label="Approximate yearly sales"
+                options={TURNOVER_PRESETS}
+                value={newCompanyTurnover}
+                onChange={(value) => value && setNewCompanyTurnover(value)}
+              />
+            </FormLayout>
+            <HStack>
+              <Button
+                label="Create & switch to this company"
+                variant="primary"
+                size="sm"
+                isLoading={isBusy}
+                onClick={() => void handleCreateCompany()}
+              />
+            </HStack>
+          </VStack>
+        )}
+      </VStack>
+
+      <Divider />
+
+      <HStack hAlign="start">
+        <Button
+          label="Edit active business details"
+          variant="ghost"
+          size="sm"
+          icon={<Icon icon={BuildingOffice2Icon} size="sm" />}
+          onClick={handleOpenBusinessSetup}
+        />
+      </HStack>
+    </AppDialog>
   );
 }

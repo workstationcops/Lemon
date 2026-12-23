@@ -15,6 +15,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.ai.bill_extractor import extract_bill_fields_from_text, extract_purchase_bill
 from src.ai.gateway import AIGateway
 from src.api.main import app
@@ -73,6 +74,9 @@ def _build_minimal_pdf(lines: list[str]) -> bytes:
         ).encode("ascii")
     )
     return bytes(out)
+
+
+setUpModule = hold_december_2026
 
 
 class TestF04PurchaseBills(unittest.TestCase):
@@ -222,15 +226,29 @@ class TestF04PurchaseBills(unittest.TestCase):
             cgst=Decimal("25.00"),
             sgst=Decimal("25.00"),
             total_amount=Decimal("1050.00"),
-            founder_approved=True,
         )
-        res = verify_and_book_purchase_bill(other_state, brand_state="MH")
-        self.assertEqual(res.safe_end_state, SafeEndState.NEEDS_REVIEW)
-        self.assertEqual(res.eligible_goods_itc, ZERO)
-        self.assertEqual(res.blocked_itc, Decimal("50.00"))
+        res_pending = verify_and_book_purchase_bill(other_state, brand_state="MH")
+        self.assertEqual(res_pending.safe_end_state, SafeEndState.NEEDS_REVIEW)
+        self.assertEqual(res_pending.eligible_goods_itc, ZERO)
+        self.assertEqual(res_pending.blocked_itc, Decimal("50.00"))
         self.assertIn(
-            "OTHER_STATE_CGST_SGST_INELIGIBLE", {e.code for e in res.exceptions}
+            "OTHER_STATE_CGST_SGST_INELIGIBLE",
+            {e.code for e in res_pending.exceptions},
         )
+
+        res_approved = verify_and_book_purchase_bill(
+            other_state.model_copy(update={"founder_approved": True}),
+            brand_state="MH",
+        )
+        self.assertEqual(res_approved.safe_end_state, SafeEndState.AUTO_VERIFIED)
+        self.assertEqual(res_approved.eligible_goods_itc, ZERO)
+        self.assertEqual(res_approved.blocked_itc, Decimal("50.00"))
+        self.assertEqual(res_approved.itc_block_reason, "other_state")
+        self.assertNotIn(
+            "OTHER_STATE_CGST_SGST_INELIGIBLE",
+            {e.code for e in res_approved.exceptions},
+        )
+        self.assertTrue(res_approved.posted_to_ledger)
 
         # Sec 17(5) food bill even when approved MUST keep eligible ITC == 0.00
         lunch = PurchaseBillDraft(
@@ -318,7 +336,7 @@ class TestF04PurchaseBills(unittest.TestCase):
             self.assertEqual(img_draft.confidence, ZERO)
             self.assertEqual(img_draft.ai_cost_inr, ZERO)
 
-            # Live mocked Gemini 2.5 Flash multimodal call + INR cost ledger write
+            # Live mocked Gemini multimodal call + INR cost ledger write
             gw_live = AIGateway(
                 ledger_path=ledger_file,
                 offline_mode=False,
@@ -351,7 +369,8 @@ class TestF04PurchaseBills(unittest.TestCase):
                                     )
                                 }
                             ]
-                        }
+                        },
+                        "finishReason": "STOP",
                     }
                 ],
                 "usageMetadata": {"promptTokenCount": 1200, "candidatesTokenCount": 200},
@@ -369,7 +388,9 @@ class TestF04PurchaseBills(unittest.TestCase):
                     source=PurchaseBillSource.WHATSAPP_PHOTO,
                     gateway=gw_live,
                 )
-            self.assertEqual(live_draft.extractor_mode, "live_gemini_2.5_flash")
+            self.assertEqual(live_draft.extractor_mode, f"live_{gw_live.model}")
+            self.assertIn("gemini", live_draft.extractor_mode)
+            self.assertNotIn("2.5", live_draft.extractor_mode)
             self.assertEqual(live_draft.vendor_gstin, "27AABCP3322K1ZI")
             self.assertEqual(live_draft.confidence, Decimal("0.94"))
             self.assertGreater(live_draft.ai_cost_inr, ZERO)
@@ -487,7 +508,8 @@ class TestF04PurchaseBills(unittest.TestCase):
             "/api/v1/bills/extract",
             json={
                 "raw_text": (
-                    "Vendor: OpenAI\nInvoice No: OAI-1\nInvoice Date: 2026-12-10\nTotal: $20.00\n"
+                    "Vendor: OpenAI\nInvoice No: OAI-1\nInvoice Date: 2026-12-10\n"
+                    "FX Rate: 85.00\nTotal: $20.00\n"
                 )
             },
         )
@@ -633,7 +655,7 @@ class TestF04PurchaseBills(unittest.TestCase):
                 "brand_state": "MH",
                 "raw_text": (
                     "Vendor: OpenAI\nInvoice No: OAI-PROMO-2\nInvoice Date: 2026-12-12\n"
-                    "Description: ChatGPT Plus ($10 promo applied)\nTotal: $20.00\n"
+                    "Description: ChatGPT Plus ($10 promo applied)\nFX Rate: 85.00\nTotal: $20.00\n"
                 ),
             },
         )
@@ -718,7 +740,7 @@ class TestF04PurchaseBills(unittest.TestCase):
                 store.save_purchase_bill(draft, actor="test")
 
                 api = TestClient(app)
-                with patch("src.api.main.lookup_usd_inr_rate", return_value=fake_quote):
+                with patch("src.api.routers.bills.lookup_usd_inr_rate", return_value=fake_quote):
                     r_fx = api.get("/api/v1/fx/usd-inr", params={"as_of": "2026-11-15"})
                     self.assertEqual(r_fx.status_code, 200)
                     fx_body = r_fx.json()

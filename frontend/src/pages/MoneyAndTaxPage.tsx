@@ -1,5 +1,7 @@
-import {Suspense, lazy, useRef, useState} from 'react';
+import {Suspense, lazy, useEffect, useRef, useState} from 'react';
+import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
+import {Card} from '@astryxdesign/core/Card';
 import {Drawer} from '@astryxdesign/core/Drawer';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Grid} from '@astryxdesign/core/Grid';
@@ -12,7 +14,8 @@ import {
   VStack,
 } from '@astryxdesign/core/Layout';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
-import {Section} from '@astryxdesign/core/Section';
+import {Divider} from '@astryxdesign/core/Divider';
+import {Selector} from '@astryxdesign/core/Selector';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Table} from '@astryxdesign/core/Table';
@@ -22,13 +25,16 @@ import {useToast} from '@astryxdesign/core/Toast';
 import {DocumentTextIcon} from '@heroicons/react/24/outline';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
-import {apiDelete, apiPost} from '../lib/api';
-import {addMoneyStrings, formatInr} from '../lib/constants';
+import {apiDelete, apiPost, loadMonthOverview} from '../lib/api';
+import {addMoneyStrings, formatDay, formatInr, formatMonth, monthOptions} from '../lib/constants';
+import {channelLabel} from '../lib/marketplaces';
 import type {
   FounderInboxResponse,
   HelperId,
   MoneyTab,
+  MonthOverview,
   NavDestination,
+  SetupSection,
   StoredPurchaseBill,
   WorkspaceStateResponse,
 } from '../lib/types';
@@ -55,6 +61,7 @@ interface MoneyAndTaxPageProps {
   onDropFiles: (files: File[]) => void;
   onMutated: () => Promise<void>;
   onJumpToNav: (dest: NavDestination) => void;
+  onOpenSetup: (section: SetupSection) => void;
 }
 
 export function MoneyAndTaxPage({
@@ -69,19 +76,42 @@ export function MoneyAndTaxPage({
   onDropFiles,
   onMutated,
   onJumpToNav,
+  onOpenSetup,
 }: MoneyAndTaxPageProps) {
   const showToast = useToast();
   const [selectedBill, setSelectedBill] = useState<StoredPurchaseBill | null>(null);
   const [billInvoiceDraft, setBillInvoiceDraft] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [loadedMonth, setLoadedMonth] = useState<MonthOverview | null>(null);
+  const [monthError, setMonthError] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  const billRows = [...workspace.pending_bills, ...workspace.verified_bills].map((bill) => ({
-    bill_id: bill.bill_id,
-    bill,
-  }));
+  // `workspace` is a new object after every change, so the month is read again then too.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const res = await loadMonthOverview(activeReturnPeriod);
+      if (cancelled) {
+        return;
+      }
+      setLoadedMonth(res.month);
+      setMonthError(res.error);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeReturnPeriod, workspace]);
+
+  const month = loadedMonth?.period === activeReturnPeriod ? loadedMonth : null;
+  const monthLabel = formatMonth(activeReturnPeriod);
+  const monthSales = month?.workspace.latest_sales_recon ?? null;
   type BillTableRow = {bill_id: string; bill: StoredPurchaseBill};
-  const trialDrTotal = addMoneyStrings(workspace.trial_balance.map((p) => p.dr));
+  const billRows: BillTableRow[] = month
+    ? [...month.workspace.pending_bills, ...month.workspace.verified_bills].map((bill) => ({
+        bill_id: bill.bill_id,
+        bill,
+      }))
+    : [];
 
   function openBillDetail(bill: StoredPurchaseBill) {
     setSelectedBill(bill);
@@ -156,7 +186,7 @@ export function MoneyAndTaxPage({
       header: 'Bill date',
       renderCell: (row: BillTableRow) => (
         <Text type="supporting" color="secondary">
-          {row.bill.result.invoice_date || '—'}
+          {formatDay(row.bill.result.invoice_date) || '—'}
         </Text>
       ),
     },
@@ -182,7 +212,13 @@ export function MoneyAndTaxPage({
                   ? 'error'
                   : 'warning'
             }
-            label={row.bill.result.safe_end_state}
+            label={
+              row.bill.result.safe_end_state === 'auto_verified'
+                ? 'Ready'
+                : row.bill.result.safe_end_state === 'hard_integrity_block'
+                  ? 'Blocked'
+                  : 'Needs check'
+            }
           />
           <Text type="supporting" color="secondary">
             {row.bill.result.safe_end_state === 'auto_verified'
@@ -210,7 +246,18 @@ export function MoneyAndTaxPage({
                   Your sales, bills, monthly GST filing, and guided helpers in one place.
                 </Text>
               </VStack>
-              <HStack gap={2}>
+              <HStack gap={2} vAlign="center" wrap="wrap">
+                <Selector
+                  label="Month"
+                  isLabelHidden
+                  size="sm"
+                  options={monthOptions([
+                    ...(workspace.available_return_periods ?? []),
+                    activeReturnPeriod,
+                  ])}
+                  value={activeReturnPeriod}
+                  onChange={(value) => value && onChangeReturnPeriod(value)}
+                />
                 <Button
                   label="Add bill or CSV"
                   variant="primary"
@@ -221,7 +268,7 @@ export function MoneyAndTaxPage({
                 <input
                   ref={fileRef}
                   type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.json"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
                   hidden
                   onChange={(e) => {
                     const list = e.target.files ? Array.from(e.target.files) : [];
@@ -249,50 +296,77 @@ export function MoneyAndTaxPage({
       }
       content={
         <LayoutContent role="main" padding={5} isScrollable>
-          {activeTab === 'this_month' && (
+          {monthError && activeTab !== 'helpers' && (
+            <VStack paddingBlockEnd={4} maxWidth={960}>
+              <Banner status="error" collapsible={false} title={monthError} />
+            </VStack>
+          )}
+
+          {activeTab === 'this_month' && !month && !monthError && (
+            <RouteLoader label={`Loading ${monthLabel}…`} />
+          )}
+
+          {activeTab === 'this_month' && month && (
             <VStack gap={6} maxWidth={960}>
               {/* 3 restrained summary figures */}
-              <Grid columns={{minWidth: 200}} gap={4}>
-                <Section variant="muted" padding={4}>
+              <Grid
+                columns={{minWidth: 180, max: 3, repeat: 'fit'}}
+                gap={3}
+                width="100%"
+                align="stretch"
+                justify="stretch">
+                <Card variant="muted" padding={4} height="100%" minHeight={104}>
                   <VStack gap={1}>
                     <Text type="supporting" color="secondary">
-                      Money settled to bank
+                      Received in your bank
                     </Text>
                     <Heading level={2} type="display-3">
-                      {formatInr(inbox.snapshot.money_in_inr)}
+                      {formatInr(month.inbox.snapshot.money_in_inr)}
                     </Heading>
                   </VStack>
-                </Section>
+                </Card>
 
-                <Section variant="muted" padding={4}>
+                <Card variant="muted" padding={4} height="100%" minHeight={104}>
                   <VStack gap={1}>
                     <Text type="supporting" color="secondary">
-                      Safe tax credit
+                      GST credit you can claim
                     </Text>
                     <Heading level={2} type="display-3">
-                      {formatInr(inbox.snapshot.bills_credit_safe_inr)}
+                      {formatInr(month.inbox.snapshot.bills_credit_safe_inr)}
                     </Heading>
+                    {!month.workspace.latest_gstr2b_recon && (
+                      <Text type="supporting" color="secondary">
+                        Add your GST credit file (GSTR-2B) to see the credit from your bills.
+                      </Text>
+                    )}
                   </VStack>
-                </Section>
+                </Card>
 
-                <Section variant="muted" padding={4}>
+                <Card variant="muted" padding={4} height="100%" minHeight={104}>
                   <VStack gap={1}>
                     <Text type="supporting" color="secondary">
                       Needs attention
                     </Text>
                     <Heading level={2} type="display-3">
-                      {formatInr(inbox.snapshot.money_at_risk_inr)}
+                      {`${month.inbox.snapshot.pending_count} ${
+                        month.inbox.snapshot.pending_count === 1 ? 'item' : 'items'
+                      }`}
                     </Heading>
+                    {addMoneyStrings([month.inbox.snapshot.money_at_risk_inr]) !== '0.00' && (
+                      <Text type="supporting" color="secondary" hasTabularNumbers>
+                        {formatInr(month.inbox.snapshot.money_at_risk_inr)} affected
+                      </Text>
+                    )}
                   </VStack>
-                </Section>
+                </Card>
               </Grid>
 
               <VStack gap={3}>
                 <HStack hAlign="between" vAlign="center">
                   <Heading level={3}>Purchase bills ({billRows.length})</Heading>
-                  {inbox.snapshot.pending_count > 0 && (
+                  {month.inbox.snapshot.pending_count > 0 && (
                     <Button
-                      label={`Review ${inbox.snapshot.pending_count} in To-Do`}
+                      label="Open To-Do"
                       variant="ghost"
                       size="sm"
                       onClick={() => onJumpToNav('todo')}
@@ -307,13 +381,13 @@ export function MoneyAndTaxPage({
                   hasHover
                   emptyState={
                     <EmptyState
-                      title="No bills saved yet"
+                      title={`No bills for ${monthLabel} yet`}
                       description="Drop a PDF bill, photo, or GST portal file to see it here."
                       icon={<Icon icon={DocumentTextIcon} size="lg" />}
                       isCompact
                       actions={
                         <Button
-                          label="Add your first bill"
+                          label="Add a bill"
                           variant="secondary"
                           onClick={() => fileRef.current?.click()}
                         />
@@ -323,24 +397,34 @@ export function MoneyAndTaxPage({
                 />
               </VStack>
 
-              {workspace.latest_sales_recon && (
-                <Section dividers={['top']} padding={0} paddingBlockStart={4}>
-                  <VStack gap={2}>
-                    <Heading level={3}>Sales &amp; courier summary</Heading>
-                    <Text color="secondary">
-                      Net sales after returns: {formatInr(workspace.latest_sales_recon.net_gst_sales_total)}{' '}
-                      · Pending cash on delivery:{' '}
-                      {formatInr(workspace.latest_sales_recon.cod_pending_total)}
-                    </Text>
-                  </VStack>
-                </Section>
-              )}
+              <VStack gap={2}>
+                <Divider />
+                <Heading level={3}>Sales</Heading>
+                {!monthSales && month.marketplaces.length === 0 && (
+                  <Text color="secondary">No sales added for {monthLabel} yet.</Text>
+                )}
+                {monthSales && (
+                  <Text color="secondary">
+                    Shopify after returns:{' '}
+                    {formatInr(monthSales.sales_after_returns_total ?? monthSales.net_gst_sales_total)}{' '}
+                    · Cash on delivery not paid to you yet: {formatInr(monthSales.cod_pending_total)}
+                  </Text>
+                )}
+                {month.marketplaces.map((run) => (
+                  <Text key={run.run_id} color="secondary">
+                    {channelLabel(run.channel)}: {run.summary?.invoices_included ?? 0} of{' '}
+                    {run.summary?.invoices_total ?? 0} invoices are in your return.
+                  </Text>
+                ))}
+              </VStack>
 
               <CADetailsDisclosure
                 details={
-                  workspace.books_balanced
-                    ? `Double-entry ledger balanced (${formatInr(trialDrTotal)} Dr == Cr) across ${workspace.auto_verified_bills_count} booked bill(s).`
-                    : 'Ledger balance pending review.'
+                  month.workspace.books_balanced
+                    ? `Books balance: ${formatInr(
+                        addMoneyStrings(month.workspace.trial_balance.map((p) => p.dr)),
+                      )} on both sides, ${month.workspace.auto_verified_bills_count} bills.`
+                    : 'Books do not balance yet.'
                 }
               />
             </VStack>
@@ -351,11 +435,11 @@ export function MoneyAndTaxPage({
               <MonthlyFilingTab
                 profile={inbox.brand_profile}
                 workspace={workspace}
-                inbox={inbox}
+                month={month}
                 activeReturnPeriod={activeReturnPeriod}
-                onChangeReturnPeriod={onChangeReturnPeriod}
                 onJumpToNav={onJumpToNav}
                 onDropFiles={onDropFiles}
+                onMutated={onMutated}
               />
             </Suspense>
           )}
@@ -368,6 +452,7 @@ export function MoneyAndTaxPage({
                 defaultAuditPeriod={activeReturnPeriod}
                 openHelper={activeHelper}
                 onSelectHelper={onSelectHelper}
+                onOpenSetup={onOpenSetup}
               />
             </Suspense>
           )}

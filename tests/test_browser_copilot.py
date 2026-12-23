@@ -100,8 +100,8 @@ class _StubLiveRuntime:
 class TestGuidedBrowserCopilot(unittest.TestCase):
     def test_security_gov_in_allowlist_and_sensitive_field_guards(self) -> None:
         self.assertEqual(
-            validate_portal_url("https://udyamregistration.gov.in/Government-India/Ministry-MSME-registration.htm"),
-            "https://udyamregistration.gov.in/Government-India/Ministry-MSME-registration.htm",
+            validate_portal_url("https://udyamregistration.gov.in/"),
+            "https://udyamregistration.gov.in/",
         )
         for bad_url in (
             "http://udyamregistration.gov.in",
@@ -158,7 +158,12 @@ class TestGuidedBrowserCopilot(unittest.TestCase):
             BrowserPortalType.GST_GSTR2B_DOWNLOAD,
         ):
             plan = build_portal_session_plan(
-                BrowserSessionStartRequest(portal_type=ptype),
+                BrowserSessionStartRequest(
+                    portal_type=ptype,
+                    brand_name="Test Brand",
+                    brand_gstin="27AABCL1234C1Z4",
+                    state_code="MH",
+                ),
                 session_id=f"TEST-{ptype.value}",
                 now_iso="2026-12-15T00:00:00Z",
             )
@@ -173,6 +178,8 @@ class TestGuidedBrowserCopilot(unittest.TestCase):
         trader_plan = build_portal_session_plan(
             BrowserSessionStartRequest(
                 portal_type=BrowserPortalType.UDYAM_MSME,
+                brand_name="Test Trader",
+                category="apparel",
                 activity_model=BusinessActivityModel.PURE_RESELLING_TRADING,
             ),
             session_id="TEST-TRADER",
@@ -191,6 +198,8 @@ class TestGuidedBrowserCopilot(unittest.TestCase):
                     "/api/v1/browser/sessions/start",
                     json={
                         "portal_type": "gst_reg01",
+                        "brand_name": "Test Brand",
+                        "state_code": "MH",
                         "live_browser": True,
                         "owner_name_matches_electricity_bill": False,
                     },
@@ -221,7 +230,13 @@ class TestGuidedBrowserCopilot(unittest.TestCase):
                 # Start Udyam in mocked live browser mode
                 r_start = api.post(
                     "/api/v1/browser/sessions/start",
-                    json={"portal_type": "udyam_msme", "live_browser": True},
+                    json={
+                        "portal_type": "udyam_msme",
+                        "brand_name": "Test Brand",
+                        "pan": "AABCL1234C",
+                        "legal_name_pan": "Test Brand Private Limited",
+                        "live_browser": True,
+                    },
                 )
                 self.assertEqual(r_start.status_code, 422)  # waiting at Human Gate 1
                 s1 = r_start.json()["result"]
@@ -351,6 +366,7 @@ class TestGuidedBrowserCopilot(unittest.TestCase):
                     "/api/v1/browser/sessions/start",
                     json={
                         "portal_type": "custom_website",
+                        "brand_name": "Test Brand",
                         "live_browser": True,
                         "custom_url": "http://127.0.0.1:8000",
                     },
@@ -364,6 +380,7 @@ class TestGuidedBrowserCopilot(unittest.TestCase):
                     "/api/v1/browser/sessions/start",
                     json={
                         "portal_type": "custom_website",
+                        "brand_name": "Test Brand",
                         "live_browser": True,
                         "custom_url": "https://admin.shopify.com",
                         "custom_goal": "Download Shopify monthly tax invoice",

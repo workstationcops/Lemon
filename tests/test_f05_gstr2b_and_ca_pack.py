@@ -12,6 +12,7 @@ from io import StringIO
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import app
 from src.engine.gstr2b import reconcile_gstr2b
 from src.engine.purchase_bills import reconcile_purchase_bill_batch
@@ -57,6 +58,9 @@ def _approved_sample_drafts() -> list[PurchaseBillDraft]:
     return drafts
 
 
+setUpModule = hold_december_2026
+
+
 class TestF05GSTR2BAndCAPack(unittest.TestCase):
     def test_sample_dec_2026_gstr2b_exact_itc_and_nudges(self) -> None:
         doc = parse_gstr2b_json(load_sample_gstr2b_json())
@@ -80,7 +84,8 @@ class TestF05GSTR2BAndCAPack(unittest.TestCase):
         self.assertEqual(recon.rcm_self_assessed_count, 1)
 
         self.assertEqual(recon.safe_claimable_itc_table_4a5, Decimal("10930.00"))
-        self.assertEqual(recon.rcm_itc_table_4a3, Decimal("596.70"))
+        self.assertEqual(recon.rcm_itc_table_4a3, Decimal("0.00"))
+        self.assertEqual(recon.rcm_itc_table_4a2, Decimal("596.70"))
         self.assertEqual(recon.at_risk_itc_missing_or_mismatch, Decimal("1500.00"))
         self.assertEqual(recon.ineligible_itc_table_4d1, Decimal("210.00"))
         self.assertEqual(recon.unbooked_only_in_2b_itc, Decimal("540.00"))

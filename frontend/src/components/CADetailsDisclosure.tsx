@@ -1,6 +1,7 @@
 import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Text} from '@astryxdesign/core/Text';
 import {VStack} from '@astryxdesign/core/Stack';
+import {readableSentence} from '../lib/constants';
 
 interface CADetailsDisclosureProps {
   details: string;
@@ -20,7 +21,7 @@ export function CADetailsDisclosure({details}: CADetailsDisclosureProps) {
       }>
       <VStack paddingBlockStart={1} paddingBlockEnd={1}>
         <Text type="supporting" color="secondary">
-          {details}
+          {readableSentence(details)}
         </Text>
       </VStack>
     </Collapsible>

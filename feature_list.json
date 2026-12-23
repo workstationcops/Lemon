@@ -52,7 +52,7 @@
     },
     {
       "id": "F09",
-      "title": "Official GSP API bridge (GSTR-1/1A/2B/3B, IMS monitor, Rule 26(1) EVC vs Director DSC routing)",
+      "title": "GST return preparation with offline files (GSTR-1/1A/2B/3B, IMS monitor, Rule 26(1) EVC vs Director DSC routing)",
       "phase": "stage_02",
       "passes": true
     },

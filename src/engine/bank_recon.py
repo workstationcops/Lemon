@@ -6,8 +6,8 @@ Pure symbolic Python + Decimal engine (zero AI/HTTP imports, zero floats):
 - Rejects RBI Account Aggregator FIU role for pure SaaS (RBI_AA_FIU_FORBIDDEN_FOR_SAAS) and
   hard-blocks disabled live connected-banking webhook rails (LIVE_BANKING_SYNC_DISABLED).
 - Verifies exact running balances and closing balances row-by-row (fail closed on tampering).
-- Matches Razorpay settlements & Shiprocket COD payouts by normalized UTR, vendor bills &
-  GST PMT-06 challans by UTR/reference, and routes unknown debits/credits to
+- Matches gateway, courier and marketplace payouts, vendor bills and GST challans
+  (see bank_match for the rules), and routes unknown debits/credits to
   Bank_Suspense_Unclassified until founder classification.
 - Splits GST-inclusive bank charges (18%) and parks unverified GST in
   Unverified_ITC_Pending_GSTR2B until matched against a validated bank GSTR-2B invoice.
@@ -19,6 +19,19 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 
+from src.engine.bank_match import assign_flows
+from src.engine.bank_text import (
+    UNKNOWN_MONEY_IN,
+    amount_differs,
+    fee_gst_waiting,
+    flow_label,
+    matched_note,
+    money_out_hint,
+    payout_missing,
+    payouts_all_missing,
+    statement_summary,
+    unknown_line,
+)
 from src.engine.gst import _is_safe_decimal, _q, validate_gstin
 from src.engine.ledger import Ledger, UnbalancedVoucherError
 from src.ingest.bank_csv import parse_bank_statement_csv
@@ -42,6 +55,7 @@ from src.schema import (
 ZERO = Decimal("0.00")
 HUNDRED = Decimal("100")
 ONE_EIGHTEEN = Decimal("118")
+PAYOUTS_IN_ONE_LINE = 3  # from this many, "none arrived" is said once
 VALID_CLASSIFICATIONS = frozenset({"owner_drawings", "vendor_payment", "bank_charges"})
 _BANK_NAME_RE = re.compile(r"(?<![A-Z])(?:BANK|HDFC|ICICI|SBI|AXIS|KOTAK|IDFC)(?:BANK)?(?![A-Z])")
 _BANK_FEE_RE = re.compile(
@@ -170,6 +184,41 @@ def _allocate_bank_charge_itc(
 
     unverified = _q(needed)
     return _q(verified), unverified, matched_invoice_nos
+
+
+def _add_missing_payouts(
+    exceptions: list[ReconciliationException],
+    missing: list[ExpectedBankFlow],
+    *,
+    found: set[str],
+) -> None:
+    """One exception per missing payout, or one in all when none of that kind arrived."""
+    by_kind: dict[str, list[ExpectedBankFlow]] = {}
+    for flow in missing:
+        by_kind.setdefault(flow_label(flow), []).append(flow)
+    for label, flows in by_kind.items():
+        if len(flows) >= PAYOUTS_IN_ONE_LINE and label not in found:
+            total = sum((_q(flow.expected_amount) for flow in flows), ZERO)
+            _add_ex(
+                exceptions,
+                code="PAYOUTS_NOT_IN_THIS_ACCOUNT",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=total,
+                narration=payouts_all_missing(label, len(flows), total),
+                ref=flows[0].flow_kind,
+            )
+            continue
+        for flow in flows:
+            _add_ex(
+                exceptions,
+                code="EXPECTED_PAYOUT_NOT_IN_BANK",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=_q(flow.expected_amount),
+                narration=payout_missing(flow),
+                ref=flow.flow_id,
+            )
 
 
 def reconcile_bank_statement(
@@ -462,10 +511,11 @@ def reconcile_bank_statement(
                 bucket=TriageBucket.A,
                 amount_diff=abs(_q(row.balance) - running_bal),
                 narration=(
-                    f"Statement balance tampering/drift on row '{tid}': statement shows Rs {_q(row.balance)} "
-                    f"but arithmetic running balance is Rs {running_bal}."
+                    f"The balance on {row.txn_date.strftime('%d %b %Y')} does not add up: "
+                    f"the statement shows Rs {_q(row.balance)}, but the rows before it give "
+                    f"Rs {running_bal}. A row may be missing from the file."
                 ),
-                ref=tid,
+                ref="",
             )
             break
 
@@ -477,9 +527,11 @@ def reconcile_bank_statement(
             bucket=TriageBucket.A,
             amount_diff=abs(_q(req.closing_balance) - running_bal),
             narration=(
-                f"Expected closing balance Rs {_q(req.closing_balance)} does not match computed closing balance Rs {running_bal}."
+                f"The closing balance does not add up: the statement shows "
+                f"Rs {_q(req.closing_balance)}, but the rows before it give Rs {running_bal}. "
+                "A row may be missing from the file."
             ),
-            ref="closing_balance",
+            ref="",
         )
 
     if exceptions:
@@ -554,7 +606,8 @@ def reconcile_bank_statement(
             plain_english_summary=exceptions[0].narration,
         )
 
-    consumed_flows: set[str] = set()
+    assignments = assign_flows(rows, req.expected_flows)
+    consumed_flows = {match.flow.flow_id for match in assignments.values()}
     lines: list[BankMatchLine] = []
     ledger = Ledger()
     remaining_inv_gst: dict[int, Decimal] = {
@@ -571,36 +624,11 @@ def reconcile_bank_statement(
     matched_count = 0
     unmatched_count = 0
 
-    def find_flow_match(row: BankStatementRow, direction: str) -> tuple[ExpectedBankFlow | None, bool]:
-        amt = _q(row.credit if direction == "credit" else row.debit)
-        row_utr = _norm(row.utr)
-        row_narr = _norm(row.narration)
-
-        # 1. Exact UTR match
-        if row_utr:
-            for fl in req.expected_flows:
-                if fl.flow_id in consumed_flows or fl.direction != direction:
-                    continue
-                if fl.utr and _norm(fl.utr) == row_utr:
-                    return fl, (_q(fl.expected_amount) == amt)
-
-        # 2. Fallback boundary-safe reference match ONLY when either side lacks a UTR
-        for fl in req.expected_flows:
-            if fl.flow_id in consumed_flows or fl.direction != direction:
-                continue
-            fl_utr = _norm(fl.utr)
-            if fl_utr and row_utr:
-                continue
-            ref_norm = _norm(fl.reference)
-            if not ref_norm:
-                continue
-            pattern = rf"(?<![A-Z0-9]){re.escape(ref_norm)}(?![A-Z0-9])"
-            if re.search(pattern, row_narr) and _q(fl.expected_amount) == amt:
-                return fl, True
-
-        return None, False
-
-    for row in rows:
+    for position, row in enumerate(rows):
+        match = assignments.get(position)
+        flow = match.flow if match is not None else None
+        amt_exact = match is not None and match.amount_exact
+        how = match.how if match is not None else ""
         cr = _q(row.credit)
         dr = _q(row.debit)
         total_credits += cr
@@ -612,33 +640,32 @@ def reconcile_bank_statement(
         unverified_gst_itc = ZERO
 
         if cr > ZERO:
-            flow, amt_exact = find_flow_match(row, "credit")
             if flow is not None and amt_exact:
-                consumed_flows.add(flow.flow_id)
                 matched_count += 1
                 matched_inflows += cr
                 matched_flow_id = flow.flow_id
                 if flow.flow_kind == "cod_remittance":
                     status = BankMatchStatus.MATCHED_COD_REMITTANCE
                     contra = "Shiprocket_COD_Clearing_Asset"
-                    note = f"Matched {flow.reference or flow.flow_id} COD payout from Shiprocket."
+                elif flow.flow_kind == "marketplace_payout":
+                    status = BankMatchStatus.MATCHED_MARKETPLACE_PAYOUT
+                    contra = "Marketplace_Clearing_Asset"
                 else:
                     status = BankMatchStatus.MATCHED_RAZORPAY_PAYOUT
                     contra = "Razorpay_Clearing_Asset"
-                    note = f"Matched {flow.reference or flow.flow_id} Razorpay net settlement."
+                note = matched_note(flow, how)
                 postings = [
                     Posting(account="Bank_Account", dr=cr),
                     Posting(account=contra, cr=cr),
                 ]
             elif flow is not None and not amt_exact:
-                consumed_flows.add(flow.flow_id)
                 unmatched_count += 1
                 unmatched_suspense_amt += cr
                 matched_flow_id = flow.flow_id
                 status = BankMatchStatus.UTR_AMOUNT_MISMATCH
                 contra = "Bank_Suspense_Unclassified"
                 diff = abs(cr - _q(flow.expected_amount))
-                note = f"UTR {row.utr} matched {flow.flow_id}, but bank credited Rs {cr} vs expected Rs {_q(flow.expected_amount)}."
+                note = amount_differs(flow, cr)
                 _add_ex(
                     exceptions,
                     code="BANK_UTR_AMOUNT_MISMATCH",
@@ -657,14 +684,14 @@ def reconcile_bank_statement(
                 unmatched_suspense_amt += cr
                 status = BankMatchStatus.UNMATCHED_SUSPENSE
                 contra = "Bank_Suspense_Unclassified"
-                note = "Unmatched bank credit parked in suspense for founder/CA review."
+                note = UNKNOWN_MONEY_IN
                 _add_ex(
                     exceptions,
                     code="UNMATCHED_BANK_CREDIT",
                     severity=SafeEndState.NEEDS_REVIEW,
                     bucket=TriageBucket.C,
                     amount_diff=cr,
-                    narration=f"Unmatched bank deposit '{row.narration}' (Rs {cr}) parked in suspense.",
+                    narration=unknown_line(cr, row.txn_date, row.narration, money_in=True),
                     ref=row.txn_id,
                 )
                 postings = [
@@ -674,7 +701,6 @@ def reconcile_bank_statement(
         else:
             # Debit handling: match expected bill/challan first, then founder override, then bank charges
             tid = row.txn_id.strip()
-            flow, amt_exact = find_flow_match(row, "debit")
             if flow is not None and amt_exact and tid in res_map:
                 _add_ex(
                     exceptions,
@@ -702,25 +728,21 @@ def reconcile_bank_statement(
                     plain_english_summary=exceptions[-1].narration,
                 )
             if flow is not None and amt_exact:
-                consumed_flows.add(flow.flow_id)
                 matched_count += 1
                 matched_outflows += dr
                 matched_flow_id = flow.flow_id
                 if flow.flow_kind == "tax_challan":
                     status = BankMatchStatus.MATCHED_TAX_CHALLAN
                     contra = "GST_Cash_Ledger_Payment"
-                    note = f"Matched {flow.reference or flow.flow_id} GST cash tax payment."
                 else:
                     status = BankMatchStatus.MATCHED_VENDOR_BILL
                     contra = "Vendor_Accounts_Payable"
-                    note = f"Matched vendor bill payment to {flow.party_name or flow.reference}."
+                note = matched_note(flow, how)
                 postings = [
                     Posting(account=contra, dr=dr),
                     Posting(account="Bank_Account", cr=dr),
                 ]
             elif tid in res_map:
-                if flow is not None:
-                    consumed_flows.add(flow.flow_id)
                 cls, cls_note = res_map[tid]
                 matched_count += 1
                 matched_outflows += dr
@@ -784,10 +806,7 @@ def reconcile_bank_statement(
                             severity=SafeEndState.NEEDS_REVIEW,
                             bucket=TriageBucket.C,
                             amount_diff=unverified_gst,
-                            narration=(
-                                f"Bank charge GST of Rs {unverified_gst} on '{row.narration}' "
-                                "parked in Unverified ITC pending bank GSTR-2B invoice."
-                            ),
+                            narration=fee_gst_waiting(unverified_gst, row.narration),
                             ref=tid,
                         )
                     else:
@@ -801,14 +820,13 @@ def reconcile_bank_statement(
                         else:
                             note = base_note
             elif flow is not None and not amt_exact:
-                consumed_flows.add(flow.flow_id)
                 unmatched_count += 1
                 unmatched_suspense_amt += dr
                 matched_flow_id = flow.flow_id
                 status = BankMatchStatus.UTR_AMOUNT_MISMATCH
                 contra = "Bank_Suspense_Unclassified"
                 diff = abs(dr - _q(flow.expected_amount))
-                note = f"UTR {row.utr} matched {flow.flow_id}, but bank debited Rs {dr} vs expected Rs {_q(flow.expected_amount)}."
+                note = amount_differs(flow, dr)
                 _add_ex(
                     exceptions,
                     code="BANK_UTR_AMOUNT_MISMATCH",
@@ -868,10 +886,7 @@ def reconcile_bank_statement(
                             severity=SafeEndState.NEEDS_REVIEW,
                             bucket=TriageBucket.C,
                             amount_diff=unverified_gst,
-                            narration=(
-                                f"Bank charge GST of Rs {unverified_gst} on '{row.narration}' "
-                                "parked in Unverified ITC pending bank GSTR-2B invoice."
-                            ),
+                            narration=fee_gst_waiting(unverified_gst, row.narration),
                             ref=tid,
                         )
                     else:
@@ -894,14 +909,14 @@ def reconcile_bank_statement(
                 unmatched_suspense_amt += dr
                 status = BankMatchStatus.UNMATCHED_SUSPENSE
                 contra = "Bank_Suspense_Unclassified"
-                note = "Unmatched withdrawal parked in Suspense (never blindly claimed as business expense)."
+                note = money_out_hint(row.narration)
                 _add_ex(
                     exceptions,
                     code="UNMATCHED_BANK_DEBIT",
                     severity=SafeEndState.NEEDS_REVIEW,
                     bucket=TriageBucket.C,
                     amount_diff=dr,
-                    narration=f"Unmatched withdrawal '{row.narration}' (Rs {dr}) — confirm if personal drawing or vendor bill.",
+                    narration=unknown_line(dr, row.txn_date, row.narration, money_in=False),
                     ref=tid,
                 )
                 postings = [
@@ -959,25 +974,18 @@ def reconcile_bank_statement(
             )
         )
 
-    # Check expected credits that never landed in the bank statement!
-    missing_credits: list[ExpectedBankFlow] = []
-    missing_credits_amt = ZERO
-    for fl in req.expected_flows:
-        if fl.flow_id not in consumed_flows and fl.direction == "credit":
-            missing_credits.append(fl)
-            amt = _q(fl.expected_amount)
-            missing_credits_amt += amt
-            _add_ex(
-                exceptions,
-                code="EXPECTED_PAYOUT_NOT_IN_BANK",
-                severity=SafeEndState.NEEDS_REVIEW,
-                bucket=TriageBucket.C,
-                amount_diff=amt,
-                narration=(
-                    f"{fl.party_name or fl.reference} ({fl.flow_id}) of Rs {amt} is still missing from your bank statement."
-                ),
-                ref=fl.flow_id,
-            )
+    # Payouts that should be in this statement and are not.
+    missing_credits = [
+        fl
+        for fl in req.expected_flows
+        if fl.direction == "credit" and fl.must_appear and fl.flow_id not in consumed_flows
+    ]
+    missing_credits_amt = sum((_q(fl.expected_amount) for fl in missing_credits), ZERO)
+    _add_missing_payouts(
+        exceptions,
+        missing_credits,
+        found={flow_label(match.flow) for match in assignments.values()},
+    )
 
     tb = tuple(ledger.trial_balance())
     dr_sum = _q(sum((p.dr for p in tb), ZERO))
@@ -1000,27 +1008,16 @@ def reconcile_bank_statement(
     else:
         safe_state = SafeEndState.AUTO_VERIFIED
 
-    if safe_state == SafeEndState.AUTO_VERIFIED:
-        summary = (
-            f"All {len(lines)} bank rows matched cleanly in {resolved_mode} mode; closing balance Rs {running_bal} "
-            f"verified and every Rupee balanced (Dr == Cr)."
-        )
-    else:
-        parts = []
-        if unmatched_count:
-            parts.append(f"{unmatched_count} unmatched bank line(s) (Rs {_q(unmatched_suspense_amt)})")
-        if missing_credits:
-            parts.append(f"{len(missing_credits)} expected payout(s) missing in bank (Rs {_q(missing_credits_amt)})")
-        if bank_fee_unverified_total > ZERO:
-            parts.append(
-                f"Rs {_q(bank_fee_unverified_total)} bank-charge GST parked in Unverified ITC pending bank GSTR-2B invoice"
-            )
-        summary = (
-            f"Matched {matched_count}/{len(lines)} bank lines (closing balance Rs {running_bal}). "
-            + "Review needed for: "
-            + ", ".join(parts or ["warnings"])
-            + "."
-        )
+    summary = statement_summary(
+        lines=len(lines),
+        matched=matched_count,
+        unknown=unmatched_count,
+        unknown_amount=_q(unmatched_suspense_amt),
+        closing=running_bal,
+        missing=len(missing_credits),
+        missing_amount=_q(missing_credits_amt),
+        fee_gst=_q(bank_fee_unverified_total),
+    )
 
     return BankReconResult(
         safe_end_state=safe_state,

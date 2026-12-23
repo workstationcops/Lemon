@@ -1,11 +1,13 @@
-"""Deterministic Official GSP API Bridge Engine (GSTR-1/1A/2B/3B, IMS & Rule 26(1)).
+"""Deterministic GST return preparation (GSTR-1/1A/2B/3B, IMS & Rule 26(1)).
 
-Pure symbolic Decimal engine (zero AI/HTTP imports, zero floats).
+Pure symbolic Decimal engine (zero AI/HTTP imports, zero floats). It prepares figures and offline
+JSON files only: the founder or their CA uploads and files them on gst.gov.in.
 Implements Indian GST statutory mechanics (2025-2026):
 - Rule 26(1) Director/Designated Partner Class 3 DSC vs Prop/Partnership EVC + Rule 67A Nil exception
 - Invoice Management System (IMS) recomputation: Accept / Reject / Pending / No Action,
-  Sec 17(5) isolation to Table 4(D)(1), forbidden Pending on Credit Notes & RCM,
-  separate RCM routing (Table 3.1(d) + 4(A)(3)), and per-head Table 4(B)(2) CN reversal
+  Sec 17(5) full credit in Table 4(A)(5) and permanent reversal in Table 4(B)(1) (CBIC Circular
+  170/02/2022), separate RCM routing (Table 3.1(d) + 4(A)(3)), IMS Pending allowed on Credit
+  Notes within the statutory time limit/RCM forbidden, and per-head Table 4(B)(2) CN reversal
 - July 2025+ Hard-Locked GSTR-3B Table 3.1 & single-use Form GSTR-1A amendment flow
 - Rule 88A / Sec 49(5) IGST-first utilization (zero CGST<->SGST cross-use) + Sec 49(4) Cash-only RCM
 - Rule 88D (DRC-01C) excess ITC block & Sec 37(5)/39(11) 3-year time-bar block
@@ -21,14 +23,17 @@ from src.paths import get_resource_root
 from typing import Any
 
 from src.engine.gst import (
+    FIVE_CRORE_INR,
     GST_STATE_PREFIX_MAP,
     _is_safe_decimal,
     _q,
     validate_gstin,
     validate_hsn_digits,
 )
+from src.engine.gstr2b import month_year_label
 from src.export.gstn_gstr1 import (
     build_gstn_gstr1_payload,
+    infer_gst_rate_pct,
 )
 from src.export.gstn_gstr3b import (
     build_gstn_gstr3b_payload,
@@ -40,7 +45,6 @@ from src.schema import (
     GSPFilingPrepareRequest,
     GSPFilingPrepareResult,
     GSPOutwardSupplyLine,
-    GSPReturnType,
     GSTR2BTaxHeads,
     GSTR3BCashUtilization,
     IMSAction,
@@ -68,6 +72,7 @@ VALID_SUPPLY_KINDS = frozenset(
         "exp_wop",
         "exempt",
         "nil_rated",
+        "nil_rated_return",
         "non_gst",
     }
 )
@@ -79,8 +84,8 @@ ROOT = get_resource_root()
 SAMPLE_GSP_BUNDLE_PATH = ROOT / "datasets" / "sample_gsp_filing" / "gsp_dec_2026_bundle.json"
 
 GSP_COMPLIANCE_NOTE = (
-    "Official GSTN GSP API Architecture: Zero gst.gov.in portal bots or CAPTCHA bypasses. "
-    "Stage 02 runs at Rs 0.00 in offline GSP Sandbox mode until GSP API keys are configured in .env."
+    "Lemon prepares your GST figures and offline JSON files. It does not file returns: "
+    "you or your CA upload them on gst.gov.in."
 )
 
 
@@ -143,7 +148,7 @@ def evaluate_rule26_auth_routing(
         if valid:
             guidance = (
                 f"Rule 26(1) Verified: {entity_type.value.replace('_', ' ').title()} non-Nil GST returns "
-                "require a Director / Designated Partner Class 3 USB DSC token via GSP signer."
+                "require a Director / Designated Partner Class 3 USB DSC token when filed on gst.gov.in."
             )
         else:
             guidance = (
@@ -240,6 +245,10 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
     table_4d1_c = ZERO
     table_4d1_s = ZERO
     table_4d1 = ZERO
+    table_4b1_i = ZERO
+    table_4b1_c = ZERO
+    table_4b1_s = ZERO
+    table_4b1 = ZERO
     held_pending = ZERO
     processed_items: list[IMSProcessedItem] = []
 
@@ -303,15 +312,35 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
         inv_sgst = _q(rec.sgst)
         inv_tax = _q(inv_igst + inv_cgst + inv_sgst)
 
-        # Forbidden PENDING on Original Credit Notes or RCM invoices
-        if rec.action == IMSAction.PENDING and rec.doc_type in {
-            IMSDocumentType.ORIGINAL_CREDIT_NOTE,
-            IMSDocumentType.RCM_INVOICE,
-        }:
-            msg = (
-                f"Blocked IMS {clean_id} ({rec.invoice_no}): GSTN IMS rules forbid 'Pending' action "
-                f"on {rec.doc_type.value.replace('_', ' ')}. Choose Accept or Reject."
+        # Pending is forbidden on RCM invoices, and on Credit Notes past the statutory time limit.
+        # Since Oct 2025 GSTN allows recipients to keep Credit Notes PENDING for one tax period.
+        cn_pending_expired = False
+        if (
+            rec.action == IMSAction.PENDING
+            and rec.doc_type == IMSDocumentType.ORIGINAL_CREDIT_NOTE
+        ):
+            # Sec 34(2) CGST Act: credit note deadline is 30 November following the invoice FY.
+            fy_end_year = (
+                rec.invoice_date.year + 1
+                if rec.invoice_date.month >= 4
+                else rec.invoice_date.year
             )
+            cn_deadline = date(fy_end_year, 11, 30)
+            cn_pending_expired = request.as_of_date > cn_deadline
+        if rec.action == IMSAction.PENDING and (
+            rec.doc_type == IMSDocumentType.RCM_INVOICE or cn_pending_expired
+        ):
+            if rec.doc_type == IMSDocumentType.RCM_INVOICE:
+                msg = (
+                    f"Blocked IMS {clean_id} ({rec.invoice_no}): GSTN IMS rules forbid 'Pending' action "
+                    "on an RCM invoice (you pay cash tax yourself). Choose Accept or Reject."
+                )
+            else:
+                msg = (
+                    f"Blocked IMS {clean_id} ({rec.invoice_no}): this Credit Note is past the "
+                    "statutory time limit under Sec 34(2) / GSTN IMS — it cannot stay Pending. "
+                    "Choose Accept or Reject."
+                )
             exceptions.append(
                 ReconciliationException(
                     source="gsp_ims",
@@ -374,14 +403,27 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
             )
             continue
 
-        # Pending action (allowed on regular B2B invoices & Debit Notes)
+        # Pending action (allowed on regular B2B invoices, Debit Notes & Credit Notes within time limit)
         if rec.action == IMSAction.PENDING:
             pending_count += 1
             held_pending = _q(held_pending + inv_tax)
-            item_warn = (
-                f"Held Pending ({rec.invoice_no}, Rs {inv_tax}): Temporarily excluded from this month's "
-                "GSTR-2B ITC while awaiting vendor correction."
-            )
+            if rec.doc_type == IMSDocumentType.ORIGINAL_CREDIT_NOTE:
+                fy_end_year = (
+                    rec.invoice_date.year + 1
+                    if rec.invoice_date.month >= 4
+                    else rec.invoice_date.year
+                )
+                cn_deadline = date(fy_end_year, 11, 30)
+                item_warn = (
+                    f"Credit Note Pending ({rec.invoice_no}, Rs {inv_tax}): kept PENDING in IMS — "
+                    "it can carry to the next tax period, but you must act on it within the GSTN "
+                    f"time limit (statutory deadline {cn_deadline.isoformat()})."
+                )
+            else:
+                item_warn = (
+                    f"Held Pending ({rec.invoice_no}, Rs {inv_tax}): Temporarily excluded from this month's "
+                    "GSTR-2B ITC while awaiting vendor correction."
+                )
             if rec.books_tax_expected is not None and _q(rec.books_tax_expected) != inv_tax:
                 item_warn += f" (Books expect Rs {_q(rec.books_tax_expected)} vs supplier Rs {inv_tax}.)"
             warnings.append(item_warn)
@@ -428,7 +470,8 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
                 )
             )
 
-        # Sec 17(5) Blocked Credit NEVER enters eligible Table 4(A)(5) or Table 4(A)(3)!
+        # Sec 17(5) Blocked Credit: CBIC Circular 170/02/2022 says show FULL ITC in
+        # Table 4(A)(5), then reverse it in Table 4(B)(1) (RUL). Net ITC impact is ZERO.
         if rec.sec_17_5_ineligible:
             if rec.action == IMSAction.ACCEPT:
                 accepted_count += 1
@@ -436,9 +479,14 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
             table_4d1_c = _q(table_4d1_c + inv_cgst)
             table_4d1_s = _q(table_4d1_s + inv_sgst)
             table_4d1 = _q(table_4d1_i + table_4d1_c + table_4d1_s)
+            table_4b1_i = _q(table_4b1_i + inv_igst)
+            table_4b1_c = _q(table_4b1_c + inv_cgst)
+            table_4b1_s = _q(table_4b1_s + inv_sgst)
+            table_4b1 = _q(table_4b1_i + table_4b1_c + table_4b1_s)
             sec17_warn = (
-                f"Sec 17(5) Blocked ({rec.invoice_no}, Rs {inv_tax}): Food/personal supply routed strictly "
-                "to GSTR-3B Table 4(D)(1) Ineligible ITC (zero claimable credit)."
+                f"Sec 17(5) Blocked ({rec.invoice_no}, Rs {inv_tax}): Food/personal supply — "
+                "full ITC is shown in GSTR-3B Table 4(A)(5) and permanently reversed in "
+                "Table 4(B)(1) (CBIC Circular 170/02/2022), leaving zero claimable credit."
             )
             item_warn = f"{risk_warn} {sec17_warn}".strip() if risk_warn else sec17_warn
             warnings.append(sec17_warn)
@@ -451,7 +499,9 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
                     doc_type=rec.doc_type,
                     action=rec.action,
                     effective_2b_status=(
-                        "deemed_accepted_risk" if deemed_risk else "ineligible_table_4d1"
+                        "deemed_accepted_risk"
+                        if deemed_risk
+                        else "sec17_5_reversed_4b1"
                     ),
                     net_itc_impact=ZERO,
                     ineligible_sec_17_5_amount=inv_tax,
@@ -501,7 +551,8 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
             item_warn = ""
             if rec.action == IMSAction.ACCEPT and not rec.books_matched:
                 item_warn = (
-                    f"Accepted unmatched bill {rec.invoice_no} (Rs {inv_tax}): ensure bill is booked in F04/F06."
+                    f"Invoice {rec.invoice_no} (Rs {inv_tax} GST) is in your GST credit file "
+                    "but not among your bills. Add the bill first."
                 )
                 warnings.append(item_warn)
 
@@ -554,7 +605,8 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
     summary = (
         f"IMS Recomputed GSTR-2B Net ITC: Rs {net_2b_itc} "
         f"(IGST Rs {igst_net}, CGST Rs {cgst_net}, SGST Rs {sgst_net}); "
-        f"IMS RCM Table 4(A)(3) Rs {ims_rcm_total}, Table 4(D)(1) Ineligible Rs {table_4d1}, Held Pending Rs {held_pending}"
+        f"IMS RCM Table 4(A)(3) Rs {ims_rcm_total}, Table 4(B)(1) Sec 17(5) Reversal Rs {table_4b1}, "
+        f"Table 4(D)(1) legacy Ineligible Rs {table_4d1}, Held Pending Rs {held_pending}"
         + (f", Deemed-Accept Risks: {no_action_risk_count}." if no_action_risk_count else ".")
     )
 
@@ -579,6 +631,10 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
         table_4b2_cgst_reversal=rev_cgst,
         table_4b2_sgst_reversal=rev_sgst,
         table_4b2_itc_reversal=reversal_4b2,
+        table_4b1_igst_reversal=table_4b1_i,
+        table_4b1_cgst_reversal=table_4b1_c,
+        table_4b1_sgst_reversal=table_4b1_s,
+        table_4b1_sec_17_5_reversal=table_4b1,
         table_4d1_ineligible_itc=table_4d1,
         table_4d1_igst=table_4d1_i,
         table_4d1_cgst=table_4d1_c,
@@ -606,6 +662,7 @@ def compute_gstr3b_utilization(
     table_4b2_igst_reversal: Decimal = ZERO,
     table_4b2_cgst_reversal: Decimal = ZERO,
     table_4b2_sgst_reversal: Decimal = ZERO,
+    table_4b1_sec_17_5_reversal: Decimal = ZERO,
     table_4d1_ineligible: Decimal = ZERO,
     rcm_cgst: Decimal = ZERO,
     rcm_sgst: Decimal = ZERO,
@@ -614,6 +671,7 @@ def compute_gstr3b_utilization(
     opening_itc_sgst: Decimal = ZERO,
     table_4a1_import_goods_itc: Decimal = ZERO,
     table_4a4_isd_itc: Decimal = ZERO,
+    table_4a2_import_services_itc: Decimal = ZERO,
 ) -> GSTR3BCashUtilization:
     """Apply Sec 49(5) + Rule 88A IGST-first offset & Sec 49(4) mandatory Cash RCM.
 
@@ -728,8 +786,10 @@ def compute_gstr3b_utilization(
         closing_itc_cgst=rem_c,
         closing_itc_sgst=rem_s,
         table_4a3_rcm_itc=_q(table_4a3_rcm_itc),
+        table_4a2_import_services_itc=_q(table_4a2_import_services_itc),
         table_4a5_eligible_itc=_q(table_4a5_eligible_itc),
         table_4b2_itc_reversal=total_4b2,
+        table_4b1_sec_17_5_reversal=_q(table_4b1_sec_17_5_reversal),
         table_4d1_ineligible_itc=_q(table_4d1_ineligible),
         opening_itc_igst=open_i,
         opening_itc_cgst=open_c,
@@ -744,6 +804,18 @@ def compute_gstr3b_utilization(
         sgst_itc_used_for_igst=sgst_for_i,
         sgst_itc_used_for_sgst=sgst_for_s,
     )
+
+
+def _outward_kinds_compatible(first: str, second: str) -> bool:
+    if first == second:
+        return True
+    pair = {first, second}
+    return pair in {
+        frozenset({"b2b", "nil_rated"}),
+        frozenset({"b2c", "nil_rated"}),
+        frozenset({"cdnr_credit_note", "nil_rated_return"}),
+        frozenset({"cdnur_credit_note", "nil_rated_return"}),
+    }
 
 
 def _validate_and_aggregate_supply_lines(
@@ -781,11 +853,97 @@ def _validate_and_aggregate_supply_lines(
     }
     exceptions: list[ReconciliationException] = []
     validated_lines: list[GSPOutwardSupplyLine] = []
+    prior_batch_docs = frozenset(seen_doc_nos)
+    batch_doc_meta: dict[str, tuple[str, str]] = {}
+    batch_doc_kinds: dict[str, set[str]] = {}
+    batch_doc_splittable: dict[str, bool] = {}
+    batch_doc_line_keys: set[tuple[str, str, str]] = set()
+    valid_slab_strs = frozenset(
+        {"0", "0.1", "0.25", "1", "1.5", "3", "5", "6", "7.5", "12", "18", "28", "40"}
+    )
+    hsn_failures: dict[str, dict[str, Any]] = {}
+    hsn_failure_order: list[str] = []
+
+    def _record_hsn_failure(raw_code: str, doc_no: str, *, is_b2b: bool) -> None:
+        code = raw_code.strip()
+        min_digits = 6 if aato_inr > FIVE_CRORE_INR else (4 if is_b2b else 4)
+        if code not in hsn_failures:
+            hsn_failures[code] = {
+                "docs": set(),
+                "min_digits": min_digits,
+            }
+            hsn_failure_order.append(code)
+        info = hsn_failures[code]
+        info["min_digits"] = max(int(info["min_digits"]), min_digits)
+        doc_key = doc_no.strip() or f"blank-{len(info['docs']) + 1}"
+        info["docs"].add(doc_key)
+
+    def _hsn_group_text(code: str, documents: int, min_digits: int) -> str:
+        singular = documents == 1
+        noun = "invoice" if singular else "invoices"
+        verb = "has" if singular else "have"
+        if not code:
+            opening = f"{documents} {noun} {verb} products without a tax code (HSN)."
+        elif code.isascii() and code.isdigit() and len(code) < min_digits:
+            opening = f"{documents} {noun} {verb} products with the short code {code}."
+        else:
+            opening = f"{documents} {noun} {verb} products with the wrong code {code}."
+        if min_digits >= 6:
+            rule = "Brands above Rs 5 crore must show 6 digits."
+        else:
+            rule = "Every invoice needs a valid HSN code."
+        return f"{opening} {rule} Add the codes in To-Do."
 
     for line in lines:
         kind = line.supply_kind.strip().lower()
         doc_key = line.doc_no.strip().upper()
-        if doc_key in seen_doc_nos:
+        doc_meta = (
+            line.recipient_gstin.strip().upper(),
+            line.place_of_supply.strip(),
+        )
+        rate_key = ""
+        line_splittable = False
+        if (
+            _is_safe_decimal(line.taxable_value)
+            and _is_safe_decimal(line.cgst)
+            and _is_safe_decimal(line.sgst)
+            and _is_safe_decimal(line.igst)
+            and line.taxable_value >= ZERO
+            and line.cgst >= ZERO
+            and line.sgst >= ZERO
+            and line.igst >= ZERO
+        ):
+            q_tx = _q(line.taxable_value)
+            q_c = _q(line.cgst)
+            q_s = _q(line.sgst)
+            q_i = _q(line.igst)
+            rate_key = infer_gst_rate_pct(
+                q_tx,
+                q_c,
+                q_s,
+                q_i,
+                explicit_rate=line.gst_rate_pct,
+            )
+            no_mixed_heads = not ((q_c > ZERO or q_s > ZERO) and q_i > ZERO)
+            line_splittable = no_mixed_heads and rate_key in valid_slab_strs
+        line_sig = (doc_key, line.hsn_code.strip().upper(), rate_key)
+        is_duplicate = (
+            doc_key in prior_batch_docs
+            or (
+                doc_key in batch_doc_meta
+                and (
+                    batch_doc_meta[doc_key] != doc_meta
+                    or not batch_doc_splittable.get(doc_key, False)
+                    or not line_splittable
+                    or any(
+                        not _outward_kinds_compatible(existing_kind, kind)
+                        for existing_kind in batch_doc_kinds.get(doc_key, set())
+                    )
+                )
+            )
+            or line_sig in batch_doc_line_keys
+        )
+        if is_duplicate:
             exceptions.append(
                 ReconciliationException(
                     source=source_tag,
@@ -797,6 +955,12 @@ def _validate_and_aggregate_supply_lines(
                 )
             )
             continue
+        batch_doc_meta.setdefault(doc_key, doc_meta)
+        batch_doc_kinds.setdefault(doc_key, set()).add(kind)
+        batch_doc_splittable[doc_key] = (
+            batch_doc_splittable.get(doc_key, True) and line_splittable
+        )
+        batch_doc_line_keys.add(line_sig)
         seen_doc_nos.add(doc_key)
 
         if kind not in VALID_SUPPLY_KINDS:
@@ -839,8 +1003,19 @@ def _validate_and_aggregate_supply_lines(
             continue
 
         is_export_line = kind in {"exp_wp", "exp_wop"}
+        cdnur_typ = line.cdnur_typ.strip().upper()
+        export_note = (
+            kind
+            in {
+                "cdnur_credit_note",
+                "cdnur_debit_note",
+                "cdnr_credit_note",
+                "cdnr_debit_note",
+            }
+            and cdnur_typ in {"EXPWP", "EXPWOP"}
+        )
         pos = line.place_of_supply.strip()
-        if is_export_line and pos in {"", "96"}:
+        if (is_export_line or export_note) and pos in {"", "96"}:
             pos = "96"
         elif pos not in GST_STATE_PREFIX_MAP:
             exceptions.append(
@@ -864,7 +1039,7 @@ def _validate_and_aggregate_supply_lines(
         i = _q(line.igst)
         ce = _q(line.cess)
 
-        if kind in {"exempt", "nil_rated", "non_gst"}:
+        if kind in {"exempt", "nil_rated", "nil_rated_return", "non_gst"}:
             if c > ZERO or s > ZERO or i > ZERO or ce > ZERO:
                 exceptions.append(
                     ReconciliationException(
@@ -881,23 +1056,15 @@ def _validate_and_aggregate_supply_lines(
                 )
                 continue
             if not validate_hsn_digits(line.hsn_code, aato_inr, is_b2b=False):
-                exceptions.append(
-                    ReconciliationException(
-                        source=source_tag,
-                        code="TABLE12_OUTWARD_HSN_INVALID",
-                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                        bucket=TriageBucket.A,
-                        amount_diff=ZERO,
-                        narration=(
-                            f"Line {line.doc_no} HSN '{line.hsn_code}' violates May 2025 Table 12 "
-                            f"digit rules for AATO Rs {aato_inr}."
-                        ),
-                    )
-                )
+                _record_hsn_failure(line.hsn_code, line.doc_no, is_b2b=False)
                 continue
             if kind == "non_gst":
                 category_totals["nongst_txval"] = _q(
                     category_totals["nongst_txval"] + tx
+                )
+            elif kind == "nil_rated_return":
+                category_totals["nil_exempt_txval"] = _q(
+                    category_totals["nil_exempt_txval"] - tx
                 )
             else:
                 category_totals["nil_exempt_txval"] = _q(
@@ -978,6 +1145,35 @@ def _validate_and_aggregate_supply_lines(
                     )
                 )
                 continue
+        elif export_note:
+            if c > ZERO or s > ZERO:
+                exceptions.append(
+                    ReconciliationException(
+                        source=source_tag,
+                        code="WRONG_PLACE_OF_SUPPLY_TAX_HEAD",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=_q(c + s),
+                        narration=(
+                            f"Line {line.doc_no}: export credit note cannot charge CGST/SGST."
+                        ),
+                    )
+                )
+                continue
+            if cdnur_typ == "EXPWOP" and i > ZERO:
+                exceptions.append(
+                    ReconciliationException(
+                        source=source_tag,
+                        code="EXPORT_WOP_IGST_FORBIDDEN",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=i,
+                        narration=(
+                            f"Line {line.doc_no}: EXPWOP export note cannot charge IGST."
+                        ),
+                    )
+                )
+                continue
         elif seller_state_prefix in GST_STATE_PREFIX_MAP:
             is_intra = pos == seller_state_prefix
             if is_intra and i > ZERO:
@@ -1037,26 +1233,9 @@ def _validate_and_aggregate_supply_lines(
                 continue
 
         if not validate_hsn_digits(line.hsn_code, aato_inr, is_b2b=is_b2b):
-            exceptions.append(
-                ReconciliationException(
-                    source=source_tag,
-                    code="TABLE12_OUTWARD_HSN_INVALID",
-                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                    bucket=TriageBucket.A,
-                    amount_diff=ZERO,
-                    narration=(
-                        f"Line {line.doc_no} HSN '{line.hsn_code}' violates May 2025 Table 12 "
-                        f"digit rules for AATO Rs {aato_inr}."
-                    ),
-                )
-            )
+            _record_hsn_failure(line.hsn_code, line.doc_no, is_b2b=is_b2b)
             continue
 
-        cdnur_typ = line.cdnur_typ.strip().upper()
-        export_note = (
-            kind in {"cdnur_credit_note", "cdnur_debit_note", "cdnr_credit_note", "cdnr_debit_note"}
-            and cdnur_typ in {"EXPWP", "EXPWOP"}
-        )
         if is_export_line:
             category_totals["zero_txval"] = _q(category_totals["zero_txval"] + tx)
             category_totals["zero_igst"] = _q(category_totals["zero_igst"] + i)
@@ -1094,6 +1273,26 @@ def _validate_and_aggregate_supply_lines(
             else line
         )
         validated_lines.append(effective)
+
+    for hsn_code in hsn_failure_order:
+        info = hsn_failures[hsn_code]
+        documents = len(info["docs"])
+        min_digits = int(info["min_digits"])
+        exceptions.append(
+            ReconciliationException(
+                source=source_tag,
+                code="TABLE12_OUTWARD_HSN_INVALID",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration=_hsn_group_text(hsn_code, documents, min_digits),
+                metadata={
+                    "hsn_code": hsn_code,
+                    "documents": documents,
+                    "min_digits": min_digits,
+                },
+            )
+        )
 
     gstr1_payload = build_gstn_gstr1_payload(
         gstin=gstin,
@@ -1165,6 +1364,29 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
     req_rcm_s = max(ZERO, _q(request.rcm_sgst))
     req_rcm_tax_total = _q(req_rcm_i + req_rcm_c + req_rcm_s)
     raw_rcm_tx = _q(request.rcm_taxable_value)
+    raw_rcm_import_i = (
+        _q(request.rcm_import_services_igst)
+        if _is_safe_decimal(request.rcm_import_services_igst)
+        else ZERO
+    )
+    if (
+        not _is_safe_decimal(request.rcm_import_services_igst)
+        or raw_rcm_import_i < ZERO
+        or raw_rcm_import_i > req_rcm_i
+    ):
+        exceptions.append(
+            ReconciliationException(
+                source="gsp_bridge",
+                code="RCM_IMPORT_SERVICES_EXCEEDS_RCM_IGST",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=abs(raw_rcm_import_i),
+                narration=(
+                    f"GST on imported services (Rs {raw_rcm_import_i}) cannot be more than "
+                    f"the reverse-charge IGST on the return (Rs {req_rcm_i})."
+                ),
+            )
+        )
     if (
         not _is_safe_decimal(request.rcm_taxable_value)
         or not _is_safe_decimal(request.rcm_igst)
@@ -1335,21 +1557,9 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
     net_out_s = _q(s_1 + s_1a)
     net_out_i = _q(i_1 + i_1a)
     net_out_cess = _q(cess_1 + cess_1a)
-    if net_out_c < ZERO or net_out_s < ZERO or net_out_i < ZERO:
-        msg = (
-            "Net GSTR-1/1A outward tax liability is negative (Credit Notes exceed outward sales). "
-            "Adjust excess Credit Notes carefully before filing."
-        )
-        exceptions.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="NEGATIVE_NET_OUTWARD_LIABILITY",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration=msg,
-            )
-        )
+    negative_liability_igst = max(ZERO, _q(-net_out_i))
+    negative_liability_cgst = max(ZERO, _q(-net_out_c))
+    negative_liability_sgst = max(ZERO, _q(-net_out_s))
 
     export_zero_txval = _q(
         cats_1["zero_txval"]
@@ -1378,6 +1588,8 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
     rcm_c = max(ZERO, _q(req_rcm_c + ims_res.ims_rcm_cgst))
     rcm_s = max(ZERO, _q(req_rcm_s + ims_res.ims_rcm_sgst))
     total_rcm_tax = _q(rcm_i + rcm_c + rcm_s)
+    import_services_igst = min(max(ZERO, raw_rcm_import_i), rcm_i)
+    domestic_rcm_igst = _q(rcm_i - import_services_igst)
 
     # Rule 67A strict Nil Return check: ZERO outward/exports/exempt/non-GST/RCM/ITC/4B/4D activity
     is_nil_return = (
@@ -1442,6 +1654,15 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
     total_4b2_i = _q(ims_res.table_4b2_igst_reversal + rev_dir_i)
     total_4b2_c = _q(ims_res.table_4b2_cgst_reversal + rev_dir_c)
     total_4b2_s = _q(ims_res.table_4b2_sgst_reversal + rev_dir_s)
+    # CBIC Circular 170/02/2022: Sec 17(5) blocked ITC is included in 4(A)(5) gross and
+    # reversed in 4(B)(1) (RUL), keeping 4(C) net ITC and net tax payable 100% identical.
+    total_4b1_i = _q(ims_res.table_4b1_igst_reversal + inelig_dir_i)
+    total_4b1_c = _q(ims_res.table_4b1_cgst_reversal + inelig_dir_c)
+    total_4b1_s = _q(ims_res.table_4b1_sgst_reversal + inelig_dir_s)
+    total_4b1 = _q(total_4b1_i + total_4b1_c + total_4b1_s)
+    gross_4a5_i = _q(total_4a5_i + total_4b1_i)
+    gross_4a5_c = _q(total_4a5_c + total_4b1_c)
+    gross_4a5_s = _q(total_4a5_s + total_4b1_s)
 
     # 5. Rule 88D (DRC-01C) Excess ITC Over GSTR-2B Check (all Table 4(A) heads respected)
     net_igst_itc_cap = max(
@@ -1507,12 +1728,14 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         itc_igst=total_itc_i,
         itc_cgst=total_itc_c,
         itc_sgst=total_itc_s,
-        table_4a3_rcm_itc=total_rcm_tax,
+        table_4a3_rcm_itc=_q(total_rcm_tax - import_services_igst),
+        table_4a2_import_services_itc=import_services_igst,
         table_4a5_eligible_itc=_q(total_4a5_i + total_4a5_c + total_4a5_s),
         table_4b2_reversal=_q(total_4b2_i + total_4b2_c + total_4b2_s),
         table_4b2_igst_reversal=total_4b2_i,
         table_4b2_cgst_reversal=total_4b2_c,
         table_4b2_sgst_reversal=total_4b2_s,
+        table_4b1_sec_17_5_reversal=total_4b1,
         table_4d1_ineligible=_q(
             ims_res.table_4d1_ineligible_itc + inelig_dir_i + inelig_dir_c + inelig_dir_s
         ),
@@ -1525,20 +1748,26 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
 
     combined_lines = list(validated_outward) + list(validated_late)
     inter_sup = compute_table_3_2_inter_sup(combined_lines, seller_prefix)
+    inter_sup_negative_txval = Decimal(
+        str(inter_sup.get("negative_txval", "0.00"))
+    )
+    inter_sup_negative_iamt = Decimal(
+        str(inter_sup.get("negative_iamt", "0.00"))
+    )
 
     gstr3b_payload = build_gstn_gstr3b_payload(
         gstin=gstin,
         ret_period=request.return_period.strip(),
         utilization=util,
-        osup_det_txval=max(ZERO, net_out_tx),
-        osup_det_igst=domestic_output_igst,
-        osup_det_cgst=util.output_cgst,
-        osup_det_sgst=util.output_sgst,
-        osup_det_cess=max(ZERO, net_out_cess),
-        osup_zero_txval=max(ZERO, export_zero_txval),
-        osup_zero_igst=max(ZERO, export_zero_igst),
-        osup_zero_cess=max(ZERO, export_zero_cess),
-        osup_nil_exmp_txval=max(ZERO, nil_exempt_txval),
+        osup_det_txval=net_out_tx,
+        osup_det_igst=net_out_i,
+        osup_det_cgst=net_out_c,
+        osup_det_sgst=net_out_s,
+        osup_det_cess=net_out_cess,
+        osup_zero_txval=export_zero_txval,
+        osup_zero_igst=export_zero_igst,
+        osup_zero_cess=export_zero_cess,
+        osup_nil_exmp_txval=nil_exempt_txval,
         isup_rev_txval=rcm_tx,
         isup_rev_igst=rcm_i,
         isup_rev_cgst=rcm_c,
@@ -1547,21 +1776,21 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         osup_nongst_txval=max(ZERO, nongst_txval),
         inter_sup=inter_sup,
         itc_4a1_impg=GSTR2BTaxHeads(igst=imp_i, cess=imp_cess),
-        itc_4a2_imps=GSTR2BTaxHeads(),
-        itc_4a3_isrc=GSTR2BTaxHeads(igst=rcm_i, cgst=rcm_c, sgst=rcm_s),
+        itc_4a2_imps=GSTR2BTaxHeads(igst=import_services_igst),
+        itc_4a3_isrc=GSTR2BTaxHeads(
+            igst=domestic_rcm_igst, cgst=rcm_c, sgst=rcm_s
+        ),
         itc_4a4_isd=GSTR2BTaxHeads(igst=isd_i, cgst=isd_c, sgst=isd_s),
         itc_4a5_oth=GSTR2BTaxHeads(
-            igst=total_4a5_i, cgst=total_4a5_c, sgst=total_4a5_s
+            igst=gross_4a5_i, cgst=gross_4a5_c, sgst=gross_4a5_s
         ),
-        itc_4b1_rul=GSTR2BTaxHeads(),
+        itc_4b1_rul=GSTR2BTaxHeads(
+            igst=total_4b1_i, cgst=total_4b1_c, sgst=total_4b1_s
+        ),
         itc_4b2_oth=GSTR2BTaxHeads(
             igst=total_4b2_i, cgst=total_4b2_c, sgst=total_4b2_s
         ),
-        itc_4d1_rul=GSTR2BTaxHeads(
-            igst=_q(ims_res.table_4d1_igst + inelig_dir_i),
-            cgst=_q(ims_res.table_4d1_cgst + inelig_dir_c),
-            sgst=_q(ims_res.table_4d1_sgst + inelig_dir_s),
-        ),
+        itc_4d1_rul=GSTR2BTaxHeads(),
         itc_4d2_oth=GSTR2BTaxHeads(),
     )
 
@@ -1572,30 +1801,43 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         or gstr1a_required
         or unfiled_late_warning
     )
+    month_label = month_year_label(request.return_period.strip())
     if has_hard:
         state = SafeEndState.HARD_INTEGRITY_BLOCK
         summary = (
-            f"GSP Filing Check Blocked: Fix {sum(1 for e in exceptions if e.severity == SafeEndState.HARD_INTEGRITY_BLOCK)} "
-            "statutory rule error(s) before staging to GSTN."
+            f"Filing check blocked for {month_label}: fix "
+            f"{sum(1 for e in exceptions if e.severity == SafeEndState.HARD_INTEGRITY_BLOCK)} "
+            "GST rule error(s) before these files can be used."
         )
     elif has_review:
         state = SafeEndState.NEEDS_REVIEW
         summary = (
-            f"GSTR-3B Net Cash To Pay: Rs {util.total_cash_payable} "
-            f"(includes Rs {util.cash_payable_rcm_igst} cash RCM). "
-            + (
-                f"Action Needed: Resolve {ims_res.no_action_risk_count} unrecognized IMS bill(s) before GSTR-3B!"
-                if ims_res.no_action_risk_count > 0
-                else "Review highlighted items before clicking Stage / File."
-            )
+            f"Your {month_label} GST return needs your check before you file. "
+            f"Cash to pay: Rs {format(util.total_cash_payable, ',.2f')} "
+            f"(includes Rs {format(util.cash_payable_rcm_igst, ',.2f')} you pay yourself under reverse charge)."
         )
+        if ims_res.no_action_risk_count > 0:
+            summary += (
+                f" {ims_res.no_action_risk_count} bill(s) in your GST credit file are not in "
+                "your books yet. Check them before filing."
+            )
+        else:
+            summary += " Review the notes below before you file."
     else:
         state = SafeEndState.AUTO_VERIFIED
-        summary = (
-            f"GSTR-1/3B Verified Cleanly for {request.return_period}: "
-            f"Claimable ITC Rs {util.table_4a5_eligible_itc} + RCM ITC Rs {util.table_4a3_rcm_itc}; "
-            f"Total Cash To Pay Rs {util.total_cash_payable}."
+        credit_used = _q(
+            util.itc_used_on_igst + util.itc_used_on_cgst + util.itc_used_on_sgst
         )
+        summary = (
+            f"Your {month_label} return is ready. "
+            f"You pay Rs {format(util.total_cash_payable, ',.2f')}. "
+            f"Credit used: Rs {format(credit_used, ',.2f')}."
+        )
+        if util.cash_payable_rcm_igst > ZERO:
+            summary += (
+                " GST you pay yourself and claim back: "
+                f"Rs {format(util.cash_payable_rcm_igst, ',.2f')}."
+            )
 
     return GSPFilingPrepareResult(
         safe_end_state=state,
@@ -1611,112 +1853,16 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         gstr1a_payload=gstr1a_payload,
         gstr3b_payload=gstr3b_payload,
         gstr3b_utilization=util,
+        table_4b1_sec_17_5_reversal=total_4b1,
         gstr3b_table3_1_hard_locked=True,
         rule_88d_compliant=rule_88d_ok,
         gsp_compliance_note=GSP_COMPLIANCE_NOTE,
         warnings=tuple(warnings),
         exceptions=tuple(exceptions),
         plain_english_summary=summary,
+        negative_liability_igst=_q(negative_liability_igst),
+        negative_liability_cgst=_q(negative_liability_cgst),
+        negative_liability_sgst=_q(negative_liability_sgst),
+        inter_sup_negative_txval=_q(inter_sup_negative_txval),
+        inter_sup_negative_iamt=_q(inter_sup_negative_iamt),
     )
-
-
-def validate_gsp_submission(
-    prep: GSPFilingPrepareResult,
-    return_type: GSPReturnType,
-    explicit_founder_approval: bool,
-) -> list[ReconciliationException]:
-    """Fail-closed statutory gate prior to staging or filing any return via GSP."""
-    blocks: list[ReconciliationException] = []
-
-    if not explicit_founder_approval:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="HUMAN_APPROVAL_REQUIRED",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration=(
-                    "Explicit founder sign-off is required before saving IMS or staging any GST return "
-                    "(explicit_founder_approval=true)."
-                ),
-            )
-        )
-        return blocks
-
-    hard_errors = [
-        ex for ex in prep.exceptions if ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK
-    ]
-    if hard_errors or prep.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
-        blocks.extend(hard_errors)
-        if not blocks:
-            blocks.append(
-                ReconciliationException(
-                    source="gsp_bridge",
-                    code="FILING_BLOCKED_BY_INTEGRITY_ERRORS",
-                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                    bucket=TriageBucket.A,
-                    amount_diff=ZERO,
-                    narration="GSP submission blocked until statutory integrity errors are fixed.",
-                )
-            )
-        return blocks
-
-    if return_type == GSPReturnType.GSTR1 and prep.gstr1_already_filed:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="GSTR1_ALREADY_FILED",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration="GSTR-1 for this period is already filed — use Form GSTR-1A for late amendments before GSTR-3B.",
-            )
-        )
-        return blocks
-
-    if return_type == GSPReturnType.GSTR3B and prep.gstr3b_already_filed:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="GSTR3B_ALREADY_FILED",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration="GSTR-3B for this tax period is already filed and cannot be re-submitted.",
-            )
-        )
-        return blocks
-
-    if return_type == GSPReturnType.GSTR1A and not prep.gstr1a_required:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="GSTR1A_NOT_APPLICABLE",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration=(
-                    "Form GSTR-1A is only generated when GSTR-1 is already filed and late adjustments exist."
-                ),
-            )
-        )
-        return blocks
-
-    if return_type == GSPReturnType.GSTR3B and prep.ims_summary.no_action_risk_count > 0:
-        blocks.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="UNRESOLVED_IMS_DEEMED_ACCEPT_RISK",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration=(
-                    f"Cannot stage GSTR-3B while {prep.ims_summary.no_action_risk_count} unrecognized supplier "
-                    "bill(s) are left as 'No Action' in IMS — Reject or Pending them first!"
-                ),
-            )
-        )
-        return blocks
-
-    return blocks

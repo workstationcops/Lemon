@@ -626,9 +626,11 @@ class TestA6TDSEngine(unittest.TestCase):
         self.assertIn("Section 195", joined)
         self.assertIn("DTAA", joined)
         self.assertIn("TRC", joined)
-        self.assertIn("Form 10F", joined)
+        self.assertIn("Form 41 (earlier Form 10F)", joined)
         self.assertIn("No-PE", joined)
-        self.assertIn("Form 15CA/15CB", joined)
+        self.assertIn("Form 145 (earlier Form 15CA)", joined)
+        self.assertIn("Form 146 (earlier Form 15CB)", joined)
+        self.assertIn("Form 144 (earlier Form 27Q)", joined)
         self.assertIn("Form 27Q", joined)
         self.assertIn("NOT yet on file", joined)
 
@@ -684,11 +686,11 @@ class TestA6TDSEngine(unittest.TestCase):
 
 class TestA6SQLitePersistence(unittest.TestCase):
     def test_migration_v5_to_v6_creates_tables_and_snapshot(self) -> None:
-        self.assertEqual(LATEST_SCHEMA_VERSION, 6)
+        self.assertGreaterEqual(LATEST_SCHEMA_VERSION, 6)
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "mig_v6.db"
             store = WorkspaceStore(db)
-            self.assertEqual(store.schema_version, 6)
+            self.assertEqual(store.schema_version, LATEST_SCHEMA_VERSION)
             conn = sqlite3.connect(str(db))
             try:
                 conn.execute("DROP TABLE tds_register_entries")

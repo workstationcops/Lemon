@@ -1,19 +1,46 @@
 import type {
   AgentTraceStep,
+  AIKeyCheckResponse,
+  AISettingsUpdatePayload,
+  AIStatusResponse,
+  AutoBackupsResponse,
   CAAuditPackDownloadResult,
   CompanyCreatePayload,
   CompanyGSTINCreatePayload,
   CompanyGSTINRecord,
   CompanyRecord,
+  CreditChoice,
+  CreditChoicesResponse,
+  FounderInboxResponse,
+  FxQuoteResponse,
   OpeningCreditLedgerRecord,
   OpeningCreditLedgerUpdatePayload,
+  ResetPreviewResponse,
   SafeEndState,
+  SecretDeleteResponse,
+  SecretSaveResponse,
   UnifiedFilingPreparePayload,
   UnifiedFilingPrepareResponse,
+  BankReconRunsResponse,
+  HsnOverrideSaveResponse,
+  HsnOverridesListResponse,
+  HsnOverrideUpsertPayload,
+  MarketplaceImportPayload,
+  MarketplaceImportResponse,
+  MarketplaceRunsResponse,
+  MonthOverview,
+  SalesOrderFix,
+  SalesOrdersResponse,
+  SalesProductsResponse,
+  SalesProductUpdate,
+  SalesSaveResult,
   WorkspaceBackupDownloadResult,
   WorkspaceCompaniesResponse,
   WorkspaceRestoreResponse,
+  WorkspaceStateResponse,
 } from './types';
+import {readableSentence} from './constants';
+import {latestRuns} from './marketplaces';
 
 export interface ApiResult<T = Record<string, unknown>> {
   ok: boolean;
@@ -39,7 +66,34 @@ function httpErrorDetail(status: number): string {
   return `Lemon returned an unexpected error (HTTP ${status}).`;
 }
 
-function unwrapPayload<T>(raw: unknown): {safeEndState: SafeEndState; data: T; error?: string} {
+/** Fields that hold sentences for the founder. Values that are calculated or sent back are never here. */
+const SENTENCE_FIELD = new RegExp(
+  '^(error|narration|plain_reason|pause_reason|rupee_impact_label|plain_english\\w*' +
+    '|warnings|validation_errors|mandatory_reasons|orders_excluded_reasons|open_points' +
+    '|portal_steps|money_notes|payout_notes|excluded_bill_notes)$',
+);
+
+/** Writes amounts and dates in every sentence of an answer the way the screen does. */
+function withReadableSentences(value: unknown, isSentence = false): unknown {
+  if (typeof value === 'string') {
+    return isSentence ? readableSentence(value) : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => withReadableSentences(item, isSentence));
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        withReadableSentences(item, SENTENCE_FIELD.test(key)),
+      ]),
+    );
+  }
+  return value;
+}
+
+function unwrapPayload<T>(answer: unknown): {safeEndState: SafeEndState; data: T; error?: string} {
+  const raw = withReadableSentences(answer);
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
     if ('result' in obj && obj.result && typeof obj.result === 'object') {
@@ -233,7 +287,7 @@ export async function apiPostRaw<T = Record<string, unknown>>(
       }
     }
     if (raw && typeof raw === 'object') {
-      const obj = raw as Record<string, unknown>;
+      const obj = withReadableSentences(raw) as Record<string, unknown>;
       const state =
         (obj.safe_end_state as SafeEndState) || (res.ok ? 'auto_verified' : 'needs_review');
       const error =
@@ -262,15 +316,20 @@ export async function apiPostRaw<T = Record<string, unknown>>(
   }
 }
 
-export async function apiDelete<T = Record<string, unknown>>(path: string): Promise<ApiResult<T>> {
+export async function apiDelete<T = Record<string, unknown>>(
+  path: string,
+  body?: unknown,
+): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
       fetch(path, {
         method: 'DELETE',
         headers: {
           Accept: 'application/json',
+          ...(body !== undefined ? {'Content-Type': 'application/json'} : {}),
           ...(token ? {[CSRF_HEADER]: token} : {}),
         },
+        ...(body !== undefined ? {body: JSON.stringify(body)} : {}),
       });
 
     let res = await send(await ensureCsrfToken());
@@ -495,6 +554,22 @@ export async function prepareMonthlyFiling(
   );
 }
 
+export async function getCreditChoices(
+  returnPeriod: string,
+): Promise<ApiResult<CreditChoicesResponse>> {
+  return apiGet<CreditChoicesResponse>(
+    `/api/v1/filing/credit-choices/${encodeURIComponent(returnPeriod)}`,
+  );
+}
+
+export async function saveCreditChoice(payload: {
+  bill_id: string;
+  return_period: string;
+  choice: CreditChoice;
+}): Promise<ApiResult<{error?: string}>> {
+  return apiPost<{error?: string}>('/api/v1/filing/credit-choice', payload);
+}
+
 export async function listWorkspaceCompanies(): Promise<ApiResult<WorkspaceCompaniesResponse>> {
   return apiGet<WorkspaceCompaniesResponse>('/api/v1/workspace/companies');
 }
@@ -549,15 +624,61 @@ export async function activateCompanyGstin(
   );
 }
 
-export async function downloadWorkspaceBackup(): Promise<WorkspaceBackupDownloadResult> {
-  const send = async (token: string) =>
-    fetch('/api/v1/workspace/backup', {
+export async function leaveSample(): Promise<ApiResult<WorkspaceStateResponse>> {
+  return apiPost<WorkspaceStateResponse>('/api/v1/workspace/leave-sample', {});
+}
+
+export async function getResetPreview(): Promise<ApiResult<ResetPreviewResponse>> {
+  return apiGet<ResetPreviewResponse>('/api/v1/workspace/reset-preview');
+}
+
+export async function resetWorkspace(payload: {
+  confirm: true;
+}): Promise<ApiResult<WorkspaceStateResponse>> {
+  return apiPost<WorkspaceStateResponse>('/api/v1/workspace/reset', payload);
+}
+
+export async function listAutoBackups(): Promise<ApiResult<AutoBackupsResponse>> {
+  return apiGet<AutoBackupsResponse>('/api/v1/workspace/backups');
+}
+
+export async function restoreAutoBackup(
+  name: string,
+  payload: {confirm: true},
+): Promise<
+  ApiResult<{status?: string; workspace?: WorkspaceStateResponse; error?: string}>
+> {
+  return apiPost<{status?: string; workspace?: WorkspaceStateResponse; error?: string}>(
+    `/api/v1/workspace/backups/${encodeURIComponent(name)}/restore`,
+    payload,
+  );
+}
+
+export async function removeSampleEntries(payload: {
+  confirm: true;
+}): Promise<ApiResult<WorkspaceStateResponse>> {
+  return apiPost<WorkspaceStateResponse>('/api/v1/workspace/sample-entries/remove', payload);
+}
+
+export async function downloadWorkspaceBackup(
+  password = '',
+): Promise<WorkspaceBackupDownloadResult> {
+  const send = async (token: string) => {
+    const headers: Record<string, string> = {
+      Accept: 'application/zip, application/json',
+      ...(token ? {[CSRF_HEADER]: token} : {}),
+    };
+    let body: string | undefined;
+    if (password) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify({password});
+    }
+    return fetch('/api/v1/workspace/backup', {
       method: 'POST',
-      headers: {
-        Accept: 'application/zip, application/json',
-        ...(token ? {[CSRF_HEADER]: token} : {}),
-      },
+      headers,
+      ...(body !== undefined ? {body} : {}),
     });
+  };
 
   try {
     let res = await send(await ensureCsrfToken());
@@ -589,6 +710,7 @@ export async function downloadWorkspaceBackup(): Promise<WorkspaceBackupDownload
     const zipSha256 = (res.headers.get('X-Lemon-Backup-SHA256') || '').trim();
     const dbSha256 = (res.headers.get('X-Lemon-DB-SHA256') || '').trim();
     const schemaVersion = (res.headers.get('X-Lemon-Schema-Version') || '').trim();
+    const encrypted = (res.headers.get('X-Lemon-Encrypted') || '').toLowerCase() === 'true';
 
     const blob = await res.blob();
     const objectUrl = URL.createObjectURL(blob);
@@ -607,6 +729,7 @@ export async function downloadWorkspaceBackup(): Promise<WorkspaceBackupDownload
       zipSha256,
       dbSha256,
       schemaVersion,
+      encrypted,
     };
   } catch {
     return {
@@ -624,11 +747,15 @@ export async function downloadWorkspaceBackup(): Promise<WorkspaceBackupDownload
 export async function restoreWorkspaceBackup(
   file: File,
   expectedSha256 = '',
+  password = '',
 ): Promise<ApiResult<WorkspaceRestoreResponse>> {
   const formData = new FormData();
   formData.append('file', file);
   if (expectedSha256.trim()) {
     formData.append('expected_sha256', expectedSha256.trim());
+  }
+  if (password) {
+    formData.append('password', password);
   }
   return apiUpload<WorkspaceRestoreResponse>('/api/v1/workspace/restore', formData);
 }
@@ -703,4 +830,148 @@ export async function downloadCompleteCAAuditPack(
     safeEndState,
     filingReady,
   };
+}
+
+
+export async function getAIStatus(): Promise<ApiResult<AIStatusResponse>> {
+  return apiGet<AIStatusResponse>('/api/v1/ai/status');
+}
+
+export async function updateAISettings(
+  payload: AISettingsUpdatePayload,
+): Promise<ApiResult<AIStatusResponse>> {
+  return apiPost<AIStatusResponse>('/api/v1/ai/settings', payload);
+}
+
+export async function checkAIKey(): Promise<ApiResult<AIKeyCheckResponse>> {
+  return apiPost<AIKeyCheckResponse>('/api/v1/ai/check-key', {});
+}
+
+export async function saveGeminiKey(value: string): Promise<ApiResult<SecretSaveResponse>> {
+  return apiPost<SecretSaveResponse>('/api/v1/workspace/secrets', {
+    key: 'GEMINI_API_KEY',
+    value,
+  });
+}
+
+export async function deleteGeminiKey(): Promise<ApiResult<SecretDeleteResponse>> {
+  return apiDelete<SecretDeleteResponse>('/api/v1/workspace/secrets/GEMINI_API_KEY');
+}
+
+export async function listHsnOverrides(
+  companyId?: string,
+): Promise<ApiResult<HsnOverridesListResponse>> {
+  const query = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+  return apiGet<HsnOverridesListResponse>(`/api/v1/hsn/overrides${query}`);
+}
+
+export async function saveHsnOverride(
+  payload: HsnOverrideUpsertPayload,
+): Promise<ApiResult<HsnOverrideSaveResponse>> {
+  return apiPost<HsnOverrideSaveResponse>('/api/v1/hsn/overrides', payload);
+}
+
+export async function deleteHsnOverride(
+  sku: string,
+  companyId?: string,
+): Promise<ApiResult<{status?: string; sku?: string; error?: string}>> {
+  const query = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+  return apiDelete<{status?: string; sku?: string; error?: string}>(
+    `/api/v1/hsn/overrides/${encodeURIComponent(sku)}${query}`,
+  );
+}
+
+export async function listSalesOrders(
+  returnPeriod: string,
+  orderIds: string[],
+): Promise<ApiResult<SalesOrdersResponse>> {
+  const params = new URLSearchParams({
+    return_period: returnPeriod,
+    order_ids: orderIds.join(','),
+  });
+  return apiGet<SalesOrdersResponse>(`/api/v1/workspace/sales/orders?${params.toString()}`);
+}
+
+export async function saveSalesOrderFixes(
+  fixes: SalesOrderFix[],
+): Promise<ApiResult<SalesSaveResult>> {
+  return apiPost<SalesSaveResult>('/api/v1/workspace/sales/order-fixes', {fixes});
+}
+
+export async function listSalesProducts(
+  returnPeriod?: string,
+): Promise<ApiResult<SalesProductsResponse>> {
+  const query = returnPeriod ? `?return_period=${encodeURIComponent(returnPeriod)}` : '';
+  return apiGet<SalesProductsResponse>(`/api/v1/workspace/sales/products${query}`);
+}
+
+export async function saveSalesProducts(
+  items: SalesProductUpdate[],
+): Promise<ApiResult<SalesSaveResult>> {
+  return apiPost<SalesSaveResult>('/api/v1/workspace/sales/products', {items});
+}
+
+export async function lookupFxRate(
+  currency: string,
+  asOf?: string,
+): Promise<ApiResult<FxQuoteResponse>> {
+  const params = new URLSearchParams({currency});
+  if (asOf) {
+    params.set('as_of', asOf);
+  }
+  return apiGet<FxQuoteResponse>(`/api/v1/fx/usd-inr?${params.toString()}`);
+}
+
+export async function listMarketplaceRuns(
+  returnPeriod?: string,
+): Promise<ApiResult<MarketplaceRunsResponse>> {
+  const query = returnPeriod ? `?return_period=${encodeURIComponent(returnPeriod)}` : '';
+  return apiGet<MarketplaceRunsResponse>(`/api/v1/multichannel/runs${query}`);
+}
+
+export async function loadMonthOverview(
+  period: string,
+): Promise<{month: MonthOverview | null; error: string}> {
+  const query = `?return_period=${encodeURIComponent(period)}`;
+  const [inbox, workspace, marketplaces] = await Promise.all([
+    apiGet<FounderInboxResponse>(`/api/v1/founder/inbox${query}`),
+    apiGet<WorkspaceStateResponse>(`/api/v1/workspace/state${query}`),
+    listMarketplaceRuns(period),
+  ]);
+  const failed = [inbox, workspace, marketplaces].find((res) => !res.ok);
+  if (failed) {
+    return {month: null, error: failed.error || 'Could not load this month.'};
+  }
+  return {
+    month: {
+      period,
+      inbox: inbox.data,
+      workspace: workspace.data,
+      marketplaces: latestRuns(marketplaces.data.runs ?? []),
+    },
+    error: '',
+  };
+}
+
+export async function deleteMarketplaceRun(
+  channel: string,
+  returnPeriod: string,
+): Promise<ApiResult<{status?: string; error?: string}>> {
+  return apiDelete<{status?: string; error?: string}>(
+    `/api/v1/multichannel/runs/${encodeURIComponent(channel)}/${encodeURIComponent(returnPeriod)}`,
+    {confirm: true},
+  );
+}
+
+export async function importMarketplaceCsv(
+  payload: MarketplaceImportPayload,
+): Promise<ApiResult<MarketplaceImportResponse>> {
+  return apiPost<MarketplaceImportResponse>('/api/v1/multichannel/import-csv', payload);
+}
+
+export async function listBankReconRuns(
+  returnPeriod?: string,
+): Promise<ApiResult<BankReconRunsResponse>> {
+  const query = returnPeriod ? `?return_period=${encodeURIComponent(returnPeriod)}` : '';
+  return apiGet<BankReconRunsResponse>(`/api/v1/banking/runs${query}`);
 }

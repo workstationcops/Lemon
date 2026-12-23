@@ -9,14 +9,25 @@ codes tucked strictly into `ca_technical_details`.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from src.engine.compliance_schemes import (
     build_compliance_calendar,
     extract_workspace_signals,
 )
+from src.engine.bank_text import day as _day
 from src.engine.gst import _q
+from src.engine.inbox_sales import (
+    MONTH_NAMES,
+    month_label,
+    sales_money_cards,
+    sales_month_cards,
+    sales_risk,
+)
+from src.engine.inbox_sales import format_inr as _fmt_inr
+from src.engine.purchase_bills import BLOCKED_SAC_CODES
 from src.schema import (
     ComplianceProfileRequest,
     DeadlineCategory,
@@ -27,56 +38,316 @@ from src.schema import (
     FounderInboxResponse,
     FounderInboxUrgency,
     FounderMonthlySnapshot,
+    PurchaseBillDraft,
+    PurchaseBillResult,
     PurchaseBillSource,
+    ReconciliationException,
+    ReverseChargeKind,
     SafeEndState,
+    StoredPurchaseBill,
+    WorkspaceGSTR2BSnapshot,
+    WorkspaceSalesMonth,
     WorkspaceStateResponse,
     default_today_ist,
 )
 
 ZERO = Decimal("0.00")
+ONE = Decimal("1.00")
 
 
-def _fmt_inr(amount: Decimal) -> str:
-    """Format Decimal as exact Indian comma-grouped Rupee string without floats."""
-    q = _q(amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    sign = "-" if q < ZERO else ""
-    abs_str = f"{abs(q):.2f}"
-    int_part, frac_part = abs_str.split(".")
-    if len(int_part) <= 3:
-        grouped = int_part
+def _month_year_from_date(dt: date) -> str:
+    return f"{MONTH_NAMES[dt.month - 1]} {dt.year}"
+
+
+def _bill_exception(
+    result: PurchaseBillResult, code: str
+) -> ReconciliationException | None:
+    return next((exc for exc in result.exceptions if exc.code == code), None)
+
+
+def _workspace_has_rcm(ws: WorkspaceStateResponse) -> bool:
+    if _q(ws.verified_rcm_igst_payable) > ZERO:
+        return True
+    if any(stored.result.is_rcm for stored in ws.pending_bills):
+        return True
+    for stored in ws.verified_bills:
+        res = stored.result
+        if _q(res.rcm_igst_payable + res.rcm_cgst_payable + res.rcm_sgst_payable) > ZERO:
+            return True
+    return False
+
+
+def _bill_fields(draft: PurchaseBillDraft) -> dict[str, object]:
+    return {
+        "vendor_name": draft.vendor_name,
+        "vendor_gstin": draft.vendor_gstin,
+        "invoice_no": draft.invoice_no,
+        "invoice_date": draft.invoice_date.isoformat() if draft.invoice_date else "",
+        "place_of_supply": draft.place_of_supply,
+        "hsn_or_sac": draft.hsn_or_sac,
+        "description": draft.description,
+        "currency": draft.currency,
+        "usd_amount": str(_q(draft.usd_amount)),
+        "fx_rate": str(_q(draft.fx_rate)),
+        "taxable_value": str(_q(draft.taxable_value)),
+        "cgst": str(_q(draft.cgst)),
+        "sgst": str(_q(draft.sgst)),
+        "igst": str(_q(draft.igst)),
+        "other_charges": str(_q(draft.other_charges)),
+        "round_off": str(_q(draft.round_off)),
+        "total_amount": str(_q(draft.total_amount)),
+        "founder_category": (
+            draft.founder_category.value if draft.founder_category is not None else ""
+        ),
+        "rcm_choice": (
+            draft.rcm_choice.value if draft.rcm_choice is not None else ""
+        ),
+        "claim_credit": draft.claim_credit,
+        "buyer_gstin_on_bill": draft.buyer_gstin_on_bill,
+    }
+
+
+def _bill_problems(result: PurchaseBillResult) -> list[dict[str, str]]:
+    problems: list[dict[str, str]] = []
+    seen_texts: set[str] = set()
+    for exc in result.exceptions:
+        if exc.narration in seen_texts:
+            continue
+        seen_texts.add(exc.narration)
+        problems.append({"code": exc.code, "text": exc.narration})
+    return problems
+
+
+def _bill_arithmetic_gap(stored: StoredPurchaseBill) -> tuple[Decimal, Decimal]:
+    draft = stored.draft
+    taxable = _q(draft.taxable_value)
+    other = _q(draft.other_charges)
+    round_off = _q(draft.round_off)
+    total = _q(draft.total_amount)
+    printed_tax = _q(_q(draft.cgst) + _q(draft.sgst) + _q(draft.igst))
+    base_without_gst = _q(taxable + other + round_off)
+    if (
+        base_without_gst > ZERO
+        and abs(_q(total - base_without_gst)) <= ONE
+    ):
+        gst_charged = ZERO
     else:
-        last3 = int_part[-3:]
-        rest = int_part[:-3]
-        chunks: list[str] = []
-        while len(rest) > 2:
-            chunks.append(rest[-2:])
-            rest = rest[:-2]
-        if rest:
-            chunks.append(rest)
-        grouped = ",".join(reversed(chunks)) + "," + last3
-    suffix = "" if frac_part == "00" else f".{frac_part}"
-    return f"{sign}₹{grouped}{suffix}"
+        gst_charged = printed_tax
+    gst_in_total = gst_charged if stored.result.is_rcm else printed_tax
+    total_excl = _q(taxable + gst_in_total + other)
+    return _q(total - total_excl), other
+
+
+def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
+    result = stored.result
+    draft = stored.draft
+    codes = {e.code for e in result.exceptions}
+    if result.sec_17_5_blocked or "SEC_17_5_BLOCKED_CREDIT" in codes:
+        choices: list[dict[str, object]] = [
+            {"label": "Yes, save without GST credit", "body": {"founder_approved": True}}
+        ]
+        clean_sac = re.sub(
+            r"[^0-9]", "", result.hsn_or_sac or draft.hsn_or_sac or ""
+        )
+        if clean_sac not in BLOCKED_SAC_CODES:
+            choices.append(
+                {
+                    "label": "This is stock or a business cost",
+                    "body": {
+                        "founder_approved": True,
+                        "founder_category": "inventory_goods",
+                    },
+                }
+            )
+        return choices
+    if codes & {"REVERSE_CHARGE_CHECK", "REVERSE_CHARGE_ANSWER_NEEDED"}:
+        kind_value = result.rcm_kind.value
+        if kind_value == ReverseChargeKind.NONE.value and draft.rcm_choice is not None:
+            kind_value = draft.rcm_choice.value
+        return [
+            {
+                "label": "Yes, I pay the GST myself",
+                "body": {
+                    "founder_approved": True,
+                    "rcm_choice": kind_value,
+                },
+            },
+            {
+                "label": "No reverse charge on this bill",
+                "body": {"founder_approved": True, "rcm_choice": "none"},
+            },
+        ]
+    if codes & {"OTHER_STATE_CGST_SGST_INELIGIBLE", "ITC_TIME_BARRED"}:
+        return [
+            {
+                "label": "Save without GST credit",
+                "body": {"founder_approved": True},
+            }
+        ]
+    if "BUYER_GSTIN_MISSING" in codes:
+        return [
+            {
+                "label": "Save without GST credit",
+                "body": {"founder_approved": True},
+            },
+            {
+                "label": "My GST number is on the bill",
+                "body": {"founder_approved": True, "buyer_gstin_on_bill": True},
+            },
+        ]
+    if codes & {"GST_CHARGED_WITHOUT_VENDOR_GSTIN", "INVALID_VENDOR_GSTIN"}:
+        return [
+            {
+                "label": "Save without GST credit",
+                "body": {"founder_approved": True, "claim_credit": False},
+            }
+        ]
+    if "BILL_ARITHMETIC_MISMATCH" in codes:
+        gap, existing_other = _bill_arithmetic_gap(stored)
+        if gap > ZERO:
+            return [
+                {
+                    "label": f"The extra ₹{gap} has no GST",
+                    "body": {
+                        "founder_approved": True,
+                        "other_charges": str(_q(existing_other + gap)),
+                    },
+                }
+            ]
+    if "FUTURE_INVOICE_DATE" in codes:
+        return []
+    return [{"label": "Approve & save", "body": {"founder_approved": True}}]
+
+
+def _card_months(card: FounderInboxItem) -> list[str]:
+    months = card.action_payload.get("return_periods")
+    return [str(month) for month in months] if isinstance(months, list) else []
+
+
+def _late_bill_cards(checks: Sequence[WorkspaceGSTR2BSnapshot]) -> list[FounderInboxItem]:
+    cards: list[FounderInboxItem] = []
+    for g2b, late in ((check, bill) for check in checks for bill in check.late_bills):
+        reported_period = g2b.return_period.strip()
+        bill_period = late.return_period.strip()
+        period = bill_period or reported_period
+        if late.invoice_date is not None:
+            bill_month = _month_year_from_date(late.invoice_date)
+        else:
+            bill_month = "old"
+        reported_label = month_label(reported_period or bill_period) or "this month"
+        vendor = late.vendor_name.strip() or "A supplier"
+        invoice_ref = late.invoice_no.strip() or late.bill_id.strip() or "bill"
+        gst_amount = _q(late.gst)
+        reason = (
+            f"Your {bill_month} bill {invoice_ref} has {_fmt_inr(gst_amount)} GST. "
+            f"The supplier reported it in {reported_label}, so the credit is in that "
+            "month's return. Did you claim it before?"
+        )
+        if gst_amount > ZERO:
+            impact: Decimal | None = gst_amount
+            impact_label = f"{_fmt_inr(gst_amount)} GST credit waiting"
+        else:
+            impact = None
+            impact_label = "Needs your confirmation"
+        cards.append(
+            FounderInboxItem(
+                id=f"late-credit-{late.bill_id}-{period}",
+                category=FounderInboxCategory.MONEY_RECOVERY,
+                urgency=(
+                    FounderInboxUrgency.HIGH
+                    if gst_amount > ZERO
+                    else FounderInboxUrgency.NORMAL
+                ),
+                title=f"{vendor} reported an old bill only now",
+                plain_reason=reason,
+                rupee_impact=impact,
+                rupee_impact_label=impact_label,
+                action_kind="confirm_late_credit",
+                action_label="Not claimed before",
+                action_payload={
+                    "bill_id": late.bill_id,
+                    "return_period": period,
+                    "vendor_name": late.vendor_name,
+                    "invoice_no": late.invoice_no,
+                    "choices": [
+                        {"label": "Not claimed before", "choice": "claim"},
+                        {"label": "Already claimed", "choice": "already_claimed"},
+                    ],
+                },
+                ca_technical_details=(
+                    f"GSTR-2B {period}: LATE_SUPPLIER_CREDIT_CONFIRM | "
+                    f"Bill: {late.bill_id} | Supplier: {late.vendor_name} | "
+                    f"Invoice: {late.invoice_no} | GST: {_fmt_inr(gst_amount)}"
+                ),
+            )
+        )
+    return cards
+
+
+def _foreign_ca_details(
+    stored: StoredPurchaseBill,
+    res: PurchaseBillResult,
+    draft: PurchaseBillDraft,
+    cur: str,
+) -> str:
+    fx_q = _q(draft.fx_rate)
+    rate_part = (
+        f"CGST Rule 34(2) & Section 13(3) Time of Supply exchange rate "
+        f"₹{fx_q} per {cur}"
+        if fx_q > ZERO
+        else (
+            "CGST Rule 34(2) & Section 13(3) Time of Supply exchange rate: "
+            f"no rate yet for {cur}"
+        )
+    )
+    extras: list[str] = [rate_part]
+    if draft.fx_rate_source:
+        extras.append(f"via {draft.fx_rate_source}")
+    if draft.fx_rate_date:
+        extras.append(f"({draft.fx_rate_date.strftime('%d %b %Y')})")
+    rcm_tax = _q(res.rcm_igst_payable)
+    if rcm_tax > ZERO:
+        pay_claim = (
+            f"Pay {_fmt_inr(rcm_tax)} in GSTR-3B Table 3.1(d) & claim in Table 4(A)(2)."
+        )
+    else:
+        pay_claim = (
+            "Report the reverse-charge GST in GSTR-3B Table 3.1(d) & claim it in "
+            "Table 4(A)(2)."
+        )
+    return (
+        f"Bill {stored.bill_id} ({draft.invoice_no or 'Foreign SaaS'}): "
+        + " ".join(extras)
+        + ". IGST 18% Reverse Charge under Section 5(3) IGST Act. "
+        + pay_claim
+    )
+
+
+def _inbox_rank(item: FounderInboxItem) -> int:
+    if item.urgency != FounderInboxUrgency.HIGH:
+        return 2
+    return 0 if item.category == FounderInboxCategory.DEADLINE else 1
 
 
 def build_founder_inbox(
-    ws: WorkspaceStateResponse, *, as_of: date | None = None
+    ws: WorkspaceStateResponse,
+    *,
+    as_of: date | None = None,
+    sales_months: Sequence[WorkspaceSalesMonth] | None = None,
+    gstr2b_months: Sequence[WorkspaceGSTR2BSnapshot] | None = None,
 ) -> FounderInboxResponse:
     """Build a calm, plain-English action inbox & monthly snapshot from SQLite state."""
-    has_company_setup = (
-        any(
-            ev.action in {"profile_updated", "company_created"}
-            for ev in ws.audit_events
-        )
-        or ws.active_company_id not in {"", "default"}
-        or len(ws.available_return_periods) > 0
-    )
     needs_onboarding = (
-        not ws.seeded
-        and ws.total_bills == 0
-        and ws.latest_sales_recon is None
-        and ws.latest_gstr2b_recon is None
-        and not has_company_setup
+        not ws.is_sample_company
+        and not ws.brand_profile.brand_name.strip()
+        and not ws.brand_profile.brand_gstin.strip()
     )
+    if gstr2b_months is None:
+        g2b_list: list[WorkspaceGSTR2BSnapshot] = (
+            [ws.latest_gstr2b_recon] if ws.latest_gstr2b_recon is not None else []
+        )
+    else:
+        g2b_list = list(gstr2b_months)
 
     items: list[FounderInboxItem] = []
 
@@ -98,90 +369,184 @@ def build_founder_inbox(
             "safe_end_state": res.safe_end_state.value,
             "raw_excerpt": draft.raw_excerpt,
         }
+        payload_extras: dict[str, object] = {
+            "bill_fields": _bill_fields(draft),
+            "problems": _bill_problems(res),
+            "choices": _bill_choices(stored),
+            "read_category": res.category.value,
+            "read_reverse_charge": res.rcm_kind.value,
+        }
+        codes = {e.code for e in res.exceptions}
 
         if res.sec_17_5_blocked:
-            items.append(
-                FounderInboxItem(
-                    id=f"bill-{stored.bill_id}",
-                    category=FounderInboxCategory.APPROVAL,
-                    urgency=FounderInboxUrgency.NORMAL,
-                    title=f"Save {vendor} as a normal expense",
-                    plain_reason=(
-                        "GST cannot be claimed on team meals or restaurant food. "
-                        "Tap below to record the full bill safely in your expenses."
-                    ),
-                    rupee_impact=_q(res.total_amount),
-                    rupee_impact_label=f"{_fmt_inr(res.total_amount)} expense",
-                    action_kind="acknowledge_blocked",
-                    action_label="Save as normal expense",
-                    action_payload={
-                        **common_bill_meta,
-                        "bill_id": stored.bill_id,
-                        "vendor_name": vendor,
-                        "invoice_no": draft.invoice_no,
-                    },
-                    ca_technical_details=(
-                        f"Bill {stored.bill_id} ({draft.invoice_no or 'No Inv'}): "
-                        f"Blocked under CGST Section 17(5)(b); {_fmt_inr(res.blocked_itc)} tax "
-                        "routed to GSTR-3B Table 4(D)(1) and expensed in P&L."
-                    ),
+            blocked_exc = _bill_exception(res, "SEC_17_5_BLOCKED_CREDIT")
+            blocked_reason = (
+                blocked_exc.narration
+                if blocked_exc is not None
+                else (
+                    "This looks like food, drinks or personal use. GST credit cannot "
+                    "be claimed on it."
                 )
             )
-            continue
-
-        if res.is_rcm:
-            rcm_tax = _q(res.rcm_igst_payable)
-            fx_q = _q(draft.fx_rate)
-            inv_date_lbl = draft.invoice_date.strftime("%d %b %Y") if draft.invoice_date else ""
-            fx_date_lbl = (
-                draft.fx_rate_date.strftime("%d %b %Y")
-                if draft.fx_rate_date
-                else inv_date_lbl
-            )
-            if draft.fx_rate_source:
-                on_date = f" on {inv_date_lbl}" if inv_date_lbl else ""
-                plain_reason = (
-                    f"Foreign software bill (${draft.usd_amount}{on_date}). "
-                    f"Lemon auto-filled the GST-compliant reference rate (₹{fx_q}/$ for {fx_date_lbl or 'invoice date'}). "
-                    f"Confirm to report {_fmt_inr(rcm_tax)} tax and claim the exact same "
-                    f"{_fmt_inr(rcm_tax)} right back — net cost ₹0."
-                )
-            else:
-                on_date = f" on {inv_date_lbl}" if inv_date_lbl else ""
-                plain_reason = (
-                    f"Foreign software bill (${draft.usd_amount}{on_date}). Confirm the rupee exchange "
-                    f"rate for the invoice/payment date (CGST Rule 34(2)) so Lemon reports {_fmt_inr(rcm_tax)} tax and claims the exact same "
-                    f"{_fmt_inr(rcm_tax)} right back — net cost ₹0."
-                )
             items.append(
                 FounderInboxItem(
                     id=f"bill-{stored.bill_id}",
                     category=FounderInboxCategory.APPROVAL,
                     urgency=FounderInboxUrgency.HIGH,
-                    title=f"Confirm dollar rate on {vendor}",
-                    plain_reason=plain_reason,
-                    rupee_impact=rcm_tax,
-                    rupee_impact_label=f"{_fmt_inr(rcm_tax)} pass-through tax",
-                    action_kind="fix_bill_field",
-                    action_label="Confirm rate & save",
+                    title=f"Is the {vendor} bill food or personal use?",
+                    plain_reason=blocked_reason,
+                    rupee_impact=_q(res.total_amount),
+                    rupee_impact_label=f"{_fmt_inr(res.total_amount)} expense",
+                    action_kind="acknowledge_blocked",
+                    action_label="Yes, save without GST credit",
                     action_payload={
                         **common_bill_meta,
                         "bill_id": stored.bill_id,
                         "vendor_name": vendor,
-                        "missing_field": "fx_rate",
-                        "field_label": "Dollar to Rupee rate",
-                        "current_value": str(fx_q),
-                        "usd_amount": str(_q(draft.usd_amount)),
-                        "fx_rate_source": draft.fx_rate_source,
-                        "fx_rate_date": draft.fx_rate_date.isoformat() if draft.fx_rate_date else "",
+                        "invoice_no": draft.invoice_no,
+                        **payload_extras,
                     },
                     ca_technical_details=(
-                        f"Bill {stored.bill_id} ({draft.invoice_no or 'Foreign SaaS'}): "
-                        f"CGST Rule 34(2) & Section 13(3) Time of Supply exchange rate ₹{fx_q}/USD"
-                        + (f" ({fx_date_lbl})" if fx_date_lbl else "")
-                        + (f" via {draft.fx_rate_source}" if draft.fx_rate_source else "")
-                        + ". IGST 18% Reverse Charge under Section 5(3) IGST Act. "
-                        + f"Pay {_fmt_inr(rcm_tax)} in GSTR-3B Table 3.1(d) & claim in Table 4(A)(3)."
+                        f"Bill {stored.bill_id} ({draft.invoice_no or 'No Inv'}): "
+                        f"Blocked under CGST Section 17(5)(b); {_fmt_inr(res.blocked_itc)} tax "
+                        "routed to GSTR-3B Table 4(B)(1) and expensed in P&L."
+                    ),
+                )
+            )
+            continue
+
+        is_foreign_rcm = res.is_rcm and res.rcm_kind in {
+            ReverseChargeKind.IMPORT_OF_SERVICES,
+            ReverseChargeKind.NONE,
+        }
+        if is_foreign_rcm:
+            cur = (draft.currency or "INR").strip().upper() or "INR"
+            amount_text = str(_q(draft.usd_amount))
+            currency_label = f"{cur} {amount_text}"
+            fx_q = _q(draft.fx_rate)
+            rcm_tax = _q(res.rcm_igst_payable)
+            base_payload: dict[str, object] = {
+                **common_bill_meta,
+                "bill_id": stored.bill_id,
+                "vendor_name": vendor,
+                "invoice_no": draft.invoice_no,
+                "usd_amount": amount_text,
+                "fx_rate_source": draft.fx_rate_source,
+                "fx_rate_date": (
+                    draft.fx_rate_date.isoformat() if draft.fx_rate_date else ""
+                ),
+                **payload_extras,
+            }
+            unsupported_exc = _bill_exception(res, "UNSUPPORTED_CURRENCY")
+            fx_needed_exc = _bill_exception(res, "FX_RATE_NEEDED")
+            if unsupported_exc is not None:
+                title = f"Type the rupee amount of the {vendor} bill"
+                reason = (
+                    unsupported_exc.narration.strip()
+                    or "This bill is in another currency. Type the rupee amount you paid."
+                )
+                action_kind = "edit_bill"
+                action_label = "Fix this bill"
+                impact: Decimal | None = None
+                impact_label = currency_label
+                payload = base_payload
+            elif fx_needed_exc is not None and draft.invoice_date is None:
+                title = f"Type the invoice date of the {vendor} bill"
+                reason = (
+                    fx_needed_exc.narration.strip()
+                    or f"Type the invoice date first. Lemon then looks up the {cur} rate."
+                )
+                action_kind = "edit_bill"
+                action_label = "Fix this bill"
+                impact = None
+                impact_label = currency_label
+                payload = base_payload
+            elif fx_needed_exc is not None:
+                title = f"Type the {cur} rate for the {vendor} bill"
+                reason = (
+                    fx_needed_exc.narration.strip()
+                    or (
+                        f"Lemon could not look up the {cur} rate. "
+                        "Type the rupee rate from your card statement."
+                    )
+                )
+                action_kind = "fix_bill_field"
+                action_label = "Save the rate"
+                impact = None
+                impact_label = currency_label
+                payload = {
+                    **base_payload,
+                    "missing_field": "fx_rate",
+                    "field_label": f"1 {cur} in rupees",
+                    "current_value": "",
+                }
+            else:
+                title = f"Confirm the {cur} rate for the {vendor} bill"
+                required_exc = _bill_exception(res, "FOREIGN_SAAS_RCM_REQUIRED")
+                if required_exc is not None and required_exc.narration.strip():
+                    reason = required_exc.narration.strip()
+                else:
+                    reason = "This bill is from outside India. Confirm the exchange rate."
+                action_kind = "fix_bill_field"
+                action_label = "Confirm rate & save"
+                if rcm_tax > ZERO:
+                    impact = rcm_tax
+                    impact_label = f"{_fmt_inr(rcm_tax)} GST to pay and claim back"
+                else:
+                    impact = None
+                    impact_label = currency_label
+                payload = {
+                    **base_payload,
+                    "missing_field": "fx_rate",
+                    "field_label": f"1 {cur} in rupees",
+                    "current_value": str(fx_q),
+                }
+            items.append(
+                FounderInboxItem(
+                    id=f"bill-{stored.bill_id}",
+                    category=FounderInboxCategory.APPROVAL,
+                    urgency=FounderInboxUrgency.HIGH,
+                    title=title,
+                    plain_reason=reason,
+                    rupee_impact=impact,
+                    rupee_impact_label=impact_label,
+                    action_kind=action_kind,
+                    action_label=action_label,
+                    action_payload=payload,
+                    ca_technical_details=_foreign_ca_details(
+                        stored, res, draft, cur
+                    ),
+                )
+            )
+            continue
+
+        zero_total_exc = _bill_exception(res, "ZERO_OR_NEGATIVE_TOTAL")
+        if zero_total_exc is not None:
+            items.append(
+                FounderInboxItem(
+                    id=f"bill-{stored.bill_id}",
+                    category=FounderInboxCategory.APPROVAL,
+                    urgency=FounderInboxUrgency.HIGH,
+                    title=f"Type the total of the {vendor} bill",
+                    plain_reason=(
+                        zero_total_exc.narration.strip()
+                        or "Lemon could not find the total on this bill. Type it in."
+                    ),
+                    rupee_impact=None,
+                    rupee_impact_label="Needs your confirmation",
+                    action_kind="edit_bill",
+                    action_label="Fix this bill",
+                    action_payload={
+                        **common_bill_meta,
+                        "bill_id": stored.bill_id,
+                        "vendor_name": vendor,
+                        "invoice_no": draft.invoice_no,
+                        **payload_extras,
+                    },
+                    ca_technical_details=(
+                        f"Bill {stored.bill_id} ({draft.invoice_no or 'No Inv'}) | "
+                        f"ZERO_OR_NEGATIVE_TOTAL | Vendor GSTIN: "
+                        f"{draft.vendor_gstin or 'None'}"
                     ),
                 )
             )
@@ -234,6 +599,7 @@ def build_founder_inbox(
                             if (ws.seeded and stored.bill_id == "BILL-06")
                             else ""
                         ),
+                        **payload_extras,
                     },
                     ca_technical_details=(
                         f"Bill {stored.bill_id} | Confidence: {draft.confidence} | "
@@ -243,11 +609,95 @@ def build_founder_inbox(
             )
             continue
 
+        codes = {e.code for e in res.exceptions}
+        special_title = ""
+        primary_codes: frozenset[str] = frozenset()
+        if codes & {
+            "REVERSE_CHARGE_CHECK",
+            "REVERSE_CHARGE_ANSWER_NEEDED",
+            "RCM_RATE_UNKNOWN",
+            "REVERSE_CHARGE_AND_GST_BOTH",
+        }:
+            special_title = f"Who pays the GST on {vendor}?"
+            primary_codes = frozenset(
+                {
+                    "REVERSE_CHARGE_CHECK",
+                    "REVERSE_CHARGE_ANSWER_NEEDED",
+                    "RCM_RATE_UNKNOWN",
+                    "REVERSE_CHARGE_AND_GST_BOTH",
+                }
+            )
+        elif codes & {"OTHER_STATE_CGST_SGST_INELIGIBLE", "ITC_TIME_BARRED"}:
+            special_title = f"Save {vendor} without GST credit"
+            primary_codes = frozenset(
+                {"OTHER_STATE_CGST_SGST_INELIGIBLE", "ITC_TIME_BARRED"}
+            )
+        elif "BUYER_GSTIN_MISSING" in codes:
+            special_title = f"Your GST number is not on the {vendor} bill"
+            primary_codes = frozenset({"BUYER_GSTIN_MISSING"})
+        elif codes & {
+            "GST_CHARGED_WITHOUT_VENDOR_GSTIN",
+            "INVALID_VENDOR_GSTIN",
+        }:
+            special_title = f"Check the supplier GST number on {vendor}"
+            primary_codes = frozenset(
+                {"GST_CHARGED_WITHOUT_VENDOR_GSTIN", "INVALID_VENDOR_GSTIN"}
+            )
+        elif "BILL_ARITHMETIC_MISMATCH" in codes:
+            special_title = f"Amounts do not add up on {vendor}"
+            primary_codes = frozenset({"BILL_ARITHMETIC_MISMATCH"})
+        elif "FUTURE_INVOICE_DATE" in codes:
+            special_title = f"Check the date on {vendor}"
+            primary_codes = frozenset({"FUTURE_INVOICE_DATE"})
+
+        if special_title:
+            primary_exc = next(
+                (e for e in res.exceptions if e.code in primary_codes),
+                res.exceptions[0],
+            )
+            needs_edit = bool(
+                codes
+                & {
+                    "REVERSE_CHARGE_ANSWER_NEEDED",
+                    "GST_CHARGED_WITHOUT_VENDOR_GSTIN",
+                    "INVALID_VENDOR_GSTIN",
+                    "BILL_ARITHMETIC_MISMATCH",
+                    "FUTURE_INVOICE_DATE",
+                    "RCM_RATE_UNKNOWN",
+                }
+            )
+            items.append(
+                FounderInboxItem(
+                    id=f"bill-{stored.bill_id}",
+                    category=FounderInboxCategory.APPROVAL,
+                    urgency=FounderInboxUrgency.HIGH,
+                    title=special_title,
+                    plain_reason=primary_exc.narration,
+                    rupee_impact=_q(res.total_amount),
+                    rupee_impact_label=f"{_fmt_inr(res.total_amount)} total",
+                    action_kind="edit_bill" if needs_edit else "approve_bill",
+                    action_label="Fix this bill" if needs_edit else "Approve & save",
+                    action_payload={
+                        **common_bill_meta,
+                        "bill_id": stored.bill_id,
+                        "vendor_name": vendor,
+                        "invoice_no": draft.invoice_no,
+                        **payload_extras,
+                    },
+                    ca_technical_details=(
+                        f"Bill {stored.bill_id} ({draft.invoice_no or 'No Inv'}) | "
+                        f"{primary_exc.code} | Vendor GSTIN: {draft.vendor_gstin or 'None'} | "
+                        f"State: {res.vendor_state or 'N/A'}"
+                    ),
+                )
+            )
+            continue
+
         items.append(
             FounderInboxItem(
                 id=f"bill-{stored.bill_id}",
                 category=FounderInboxCategory.APPROVAL,
-                urgency=FounderInboxUrgency.NORMAL,
+                urgency=FounderInboxUrgency.HIGH,
                 title=f"Approve bill from {vendor}",
                 plain_reason=(
                     res.plain_english_summary
@@ -262,6 +712,7 @@ def build_founder_inbox(
                     "bill_id": stored.bill_id,
                     "vendor_name": vendor,
                     "invoice_no": draft.invoice_no,
+                    **payload_extras,
                 },
                 ca_technical_details=(
                     f"Bill {stored.bill_id} ({draft.invoice_no}) | "
@@ -270,96 +721,84 @@ def build_founder_inbox(
             )
         )
 
-    # 2. Sales / Courier COD & Weight disputes
+    # Say first why AI did not read a waiting bill (budget used up, key refused, ...).
+    ai_notes = {f"bill-{b.bill_id}": b.draft.ai_note for b in ws.pending_bills if b.draft.ai_note}
+    items = [
+        item.model_copy(update={"plain_reason": f"{ai_notes[item.id]} {item.plain_reason}"})
+        if item.id in ai_notes and ai_notes[item.id] not in item.plain_reason
+        else item
+        for item in items
+    ]
+
+    # 2. Sales and marketplace problems: return cards by month, then money cards over all months
     sales = ws.latest_sales_recon
-    if sales is not None:
-        if sales.cod_pending_total > ZERO:
-            items.append(
-                FounderInboxItem(
-                    id="sales-cod-pending",
-                    category=FounderInboxCategory.MONEY_RECOVERY,
-                    urgency=FounderInboxUrgency.HIGH,
-                    title="Shiprocket COD cash not yet paid to your bank",
-                    plain_reason=(
-                        f"Customers paid {_fmt_inr(sales.cod_pending_total)} in cash on delivery, "
-                        "but Shiprocket hasn't settled it to your bank account yet."
-                    ),
-                    rupee_impact=_q(sales.cod_pending_total),
-                    rupee_impact_label=f"{_fmt_inr(sales.cod_pending_total)} cash pending",
-                    action_kind="review_cod",
-                    action_label="See order in Money & Tax",
-                    action_payload={"target_tab": "this_month"},
-                    ca_technical_details=(
-                        f"Sales Recon ({sales.recon_date.isoformat()}): "
-                        f"COD pending remittance {_fmt_inr(sales.cod_pending_total)}; "
-                        f"Bank received {_fmt_inr(sales.bank_received_total)}."
-                    ),
+    if sales_months is None:
+        sales_list: list[WorkspaceSalesMonth] = (
+            []
+            if sales is None
+            else [
+                WorkspaceSalesMonth(
+                    return_period=sales.return_period or ws.active_return_period,
+                    exceptions=sales.exceptions,
+                    cod_pending_total=sales.cod_pending_total,
+                    weight_discrepancy_total=sales.weight_discrepancy_total,
                 )
-            )
-        if sales.weight_discrepancy_total > ZERO:
-            items.append(
-                FounderInboxItem(
-                    id="sales-weight-dispute",
-                    category=FounderInboxCategory.MONEY_RECOVERY,
-                    urgency=FounderInboxUrgency.NORMAL,
-                    title="Courier overcharged for parcel weight",
-                    plain_reason=(
-                        f"Your courier billed {_fmt_inr(sales.weight_discrepancy_total)} extra "
-                        "for weight differences. Raise a dispute ticket in Shiprocket to claim it back."
-                    ),
-                    rupee_impact=_q(sales.weight_discrepancy_total),
-                    rupee_impact_label=f"{_fmt_inr(sales.weight_discrepancy_total)} dispute",
-                    action_kind="review_cod",
-                    action_label="See details in Money & Tax",
-                    action_payload={"target_tab": "this_month"},
-                    ca_technical_details=(
-                        f"Sales Recon ({sales.recon_date.isoformat()}): "
-                        f"Weight discrepancy {_fmt_inr(sales.weight_discrepancy_total)} flagged in shipping ledger."
-                    ),
-                )
-            )
+            ]
+        )
+    else:
+        sales_list = list(sales_months)
+    prior_turnover = _q(ws.brand_profile.prior_fy_turnover_inr)
+    sales_cards = [
+        card
+        for month in sales_list
+        for card in sales_month_cards(month, prior_turnover=prior_turnover)
+    ]
+    sales_cards.extend(sales_money_cards(sales_list))
+    several_months = len({period for card in sales_cards for period in _card_months(card)}) > 1
+    for card in sales_cards:
+        card_months = _card_months(card)
+        if several_months and len(card_months) == 1:
+            title = f"{card.title} ({month_label(card_months[0])})"
+            card = card.model_copy(update={"title": title})
+        items.append(card)
+    items.extend(_late_bill_cards(g2b_list))
 
     # 3. GSTR-2B supplier nudges -> 1-click WhatsApp reminders
-    g2b = ws.latest_gstr2b_recon
-    if g2b is not None:
-        for idx, nudge in enumerate(g2b.whatsapp_nudges, start=1):
-            items.append(
-                FounderInboxItem(
-                    id=f"nudge-{idx}-{nudge.invoice_no}",
-                    category=FounderInboxCategory.MONEY_RECOVERY,
-                    urgency=FounderInboxUrgency.HIGH,
-                    title=f"{nudge.vendor_name} hasn't uploaded your bill",
-                    plain_reason=(
-                        f"Your supplier hasn't reported invoice {nudge.invoice_no} to the GST portal yet. "
-                        f"Send them a quick WhatsApp message so you don't lose {_fmt_inr(nudge.stuck_itc)}."
-                    ),
-                    rupee_impact=_q(nudge.stuck_itc),
-                    rupee_impact_label=f"{_fmt_inr(nudge.stuck_itc)} credit at risk",
-                    action_kind="copy_whatsapp",
-                    action_label="Copy WhatsApp reminder",
-                    action_payload={
-                        "vendor_name": nudge.vendor_name,
-                        "invoice_no": nudge.invoice_no,
-                        "whatsapp_text": nudge.whatsapp_message,
-                        "wa_me_url": nudge.wa_me_url,
-                    },
-                    ca_technical_details=(
-                        f"Supplier GSTIN: {nudge.vendor_gstin} | Invoice {nudge.invoice_no} | "
-                        f"Status: {nudge.issue_status.value} | GSTR-2B period: {g2b.return_period}"
-                    ),
-                )
+    reminders = [(check, nudge) for check in g2b_list for nudge in check.whatsapp_nudges]
+    for idx, (check, nudge) in enumerate(reminders, start=1):
+        dated = f" of {_day(nudge.invoice_date)}" if nudge.invoice_date else ""
+        items.append(
+            FounderInboxItem(
+                id=f"nudge-{idx}-{nudge.invoice_no}",
+                category=FounderInboxCategory.MONEY_RECOVERY,
+                urgency=FounderInboxUrgency.HIGH,
+                title=f"{nudge.vendor_name} hasn't uploaded your bill",
+                plain_reason=(
+                    f"Your supplier hasn't reported invoice {nudge.invoice_no}{dated} to the GST "
+                    "portal yet. "
+                    f"Send them a quick WhatsApp message so you don't lose {_fmt_inr(nudge.stuck_itc)}."
+                ),
+                rupee_impact=_q(nudge.stuck_itc),
+                rupee_impact_label=f"{_fmt_inr(nudge.stuck_itc)} credit at risk",
+                action_kind="copy_whatsapp",
+                action_label="Copy WhatsApp reminder",
+                action_payload={
+                    "vendor_name": nudge.vendor_name,
+                    "invoice_no": nudge.invoice_no,
+                    "whatsapp_text": nudge.whatsapp_message,
+                    "wa_me_url": nudge.wa_me_url,
+                },
+                ca_technical_details=(
+                    f"Supplier GSTIN: {nudge.vendor_gstin} | Invoice {nudge.invoice_no} | "
+                    f"Status: {nudge.issue_status.value} | GSTR-2B period: {check.return_period}"
+                ),
             )
+        )
 
     # 4. Entity-aware upcoming deadlines (quietly hidden until brand is onboarded)
     if not needs_onboarding:
-        active_date = as_of or (
-            ws.latest_sales_recon.recon_date
-            if ws.latest_sales_recon is not None
-            else default_today_ist()
-        )
-        has_rcm = ws.verified_rcm_igst_payable > ZERO or any(
-            b.result.is_rcm for b in ws.pending_bills
-        )
+        active_date = as_of or default_today_ist()
+        has_rcm = _workspace_has_rcm(ws)
         profile = ws.brand_profile
         cal_req = ComplianceProfileRequest(
             brand_name=profile.brand_name,
@@ -393,12 +832,12 @@ def build_founder_inbox(
             shown_deadlines += 1
             urgent = dl.urgency in {DeadlineUrgency.DUE_TODAY, DeadlineUrgency.URGENT}
             days_txt = (
-                "Due today"
+                "today"
                 if dl.days_remaining == 0
                 else (
-                    "1 day left"
+                    "tomorrow"
                     if dl.days_remaining == 1
-                    else f"In {dl.days_remaining} days"
+                    else f"in {dl.days_remaining} days"
                 )
             )
             target_action = (
@@ -411,8 +850,8 @@ def build_founder_inbox(
             form_u = dl.form_code.upper()
             if "ADVANCE" in form_u or "advance income tax" in dl.title.lower():
                 clean_action = (
-                    f"Applies to {profile.brand_name} ({entity_lbl}) only if your estimated "
-                    "FY 2026-27 income tax liability is ₹10,000 or more. Skip if profits are below threshold."
+                    f"Applies to {profile.brand_name} ({entity_lbl}) only if you expect ₹10,000 or "
+                    "more income tax for this year. Skip it if you expect less."
                 )
             elif "GSTR-1" in form_u:
                 clean_action = (
@@ -423,7 +862,7 @@ def build_founder_inbox(
                 clean_action = (
                     f"Applies to {profile.brand_name} (GSTIN {gstin_lbl}, {profile.brand_state}). "
                     + (
-                        "Review your GST summary, pay foreign software RCM in cash, and file your monthly GSTR-3B."
+                        "Review your GST summary, pay the reverse-charge GST in cash, and file your monthly GSTR-3B."
                         if has_rcm
                         else "Review your sales tax and purchase credits in Monthly Filing, then pay any net GST due."
                     )
@@ -445,10 +884,10 @@ def build_founder_inbox(
                     urgency=(
                         FounderInboxUrgency.HIGH if urgent else FounderInboxUrgency.NORMAL
                     ),
-                    title=f"{dl.title} ({days_txt})",
+                    title=dl.title,
                     plain_reason=clean_action,
                     rupee_impact=None,
-                    rupee_impact_label=dl.due_date.strftime("%d %b %Y"),
+                    rupee_impact_label=f"{dl.due_date:%d %b %Y}, {days_txt}",
                     action_kind=target_action,
                     action_label=(
                         "Open Monthly Filing"
@@ -457,6 +896,7 @@ def build_founder_inbox(
                     ),
                     action_payload={
                         "due_date": dl.due_date.isoformat(),
+                        "return_period": dl.return_period,
                         "brand_name": profile.brand_name,
                         "entity_type": profile.entity_type.value,
                     },
@@ -467,20 +907,33 @@ def build_founder_inbox(
                 )
             )
 
+    # What is due in the next days comes first, then what needs an answer, then the rest.
+    items.sort(key=_inbox_rank)
+
     # Monthly snapshot in plain numbers
     money_in = _q(sales.bank_received_total) if sales is not None else ZERO
+    g2b = ws.latest_gstr2b_recon
     if g2b is not None:
-        safe_credit = _q(g2b.safe_claimable_itc_table_4a5 + g2b.rcm_itc_table_4a3)
-        at_risk_2b = _q(g2b.at_risk_itc_missing_or_mismatch)
+        safe_credit = _q(
+            g2b.safe_claimable_itc_table_4a5
+            + g2b.rcm_itc_table_4a3
+            + g2b.rcm_itc_table_4a2
+        )
     else:
-        safe_credit = _q(ws.verified_goods_itc + ws.verified_services_itc)
-        at_risk_2b = ZERO
+        # Without the GST credit file only the GST you pay yourself comes back.
+        safe_credit = _q(
+            sum(
+                (
+                    bill.result.eligible_goods_itc + bill.result.eligible_services_itc
+                    for bill in ws.verified_bills
+                    if bill.result.is_rcm
+                ),
+                ZERO,
+            )
+        )
 
-    money_at_risk = _q(
-        at_risk_2b
-        + (sales.cod_pending_total if sales is not None else ZERO)
-        + (sales.weight_discrepancy_total if sales is not None else ZERO)
-    )
+    at_risk_2b = sum((month.at_risk_itc_missing_or_mismatch for month in g2b_list), ZERO)
+    money_at_risk = _q(at_risk_2b + sales_risk(sales_list))
 
     action_items_count = sum(
         1 for it in items if it.category != FounderInboxCategory.DEADLINE

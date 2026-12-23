@@ -7,6 +7,8 @@ Enforces statutory CGST Rule 46 compliance:
 - Rule 46(e): Buyer's full address & Place of Supply for B2C >= Rs 50,000
 - Rule 46(i)/(n)/(q): Exact CGST == SGST split rates, State Name + 2-digit GST Code,
   Authorized Signatory block, Indian Rupees in words, and XSS-safe print-ready HTML preview.
+
+An invoice is only drawn when every product has a known GST rate: Lemon never prints a guess.
 """
 
 from __future__ import annotations
@@ -16,17 +18,23 @@ import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from src.engine.gst import (
+    GST_RATE_SLABS_PCT,
     VALID_STATE_CODES,
     compute_d2c_gst,
+    format_inr,
+    format_pct,
     get_gst_state_display,
     validate_gstin,
 )
 from src.ingest.shopify_csv import normalize_state_code
 from src.schema import (
     MultiSlabCheckRequest,
+    MultiSlabItemResult,
+    ReconciliationException,
     Rule46InvoiceRequest,
     Rule46InvoiceResult,
     SafeEndState,
+    SKUHsnOverrideRecord,
     TaxSupplyType,
 )
 
@@ -35,6 +43,27 @@ PAISE = Decimal("0.01")
 HUNDRED = Decimal("100")
 TWO = Decimal("2")
 RULE46_INV_NO_RE = re.compile(r"^[A-Za-z0-9/-]{1,16}$")
+ADDRESS_NEEDED_FROM = Decimal("50000.00")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+# Engine findings a founder reads on the invoice screen, in plain words.
+_PLAIN_PROBLEMS = {
+    "INVALID_AATO": "The yearly turnover saved in Setup is not a valid amount. Correct it in Setup.",
+    "INVALID_SELLER_STATE": "Choose your business state in Setup.",
+    "INVALID_BUYER_STATE": "Choose the customer's state.",
+    "INVALID_BUYER_GSTIN": (
+        "The customer's GST number is not valid. Check it, or leave it empty for a customer "
+        "without GST."
+    ),
+    "GSTIN_STATE_MISMATCH": (
+        "The customer's GST number is from another state than the one you chose. Check both "
+        "before you send the invoice."
+    ),
+    "PRE_GST_SUPPLY_DATE": "The invoice date is before GST began on 1 July 2017. Choose a later date.",
+    "EMPTY_ITEMS": "Add at least one product.",
+}
+# The unknown-rate block below says these better, once per product.
+_COVERED_BY_RATE_BLOCK = frozenset({"GST_RATE_ASSUMED_UNVERIFIED", "TABLE12_HSN_UNLISTED"})
 
 _ONES = (
     "",
@@ -101,15 +130,6 @@ def _indian_int_to_words(n: int) -> str:
     return " ".join(parts)
 
 
-def _format_pct(rate: Decimal) -> str:
-    """Format Decimal tax rate (e.g. 0.05 -> '5%', 0.025 -> '2.5%') without integer truncation."""
-    pct = (rate * HUNDRED).normalize()
-    text = format(pct, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return f"{text}%"
-
-
 def amount_to_indian_words(amount: Decimal) -> str:
     """Convert exact Decimal Rupee amount to Indian invoice words."""
     if not amount.is_finite():
@@ -145,30 +165,41 @@ def _render_rule46_html(
     words: str,
 ) -> str:
     esc = html.escape
+    date_text = (
+        f"{req.invoice_date.day} {_MONTHS[req.invoice_date.month - 1]} {req.invoice_date.year}"
+    )
+
+    def money(amount: Decimal) -> str:
+        return format_inr(amount, always_paise=True)
+
+    def cell(label: str, value: str) -> str:
+        return f"<td class='num' data-label='{label}'>{value}</td>"
+
     is_intra = supply_type == TaxSupplyType.INTRA_STATE
     rows_html = []
     for idx, it in enumerate(items, start=1):
         rate_label = (
-            f"{_format_pct(it.gst_rate / TWO)} + {_format_pct(it.gst_rate / TWO)}"
+            f"{format_pct(it.gst_rate / TWO)} + {format_pct(it.gst_rate / TWO)}"
             if is_intra
-            else _format_pct(it.gst_rate)
+            else format_pct(it.gst_rate)
         )
         tax_cells = (
-            f"<td class='num'>Rs {it.cgst}</td><td class='num'>Rs {it.sgst}</td>"
+            cell("CGST", money(it.cgst)) + cell("SGST", money(it.sgst))
             if is_intra
-            else f"<td class='num'>Rs {it.igst}</td>"
+            else cell("IGST", money(it.igst))
         )
+        unit = "" if it.uqc == "NA" else f" {esc(it.uqc)}"
         rows_html.append(
             f"<tr>"
-            f"<td>{idx}</td>"
-            f"<td><strong>{esc(it.description)}</strong>"
-            f"{f'<br><small>SKU: {esc(it.sku)}</small>' if it.sku else ''}</td>"
-            f"<td>{esc(it.hsn_code or '—')}</td>"
-            f"<td class='num'>{it.quantity} {esc(it.uqc)}</td>"
-            f"<td class='num'>Rs {it.taxable_value}</td>"
-            f"<td class='num'>{esc(rate_label)}</td>"
+            f"<td data-label='#'>{idx}</td>"
+            f"<td data-label='Item'><strong>{esc(it.description)}</strong>"
+            f"{f'<br><small>Code: {esc(it.sku)}</small>' if it.sku else ''}</td>"
+            f"<td data-label='HSN/SAC'>{esc(it.hsn_code or '—')}</td>"
+            f"{cell('Qty', format(it.quantity.normalize(), 'f') + unit)}"
+            f"{cell('Taxable value', money(it.taxable_value))}"
+            f"{cell('GST rate', esc(rate_label))}"
             f"{tax_cells}"
-            f"<td class='num'><strong>Rs {it.paid_amount}</strong></td>"
+            f"{cell('Total', f'<strong>{money(it.paid_amount)}</strong>')}"
             f"</tr>"
         )
 
@@ -178,69 +209,112 @@ def _render_rule46_html(
         else "<th class='num'>IGST</th>"
     )
     totals_tax_html = (
-        f"<div><span>Total CGST:</span> <strong>Rs {total_cgst}</strong></div>"
-        f"<div><span>Total SGST:</span> <strong>Rs {total_sgst}</strong></div>"
+        f"<div><span>Total CGST:</span> <strong>{money(total_cgst)}</strong></div>"
+        f"<div><span>Total SGST:</span> <strong>{money(total_sgst)}</strong></div>"
         if is_intra
-        else f"<div><span>Total IGST:</span> <strong>Rs {total_igst}</strong></div>"
+        else f"<div><span>Total IGST:</span> <strong>{money(total_igst)}</strong></div>"
     )
 
     return (
         "<div class='r46-invoice'>"
         "<div class='r46-head'>"
         "<div>"
-        "<div class='r46-badge'>TAX INVOICE (CGST RULE 46)</div>"
+        "<div class='r46-badge'>Tax invoice</div>"
         f"<h3>{esc(req.supplier_name)}</h3>"
         f"<p>{esc(req.supplier_address)}</p>"
         f"<p><strong>GSTIN:</strong> {esc(req.supplier_gstin.strip().upper())} · "
         f"<strong>State:</strong> {esc(supplier_state_display)}</p>"
         "</div>"
         "<div class='r46-meta'>"
-        f"<div><span>Invoice No:</span> <strong>{esc(inv_no)}</strong></div>"
-        f"<div><span>Date:</span> <strong>{req.invoice_date.isoformat()}</strong></div>"
-        f"<div><span>Type:</span> <strong>{'B2B Tax Invoice' if is_b2b else 'B2C Retail Invoice'}</strong></div>"
-        f"<div><span>Place of Supply:</span> <strong>{esc(place_of_supply_display)}</strong></div>"
-        f"<div><span>Reverse Charge:</span> <strong>{'Yes' if req.reverse_charge else 'No'}</strong></div>"
+        f"<div><span>Invoice no:</span> <strong>{esc(inv_no)}</strong></div>"
+        f"<div><span>Date:</span> <strong>{date_text}</strong></div>"
+        f"<div><span>Place of supply:</span> <strong>{esc(place_of_supply_display)}</strong></div>"
+        f"<div><span>Reverse charge:</span> <strong>{'Yes' if req.reverse_charge else 'No'}</strong></div>"
         "</div>"
         "</div>"
         "<div class='r46-buyer'>"
-        f"<strong>Bill To:</strong> {esc(req.buyer_name)}"
+        f"<strong>Bill to:</strong> {esc(req.buyer_name)}"
         f"{f' · <strong>Buyer GSTIN:</strong> {esc(req.buyer_gstin.strip().upper())}' if is_b2b else ''}"
         f"{f'<br>{esc(req.buyer_address)}' if req.buyer_address else ''}"
         "</div>"
         "<table class='r46-table'>"
         "<thead><tr>"
-        "<th>#</th><th>Item Description</th><th>HSN/SAC</th><th class='num'>Qty</th>"
-        f"<th class='num'>Taxable</th><th class='num'>GST Rate</th>{tax_headers}<th class='num'>Total</th>"
+        "<th>#</th><th>Item</th><th>HSN/SAC</th><th class='num'>Qty</th>"
+        f"<th class='num'>Taxable value</th><th class='num'>GST rate</th>{tax_headers}<th class='num'>Total</th>"
         "</tr></thead>"
         f"<tbody>{''.join(rows_html)}</tbody>"
         "</table>"
         "<div class='r46-foot'>"
         "<div class='r46-words'>"
-        f"<div><strong>Amount in Words:</strong> {esc(words)}</div>"
+        f"<div><strong>Amount in words:</strong> {esc(words)}</div>"
         f"<div style='margin-top:14px;font-size:12px;color:#64748b;'>"
-        f"For <strong>{esc(req.supplier_name)}</strong> — Authorized Signatory (Computer-generated Rule 46 Invoice)"
+        f"For {esc(req.supplier_name)} · Authorised signatory"
         "</div>"
         "</div>"
         "<div class='r46-totals'>"
-        f"<div><span>Taxable Value:</span> <strong>Rs {total_taxable}</strong></div>"
+        f"<div><span>Taxable value:</span> <strong>{money(total_taxable)}</strong></div>"
         f"{totals_tax_html}"
-        f"<div class='r46-grand'><span>Grand Total:</span> <strong>Rs {grand_total}</strong></div>"
+        f"<div class='r46-grand'><span>Grand total:</span> <strong>{money(grand_total)}</strong></div>"
         "</div>"
         "</div>"
         "</div>"
     )
 
 
-def generate_rule46_invoice(request: Rule46InvoiceRequest) -> Rule46InvoiceResult:
+def _plain_problem(finding: ReconciliationException) -> str:
+    """One engine finding as a sentence for the founder; empty when another sentence covers it."""
+    if finding.code in _COVERED_BY_RATE_BLOCK:
+        return ""
+    if finding.code == "INVALID_LINE_ITEM":
+        return (
+            f'Check the quantity and price of "{finding.metadata.get("description", "")}". '
+            "Both must be more than zero and not too large."
+        )
+    if finding.code == "TABLE12_HSN_INVALID":
+        code = str(finding.metadata.get("hsn_code", ""))
+        if not code:
+            return ""
+        return (
+            f"The tax code {code} is too short for your business. Save the longer code under "
+            "Product tax codes."
+        )
+    if finding.code == "HSN_RATE_CHECK":
+        return f"Check the GST rate: {finding.narration}"
+    return _PLAIN_PROBLEMS.get(finding.code, finding.narration)
+
+
+def _rate_problems(items: tuple[MultiSlabItemResult, ...]) -> list[str]:
+    """Products whose rate would be a guess, or was saved as something that is not a GST rate."""
+    problems: list[str] = []
+    for item in items:
+        if item.category == "unlisted":
+            problems.append(
+                f'Lemon does not know the GST rate for "{item.description}". Pick the product '
+                "type, or save its tax code and rate first."
+            )
+        elif item.category == "custom_override" and item.gst_rate * HUNDRED not in GST_RATE_SLABS_PCT:
+            problems.append(
+                f'The GST rate saved for "{item.description}" is {format_pct(item.gst_rate)}, '
+                "which is not a GST rate. Correct it under Product tax codes."
+            )
+    return problems
+
+
+def generate_rule46_invoice(
+    request: Rule46InvoiceRequest,
+    sku_hsn_overrides: dict[str, SKUHsnOverrideRecord] | None = None,
+) -> Rule46InvoiceResult:
     """Validate all CGST Rule 46 requirements and build a compliant Tax Invoice + HTML preview."""
     errors: list[str] = []
     warnings: list[str] = []
 
     inv_no = request.invoice_no.strip()
-    if not RULE46_INV_NO_RE.match(inv_no):
+    if not inv_no:
+        errors.append("Write an invoice number, for example INV/001.")
+    elif not RULE46_INV_NO_RE.match(inv_no):
         errors.append(
-            f"Invoice number '{inv_no}' breaks CGST Rule 46(b): must be 1 to 16 characters "
-            "using only letters, numbers, '/' or '-'."
+            f'Invoice number "{inv_no}" cannot be used. Use at most 16 characters: letters, '
+            "numbers, / and - only."
         )
 
     supplier_code = normalize_state_code(request.supplier_state)
@@ -251,22 +325,25 @@ def generate_rule46_invoice(request: Rule46InvoiceRequest) -> Rule46InvoiceResul
 
     sup_gstin_res = validate_gstin(request.supplier_gstin)
     if not sup_gstin_res.valid:
-        errors.append(f"Supplier GSTIN invalid: {sup_gstin_res.error}")
+        errors.append("Your GST number is not valid. Check it in Setup.")
     elif supplier_code in VALID_STATE_CODES and sup_gstin_res.state_code != supplier_code:
         errors.append(
-            f"Supplier GSTIN state ({sup_gstin_res.state_code}) does not match supplier state ({supplier_code})."
+            "Your GST number is from another state than your business state. Check both in Setup."
         )
 
     if not request.supplier_name.strip() or not request.supplier_address.strip():
-        errors.append("Supplier legal name and address are mandatory under CGST Rule 46(a).")
+        errors.append("Add your business name and business address.")
 
     if not request.buyer_name.strip():
-        errors.append("Buyer name is mandatory on the invoice.")
+        errors.append("Add the customer's name.")
+
+    if any(not item.description.strip() for item in request.items):
+        errors.append("Write the name of each product.")
 
     is_b2b = bool(request.buyer_gstin.strip())
     if is_b2b and not request.buyer_address.strip():
         warnings.append(
-            "CGST Rule 46(d): Registered buyer's address is mandatory on B2B tax invoices."
+            "Add the customer's address. A bill to a business with a GST number needs it."
         )
 
     gst_res = compute_d2c_gst(
@@ -278,23 +355,45 @@ def generate_rule46_invoice(request: Rule46InvoiceRequest) -> Rule46InvoiceResul
             is_combo_pack=False,
             items=request.items,
             supply_date=request.invoice_date,
-        )
+        ),
+        sku_hsn_overrides=sku_hsn_overrides,
     )
 
     for ex in gst_res.exceptions:
+        message = _plain_problem(ex)
+        if not message:
+            continue
         if ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK:
-            errors.append(ex.narration)
+            errors.append(message)
         else:
-            warnings.append(ex.narration)
+            warnings.append(message)
 
-    # Rule 46(e): B2C invoice >= Rs 50,000 requires buyer's full address & Place of Supply!
-    if not is_b2b and gst_res.total_paid >= Decimal("50000.00") and not request.buyer_address.strip():
+    # Rule 46(e): a B2C invoice of Rs 50,000 or more needs the buyer's address and place of supply.
+    if (
+        not is_b2b
+        and gst_res.total_paid >= ADDRESS_NEEDED_FROM
+        and not request.buyer_address.strip()
+    ):
         warnings.append(
-            "CGST Rule 46(e): B2C invoices of Rs 50,000 or more require the customer's full address and Place of Supply."
+            f"Add the customer's full address. A bill of {format_inr(ADDRESS_NEEDED_FROM)} "
+            "or more needs it."
         )
 
-    dedup_errors = tuple(dict.fromkeys(errors))
+    rate_problems = _rate_problems(gst_res.items)
+    dedup_errors = tuple(dict.fromkeys([*errors, *rate_problems]))
     dedup_warnings = tuple(dict.fromkeys(warnings))
+    if rate_problems:
+        # One unknown rate makes the totals a guess, so no figure is returned.
+        return Rule46InvoiceResult(
+            safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+            invoice_no=inv_no,
+            invoice_date=request.invoice_date,
+            is_b2b=is_b2b,
+            place_of_supply=buyer_code,
+            supply_type=supply_type,
+            validation_errors=dedup_errors,
+            warnings=dedup_warnings,
+        )
     words = amount_to_indian_words(gst_res.total_paid)
     table_rows = gst_res.table_12a_b2b if is_b2b else gst_res.table_12b_b2c
 

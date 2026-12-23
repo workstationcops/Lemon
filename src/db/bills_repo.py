@@ -13,15 +13,17 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from src.db.base import ZERO, _new_uuid_id, _now_iso
+from src.db.base import ZERO, _new_uuid_id, _now_iso, _stored_draft
 from src.db.base import DatabaseCore
+from src.db.gstr2b_check import refresh_gstr2b_check
 from src.db.migrations import DEFAULT_COMPANY_ID, date_to_indian_fy, date_to_return_period, normalize_return_period, return_period_to_fy
+from src.db.sample_company import is_sample_company, move_sample_bill_aside
 from src.db.workspace_repo import WorkspaceRepository
 from src.engine.gst import _q
-from src.engine.gstr2b import reconcile_gstr2b
+from src.engine.gstr2b import _norm_relaxed_inv
 from src.engine.purchase_bills import reconcile_purchase_bill_batch
 from src.ingest.gstr2b_json import parse_gstr2b_json
-from src.schemas import BrandProfile, ExpenseCategory, PurchaseBillDraft, PurchaseBillResult, SafeEndState, StoredPurchaseBill, WorkspaceBillApproveRequest, WorkspaceStateResponse, default_return_period, default_today_ist
+from src.schemas import BrandProfile, ExpenseCategory, PurchaseBillDraft, PurchaseBillResult, SafeEndState, StoredPurchaseBill, WorkspaceBillApproveRequest, WorkspaceStateResponse, default_today_ist
 
 
 class BillsRepository:
@@ -67,6 +69,10 @@ class BillsRepository:
                     vendor_name = ?,
                     invoice_no = ?,
                     total_amount = ?,
+                    taxable_value = ?,
+                    cgst = ?,
+                    sgst = ?,
+                    igst = ?,
                     eligible_goods_itc = ?,
                     eligible_services_itc = ?,
                     blocked_itc = ?,
@@ -81,6 +87,10 @@ class BillsRepository:
                     res.vendor_name,
                     res.invoice_no,
                     str(_q(res.total_amount)),
+                    str(_q(res.taxable_value)),
+                    str(_q(res.cgst)),
+                    str(_q(res.sgst)),
+                    str(_q(res.igst)),
                     str(_q(res.eligible_goods_itc)),
                     str(_q(res.eligible_services_itc)),
                     str(_q(res.blocked_itc)),
@@ -90,71 +100,6 @@ class BillsRepository:
                 ),
             )
         return drafts
-
-
-
-    def refresh_latest_gstr2b_if_present(
-        self,
-        conn: sqlite3.Connection,
-        *,
-        company_id: str = DEFAULT_COMPANY_ID,
-        profile: BrandProfile,
-        drafts: list[PurchaseBillDraft],
-        booking_date: date | None = None,
-        return_period: str | None = None,
-    ) -> None:
-        if return_period:
-            row = conn.execute(
-                """
-                SELECT run_id, return_period, gstr2b_json FROM gstr2b_recon_runs
-                WHERE company_id = ? AND return_period = ?
-                ORDER BY rowid DESC LIMIT 1
-                """,
-                (company_id, return_period),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                """
-                SELECT run_id, return_period, gstr2b_json FROM gstr2b_recon_runs
-                WHERE company_id = ?
-                ORDER BY rowid DESC LIMIT 1
-                """,
-                (company_id,),
-            ).fetchone()
-        if row is None:
-            return
-        raw_2b = str(row["gstr2b_json"])
-        doc = parse_gstr2b_json(raw_2b)
-        recon = reconcile_gstr2b(
-            doc,
-            drafts,
-            brand_state=profile.brand_state,
-            brand_gstin=profile.brand_gstin,
-            booking_date=booking_date or default_today_ist(),
-            scope_to_return_period=True,
-        )
-        conn.execute(
-            """
-            UPDATE gstr2b_recon_runs
-            SET return_period = ?,
-                recipient_gstin = ?,
-                safe_end_state = ?,
-                safe_claimable_itc = ?,
-                at_risk_itc = ?,
-                recon_json = ?
-            WHERE run_id = ? AND company_id = ?
-            """,
-            (
-                recon.return_period or str(row["return_period"]) or default_return_period(),
-                recon.recipient_gstin or profile.brand_gstin,
-                recon.safe_end_state.value,
-                str(_q(recon.safe_claimable_itc_table_4a5)),
-                str(_q(recon.at_risk_itc_missing_or_mismatch)),
-                recon.model_dump_json(),
-                str(row["run_id"]),
-                company_id,
-            ),
-        )
 
 
 
@@ -224,11 +169,37 @@ class BillsRepository:
             )
 
             existing = conn.execute(
-                "SELECT sort_order, company_id FROM purchase_bills WHERE bill_id = ?",
+                "SELECT sort_order, company_id, draft_json, updated_at FROM purchase_bills WHERE bill_id = ?",
                 (bill_id,),
             ).fetchone()
             if existing is not None and str(existing["company_id"]) != cid:
-                raise ValueError(f"Bill '{bill_id}' belongs to a different company.")
+                owner_cid = str(existing["company_id"])
+                if is_sample_company(conn, owner_cid):
+                    # The sample company never blocks a real upload: re-label its copy.
+                    move_sample_bill_aside(conn, owner_cid, bill_id)
+                    existing = None
+                else:
+                    raise ValueError(f"Bill '{bill_id}' belongs to a different company.")
+            stored_received_on: date | None = None
+            if existing is not None:
+                stored_draft = _stored_draft(
+                    str(existing["draft_json"]), str(existing["updated_at"] or "")
+                )
+                stored_received_on = stored_draft.received_on
+                if stored_draft.credit_choice:
+                    merged_choices = dict(stored_draft.credit_choice)
+                    merged_choices.update(normalized_draft.credit_choice)
+                    normalized_draft = normalized_draft.model_copy(
+                        update={"credit_choice": merged_choices}
+                    )
+            resolved_received_on = (
+                stored_received_on
+                if stored_received_on is not None
+                else (normalized_draft.received_on or default_today_ist())
+            )
+            normalized_draft = normalized_draft.model_copy(
+                update={"received_on": resolved_received_on}
+            )
 
             conflict_id = self.check_unique_vendor_invoice_conflict(
                 conn,
@@ -257,8 +228,9 @@ class BillsRepository:
                         bill_id, sort_order, company_id, return_period, vendor_gstin, invoice_fy,
                         draft_json, result_json, safe_end_state,
                         posted_to_ledger, founder_approved, vendor_name, invoice_no,
-                        total_amount, eligible_goods_itc, eligible_services_itc, blocked_itc, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        total_amount, taxable_value, cgst, sgst, igst,
+                        eligible_goods_itc, eligible_services_itc, blocked_itc, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(bill_id) DO UPDATE SET
                         return_period = excluded.return_period,
                         vendor_gstin = excluded.vendor_gstin,
@@ -283,6 +255,10 @@ class BillsRepository:
                         normalized_draft.vendor_name.strip(),
                         norm_invoice_no,
                         str(_q(normalized_draft.total_amount)),
+                        str(_q(normalized_draft.taxable_value)),
+                        str(_q(normalized_draft.cgst)),
+                        str(_q(normalized_draft.sgst)),
+                        str(_q(normalized_draft.igst)),
                         "0.00",
                         "0.00",
                         "0.00",
@@ -301,7 +277,7 @@ class BillsRepository:
                 booking_date=booking_date,
                 now=now,
             )
-            self.refresh_latest_gstr2b_if_present(
+            refresh_gstr2b_check(
                 conn,
                 company_id=cid,
                 profile=profile,
@@ -348,13 +324,15 @@ class BillsRepository:
             cid = self._db._resolve_company_id(conn, company_id)
             resolved_cid = cid
             row = conn.execute(
-                "SELECT draft_json, return_period, invoice_fy FROM purchase_bills WHERE bill_id = ? AND company_id = ?",
+                "SELECT draft_json, return_period, invoice_fy, updated_at FROM purchase_bills WHERE bill_id = ? AND company_id = ?",
                 (target_id, cid),
             ).fetchone()
             if row is None:
                 return None, self._workspace.read_workspace_state_conn(conn, company_id=cid), f"Bill '{target_id}' was not found."
 
-            existing_draft = PurchaseBillDraft.model_validate_json(str(row["draft_json"]))
+            existing_draft = _stored_draft(
+                str(row["draft_json"]), str(row["updated_at"] or "")
+            )
             prev_period = str(row["return_period"] or "")
             prev_fy = str(row["invoice_fy"] or "")
             updates: dict[str, Any] = {"founder_approved": req.founder_approved}
@@ -375,26 +353,66 @@ class BillsRepository:
                 updates["invoice_date"] = None
             elif req.invoice_date is not None:
                 updates["invoice_date"] = req.invoice_date
+            if req.place_of_supply is not None:
+                updates["place_of_supply"] = req.place_of_supply.strip()
+            if req.hsn_or_sac is not None:
+                updates["hsn_or_sac"] = req.hsn_or_sac.strip()
+            if req.description is not None:
+                updates["description"] = req.description.strip()
+            if req.currency is not None:
+                updates["currency"] = req.currency.strip().upper()
+            if req.usd_amount is not None:
+                updates["usd_amount"] = _q(req.usd_amount)
+            if req.round_off is not None:
+                updates["round_off"] = _q(req.round_off)
+            if req.other_charges is not None:
+                updates["other_charges"] = _q(req.other_charges)
+            if req.founder_category is not None:
+                updates["founder_category"] = req.founder_category
+            if req.rcm_choice is not None:
+                updates["rcm_choice"] = req.rcm_choice
+            if req.claim_credit is not None:
+                updates["claim_credit"] = req.claim_credit
+            if req.buyer_gstin_on_bill is not None:
+                updates["buyer_gstin_on_bill"] = req.buyer_gstin_on_bill
 
             if req.fx_rate is not None:
                 updates["fx_rate"] = _q(req.fx_rate)
-                if (
-                    existing_draft.usd_amount > ZERO
-                    and req.taxable_value is None
-                    and req.total_amount is None
-                    and req.fx_rate > ZERO
-                ):
-                    recomputed_inr = _q(existing_draft.usd_amount * req.fx_rate)
-                    updates["taxable_value"] = recomputed_inr
-                    updates["total_amount"] = recomputed_inr
-                if (
-                    req.fx_rate_source is None
-                    and existing_draft.usd_amount > ZERO
-                    and _q(req.fx_rate) != _q(existing_draft.fx_rate)
-                ):
-                    updates["fx_rate_source"] = "Founder-confirmed GAAP / bank rate (CGST Rule 34(2))"
+            existing_currency = (existing_draft.currency or "INR").strip().upper() or "INR"
+            effective_currency = str(updates.get("currency", existing_currency)).strip().upper() or "INR"
+            effective_usd = updates.get("usd_amount", _q(existing_draft.usd_amount))
+            effective_fx = updates.get("fx_rate", _q(existing_draft.fx_rate))
+            fx_changed = (
+                "fx_rate" in updates
+                and updates["fx_rate"] != _q(existing_draft.fx_rate)
+            )
+            currency_changed = (
+                "currency" in updates and updates["currency"] != existing_currency
+            )
+            usd_changed = (
+                "usd_amount" in updates
+                and updates["usd_amount"] != _q(existing_draft.usd_amount)
+            )
+            if (
+                (fx_changed or currency_changed or usd_changed)
+                and (
+                    effective_currency not in {"INR", ""}
+                    or existing_currency not in {"INR", ""}
+                )
+                and effective_usd > ZERO
+                and effective_fx > ZERO
+                and req.taxable_value is None
+                and req.total_amount is None
+            ):
+                recomputed_inr = _q(effective_usd * effective_fx)
+                updates["taxable_value"] = recomputed_inr
+                updates["total_amount"] = recomputed_inr
             if req.fx_rate_source is not None:
                 updates["fx_rate_source"] = req.fx_rate_source.strip()
+            elif fx_changed and effective_usd > ZERO:
+                updates["fx_rate_source"] = (
+                    "Founder-confirmed GAAP / bank rate (CGST Rule 34(2))"
+                )
             if req.fx_rate_date is not None:
                 updates["fx_rate_date"] = req.fx_rate_date
 
@@ -474,13 +492,13 @@ class BillsRepository:
                 booking_date=req.booking_date,
                 now=now,
             )
-            self.refresh_latest_gstr2b_if_present(
+            refresh_gstr2b_check(
                 conn,
                 company_id=cid,
                 profile=profile,
                 drafts=drafts,
                 booking_date=req.booking_date,
-                return_period=bill_period or None,
+                return_period=bill_period,
             )
             res_row = conn.execute(
                 "SELECT result_json FROM purchase_bills WHERE bill_id = ?",
@@ -550,12 +568,12 @@ class BillsRepository:
             )
             profile = self._db._read_brand_profile(conn, company_id=cid)
             drafts = self.reconcile_and_sync_bills(conn, company_id=cid, profile=profile, now=now)
-            self.refresh_latest_gstr2b_if_present(
+            refresh_gstr2b_check(
                 conn,
                 company_id=cid,
                 profile=profile,
                 drafts=drafts,
-                return_period=bill_period or None,
+                return_period=bill_period,
             )
             self._db._insert_audit(
                 conn,
@@ -574,28 +592,176 @@ class BillsRepository:
 
 
 
+    def set_bill_credit_choice(
+        self,
+        bill_id: str,
+        return_period: str,
+        choice: str,
+        *,
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> PurchaseBillDraft:
+        """Save or clear one bill's credit choice for a return period."""
+        target_id = bill_id.strip()
+        period = normalize_return_period(return_period)
+        if not period:
+            raise ValueError("return_period must be MMYYYY (e.g. '122026').")
+        clean_choice = choice.strip().lower()
+        allowed = {"", "claim", "hold", "reject", "already_claimed"}
+        if clean_choice not in allowed:
+            raise ValueError(
+                "choice must be claim, hold, reject, already_claimed, or blank to remove."
+            )
+        if not target_id:
+            raise LookupError("Bill was not found.")
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                """
+                SELECT draft_json, result_json, updated_at
+                FROM purchase_bills
+                WHERE bill_id = ? AND company_id = ?
+                """,
+                (target_id, cid),
+            ).fetchone()
+            if row is None:
+                raise LookupError(f"Bill '{target_id}' was not found.")
+            now = _now_iso()
+            raw_result = str(row["result_json"] or "").strip()
+            if (
+                raw_result
+                and raw_result != "{}"
+                and PurchaseBillResult.model_validate_json(raw_result).is_rcm
+            ):
+                raise ValueError(
+                    "Reverse-charge bills pay GST in any case, so no credit choice can be saved."
+                )
+            draft = PurchaseBillDraft.model_validate_json(str(row["draft_json"]))
+            choices = dict(draft.credit_choice)
+            if clean_choice:
+                choices[period] = clean_choice
+            else:
+                choices.pop(period, None)
+            updated = draft.model_copy(update={"credit_choice": choices})
+            conn.execute(
+                """
+                UPDATE purchase_bills
+                SET draft_json = ?, updated_at = ?
+                WHERE bill_id = ? AND company_id = ?
+                """,
+                (updated.model_dump_json(), now, target_id, cid),
+            )
+            action_label = clean_choice or "cleared"
+            self._db._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="purchase_bill",
+                entity_id=target_id,
+                action="bill_credit_choice_saved",
+                actor=actor,
+                detail=(
+                    f"Bill {target_id} credit choice for {period}: {action_label}."
+                ),
+                created_at=now,
+            )
+        return updated
+
     def get_period_stored_bills(
         self,
         *,
         return_period: str,
         company_id: str | None = None,
     ) -> list[StoredPurchaseBill]:
-        """Return persisted purchase bills for a company and MMYYYY return period."""
+        """Return persisted purchase bills for a company and MMYYYY return period.
+
+        Also includes eligible prior-period booked bills when they appear on the
+        latest saved GSTR-2B for this period (Sec 16(4) deadline enforced by the engine),
+        so late supplier GSTR-1 filings match automatically during GSTR-3B replay
+        without manual carry-forward IDs.
+        """
         period = normalize_return_period(return_period)
         if not period:
             raise ValueError("return_period must be MMYYYY (e.g. '122026').")
         with self._db._connect() as conn:
             cid = self._db._resolve_company_id(conn, company_id)
-            rows = conn.execute(
+            rows: list[Any] = list(
+                conn.execute(
+                    """
+                    SELECT bill_id, draft_json, result_json, updated_at,
+                           company_id, return_period, invoice_fy, sort_order
+                    FROM purchase_bills
+                    WHERE company_id = ? AND return_period = ?
+                    ORDER BY sort_order ASC
+                    """,
+                    (cid, period),
+                ).fetchall()
+            )
+            extra_rows: list[Any] = []
+            g2b_row = conn.execute(
                 """
-                SELECT bill_id, draft_json, result_json, updated_at,
-                       company_id, return_period, invoice_fy
-                FROM purchase_bills
+                SELECT gstr2b_json FROM gstr2b_recon_runs
                 WHERE company_id = ? AND return_period = ?
-                ORDER BY sort_order ASC
+                ORDER BY rowid DESC LIMIT 1
                 """,
                 (cid, period),
-            ).fetchall()
+            ).fetchone()
+            if g2b_row is not None:
+                doc = parse_gstr2b_json(str(g2b_row["gstr2b_json"] or ""))
+                match_keys = {
+                    (
+                        row.supplier_gstin.strip().upper(),
+                        _norm_relaxed_inv(row.invoice_no),
+                    )
+                    for row in (*doc.invoices, *doc.credit_debit_notes)
+                    if row.invoice_no.strip()
+                }
+                if match_keys:
+                    candidates = conn.execute(
+                        """
+                        SELECT bill_id, draft_json, result_json, updated_at,
+                               company_id, return_period, invoice_fy, sort_order
+                        FROM purchase_bills
+                        WHERE company_id = ? AND return_period != ?
+                        ORDER BY sort_order ASC
+                        """,
+                        (cid, period),
+                    ).fetchall()
+                    for candidate in candidates:
+                        raw_result = str(candidate["result_json"] or "").strip()
+                        if not raw_result or raw_result == "{}":
+                            continue
+                        draft = _stored_draft(
+                            str(candidate["draft_json"]),
+                            str(candidate["updated_at"] or ""),
+                        )
+                        if draft.invoice_date is None:
+                            continue
+                        key = (
+                            draft.vendor_gstin.strip().upper(),
+                            _norm_relaxed_inv(draft.invoice_no),
+                        )
+                        if key not in match_keys:
+                            continue
+                        result = PurchaseBillResult.model_validate_json(raw_result)
+                        if (
+                            not result.posted_to_ledger
+                            or result.is_rcm
+                            or result.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
+                        ):
+                            continue
+                        # Prior-period bill already posted in an earlier month: keep it
+                        # matchable for GSTR-2B replay without re-counting its ledger
+                        # postings or RCM again in this period's filing compiler loops.
+                        prior_row = dict(candidate)
+                        prior_row["result_json"] = result.model_copy(
+                            update={"posted_to_ledger": False}
+                        ).model_dump_json()
+                        extra_rows.append(prior_row)
+                    if extra_rows:
+                        rows = list(rows) + extra_rows
+                        rows.sort(
+                            key=lambda r: (int(r["sort_order"]), str(r["bill_id"]))
+                        )
             doc_ids = {
                 str(r["bill_id"])
                 for r in conn.execute(
@@ -608,7 +774,7 @@ class BillsRepository:
             raw_result = str(row["result_json"] or "").strip()
             if not raw_result or raw_result == "{}":
                 continue
-            draft = PurchaseBillDraft.model_validate_json(str(row["draft_json"]))
+            draft = _stored_draft(str(row["draft_json"]), str(row["updated_at"]))
             result = PurchaseBillResult.model_validate_json(raw_result)
             bill_id = str(row["bill_id"])
             stored.append(
@@ -870,9 +1036,7 @@ class BillsRepository:
                 drafts = self.reconcile_and_sync_bills(
                     conn, company_id=cid, profile=profile, now=now
                 )
-                self.refresh_latest_gstr2b_if_present(
-                    conn, company_id=cid, profile=profile, drafts=drafts
-                )
+                refresh_gstr2b_check(conn, company_id=cid, profile=profile, drafts=drafts)
                 self._db._insert_audit(
                     conn,
                     company_id=cid,

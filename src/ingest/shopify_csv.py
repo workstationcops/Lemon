@@ -4,14 +4,32 @@ from __future__ import annotations
 
 import csv
 import re
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal, InvalidOperation
 from io import StringIO
+from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from src.schema import PaymentMode, ShopifyOrder, ShopifyOrderLine
+from src.ingest.sales_files import (
+    AmountTooLargeError,
+    SalesFileError,
+    canonical_lookup,
+    canonicalize_row,
+    first_present_with_key,
+    read_csv_rows,
+    too_large_text,
+)
+from src.schema import (
+    MAX_SAFE_MONEY,
+    PaymentMode,
+    ShopifyOrder,
+    ShopifyOrderLine,
+    ShopifyTaxLine,
+)
 
 ZERO = Decimal("0.00")
+SHOPIFY_FILE_LABEL = "Shopify orders file"
 
 try:
     IST_TZ: tzinfo = ZoneInfo("Asia/Kolkata")
@@ -155,9 +173,121 @@ INDIAN_STATE_CODES: dict[str, str] = {
 }
 
 
+_PAYMENT_REFERENCE_SPLIT_PATTERN = re.compile(r"[,;+|\s]+")
+_TAX_PERCENTAGE_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_CGST_SGST_UTGST_PATTERN = re.compile(r"\b(?:CGST|SGST|UTGST)\b", re.IGNORECASE)
+
+SHOPIFY_KNOWN_COLUMNS: frozenset[str] = frozenset(
+    {
+        "Name",
+        "Email",
+        "Financial Status",
+        "Paid at",
+        "Fulfillment Status",
+        "Fulfilled at",
+        "Accepts Marketing",
+        "Currency",
+        "Subtotal",
+        "Shipping",
+        "Taxes",
+        "Total",
+        "Discount Code",
+        "Discount Amount",
+        "Shipping Method",
+        "Created at",
+        "Lineitem quantity",
+        "Lineitem name",
+        "Lineitem price",
+        "Lineitem compare at price",
+        "Lineitem sku",
+        "Lineitem requires shipping",
+        "Lineitem taxable",
+        "Lineitem fulfillment status",
+        "Billing Name",
+        "Billing Street",
+        "Billing City",
+        "Billing Zip",
+        "Billing Province",
+        "Billing Country",
+        "Billing Phone",
+        "Shipping Name",
+        "Shipping Street",
+        "Shipping City",
+        "Shipping Zip",
+        "Shipping Province",
+        "Shipping Country",
+        "Shipping Phone",
+        "Notes",
+        "Note Attributes",
+        "Cancelled at",
+        "Payment Method",
+        "Payment Reference",
+        "Refunded Amount",
+        "Vendor",
+        "Outstanding Balance",
+        "Employee",
+        "Location",
+        "Device ID",
+        "Id",
+        "Tags",
+        "Risk Level",
+        "Source",
+        "Lineitem discount",
+        "Tax 1 Name",
+        "Tax 1 Value",
+        "Tax 2 Name",
+        "Tax 2 Value",
+        "Tax 3 Name",
+        "Tax 3 Value",
+        "Tax 4 Name",
+        "Tax 4 Value",
+        "Tax 5 Name",
+        "Tax 5 Value",
+        "Phone",
+        "Receipt Number",
+        "Duties",
+        "Billing Province Name",
+        "Shipping Province Name",
+        "Payment ID",
+        "Payment Terms Name",
+        "Next Payment Due At",
+        "Payment References",
+        "Order ID",
+        "Product",
+        "SKU",
+        "HSN",
+        "Lineitem hsn",
+        "Payment Gateway",
+        "Buyer GSTIN",
+        "GSTIN",
+        "Order Date",
+        "Refund Amount",
+    }
+)
+
+SHOPIFY_REQUIRED: tuple[tuple[str, ...], ...] = (
+    ("Name", "Order ID", "Id"),
+    ("Created at", "Paid at", "Order Date"),
+    ("Taxes",),
+    ("Total",),
+)
+_SHOPIFY_CANONICAL_HEADERS = canonical_lookup(SHOPIFY_KNOWN_COLUMNS)
+
+
 def normalize_order_id(raw_id: str) -> str:
     """Normalize order identifiers (#1001, 1001, ' #1001 ') to canonical uppercase key."""
     return raw_id.strip().lstrip("#").strip().upper()
+
+
+def normalize_country(raw: str) -> str:
+    """Normalize country names to ISO-style codes (India aliases become 'IN')."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    upper = cleaned.upper()
+    if upper in {"IN", "IND", "INDIA", "BHARAT"}:
+        return "IN"
+    return upper
 
 
 def normalize_state_code(raw_state: str) -> str:
@@ -192,6 +322,8 @@ def parse_decimal(raw: str | None, default: Decimal = ZERO) -> Decimal:
         raise ValueError(f"Invalid Decimal monetary value: {raw!r}") from exc
     if not value.is_finite():
         raise ValueError(f"Non-finite Decimal monetary value is forbidden: {raw!r}")
+    if value.copy_abs() >= MAX_SAFE_MONEY:
+        raise AmountTooLargeError(raw.strip())
     return value
 
 
@@ -333,38 +465,115 @@ def parse_shopify_orders_csv(csv_text: str) -> list[dict[str, Decimal | str]]:
     return rows
 
 
-def parse_shopify_orders(
-    csv_text: str,
-    default_date: date | None = None,
+def _row_number(
+    raw: Mapping[str, str | None],
+    keys: tuple[str, ...],
+    row_number: int,
+    default: Decimal,
+) -> Decimal:
+    key, value = first_present_with_key(raw, *keys)
+    if not key:
+        return default
+    try:
+        return parse_decimal(value, default)
+    except ValueError as exc:
+        problem = "is too large" if isinstance(exc, AmountTooLargeError) else "is not a number"
+        raise SalesFileError(
+            f"Row {row_number} of the {SHOPIFY_FILE_LABEL}: '{value}' in the column "
+            f"'{key}' {problem}. Fix it or export the file again.",
+            code="BAD_VALUE",
+            row=row_number,
+            column=key,
+        ) from exc
+
+
+def _extract_tax_rate_pct(name: str) -> Decimal | None:
+    matches = _TAX_PERCENTAGE_PATTERN.findall(name)
+    if not matches:
+        return None
+    rate = Decimal(matches[-1])
+    if _CGST_SGST_UTGST_PATTERN.search(name):
+        rate = rate * Decimal("2")
+    return rate if rate <= Decimal("100") else None
+
+
+def _extract_payment_references(
+    raw: Mapping[str, str | None],
+) -> tuple[str, ...]:
+    references: list[str] = []
+    seen: set[str] = set()
+    for field_name in ("Payment References", "Payment Reference", "Payment ID"):
+        value = raw.get(field_name)
+        if value is None:
+            continue
+        for token in _PAYMENT_REFERENCE_SPLIT_PATTERN.split(str(value)):
+            if len(token) < 6 or token in seen:
+                continue
+            seen.add(token)
+            references.append(token)
+    return tuple(references)
+
+
+def _tax_lines_from_row(
+    raw: Mapping[str, str | None],
+    row_number: int,
+) -> tuple[ShopifyTaxLine, ...]:
+    tax_lines: list[ShopifyTaxLine] = []
+    for index in range(1, 6):
+        name_key = f"Tax {index} Name"
+        value_key = f"Tax {index} Value"
+        name = str(raw.get(name_key) or "").strip()
+        raw_value = raw.get(value_key)
+        value_present = raw_value is not None and str(raw_value).strip() != ""
+        if not name and not value_present:
+            continue
+        amount = _row_number(raw, (value_key,), row_number, ZERO)
+        tax_lines.append(
+            ShopifyTaxLine(
+                name=name,
+                rate_pct=_extract_tax_rate_pct(name),
+                amount=amount,
+            )
+        )
+    return tuple(tax_lines)
+
+
+def _orders_from_rows(
+    rows: Iterable[tuple[int, Mapping[str, str | None]]],
 ) -> list[ShopifyOrder]:
-    """Parse full Shopify Orders export CSV, grouping continuation line-item rows safely.
-
-    Only rows with blank Financial Status AND blank Total are merged as continuation
-    SKUs of the preceding order. Duplicate full order rows (with populated Total or
-    Financial Status) are preserved as separate ShopifyOrder records so the reconciler
-    can explicitly flag DUPLICATE_SHOPIFY_ORDER instead of silently dropping them.
-    """
-    if not csv_text or not csv_text.strip():
-        return []
-
-    _ = default_date  # preserved for API compatibility; invalid dates never silently fall back
-    reader = csv.DictReader(StringIO(csv_text.lstrip("\ufeff")))
-
     entries: list[dict[str, object]] = []
     last_entry_by_key: dict[str, dict[str, object]] = {}
 
-    for raw in reader:
-        raw_name = (raw.get("Name") or raw.get("Order ID") or raw.get("Id") or "").strip()
+    for row_number, raw in rows:
+        raw_name_text = str(raw.get("Name") or "").strip()
+        raw_order_id_text = str(raw.get("Order ID") or "").strip()
+        raw_id_text = str(raw.get("Id") or "").strip()
+        raw_name = raw_name_text or raw_order_id_text or raw_id_text
         if not raw_name:
             continue
         key = normalize_order_id(raw_name)
+        shopify_id = raw_id_text if (raw_name_text or raw_order_id_text) else ""
 
-        line_name = (raw.get("Lineitem name") or raw.get("Product") or "").strip()
-        line_sku = (raw.get("Lineitem sku") or raw.get("SKU") or "").strip()
-        line_qty = parse_decimal(raw.get("Lineitem quantity"), Decimal("1"))
-        line_price = parse_decimal(raw.get("Lineitem price"), ZERO)
-        line_discount = parse_decimal(raw.get("Lineitem discount"), ZERO)
-        line_hsn = (raw.get("HSN") or raw.get("Lineitem hsn") or "").strip()
+        line_name = str(raw.get("Lineitem name") or raw.get("Product") or "").strip()
+        line_sku = str(raw.get("Lineitem sku") or raw.get("SKU") or "").strip()
+        line_qty = _row_number(
+            raw, ("Lineitem quantity",), row_number, Decimal("1")
+        )
+        line_price = _row_number(raw, ("Lineitem price",), row_number, ZERO)
+        line_discount = _row_number(raw, ("Lineitem discount",), row_number, ZERO)
+        if (line_qty * line_price).copy_abs() >= MAX_SAFE_MONEY:
+            price_text = str(raw.get("Lineitem price") or "").strip()
+            raise SalesFileError(
+                f"Row {row_number} of the {SHOPIFY_FILE_LABEL}: quantity times "
+                + too_large_text(price_text, "Lineitem price"),
+                code="BAD_VALUE",
+                row=row_number,
+                column="Lineitem price",
+            )
+        line_hsn = str(raw.get("HSN") or raw.get("Lineitem hsn") or "").strip()
+        line_taxable = {"true": True, "false": False}.get(
+            str(raw.get("Lineitem taxable") or "").strip().lower()
+        )
 
         line_obj = (
             ShopifyOrderLine(
@@ -374,13 +583,14 @@ def parse_shopify_orders(
                 unit_price=line_price,
                 line_discount=line_discount,
                 hsn_code=line_hsn,
+                taxable=line_taxable,
             )
             if (line_name or line_sku)
             else None
         )
 
-        raw_financial = (raw.get("Financial Status") or "").strip()
-        raw_total = (raw.get("Total") or "").strip()
+        raw_financial = str(raw.get("Financial Status") or "").strip()
+        raw_total = str(raw.get("Total") or "").strip()
         is_continuation_row = key in last_entry_by_key and not raw_financial and not raw_total
 
         if is_continuation_row:
@@ -392,23 +602,33 @@ def parse_shopify_orders(
             continue
 
         financial_status = raw_financial.lower()
-        fulfillment_status = (raw.get("Fulfillment Status") or "").strip().lower()
-        cancelled_at_raw = (raw.get("Cancelled at") or "").strip()
+        fulfillment_status = str(raw.get("Fulfillment Status") or "").strip().lower()
+        cancelled_at_raw = str(raw.get("Cancelled at") or "").strip()
         if cancelled_at_raw and not fulfillment_status:
             fulfillment_status = "cancelled"
 
-        payment_gateway = (
-            raw.get("Payment Method")
-            or raw.get("Payment Gateway")
-            or raw.get("Payment References")
-            or ""
+        payment_gateway = str(
+            raw.get("Payment Method") or raw.get("Payment Gateway") or ""
         ).strip()
-        tags = (raw.get("Tags") or "").strip()
-        notes = (raw.get("Notes") or "").strip()
-        note_attrs = (raw.get("Note Attributes") or "").strip()
-        explicit_gstin = (raw.get("Buyer GSTIN") or raw.get("GSTIN") or "").strip()
+        tags = str(raw.get("Tags") or "").strip()
+        notes = str(raw.get("Notes") or "").strip()
+        note_attrs = str(raw.get("Note Attributes") or "").strip()
+        explicit_gstin = str(raw.get("Buyer GSTIN") or raw.get("GSTIN") or "").strip()
 
         buyer_gstin = extract_gstin_from_text(explicit_gstin, note_attrs, notes, tags)
+
+        shipping_country_raw = str(raw.get("Shipping Country") or "")
+        shipping_province_raw = str(raw.get("Shipping Province") or "")
+        shipping_province_name_raw = str(raw.get("Shipping Province Name") or "")
+        if not (
+            shipping_country_raw.strip()
+            or shipping_province_raw.strip()
+            or shipping_province_name_raw.strip()
+        ):
+            country = normalize_country(str(raw.get("Billing Country") or ""))
+        else:
+            country = normalize_country(shipping_country_raw)
+
         buyer_state_raw = (
             raw.get("Shipping Province")
             or raw.get("Shipping Province Name")
@@ -416,7 +636,11 @@ def parse_shopify_orders(
             or raw.get("Billing Province Name")
             or ""
         )
-        buyer_name = (
+        buyer_state = normalize_state_code(str(buyer_state_raw))
+        if country and country != "IN":
+            buyer_state = ""
+
+        buyer_name = str(
             raw.get("Shipping Name") or raw.get("Billing Name") or raw.get("Email") or ""
         ).strip()
 
@@ -447,9 +671,18 @@ def parse_shopify_orders(
                     f"{date_parse_error}; {cancelled_err}" if date_parse_error else cancelled_err
                 )
 
-        refunded_raw = raw.get("Refunded Amount")
-        if refunded_raw is None:
-            refunded_raw = raw.get("Refund Amount")
+        if raw.get("Refunded Amount") is not None:
+            refunded_keys: tuple[str, ...] = ("Refunded Amount",)
+        elif raw.get("Refund Amount") is not None:
+            refunded_keys = ("Refund Amount",)
+        else:
+            refunded_keys = ()
+        refunded_amount = (
+            _row_number(raw, refunded_keys, row_number, ZERO) if refunded_keys else ZERO
+        )
+
+        payment_references = _extract_payment_references(raw)
+        tax_lines = _tax_lines_from_row(raw, row_number)
 
         entry: dict[str, object] = {
             "order_id": raw_name,
@@ -463,15 +696,19 @@ def parse_shopify_orders(
             "payment_mode": _detect_payment_mode(payment_gateway, financial_status, tags),
             "payment_gateway": payment_gateway,
             "buyer_name": buyer_name,
-            "buyer_state": normalize_state_code(buyer_state_raw),
+            "buyer_state": buyer_state,
             "buyer_gstin": buyer_gstin,
-            "subtotal": parse_decimal(raw.get("Subtotal"), ZERO),
-            "shipping": parse_decimal(raw.get("Shipping"), ZERO),
-            "discount_amount": parse_decimal(raw.get("Discount Amount"), ZERO),
-            "taxes": parse_decimal(raw.get("Taxes"), ZERO),
-            "total": parse_decimal(raw.get("Total"), ZERO),
-            "refunded_amount": parse_decimal(refunded_raw, ZERO),
-            "currency": (raw.get("Currency") or "INR").strip().upper() or "INR",
+            "shopify_id": shopify_id,
+            "shipping_country": country,
+            "payment_references": payment_references,
+            "tax_lines": tax_lines,
+            "subtotal": _row_number(raw, ("Subtotal",), row_number, ZERO),
+            "shipping": _row_number(raw, ("Shipping",), row_number, ZERO),
+            "discount_amount": _row_number(raw, ("Discount Amount",), row_number, ZERO),
+            "taxes": _row_number(raw, ("Taxes",), row_number, ZERO),
+            "total": _row_number(raw, ("Total",), row_number, ZERO),
+            "refunded_amount": refunded_amount,
+            "currency": str(raw.get("Currency") or "INR").strip().upper() or "INR",
             "notes": notes,
             "lines": [line_obj] if line_obj else [],
         }
@@ -498,6 +735,10 @@ def parse_shopify_orders(
                 buyer_name=str(entry["buyer_name"]),
                 buyer_state=str(entry["buyer_state"]),
                 buyer_gstin=str(entry["buyer_gstin"]),
+                shopify_id=str(entry["shopify_id"]),
+                shipping_country=str(entry["shipping_country"]),
+                payment_references=cast(tuple[str, ...], entry["payment_references"]),
+                tax_lines=cast(tuple[ShopifyTaxLine, ...], entry["tax_lines"]),
                 subtotal=entry["subtotal"],  # type: ignore[arg-type]
                 shipping=entry["shipping"],  # type: ignore[arg-type]
                 discount_amount=entry["discount_amount"],  # type: ignore[arg-type]
@@ -510,3 +751,45 @@ def parse_shopify_orders(
             )
         )
     return orders
+
+
+def read_shopify_orders(csv_text: str) -> list[ShopifyOrder]:
+    """Strictly validate and parse a Shopify orders export CSV."""
+    rows = read_csv_rows(
+        csv_text,
+        file_label=SHOPIFY_FILE_LABEL,
+        known_columns=SHOPIFY_KNOWN_COLUMNS,
+        required=SHOPIFY_REQUIRED,
+    )
+    orders = _orders_from_rows(rows)
+    if not orders:
+        raise SalesFileError(
+            "The Shopify orders file has no orders in it. Choose the right dates in "
+            "Shopify and export again.",
+            code="NO_ORDERS",
+        )
+    return orders
+
+
+def parse_shopify_orders(
+    csv_text: str,
+    default_date: date | None = None,
+) -> list[ShopifyOrder]:
+    """Parse full Shopify Orders export CSV, grouping continuation line-item rows safely.
+
+    Only rows with blank Financial Status AND blank Total are merged as continuation
+    SKUs of the preceding order. Duplicate full order rows (with populated Total or
+    Financial Status) are preserved as separate ShopifyOrder records so the reconciler
+    can explicitly flag DUPLICATE_SHOPIFY_ORDER instead of silently dropping them.
+    """
+    if not csv_text or not csv_text.strip():
+        return []
+
+    _ = default_date  # preserved for API compatibility; invalid dates never silently fall back
+    reader = csv.DictReader(StringIO(csv_text.lstrip("\ufeff")))
+    return _orders_from_rows(
+        (
+            (reader.line_num, canonicalize_row(raw, _SHOPIFY_CANONICAL_HEADERS))
+            for raw in reader
+        )
+    )

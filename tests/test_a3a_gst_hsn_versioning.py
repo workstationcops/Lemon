@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import app, set_workspace_store
 from src.db.migrations import LATEST_SCHEMA_VERSION, get_schema_version
 from src.db.store import WorkspaceStore
@@ -77,6 +78,9 @@ def _contains_float(value: object) -> bool:
     if isinstance(value, list):
         return any(_contains_float(v) for v in value)
     return False
+
+
+setUpModule = hold_december_2026
 
 
 class TestA3aStateNormalizationAndCGSTInvariant(unittest.TestCase):
@@ -324,7 +328,13 @@ class TestA3aEffectiveDateVersioning(unittest.TestCase):
                 hsn_code="640299", mrp="1500.00", supply_date=date(2022, 6, 1)
             )
         )
-        self.assertEqual(res_shoe_2022.items[0].gst_rate, Decimal("0.12"))
+        self.assertEqual(res_shoe_2022.items[0].gst_rate, Decimal("0.18"))
+        res_shoe_2022_low = compute_d2c_gst(
+            _single_item_request(
+                hsn_code="640299", mrp="999.00", supply_date=date(2022, 6, 1)
+            )
+        )
+        self.assertEqual(res_shoe_2022_low.items[0].gst_rate, Decimal("0.12"))
         res_shoe_low_2026 = compute_d2c_gst(
             _single_item_request(
                 hsn_code="640299", mrp="1500.00", supply_date=date(2026, 1, 1)
@@ -410,7 +420,7 @@ class TestA3aCatalogIntegrityAndExpansion(unittest.TestCase):
 
         for entry in entries:
             self.assertTrue(entry.code.isascii() and entry.code.isdigit())
-            self.assertEqual(len(entry.code), 6)
+            self.assertIn(len(entry.code), (6, 8))
             self.assertTrue(entry.rate_schedules, f"{entry.code} missing rate_schedules")
             for num in (
                 entry.flat_rate,

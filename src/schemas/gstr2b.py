@@ -248,11 +248,13 @@ class GSTR2BReconResult(BaseModel):
     rcm_self_assessed_count: int = 0
     safe_claimable_itc_table_4a5: Decimal = Field(default=Decimal("0.00"))
     rcm_itc_table_4a3: Decimal = Field(default=Decimal("0.00"))
+    rcm_itc_table_4a2: Decimal = Field(default=Decimal("0.00"))
     at_risk_itc_missing_or_mismatch: Decimal = Field(default=Decimal("0.00"))
     ineligible_itc_table_4d1: Decimal = Field(default=Decimal("0.00"))
     unbooked_only_in_2b_itc: Decimal = Field(default=Decimal("0.00"))
     cdnr_net_itc_adjustment: Decimal = Field(default=Decimal("0.00"))
     net_itc_reversal_table_4b: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_sec_17_5_reversal: Decimal = Field(default=Decimal("0.00"))
     items: tuple[GSTR2BMatchItem, ...] = ()
     whatsapp_nudges: tuple[VendorWhatsAppNudge, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
@@ -267,6 +269,8 @@ class GSTR2BReconResult(BaseModel):
     gstr3b_table_totals: dict[str, Decimal] = Field(default_factory=dict)
     gstr3b_table_heads: dict[str, GSTR2BTaxHeads] = Field(default_factory=dict)
     near_match_suggestions: tuple[GSTR2BNearMatchSuggestion, ...] = ()
+    credit_choice_notes: tuple[str, ...] = ()
+    bills_signature: str = ""
 
 
 class CAPackFormat(str, Enum):

@@ -1,13 +1,13 @@
-"""Deterministic Compliance Calendar, Regulatory Alerts & Honest Govt Schemes Engine (Feature F10).
+"""Deterministic Compliance Calendar, Regulatory Alerts & Honest Govt Schemes Engine.
 
 Pure symbolic Decimal engine (zero AI/HTTP imports, zero float literals or float() calls):
 - Builds entity-, state-, and turnover-aware Indian statutory calendars:
   * GST monthly vs QRMP Group 1 (22nd) vs Group 2 (24th) & GSTR-9/9C
   * Annual Export LUT (Form GST RFD-11) before March 31
-  * Income Tax Rule 30 TDS deposits (7th, and April 30 for March), Form 26Q & Form 16A
+  * Income Tax Rule 30 TDS deposits (7th, and April 30 for March), Form 26Q/140 & Form 16A/131
   * Advance Tax & ITR (Jul 31 non-audit vs Oct 31 audit/company)
   * Entity-aware ROC / MCA (Pvt Ltd vs OPC 180-day Sep 27 AOC-4 vs LLP Rule 24)
-- Evaluates ledger-triggered 2025-2026 Indian D2C regulatory alerts with optional SQLite hydration
+- Evaluates ledger-triggered 2025-2026 Indian D2C regulatory alerts with optional workspace hydration
 - Evaluates 7 government schemes with strict honesty (Sole Prop TM/DPIIT exclusions,
   Pure Trader NIC 47912 IPR/43B(h) exclusions, Medium MSME exclusions, Sec 80-IAC reality)
 """
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import re
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
@@ -55,12 +56,14 @@ from src.schema import (
     ReconciliationException,
     RegulatoryAlertItem,
     RegulatoryFeedResult,
+    ReverseChargeKind,
     SafeEndState,
     SchemeEligibilityStatus,
     TriageBucket,
     WorkspaceComplianceSignals,
     WorkspaceStateResponse,
 )
+from src.schemas.tds import tds_form_name
 
 ROOT = get_resource_root()
 RULES_DATASET_PATH = ROOT / "datasets" / "compliance_rules_2026.json"
@@ -72,6 +75,80 @@ TWO_CRORE = Decimal("20000000.00")
 FIVE_CRORE = Decimal("50000000.00")
 FOUR_CRORE = Decimal("40000000.00")
 HUNDRED_CRORE = Decimal("1000000000.00")
+
+_FEATURE_SCREEN_ORDER: tuple[str, ...] = (
+    "Money & Tax, Monthly Filing",
+    "Money & Tax, Monthly Filing",
+    "Money & Tax, Helpers",
+    "To-Do",
+    "Money & Tax, Monthly Filing",
+    "To-Do",
+    "Money & Tax, Helpers",
+    "Money & Tax, Helpers",
+    "Money & Tax, Monthly Filing",
+    "Money & Tax, Helpers",
+    "Money & Tax, Helpers",
+    "Money & Tax, Monthly Filing",
+    "Money & Tax, Helpers",
+)
+
+
+def _founder_screen_text(text: str) -> str:
+    """Replace internal feature codes with the real founder-facing screen names."""
+
+    def _replace(match: re.Match[str]) -> str:
+        idx = int(match.group(0)[1:])
+        if 1 <= idx <= len(_FEATURE_SCREEN_ORDER):
+            return _FEATURE_SCREEN_ORDER[idx - 1]
+        return "the right screen"
+
+    return re.sub(
+        r"\bSQLite\s+books\b", "books", re.sub(
+            r"\bF(?:0[1-9]|1[0-3])\b", _replace, str(text or "")
+        )
+    )
+
+
+def _modern_alert_text(text: str, on_date: date) -> str:
+    """Apply new statutory form names and table labels to dataset alert wording."""
+    out = _founder_screen_text(text)
+    for legacy, code in (
+        ("26Q", "26Q"),
+        ("27Q", "27Q"),
+        ("16A", "16A"),
+        ("15CA", "15CA"),
+        ("15CB", "15CB"),
+        ("10F", "10F"),
+    ):
+        out = re.sub(
+            rf"\bForm {legacy}\b",
+            tds_form_name(code, on_date),
+            out,
+        )
+    out = out.replace("Table 4(D)(1)", "Table 4(B)(1)")
+    out = out.replace("Table 4(A)(3)", "Table 4(A)(2)")
+    return out
+
+
+def _fmt_inr(amount: Decimal) -> str:
+    """Format Decimal as exact Indian comma-grouped Rupee string without floats."""
+    q = _q(amount)
+    sign = "-" if q < ZERO else ""
+    abs_str = f"{abs(q):.2f}"
+    int_part, frac_part = abs_str.split(".")
+    if len(int_part) <= 3:
+        grouped = int_part
+    else:
+        last3 = int_part[-3:]
+        rest = int_part[:-3]
+        chunks: list[str] = []
+        while len(rest) > 2:
+            chunks.append(rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            chunks.append(rest)
+        grouped = ",".join(reversed(chunks)) + "," + last3
+    return f"{sign}Rs {grouped}.{frac_part}"
 
 # Exact CBIC Notification No. 76/2020-CT QRMP GSTR-3B due-date state groups
 QRMP_GROUP_1_STATES = frozenset(
@@ -140,19 +217,31 @@ def load_sample_compliance_profile() -> dict[str, Any]:
 
 
 def extract_workspace_signals(ws: WorkspaceStateResponse) -> WorkspaceComplianceSignals:
-    """Summarize live SQLite workspace books into exact Decimal signals without altering DB."""
+    """Summarize live workspace books into exact Decimal signals without altering DB."""
     has_foreign_saas = False
+    has_reverse_charge = False
     has_meta_india = False
     meta_total = ZERO
     has_sec_17_5 = False
     has_inv_or_pack = False
-    pending_rcm = ZERO
+    verified_rcm_total = ZERO
+    pending_rcm_igst = ZERO
+    pending_rcm_total = ZERO
 
     all_bills = (*ws.verified_bills, *ws.pending_bills)
     for bill in all_bills:
         res = bill.result
-        if res.category == ExpenseCategory.FOREIGN_SAAS_RCM or res.is_rcm:
+        if (
+            res.rcm_kind == ReverseChargeKind.IMPORT_OF_SERVICES
+            or res.category == ExpenseCategory.FOREIGN_SAAS_RCM
+            or (
+                res.is_rcm
+                and (res.currency or "").strip().upper() == "USD"
+            )
+        ):
             has_foreign_saas = True
+        if res.is_rcm:
+            has_reverse_charge = True
         if res.category == ExpenseCategory.META_ADS_SERVICE:
             has_meta_india = True
             meta_total += _q(res.total_amount)
@@ -161,9 +250,24 @@ def extract_workspace_signals(ws: WorkspaceStateResponse) -> WorkspaceCompliance
         if res.category in {ExpenseCategory.INVENTORY_GOODS, ExpenseCategory.PACKAGING_GOODS}:
             has_inv_or_pack = True
 
+    for v_bill in ws.verified_bills:
+        v_res = v_bill.result
+        if v_res.is_rcm:
+            verified_rcm_total += (
+                v_res.rcm_igst_payable
+                + v_res.rcm_cgst_payable
+                + v_res.rcm_sgst_payable
+            )
+
     for p_bill in ws.pending_bills:
-        if p_bill.result.is_rcm:
-            pending_rcm += _q(p_bill.result.rcm_igst_payable)
+        p_res = p_bill.result
+        if p_res.is_rcm:
+            pending_rcm_igst += _q(p_res.rcm_igst_payable)
+            pending_rcm_total += (
+                p_res.rcm_igst_payable
+                + p_res.rcm_cgst_payable
+                + p_res.rcm_sgst_payable
+            )
 
     at_risk_2b = (
         _q(ws.latest_gstr2b_recon.at_risk_itc_missing_or_mismatch)
@@ -182,7 +286,10 @@ def extract_workspace_signals(ws: WorkspaceStateResponse) -> WorkspaceCompliance
         pending_approval_count=ws.pending_approval_count,
         has_foreign_saas_bills=has_foreign_saas,
         verified_rcm_igst_payable=_q(ws.verified_rcm_igst_payable),
-        pending_rcm_igst_payable=_q(pending_rcm),
+        pending_rcm_igst_payable=_q(pending_rcm_igst),
+        has_reverse_charge_bills=has_reverse_charge,
+        verified_reverse_charge_gst=_q(verified_rcm_total),
+        pending_reverse_charge_gst=_q(pending_rcm_total),
         has_meta_india_bills=has_meta_india,
         meta_india_bill_total=_q(meta_total),
         has_sec_17_5_bills=has_sec_17_5,
@@ -262,7 +369,7 @@ def _validate_profile(
                 severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                 bucket=TriageBucket.A,
                 amount_diff=ZERO,
-                narration=g_res.error or f"Brand GSTIN '{gstin_clean}' failed Mod-36 checksum.",
+                narration=f"Your own GST number {gstin_clean} is not right. {g_res.error}",
                 ref=gstin_clean,
             )
         elif norm_state in VALID_STATE_CODES and g_res.state_code and g_res.state_code != norm_state:
@@ -461,6 +568,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
         penalty_note: str,
         auth_txt: str,
         action: str,
+        return_period: str = "",
     ) -> None:
         if not (as_of <= due_dt <= end_date):
             return
@@ -480,6 +588,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
             penalty_or_interest_note=penalty_note,
             auth_note=auth_txt,
             plain_english_action=action,
+            return_period=return_period,
         )
 
     # 1. Monthly / Quarterly GST & Monthly TDS Deposits
@@ -496,33 +605,36 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
             if not req.qrmp_opted:
                 add_deadline(
                     deadline_id=f"GST-GSTR1-{period_key}",
+                    return_period=period_key,
                     category=DeadlineCategory.GST,
                     form_code="GSTR-1",
-                    title=f"Monthly Outward Sales Return ({tax_lbl})",
+                    title=f"File your sales return, GSTR-1 ({tax_lbl})",
                     due_dt=_safe_date(due_y, due_m, 11),
                     mandatory=True,
                     law_ref="CGST Sec 37 & Rule 59 (Table 12A/12B HSN Split)",
                     penalty_note="Rs 50/day late fee (Rs 20/day for Nil) + locks GSTR-3B Table 3.1.",
                     auth_txt=auth_note,
-                    action=f"Verify all {tax_lbl} Shopify, B2B & RTO credit notes in F09 before filing.",
+                    action=f"Verify all {tax_lbl} Shopify, B2B & RTO credit notes in Money & Tax, Monthly Filing before filing.",
                 )
                 add_deadline(
                     deadline_id=f"GST-IMS-{period_key}",
+                    return_period=period_key,
                     category=DeadlineCategory.GST,
                     form_code="IMS CUT-OFF",
-                    title=f"IMS Supplier Inbox Decision Cutoff ({tax_lbl})",
+                    title=f"Check your supplier bills ({tax_lbl})",
                     due_dt=_safe_date(due_y, due_m, 14),
                     mandatory=True,
                     law_ref="GSTN IMS 14th Generation Window",
                     penalty_note="Unrecognized bills left as 'No Action' auto-accept on the 14th into GSTR-2B.",
                     auth_txt="",
-                    action="Reject unknown vendor bills & freeze mismatched bills before 14th in F09.",
+                    action="Reject unknown vendor bills & freeze mismatched bills before 14th in Money & Tax, Monthly Filing.",
                 )
                 add_deadline(
                     deadline_id=f"GST-GSTR3B-{period_key}",
+                    return_period=period_key,
                     category=DeadlineCategory.GST,
                     form_code="GSTR-3B",
-                    title=f"Monthly GST Summary & Cash Payment ({tax_lbl})",
+                    title=f"Pay your GST and file GSTR-3B ({tax_lbl})",
                     due_dt=_safe_date(due_y, due_m, 20),
                     mandatory=True,
                     law_ref="CGST Sec 39, Rule 88A & Sec 49(4) Cash RCM",
@@ -536,9 +648,10 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                     g3b_day = 22 if norm_state in QRMP_GROUP_1_STATES else 24
                     add_deadline(
                         deadline_id=f"GST-QRMP-GSTR1-{period_key}",
+                        return_period=period_key,
                         category=DeadlineCategory.GST,
                         form_code="GSTR-1 (QRMP)",
-                        title=f"Quarterly Sales Return ending {q_end_lbl}",
+                        title=f"File your sales return, GSTR-1 (quarter up to {q_end_lbl})",
                         due_dt=_safe_date(due_y, due_m, 13),
                         mandatory=True,
                         law_ref="CGST Rule 59(2) & Rule 61A (QRMP Quarterly)",
@@ -548,21 +661,23 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                     )
                     add_deadline(
                         deadline_id=f"GST-IMS-{period_key}",
+                        return_period=period_key,
                         category=DeadlineCategory.GST,
                         form_code="IMS CUT-OFF",
-                        title=f"IMS Quarterly GSTR-2B Generation Cutoff ({q_end_lbl})",
+                        title=f"Check your supplier bills (quarter up to {q_end_lbl})",
                         due_dt=_safe_date(due_y, due_m, 14),
                         mandatory=True,
                         law_ref="GSTN IMS QRMP Cut-off",
                         penalty_note="Unknown supplier bills left on No Action auto-accept into quarterly GSTR-2B.",
                         auth_txt="",
-                        action="Clear IMS Pending/No-Action bills in F09 before 14th.",
+                        action="Clear IMS Pending/No-Action bills in Money & Tax, Monthly Filing before 14th.",
                     )
                     add_deadline(
                         deadline_id=f"GST-QRMP-GSTR3B-{period_key}",
+                        return_period=period_key,
                         category=DeadlineCategory.GST,
                         form_code="GSTR-3B (QRMP)",
-                        title=f"Quarterly GSTR-3B ({norm_state} — {g3b_day}th Group)",
+                        title=f"Pay your GST and file GSTR-3B (quarter up to {q_end_lbl})",
                         due_dt=_safe_date(due_y, due_m, g3b_day),
                         mandatory=True,
                         law_ref="Notification 76/2020-CT (State Group Due Date)",
@@ -573,9 +688,10 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 else:
                     add_deadline(
                         deadline_id=f"GST-IFF-{period_key}",
+                        return_period=period_key,
                         category=DeadlineCategory.GST,
                         form_code="IFF (QRMP)",
-                        title=f"Optional B2B Invoice Furnishing Facility ({tax_lbl})",
+                        title=f"Optional: report sales to businesses ({tax_lbl})",
                         due_dt=_safe_date(due_y, due_m, 13),
                         mandatory=False,
                         law_ref="CGST Rule 59(2) (QRMP Month 1/2 Optional IFF)",
@@ -585,21 +701,23 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                     )
                     add_deadline(
                         deadline_id=f"GST-IMS-{period_key}",
+                        return_period=period_key,
                         category=DeadlineCategory.GST,
                         form_code="IMS CUT-OFF",
-                        title=f"IMS Monthly Check Before 14th ({tax_lbl})",
+                        title=f"Check your supplier bills ({tax_lbl})",
                         due_dt=_safe_date(due_y, due_m, 14),
                         mandatory=True,
                         law_ref="GSTN IMS Framework",
                         penalty_note="Avoid unknown bills sitting on No Action.",
                         auth_txt="",
-                        action=f"Check new {tax_lbl} supplier bills in F09 IMS inbox.",
+                        action=f"Check new {tax_lbl} supplier bills in the Money & Tax, Monthly Filing IMS inbox.",
                     )
                     add_deadline(
                         deadline_id=f"GST-PMT06-{period_key}",
+                        return_period=period_key,
                         category=DeadlineCategory.GST,
                         form_code="PMT-06 (QRMP)",
-                        title=f"QRMP Monthly Tax Challan Deposit ({tax_lbl})",
+                        title=f"Pay your GST ({tax_lbl})",
                         due_dt=_safe_date(due_y, due_m, 25),
                         mandatory=True,
                         law_ref="CGST Rule 61(3) (Fixed Sum 35% or Self-Assessment Method)",
@@ -612,15 +730,19 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
             # Income Tax Rule 30: March TDS is due April 30; all other months due 7th of next month.
             if tax_m == 3:
                 tds_due = _safe_date(tax_y, 4, 30)
-                rule_ref = "Income Tax Rule 30(2)(b) (Special March Due Date: Apr 30)"
             else:
                 tds_due = _safe_date(due_y, due_m, 7)
+            if (tax_y, tax_m) >= (2026, 4):
+                rule_ref = "Income-tax Act 2025, Section 393 (earlier Section 194C)"
+            elif tax_m == 3:
+                rule_ref = "Income Tax Rule 30(2)(b) (Special March Due Date: Apr 30)"
+            else:
                 rule_ref = "Income Tax Sec 194C & Rule 30(2)(b) (7th of Next Month)"
             add_deadline(
                 deadline_id=f"TDS-CHALLAN-{period_key}",
                 category=DeadlineCategory.TDS,
                 form_code="ITNS 281 (TDS)",
-                title=f"Monthly Sec 194C TDS Deposit ({tax_lbl})",
+                title=f"Pay the TDS you held back ({tax_lbl})",
                 due_dt=tds_due,
                 mandatory=True,
                 law_ref=rule_ref,
@@ -646,7 +768,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 deadline_id=f"EXP-LUT-{fy_start + 1}",
                 category=DeadlineCategory.EXPORT,
                 form_code="GST RFD-11 (LUT)",
-                title=f"Renew Zero-Tax Export LUT for {next_fy_lbl}",
+                title=f"Renew your export letter, LUT ({next_fy_lbl})",
                 due_dt=date(fy_start + 1, 3, 31),
                 mandatory=True,
                 law_ref="CGST Rule 96A & Circular 37/11/2018-GST",
@@ -661,20 +783,20 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 deadline_id=f"GST-GSTR9-{fy_start}",
                 category=DeadlineCategory.GST,
                 form_code="GSTR-9",
-                title=f"Annual GST Return ({fy_label})",
+                title=f"File the yearly GST return, GSTR-9 ({fy_label})",
                 due_dt=date(fy_start + 1, 12, 31),
                 mandatory=True,
                 law_ref="CGST Sec 44 (Mandatory Above Rs 2 Cr Turnover)",
                 penalty_note="Rs 50-Rs 200/day tiered late fee capped up to 0.04%-0.50% of state turnover.",
                 auth_txt=auth_note,
-                action=f"Hand F05 Tally/GSTR-3B pack to your CA to file {fy_label} GSTR-9.",
+                action=f"Hand the Tally/GSTR-3B pack from Money & Tax, Monthly Filing to your CA to file {fy_label} GSTR-9.",
             )
             if fy_turnover > FIVE_CRORE:
                 add_deadline(
                     deadline_id=f"GST-GSTR9C-{fy_start}",
                     category=DeadlineCategory.GST,
                     form_code="GSTR-9C",
-                    title=f"Annual GST Reconciliation Statement ({fy_label})",
+                    title=f"File the yearly GST check, GSTR-9C ({fy_label})",
                     due_dt=date(fy_start + 1, 12, 31),
                     mandatory=True,
                     law_ref="CGST Sec 44 & Rule 80(3) (Above Rs 5 Cr Turnover)",
@@ -683,7 +805,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                     action=f"File self-certified GSTR-9C reconciliation alongside GSTR-9 for {fy_label}.",
                 )
 
-        # Quarterly TDS 26Q & Form 16A (Meta Ads Cash Recovery)
+        # Quarterly TDS Form 140/131 (Meta Ads Cash Recovery)
         if tds_applicable and has_meta_or_tds_activity:
             q_rows = (
                 ("Q1 (Apr-Jun)", date(fy_start, 7, 31), date(fy_start, 8, 15)),
@@ -691,46 +813,87 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 ("Q3 (Oct-Dec)", date(fy_start + 1, 1, 31), date(fy_start + 1, 2, 15)),
                 ("Q4 (Jan-Mar)", date(fy_start + 1, 5, 31), date(fy_start + 1, 6, 15)),
             )
+            use_new_tds_forms = fy_start >= 2026
+            form_26q_label = tds_form_name("26Q", date(fy_start, 4, 1))
+            form_16a_label = tds_form_name("16A", date(fy_start, 4, 1))
             for q_name, q26_dt, f16a_dt in q_rows:
-                add_deadline(
-                    deadline_id=f"TDS-26Q-{fy_start}-{q_name[:2]}",
-                    category=DeadlineCategory.TDS,
-                    form_code="Form 26Q",
-                    title=f"Quarterly Non-Salary TDS Return — {q_name} ({fy_label})",
-                    due_dt=q26_dt,
-                    mandatory=True,
-                    law_ref="Income Tax Sec 200(3) & Rule 31A",
-                    penalty_note="Sec 234E mandatory Rs 200/day late fee + Sec 271H penalty (Rs 10k-Rs 1L).",
-                    auth_txt="",
-                    action=f"File {q_name} 26Q on TRACES so Meta India receives credit for deducted TDS.",
-                )
-                add_deadline(
-                    deadline_id=f"TDS-16A-{fy_start}-{q_name[:2]}",
-                    category=DeadlineCategory.TDS,
-                    form_code="Form 16A",
-                    title=f"Download & Submit Meta Ads Form 16A — {q_name} ({fy_label})",
-                    due_dt=f16a_dt,
-                    mandatory=True,
-                    law_ref="Income Tax Rule 31 (15 Days After Form 26Q)",
-                    penalty_note="Meta India only refunds/credits your 2% TDS after you upload TRACES Form 16A.",
-                    auth_txt="",
-                    action=f"Download {q_name} Form 16A from TRACES & upload in Meta Business Billing.",
-                )
+                if use_new_tds_forms:
+                    add_deadline(
+                        deadline_id=f"TDS-26Q-{fy_start}-{q_name[:2]}",
+                        category=DeadlineCategory.TDS,
+                        form_code="Form 140",
+                        title=f"File your TDS statement, {form_26q_label}: {q_name} ({fy_label})",
+                        due_dt=q26_dt,
+                        mandatory=True,
+                        law_ref=(
+                            "Income-tax Act 2025, Section 397 (earlier Section 200(3))"
+                        ),
+                        penalty_note=(
+                            "Rs 200 a day late fee, plus a penalty of Rs 10,000 to Rs 1,00,000."
+                        ),
+                        auth_txt="",
+                        action=(
+                            f"File {q_name} {form_26q_label} on TRACES so Meta India receives "
+                            "credit for deducted TDS."
+                        ),
+                    )
+                    add_deadline(
+                        deadline_id=f"TDS-16A-{fy_start}-{q_name[:2]}",
+                        category=DeadlineCategory.TDS,
+                        form_code="Form 131",
+                        title=f"Send Meta its TDS certificate, {form_16a_label}: {q_name} ({fy_label})",
+                        due_dt=f16a_dt,
+                        mandatory=True,
+                        law_ref="Income-tax Rules 2026 (15 days after Form 140)",
+                        penalty_note=(
+                            "Rs 200 a day late fee, plus a penalty of Rs 10,000 to Rs 1,00,000."
+                        ),
+                        auth_txt="",
+                        action=(
+                            f"Download {q_name} {form_16a_label} from TRACES & upload in "
+                            "Meta Business Billing."
+                        ),
+                    )
+                else:
+                    add_deadline(
+                        deadline_id=f"TDS-26Q-{fy_start}-{q_name[:2]}",
+                        category=DeadlineCategory.TDS,
+                        form_code="Form 26Q",
+                        title=f"File your TDS statement, Form 26Q: {q_name} ({fy_label})",
+                        due_dt=q26_dt,
+                        mandatory=True,
+                        law_ref="Income Tax Sec 200(3) & Rule 31A",
+                        penalty_note="Sec 234E mandatory Rs 200/day late fee + Sec 271H penalty (Rs 10k-Rs 1L).",
+                        auth_txt="",
+                        action=f"File {q_name} 26Q on TRACES so Meta India receives credit for deducted TDS.",
+                    )
+                    add_deadline(
+                        deadline_id=f"TDS-16A-{fy_start}-{q_name[:2]}",
+                        category=DeadlineCategory.TDS,
+                        form_code="Form 16A",
+                        title=f"Send Meta its TDS certificate, Form 16A: {q_name} ({fy_label})",
+                        due_dt=f16a_dt,
+                        mandatory=True,
+                        law_ref="Income Tax Rule 31 (15 Days After Form 26Q)",
+                        penalty_note="Meta India only refunds/credits your 2% TDS after you upload TRACES Form 16A.",
+                        auth_txt="",
+                        action=f"Download {q_name} Form 16A from TRACES & upload in Meta Business Billing.",
+                    )
 
         # Income Tax Advance Tax & ITR (emit ITR whenever that FY had > Rs 0 turnover or corporate entity)
         if _q(req.aato_inr) > ZERO:
             adv_rows = (
-                ("Q1 (15% Cumulative)", date(fy_start, 6, 15)),
-                ("Q2 (45% Cumulative)", date(fy_start, 9, 15)),
-                ("Q3 (75% Cumulative)", date(fy_start, 12, 15)),
-                ("Q4 (100% Cumulative)", date(fy_start + 1, 3, 15)),
+                ("15% of the year's tax", date(fy_start, 6, 15)),
+                ("45% of the year's tax", date(fy_start, 9, 15)),
+                ("75% of the year's tax", date(fy_start, 12, 15)),
+                ("100% of the year's tax", date(fy_start + 1, 3, 15)),
             )
             for inst_lbl, adv_dt in adv_rows:
                 add_deadline(
                     deadline_id=f"IT-ADV-{fy_start}-{adv_dt.strftime('%m%d')}",
                     category=DeadlineCategory.INCOME_TAX,
                     form_code="ADVANCE TAX",
-                    title=f"Advance Income Tax — {inst_lbl} ({fy_label})",
+                    title=f"Advance income tax: {inst_lbl} ({fy_label})",
                     due_dt=adv_dt,
                     mandatory=True,
                     law_ref="Income Tax Sec 208 & Sec 211 (If Net Tax >= Rs 10,000)",
@@ -754,13 +917,13 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 deadline_id=f"IT-ITR-{fy_start}",
                 category=DeadlineCategory.INCOME_TAX,
                 form_code="ITR Filing",
-                title=f"Annual Income Tax Return ({fy_label})",
+                title=f"Yearly income tax return ({fy_label})",
                 due_dt=itr_due,
                 mandatory=True,
                 law_ref=itr_ref,
                 penalty_note="Sec 234F Rs 1,000-Rs 5,000 late fee + loss of carry-forward losses.",
                 auth_txt="",
-                action=f"Export Tally/Zoho books from F05 for your CA to finalize {fy_label} ITR.",
+                action=f"Export Tally/Zoho books from Money & Tax, Monthly Filing for your CA to finalize {fy_label} ITR.",
             )
 
         # Entity-Aware ROC / MCA Deadlines
@@ -773,7 +936,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                     deadline_id=f"ROC-MSME1-H1-{fy_start}",
                     category=DeadlineCategory.ROC_MCA,
                     form_code="Form MSME-1",
-                    title=f"Half-Yearly MSME-1 Overdue >45d Supplier Return (Apr-Sep {fy_start})",
+                    title=f"Report small suppliers paid after 45 days, MSME-1 (Apr-Sep {fy_start})",
                     due_dt=date(fy_start, 10, 31),
                     mandatory=True,
                     law_ref="MCA MSME Order & Companies Act Sec 405",
@@ -785,7 +948,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                     deadline_id=f"ROC-MSME1-H2-{fy_start}",
                     category=DeadlineCategory.ROC_MCA,
                     form_code="Form MSME-1",
-                    title=f"Half-Yearly MSME-1 Overdue >45d Supplier Return (Oct {fy_start}-Mar {fy_start + 1})",
+                    title=f"Report small suppliers paid after 45 days, MSME-1 (Oct {fy_start}-Mar {fy_start + 1})",
                     due_dt=date(fy_start + 1, 4, 30),
                     mandatory=True,
                     law_ref="MCA MSME Order & Companies Act Sec 405",
@@ -798,7 +961,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 deadline_id=f"ROC-DPT3-{fy_start}",
                 category=DeadlineCategory.ROC_MCA,
                 form_code="Form DPT-3",
-                title=f"Annual Return of Deposits / Exempted Loans ({fy_label})",
+                title=f"Yearly report of loans and deposits, DPT-3 ({fy_label})",
                 due_dt=date(fy_start + 1, 6, 30),
                 mandatory=True,
                 law_ref="Companies (Acceptance of Deposits) Rules Rule 16",
@@ -810,7 +973,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 deadline_id=f"ROC-DIR3KYC-{fy_start}",
                 category=DeadlineCategory.ROC_MCA,
                 form_code="DIR-3 KYC",
-                title=f"Director DIN KYC Check ({fy_label} Cycle)",
+                title=f"Director KYC check, DIR-3 ({fy_label})",
                 due_dt=date(fy_start + 1, 9, 30),
                 mandatory=True,
                 law_ref="Companies (Appointment & Qualification of Directors) G.S.R. 943(E)",
@@ -828,19 +991,19 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 deadline_id=f"ROC-AOC4-{fy_start}",
                 category=DeadlineCategory.ROC_MCA,
                 form_code="Form AOC-4",
-                title=f"Annual Audited Financial Statements ({fy_label})",
+                title=f"File the yearly accounts, AOC-4 ({fy_label})",
                 due_dt=aoc4_due,
                 mandatory=True,
                 law_ref=aoc4_ref,
                 penalty_note="Rs 100/day uncapped additional MCA late fee (no ceiling!).",
                 auth_txt="Statutory Auditor + Director DSC.",
-                action="Send finalized F05 books to your Statutory Auditor for AOC-4 filing (Rs 100/day penalty if missed).",
+                action="Send finalized books from Money & Tax, Monthly Filing to your Statutory Auditor for AOC-4 filing (Rs 100/day penalty if missed).",
             )
             add_deadline(
                 deadline_id=f"ROC-MGT7A-{fy_start}",
                 category=DeadlineCategory.ROC_MCA,
                 form_code="Form MGT-7A",
-                title=f"Annual Return for Small Co / OPC ({fy_label})",
+                title=f"File the company's yearly return, MGT-7A ({fy_label})",
                 due_dt=date(fy_start + 1, 11, 29),
                 mandatory=True,
                 law_ref="Companies Act Sec 92 (60 Days From AGM)",
@@ -853,7 +1016,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 deadline_id=f"ROC-LLP11-{fy_start}",
                 category=DeadlineCategory.ROC_MCA,
                 form_code="LLP Form 11",
-                title=f"LLP Annual Return ({fy_label})",
+                title=f"File the LLP's yearly return, Form 11 ({fy_label})",
                 due_dt=date(fy_start + 1, 5, 30),
                 mandatory=True,
                 law_ref="LLP Act Sec 35 (60 Days From FY End = May 30)",
@@ -865,7 +1028,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 deadline_id=f"ROC-DIR3KYC-{fy_start}",
                 category=DeadlineCategory.ROC_MCA,
                 form_code="DIR-3 KYC",
-                title=f"Designated Partner DPIN KYC Check ({fy_label} Cycle)",
+                title=f"Partner KYC check, DIR-3 ({fy_label})",
                 due_dt=date(fy_start + 1, 9, 30),
                 mandatory=True,
                 law_ref="Companies/LLP G.S.R. 943(E) KYC Rule",
@@ -877,13 +1040,13 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
                 deadline_id=f"ROC-LLP8-{fy_start}",
                 category=DeadlineCategory.ROC_MCA,
                 form_code="LLP Form 8",
-                title=f"LLP Statement of Account & Solvency ({fy_label})",
+                title=f"File the LLP's yearly accounts, Form 8 ({fy_label})",
                 due_dt=date(fy_start + 1, 10, 30),
                 mandatory=True,
                 law_ref="LLP Rule 24 (Audit Exempt If Turnover <= Rs 40L & Contribution <= Rs 25L)",
                 penalty_note="Rs 100/day uncapped MCA late fee.",
                 auth_txt="Two Designated Partners + CA/CS certification.",
-                action="Prepare balance sheet & P&L from F05 books for LLP Form 8 before Oct 30.",
+                action="Prepare balance sheet & P&L from the books in Money & Tax, Monthly Filing for LLP Form 8 before Oct 30.",
             )
 
     sorted_deadlines = tuple(
@@ -920,7 +1083,7 @@ def build_compliance_calendar(req: ComplianceProfileRequest) -> ComplianceCalend
 
     if signals is not None and signals.hydrated_from_workspace and signals.pending_approval_count > 0:
         warnings.append(
-            f"Saved books (F06) still have {signals.pending_approval_count} bill(s) awaiting your approval before filing."
+            f"Saved books in To-Do still have {signals.pending_approval_count} bill(s) awaiting your approval before filing."
         )
 
     next_dl = sorted_deadlines[0] if sorted_deadlines else None
@@ -982,18 +1145,23 @@ def evaluate_regulatory_alerts(req: ComplianceProfileRequest) -> RegulatoryFeedR
     ) -> None:
         meta = rules_by_id[rule_id]
         sev = severity_override or AlertSeverity(str(meta["severity"]))
+        on_date = req.as_of_date
         alerts.append(
             RegulatoryAlertItem(
                 rule_id=rule_id,
-                title=str(meta["title"]),
+                title=_modern_alert_text(str(meta["title"]), on_date),
                 severity=sev,
                 category=DeadlineCategory(str(meta["category"])),
-                law_reference=str(meta["law_reference"]),
+                law_reference=_modern_alert_text(str(meta["law_reference"]), on_date),
                 effective_date=str(meta["effective_date"]),
-                triggered_by=triggered_by,
+                triggered_by=_founder_screen_text(triggered_by),
                 book_amount_inr=_q(book_amount) if book_amount is not None else None,
-                plain_english_summary=str(meta["plain_english_summary"]),
-                action_required=str(meta["action_required"]),
+                plain_english_summary=_modern_alert_text(
+                    str(meta["plain_english_summary"]), on_date
+                ),
+                action_required=_modern_alert_text(
+                    str(meta["action_required"]), on_date
+                ),
             )
         )
 
@@ -1039,16 +1207,24 @@ def evaluate_regulatory_alerts(req: ComplianceProfileRequest) -> RegulatoryFeedR
             severity_override=AlertSeverity.MEDIUM,
         )
 
-    # 5. Foreign SaaS 18% Cash RCM (never emit book_amount_inr: 0.00 on empty workspace)
-    if req.uses_foreign_saas_usd or (signals is not None and signals.has_foreign_saas_bills):
+    # 5. Reverse charge GST paid in cash (any RCM bill, not only foreign software)
+    has_any_rcm = bool(
+        signals is not None
+        and (signals.has_reverse_charge_bills or signals.has_foreign_saas_bills)
+    )
+    if req.uses_foreign_saas_usd or has_any_rcm:
         rcm_amt: Decimal | None = None
-        if hydrated and signals is not None and signals.verified_rcm_igst_payable > ZERO:
-            rcm_amt = signals.verified_rcm_igst_payable
-            trig = f"Saved SQLite books show Foreign SaaS 18% Cash RCM payable of Rs {rcm_amt}."
-        elif hydrated and signals is not None and signals.pending_rcm_igst_payable > ZERO:
-            rcm_amt = signals.pending_rcm_igst_payable
+        if signals is not None and signals.verified_reverse_charge_gst > ZERO:
+            rcm_amt = _q(signals.verified_reverse_charge_gst)
             trig = (
-                f"Saved SQLite books have Rs {rcm_amt} Foreign SaaS 18% Cash RCM awaiting your approval in F06."
+                f"Your saved bills have {_fmt_inr(rcm_amt)} GST that you pay yourself "
+                "(reverse charge)."
+            )
+        elif signals is not None and signals.pending_reverse_charge_gst > ZERO:
+            rcm_amt = _q(signals.pending_reverse_charge_gst)
+            trig = (
+                f"Your saved bills have {_fmt_inr(rcm_amt)} GST that you pay yourself "
+                "(reverse charge), waiting for your approval in To-Do."
             )
         else:
             trig = "Brand uses Foreign SaaS USD tools (Shopify / OpenAI / Klaviyo)."
@@ -1105,7 +1281,7 @@ def evaluate_regulatory_alerts(req: ComplianceProfileRequest) -> RegulatoryFeedR
     if signals is not None and (signals.has_sec_17_5_bills or signals.blocked_sec_17_5_itc > ZERO):
         add_alert(
             "REG_SEC_17_5_BLOCKED_ITC",
-            triggered_by=f"Saved SQLite purchase bills have Rs {signals.blocked_sec_17_5_itc} blocked Sec 17(5) GST.",
+            triggered_by=f"Saved purchase bills have Rs {signals.blocked_sec_17_5_itc} blocked Sec 17(5) GST.",
             book_amount=signals.blocked_sec_17_5_itc,
         )
 
@@ -1159,7 +1335,7 @@ def evaluate_regulatory_alerts(req: ComplianceProfileRequest) -> RegulatoryFeedR
     summary = (
         f"Triggered {len(sorted_alerts)} compliance alert(s) for {req.brand_name.strip()} "
         f"({crit_high} critical/high priority"
-        + ("; synced with saved SQLite books)." if hydrated else ").")
+        + ("; synced with saved books)." if hydrated else ").")
     )
     return RegulatoryFeedResult(
         safe_end_state=safe_state,
@@ -1247,7 +1423,7 @@ def evaluate_govt_schemes(req: ComplianceProfileRequest) -> GovtSchemesResult:
             "SCHEME_EXPORT_LUT_RFD11",
             status=SchemeEligibilityStatus.NOT_ELIGIBLE,
             blockers=("Requires active GST registration before Form GST RFD-11 can be filed.",),
-            steps=("Obtain GSTIN first via F07 REG-01 Pre-Flight, then file RFD-11 immediately.",),
+            steps=("Obtain GSTIN first via the REG-01 registration check in Money & Tax, Helpers, then file RFD-11 immediately.",),
         )
     elif not has_exports:
         add_scheme(
@@ -1309,7 +1485,7 @@ def evaluate_govt_schemes(req: ComplianceProfileRequest) -> GovtSchemesResult:
                 else ("Udyam active — upload Udyam certificate on IP India while filing Form TM-A.",)
             ),
             steps=(
-                f"1. Register free Udyam (Rs 0) -> 2. Run TM Phonetic Check in F07 -> 3. File TM-A at Rs 4,500/class (saving Rs {potential_tm_save}).",
+                f"1. Register free Udyam (Rs 0) -> 2. Run TM Phonetic Check in Money & Tax, Helpers -> 3. File TM-A at Rs 4,500/class (saving Rs {potential_tm_save}).",
             ),
         )
 
@@ -1430,7 +1606,7 @@ def evaluate_govt_schemes(req: ComplianceProfileRequest) -> GovtSchemesResult:
                 "Requires active Udyam registration, 12-24 months clean GST/bank cashflow history, and bank credit underwriting (annual guarantee fee applies).",
             ),
             steps=(
-                "Keep clean reconciled GSTR-3B & bank statements (F05/F06) ready when approaching SIDBI/PSBs for working capital.",
+                "Keep clean reconciled GSTR-3B & bank statements (Money & Tax, Monthly Filing and To-Do) ready when approaching SIDBI/PSBs for working capital.",
             ),
         )
 
@@ -1516,7 +1692,7 @@ def build_compliance_overview(
     *,
     workspace_state: WorkspaceStateResponse | None = None,
 ) -> ComplianceOverviewResult:
-    """Run Calendar + Regulatory Alerts + Honest Schemes together with optional SQLite hydration."""
+    """Run Calendar + Regulatory Alerts + Honest Schemes together with optional workspace hydration."""
     active_req = req
     if req.use_workspace_books and workspace_state is not None:
         signals = extract_workspace_signals(workspace_state)

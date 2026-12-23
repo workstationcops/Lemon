@@ -137,7 +137,7 @@ export function AskLemonLanding({
             <input
               ref={fileRef}
               type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.json"
+              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
               hidden
               onChange={(e) => {
                 const list = e.target.files ? Array.from(e.target.files) : [];

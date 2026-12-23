@@ -1,4 +1,4 @@
-import {Suspense, lazy, useRef, useState} from 'react';
+import {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {
@@ -20,6 +20,7 @@ import {
   VStack,
 } from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
+import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
 import {ResizeHandle, useResizable} from '@astryxdesign/core/Resizable';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Heading, Text} from '@astryxdesign/core/Text';
@@ -28,8 +29,13 @@ import {useToast} from '@astryxdesign/core/Toast';
 import {AgentProcessTrace} from '../components/AgentProcessTrace';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
-import {apiPost, triggerTextDownload} from '../lib/api';
-import {formatInr, formatPctFromRate, getCurrentReturnPeriod} from '../lib/constants';
+import {downloadCaFile, type CaFileFormat} from '../lib/caFiles';
+import {
+  answerMarkdown,
+  formatInr,
+  formatPctFromRate,
+  readableSentence,
+} from '../lib/constants';
 import type {
   AgentTraceStep,
   BrandProfile,
@@ -57,7 +63,6 @@ export interface AskTurn {
 
 interface AskLemonPageProps {
   profile: BrandProfile;
-  isSampleMode: boolean;
   activeReturnPeriod: string;
   onChangeReturnPeriod: (period: string) => void;
   turns: AskTurn[];
@@ -70,9 +75,14 @@ interface AskLemonPageProps {
   onOpenHelper: (helper: HelperId) => void;
 }
 
+/** Answers can come from AI, so links and pictures are shown as plain words only. */
+const ANSWER_COMPONENTS: MarkdownComponents = {
+  link: ({children}) => <>{children}</>,
+  image: ({alt}) => <>{alt}</>,
+};
+
 export function AskLemonPage({
   profile,
-  isSampleMode,
   activeReturnPeriod,
   turns,
   isBusy,
@@ -87,49 +97,22 @@ export function AskLemonPage({
   const [artifactOpen, setArtifactOpen] = useState<'browser_copilot' | null>(null);
   const inputRef = useRef<ChatComposerInputHandle>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const turnEndRef = useRef<HTMLElement | null>(null);
   const panelResizable = useResizable({defaultSize: 400, minWidth: 320, maxWidth: 560});
+  const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
+  const lastTurnId = lastTurn?.id ?? '';
+  const lastTurnContentLength = lastTurn?.content.length ?? 0;
+  const lastTurnStreaming = Boolean(lastTurn?.isStreaming);
 
-  async function downloadCAPack(format: 'tally_xml' | 'zoho_csv' | 'gstr2b_csv' | 'gstr3b_json') {
-    const activeGstin = isSampleMode
-      ? profile.brand_gstin || '27AABCL1234C1Z4'
-      : profile.brand_gstin.trim();
-    if (!isSampleMode && !activeGstin && (format === 'gstr2b_csv' || format === 'gstr3b_json')) {
-      showToast({
-        body: 'Add your 15-digit GSTIN in Setup → Business Details first.',
-        type: 'error',
-        uniqueID: 'ca-gstin-err',
-      });
+  useEffect(() => {
+    if (!lastTurnId) {
       return;
     }
-    const res = await apiPost<{filename?: string; content?: string; mime_type?: string; error?: string}>(
-      '/api/v1/export/ca-pack',
-      {
-        export_format: format,
-        use_workspace_books: true,
-        company_name: profile.brand_name,
-        brand_state: profile.brand_state,
-        brand_gstin: activeGstin,
-        return_period: activeReturnPeriod || getCurrentReturnPeriod(),
-      },
-    );
-    if (!res.ok || !res.data.content) {
-      showToast({
-        body: res.error || 'Add and verify your bills first to export files for your CA.',
-        type: 'error',
-        uniqueID: 'ca-dl-err',
-      });
-      return;
-    }
-    triggerTextDownload(
-      res.data.filename || `lemon_${format}.txt`,
-      res.data.content,
-      res.data.mime_type || 'text/plain',
-    );
-    showToast({
-      body: `Downloaded ${res.data.filename || format}.`,
-      type: 'info',
-      uniqueID: 'ca-dl-ok',
-    });
+    turnEndRef.current?.scrollIntoView({behavior: 'smooth', block: 'end'});
+  }, [lastTurnId, lastTurnContentLength, lastTurnStreaming]);
+
+  async function downloadCAPack(format: CaFileFormat) {
+    showToast({...(await downloadCaFile(format, activeReturnPeriod)), uniqueID: 'ask-ca-file'});
   }
 
   function renderTurnCard(turn: AskTurn) {
@@ -314,16 +297,25 @@ export function AskLemonPage({
     }
 
     if (type === 'file_result') {
-      const status = (data.status as 'success' | 'warning' | 'error') || 'success';
+      const variant =
+        data.status === 'success' ? 'success' : data.status === 'warning' ? 'warning' : 'error';
+      const isInTodo = data.is_in_todo === true;
+      const label =
+        variant === 'success' ? 'Saved' : isInTodo || variant === 'warning' ? 'Needs your check' : 'Not saved';
       return (
-        <HStack gap={2} vAlign="center">
-          <StatusDot variant={status} label={String(data.title ?? 'File checked')} />
-          <Button
-            label="See in To-Do"
-            variant="ghost"
-            size="sm"
-            onClick={() => onJumpToNav('todo')}
-          />
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <StatusDot variant={variant} label={label} />
+          <Text type="supporting" color="secondary">
+            {label}
+          </Text>
+          {isInTodo && (
+            <Button
+              label="See in To-Do"
+              variant="ghost"
+              size="sm"
+              onClick={() => onJumpToNav('todo')}
+            />
+          )}
         </HStack>
       );
     }
@@ -355,17 +347,16 @@ export function AskLemonPage({
                 variant={imported > 0 ? 'success' : dupes > 0 || filteredOut > 0 ? 'accent' : 'warning'}
                 label={
                   imported > 0
-                    ? `${imported} imported`
+                    ? `${imported} added`
                     : dupes > 0
-                      ? 'Already synced'
+                      ? 'Already saved'
                       : filteredOut > 0
-                        ? `${filteredOut} non-GST filtered`
+                        ? `${filteredOut} left out`
                         : 'No bills found'
                 }
               />
               <Text weight="semibold">
-                Scanned {emailsScanned} email(s) · Last {daysBack} days
-                {filteredOut > 0 ? ` · ${filteredOut} non-GST filtered` : ''}
+                {emailsScanned === 1 ? '1 email' : `${emailsScanned} emails`} checked, last {daysBack} days
               </Text>
             </HStack>
 
@@ -385,11 +376,7 @@ export function AskLemonPage({
                         <Text weight="medium">{formatInr(item.total_amount)}</Text>
                       ) : (
                         <Text type="supporting" color="secondary">
-                          {item.status === 'skipped_duplicate'
-                            ? 'Already saved'
-                            : item.status === 'skipped_filtered'
-                              ? 'Non-GST filtered'
-                              : 'Skipped'}
+                          {item.status === 'skipped_duplicate' ? 'Already saved' : 'Left out'}
                         </Text>
                       )
                     }
@@ -461,10 +448,10 @@ export function AskLemonPage({
               />
               <Text weight="semibold">
                 {connected
-                  ? 'Gmail inbox connected'
+                  ? 'Your inbox is connected'
                   : configured
-                    ? 'Ready for 1-click Google sign-in'
-                    : 'Connect email bills in Setup (Local IMAP or 1-Click Google)'}
+                    ? 'Google sign-in is ready'
+                    : 'Bills from your email'}
               </Text>
             </HStack>
             {setupSteps.length > 0 && (
@@ -478,7 +465,7 @@ export function AskLemonPage({
               {connected ? (
                 <>
                   <Button
-                    label="Pull Gmail bills now"
+                    label="Bring in bills now"
                     variant="primary"
                     size="sm"
                     onClick={() => onAsk('Fetch my invoices from Gmail')}
@@ -541,7 +528,7 @@ export function AskLemonPage({
       height="fill"
       padding={0}
       content={
-        <LayoutContent role="main" padding={0}>
+        <LayoutContent role="main" padding={0} isScrollable={false}>
           <HStack height="100%">
             <StackItem size="fill">
               <VStack height="100%">
@@ -571,80 +558,87 @@ export function AskLemonPage({
                   }
                 />
 
-                <StackItem size="fill" isScrollable>
-                  <ChatLayout
-                    density="spacious"
-                    composer={
-                      <ChatComposer
-                        isDisabled={isBusy}
-                        placeholder="Ask a follow-up, check a price, or drop a file…"
-                        onSubmit={(val) => {
-                          const txt = val.trim();
-                          if (txt) {
-                            onAsk(txt);
-                          }
-                        }}
-                        input={
-                          <ChatComposerInput
-                            handleRef={inputRef}
-                            placeholder="Ask a follow-up, check a price, or drop a file…"
-                            onFiles={(files) => {
-                              if (files.length > 0) {
-                                onDropFiles(files);
-                              }
-                            }}
-                          />
+                {/* Scrolls by itself and keeps the question box at the bottom. */}
+                <ChatLayout
+                  density="spacious"
+                  composer={
+                    <ChatComposer
+                      isDisabled={isBusy}
+                      placeholder="Ask a question or drop a file…"
+                      onSubmit={(val) => {
+                        const txt = val.trim();
+                        if (txt) {
+                          onAsk(txt);
                         }
-                        footerActions={
-                          <Button
-                            label="Add bill or file"
-                            variant="ghost"
-                            size="sm"
-                            icon={<Icon icon="upload" size="sm" />}
-                            onClick={() => fileRef.current?.click()}
-                          />
-                        }
-                      />
-                    }>
-                    <ChatMessageList density="spacious" gap={4}>
-                      {turns.map((turn) => (
-                        <ChatMessage key={turn.id} sender={turn.role}>
-                          <ChatMessageBubble
-                            variant={turn.role === 'user' ? 'filled' : 'ghost'}>
-                            <VStack gap={3}>
-                              {turn.role === 'assistant' && (
-                                <AgentProcessTrace
-                                  steps={turn.traceSteps}
-                                  isStreaming={Boolean(turn.isStreaming)}
-                                />
+                      }}
+                      input={
+                        <ChatComposerInput
+                          handleRef={inputRef}
+                          placeholder="Ask a question or drop a file…"
+                          onFiles={(files) => {
+                            if (files.length > 0) {
+                              onDropFiles(files);
+                            }
+                          }}
+                        />
+                      }
+                      footerActions={
+                        <Button
+                          label="Add bill or file"
+                          variant="ghost"
+                          size="sm"
+                          icon={<Icon icon="upload" size="sm" />}
+                          onClick={() => fileRef.current?.click()}
+                        />
+                      }
+                    />
+                  }>
+                  <ChatMessageList density="spacious" gap={4}>
+                    {turns.map((turn) => (
+                      <ChatMessage key={turn.id} sender={turn.role}>
+                        <ChatMessageBubble
+                          variant={turn.role === 'user' ? 'filled' : 'ghost'}>
+                          <VStack gap={3}>
+                            {turn.role === 'assistant' && (
+                              <AgentProcessTrace
+                                steps={turn.traceSteps}
+                                isStreaming={Boolean(turn.isStreaming)}
+                              />
+                            )}
+                            {turn.content &&
+                              (turn.role === 'assistant' ? (
+                                <Markdown density="compact" components={ANSWER_COMPONENTS}>
+                                  {answerMarkdown(readableSentence(turn.content))}
+                                </Markdown>
+                              ) : (
+                                <Text>{turn.content}</Text>
+                              ))}
+                            {turn.role === 'assistant' && renderTurnCard(turn)}
+                            {turn.role === 'assistant' && turn.caDetails && (
+                              <CADetailsDisclosure details={turn.caDetails} />
+                            )}
+                            {turn.role === 'assistant' &&
+                              turn.followups &&
+                              turn.followups.length > 0 && (
+                                <HStack gap={2} wrap="wrap">
+                                  {turn.followups.map((q) => (
+                                    <Button
+                                      key={q}
+                                      label={q}
+                                      variant="secondary"
+                                      size="sm"
+                                      onClick={() => onAsk(q)}
+                                    />
+                                  ))}
+                                </HStack>
                               )}
-                              {turn.content && <Text>{turn.content}</Text>}
-                              {turn.role === 'assistant' && renderTurnCard(turn)}
-                              {turn.role === 'assistant' && turn.caDetails && (
-                                <CADetailsDisclosure details={turn.caDetails} />
-                              )}
-                              {turn.role === 'assistant' &&
-                                turn.followups &&
-                                turn.followups.length > 0 && (
-                                  <HStack gap={2} wrap="wrap">
-                                    {turn.followups.map((q) => (
-                                      <Button
-                                        key={q}
-                                        label={q}
-                                        variant="secondary"
-                                        size="sm"
-                                        onClick={() => onAsk(q)}
-                                      />
-                                    ))}
-                                  </HStack>
-                                )}
-                            </VStack>
-                          </ChatMessageBubble>
-                        </ChatMessage>
-                      ))}
-                    </ChatMessageList>
-                  </ChatLayout>
-                </StackItem>
+                          </VStack>
+                        </ChatMessageBubble>
+                      </ChatMessage>
+                    ))}
+                    <VStack ref={turnEndRef} gap={0} />
+                  </ChatMessageList>
+                </ChatLayout>
               </VStack>
             </StackItem>
 
@@ -677,7 +671,7 @@ export function AskLemonPage({
             <input
               ref={fileRef}
               type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.json"
+              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
               hidden
               onChange={(e) => {
                 const list = e.target.files ? Array.from(e.target.files) : [];

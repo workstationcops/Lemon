@@ -11,13 +11,19 @@ import {ExclamationTriangleIcon} from '@heroicons/react/24/outline';
 import {RouteLoader} from './components/RouteLoader';
 import {SampleModeBanner} from './components/SampleModeBanner';
 import {LemonShell} from './layout/LemonShell';
-import {apiGet, apiPost, apiPostStream, listWorkspaceCompanies} from './lib/api';
+import {
+  apiGet,
+  apiPostStream,
+  leaveSample,
+  listWorkspaceCompanies,
+  removeSampleEntries,
+} from './lib/api';
 import {
   buildFilingPeriodOptions,
-  getCurrentReturnPeriod,
+  getFilingPeriod,
   isValidReturnPeriod,
 } from './lib/constants';
-import {routeUploadedFile} from './lib/fileRouter';
+import {describeUpload, routeUploadedFile} from './lib/fileRouter';
 import type {
   AgentTraceStep,
   FounderAssistResponse,
@@ -64,18 +70,74 @@ interface AppProps {
   onChangeColorMode: (mode: 'light' | 'dark') => void;
 }
 
+const NAV_DESTINATIONS: NavDestination[] = ['ask', 'todo', 'money', 'setup'];
+const MONEY_TABS: MoneyTab[] = ['this_month', 'filing', 'helpers'];
+const SETUP_SECTIONS: SetupSection[] = ['business', 'connections', 'ca', 'preferences'];
+
+function readLemonUrlState(): {
+  nav: NavDestination;
+  moneyTab: MoneyTab;
+  setupSection: SetupSection;
+} {
+  if (typeof window === 'undefined') {
+    return {nav: 'ask', moneyTab: 'this_month', setupSection: 'business'};
+  }
+  const params = new URLSearchParams(window.location.search);
+  const hashParts = window.location.hash.replace(/^#\/?/, '').split('/');
+  const navRaw = params.get('nav') || hashParts[0] || 'ask';
+  const nav = (NAV_DESTINATIONS as string[]).includes(navRaw)
+    ? (navRaw as NavDestination)
+    : 'ask';
+  const tabRaw =
+    params.get('tab') || (nav === 'money' ? hashParts[1] : '') || 'this_month';
+  const moneyTab = (MONEY_TABS as string[]).includes(tabRaw)
+    ? (tabRaw as MoneyTab)
+    : 'this_month';
+  const sectionRaw =
+    params.get('section') || (nav === 'setup' ? hashParts[1] : '') || 'business';
+  const setupSection = (SETUP_SECTIONS as string[]).includes(sectionRaw)
+    ? (sectionRaw as SetupSection)
+    : 'business';
+  return {nav, moneyTab, setupSection};
+}
+
+function buildLemonUrl(
+  nav: NavDestination,
+  moneyTab: MoneyTab,
+  setupSection: SetupSection,
+): string {
+  const params = new URLSearchParams();
+  if (nav !== 'ask') {
+    params.set('nav', nav);
+  }
+  if (nav === 'money' && moneyTab !== 'this_month') {
+    params.set('tab', moneyTab);
+  }
+  if (nav === 'setup' && setupSection !== 'business') {
+    params.set('section', setupSection);
+  }
+  const query = params.toString();
+  return `${window.location.pathname}${query ? `?${query}` : ''}`;
+}
+
 export function App({colorMode, onChangeColorMode}: AppProps) {
   const showToast = useToast();
   const [inbox, setInbox] = useState<FounderInboxResponse | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceStateResponse | null>(null);
   const [companiesData, setCompaniesData] = useState<WorkspaceCompaniesResponse | null>(null);
   const [companySwitcherOpen, setCompanySwitcherOpen] = useState(false);
-  const [activeNav, setActiveNav] = useState<NavDestination>('ask');
-  const [moneyTab, setMoneyTab] = useState<MoneyTab>('this_month');
+  const [activeNav, setActiveNav] = useState<NavDestination>(
+    () => readLemonUrlState().nav,
+  );
+  const [moneyTab, setMoneyTab] = useState<MoneyTab>(
+    () => readLemonUrlState().moneyTab,
+  );
   const [activeHelper, setActiveHelper] = useState<HelperId | null>(null);
-  const [setupSection, setSetupSection] = useState<SetupSection>('business');
+  const [setupSection, setSetupSection] = useState<SetupSection>(
+    () => readLemonUrlState().setupSection,
+  );
   const [activeReturnPeriod, setActiveReturnPeriod] = useState<string>(() =>
-    getCurrentReturnPeriod(),
+    getFilingPeriod(),
   );
   const [bootError, setBootError] = useState<string | null>(null);
   const [isBootLoading, setIsBootLoading] = useState(true);
@@ -86,7 +148,8 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   const hasLoadedRef = useRef(false);
   const initialLoadStartedRef = useRef(false);
   const [isBusy, setIsBusy] = useState(false);
-  const [isResetting, setIsResetting] = useState(false);
+  const [isLeavingSample, setIsLeavingSample] = useState(false);
+  const [isRemovingSampleEntries, setIsRemovingSampleEntries] = useState(false);
   const [salesSeed, setSalesSeed] = useState<SalesPairSeed | null>(null);
 
   const refreshState = useCallback(async () => {
@@ -140,7 +203,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         setActiveReturnPeriod(savedPeriod);
       } else {
         setActiveReturnPeriod((prev) =>
-          isValidReturnPeriod(prev) ? prev : getCurrentReturnPeriod(),
+          isValidReturnPeriod(prev) ? prev : getFilingPeriod(),
         );
       }
     }
@@ -161,7 +224,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       setActiveNav('setup');
       if (params.get('status') === 'success') {
         showToast({
-          body: 'Gmail inbox connected cleanly. You can sync bills or add another inbox.',
+          body: 'Your Gmail inbox is connected. You can now bring in bills.',
           type: 'info',
           uniqueID: 'gmail-oauth-return',
         });
@@ -169,6 +232,29 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       window.history.replaceState({}, '', window.location.pathname);
     }
   }, [showToast]);
+
+  useEffect(() => {
+    const targetUrl = buildLemonUrl(activeNav, moneyTab, setupSection);
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentUrl !== targetUrl) {
+      window.history.pushState(
+        {nav: activeNav, moneyTab, setupSection},
+        '',
+        targetUrl,
+      );
+    }
+  }, [activeNav, moneyTab, setupSection]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = readLemonUrlState();
+      setActiveNav(next.nav);
+      setMoneyTab(next.moneyTab);
+      setSetupSection(next.setupSection);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   async function handleAsk(question: string) {
     const clean = question.trim();
@@ -289,27 +375,28 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             content: `Got ${outcome.filename}. Pair it with your Shopify / courier / gateway sheets in the dialog to match every rupee.`,
           },
         ]);
-      } else if (outcome.kind === 'unsupported') {
-        setTurns((prev) => [
-          ...prev,
-          {
-            id: `a-file-${Date.now()}-${file.name}`,
-            role: 'assistant',
-            content: `${outcome.title} — ${outcome.message}`,
-          },
-        ]);
       } else {
+        const notice = describeUpload(outcome);
+        const content = `${notice.title}. ${notice.message}`;
         setTurns((prev) => [
           ...prev,
           {
             id: `a-file-${Date.now()}-${file.name}`,
             role: 'assistant',
-            content: `${outcome.title}. ${outcome.message}`,
+            content,
             cardType: 'file_result',
-            cardData: {status: outcome.status, title: outcome.title},
-            caDetails: outcome.caDetails,
+            cardData: {status: notice.status, is_in_todo: notice.isInTodo},
+            caDetails: outcome.kind === 'unsupported' ? undefined : outcome.caDetails,
           },
         ]);
+        if (activeNav !== 'ask') {
+          // The chat is not on screen, so say it where the founder is.
+          showToast({
+            body: content,
+            type: notice.status === 'error' ? 'error' : 'info',
+            uniqueID: `upload-${file.name}`,
+          });
+        }
       }
     }
     setIsBusy(false);
@@ -328,7 +415,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     chatHydratedRef.current = false;
     periodTouchedRef.current = false;
     setTurns([]);
-    setActiveReturnPeriod(getCurrentReturnPeriod());
+    setActiveReturnPeriod(getFilingPeriod());
     await refreshState();
     showToast({body: message, type: 'info', uniqueID: 'company-switch-ok'});
   }
@@ -337,22 +424,50 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     chatHydratedRef.current = false;
     periodTouchedRef.current = false;
     setTurns([]);
-    setActiveReturnPeriod(getCurrentReturnPeriod());
+    setActiveReturnPeriod(getFilingPeriod());
     await refreshState();
   }
 
-  async function handleResetToRealBusiness() {
-    setIsResetting(true);
-    await apiPost('/api/v1/workspace/reset', {});
+  async function handleLeaveSample() {
+    setIsLeavingSample(true);
+    const res = await leaveSample();
+    setIsLeavingSample(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not switch back to your own business right now.',
+        type: 'error',
+        uniqueID: 'leave-sample-err',
+      });
+      return;
+    }
     chatHydratedRef.current = false;
     periodTouchedRef.current = false;
     setTurns([]);
-    setActiveReturnPeriod(getCurrentReturnPeriod());
-    setIsResetting(false);
+    setActiveReturnPeriod(getFilingPeriod());
     showToast({
-      body: 'Cleared sample data. Let us set up your real business.',
+      body: 'Back to your own business. Your books are exactly where you left them.',
       type: 'info',
-      uniqueID: 'reset-real-ok',
+      uniqueID: 'leave-sample-ok',
+    });
+    await refreshState();
+  }
+
+  async function handleRemoveSampleEntries() {
+    setIsRemovingSampleEntries(true);
+    const res = await removeSampleEntries({confirm: true});
+    setIsRemovingSampleEntries(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not remove the old sample entries right now.',
+        type: 'error',
+        uniqueID: 'remove-sample-err',
+      });
+      return;
+    }
+    showToast({
+      body: 'Removed only the old sample entries. Your own books are untouched.',
+      type: 'info',
+      uniqueID: 'remove-sample-ok',
     });
     await refreshState();
   }
@@ -414,9 +529,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     );
   }
 
-  const isSampleMode =
-    workspace.seeded &&
-    workspace.brand_profile.brand_name === 'Lemon Apparel Studio Pvt. Ltd.';
+  const isSampleMode = Boolean(workspace.is_sample_company);
   const companiesCount = companiesData?.companies.length ?? 1;
   const currentCompanyId =
     companiesData?.active_company_id || inbox.brand_profile.brand_id || 'default';
@@ -440,9 +553,12 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         onOpenCompanySwitcher={() => setCompanySwitcherOpen(true)}
         banner={
           <SampleModeBanner
-            isVisible={isSampleMode}
-            isResetting={isResetting}
-            onResetToRealBusiness={() => void handleResetToRealBusiness()}
+            isSampleCompany={isSampleMode}
+            sampleEntriesCount={workspace.sample_entries_count ?? 0}
+            isLeavingSample={isLeavingSample}
+            isRemovingSampleEntries={isRemovingSampleEntries}
+            onLeaveSample={() => void handleLeaveSample()}
+            onRemoveSampleEntries={() => void handleRemoveSampleEntries()}
           />
         }
         onSelectNav={(dest) => setActiveNav(dest)}>
@@ -464,7 +580,6 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
           ) : (
             <AskLemonPage
               profile={inbox.brand_profile}
-              isSampleMode={workspace.seeded}
               activeReturnPeriod={activeReturnPeriod}
               onChangeReturnPeriod={handleChangeReturnPeriod}
               turns={turns}
@@ -489,7 +604,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
           <TodoInboxPage
             inbox={inbox}
             onMutated={refreshState}
-            onJumpToMoneyTab={(tab, helper) => {
+            onJumpToMoneyTab={(tab, helper, returnPeriod) => {
+              if (returnPeriod) {
+                handleChangeReturnPeriod(returnPeriod);
+              }
               setMoneyTab(tab);
               setActiveHelper(helper ?? null);
               setActiveNav('money');
@@ -511,6 +629,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             onDropFiles={(files) => void handleDropFiles(files)}
             onMutated={refreshState}
             onJumpToNav={(dest) => setActiveNav(dest)}
+            onOpenSetup={(section) => {
+              setSetupSection(section);
+              setActiveNav('setup');
+            }}
           />
         )}
 

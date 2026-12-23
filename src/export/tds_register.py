@@ -1,4 +1,4 @@
-"""CA-ready deterministic TDS exports: Challan 281, Form 26Q working CSV & Form 27Q review CSV.
+"""CA-ready deterministic TDS exports: Challan 281, Form 26Q, Form 140 & Form 144 working CSV.
 
 Pure deterministic stdlib export module:
 - Zero AI or HTTP client imports (enforced by checks/lint_ai_boundary.py).
@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import csv
 import io
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from src.schema import (
+    TDS_ACT_2025_EFFECTIVE_DATE,
     Challan281Row,
     SafeEndState,
     TDSDeducteeType,
@@ -23,6 +25,7 @@ from src.schema import (
     TDSSection,
     TDSVendorFYSummary,
 )
+from src.schemas.tds import tds_form_name, tds_non_resident_form_text
 
 ZERO = Decimal("0.00")
 _DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n", "\x0b", "\x0c")
@@ -46,6 +49,10 @@ CHALLAN_281_HEADERS = [
     "deposit_due_date",
     "sec_206aa_entries_count",
     "sec_195_review_count",
+    "statutory_act",
+    "applicable_section_label",
+    "applicable_form",
+    "legacy_section_ref",
 ]
 
 FORM_26Q_HEADERS = [
@@ -73,6 +80,11 @@ FORM_26Q_HEADERS = [
     "challan_281_due_date",
     "reason_code",
     "remarks",
+    "statutory_act",
+    "applicable_section_label",
+    "applicable_form",
+    "legacy_section_ref",
+    "legacy_form_ref",
 ]
 
 FORM_27Q_HEADERS = [
@@ -92,12 +104,60 @@ FORM_27Q_HEADERS = [
     "tds_deposit_due_date",
     "form_15ca_15cb_note",
     "remarks",
+    "statutory_act",
+    "applicable_section_label",
+    "applicable_form",
+    "legacy_section_ref",
+    "legacy_form_ref",
 ]
 
-_FORM_15CA_NOTE = (
-    "Collect TRC + Form 10F + No-PE declaration; obtain Form 15CA/15CB (CA Form 15CB "
-    "mandatory if taxable FY remittance > Rs 5,00,000); report in Form 27Q (NOT Form 26Q)."
-)
+FORM_140_HEADERS = [
+    "financial_year",
+    "quarter",
+    "form_140_due_date",
+    *FORM_26Q_HEADERS[3:],
+]
+
+FORM_144_HEADERS = [
+    "financial_year",
+    "quarter",
+    "form_144_due_date",
+    *FORM_27Q_HEADERS[2:],
+]
+
+
+def _form_15ca_note(payment_date: date | None = None) -> str:
+    form_label = tds_non_resident_form_text(payment_date)
+    form_10f = tds_form_name("10F", payment_date)
+    form_15ca = tds_form_name("15CA", payment_date)
+    form_15cb = tds_form_name("15CB", payment_date)
+    form_26q = tds_form_name("26Q", payment_date)
+    return (
+        f"Collect TRC + {form_10f} + No-PE declaration; obtain "
+        f"{form_15ca}/{form_15cb} (CA {form_15cb} mandatory if taxable FY remittance "
+        f"> Rs 5,00,000); report in {form_label} (NOT {form_26q})."
+    )
+
+
+_FORM_15CA_NOTE = _form_15ca_note(date(2026, 3, 31))
+
+
+def _is_non_resident_entry(entry: TDSRegisterEntryRecord) -> bool:
+    raw_form = (entry.tds_return_form or "").strip().upper()
+    if raw_form in {"27Q", "FORM 27Q", "144", "FORM 144"}:
+        return True
+    return (
+        (entry.section_code or "").strip().upper() == "195"
+        or entry.sec_195_dtaa_review_required
+    )
+
+
+def _entry_form_at_export(entry: TDSRegisterEntryRecord) -> str:
+    """Resolve the statutory TDS form from return form/section and payment date."""
+    non_resident = _is_non_resident_entry(entry)
+    if entry.invoice_date >= TDS_ACT_2025_EFFECTIVE_DATE:
+        return "Form 144" if non_resident else "Form 140"
+    return "Form 27Q" if non_resident else "Form 26Q"
 
 
 def _sanitize_csv_cell(value: Any) -> str:
@@ -210,6 +270,10 @@ def build_challan_281_rows(
                 "total_tds_payable_inr": ZERO,
                 "sec_206aa_entries_count": 0,
                 "sec_195_review_count": 0,
+                "statutory_act": entry.statutory_act,
+                "applicable_section_label": entry.applicable_section_label,
+                "applicable_form": _entry_form_at_export(entry),
+                "legacy_section_ref": entry.legacy_section_ref,
             }
             groups[key] = bucket
         bucket["entry_count"] = int(bucket["entry_count"]) + 1
@@ -260,6 +324,10 @@ def build_challan_281_rows(
                 deposit_due_date=due_date,
                 sec_206aa_entries_count=int(bucket["sec_206aa_entries_count"]),
                 sec_195_review_count=int(bucket["sec_195_review_count"]),
+                statutory_act=str(bucket["statutory_act"]),
+                applicable_section_label=str(bucket["applicable_section_label"]),
+                applicable_form=str(bucket["applicable_form"]),
+                legacy_section_ref=str(bucket["legacy_section_ref"]),
             )
         )
     return tuple(rows)
@@ -291,6 +359,10 @@ def export_challan_281_csv(
                 row.deposit_due_date.isoformat(),
                 str(row.sec_206aa_entries_count),
                 str(row.sec_195_review_count),
+                row.statutory_act,
+                row.applicable_section_label,
+                row.applicable_form,
+                row.legacy_section_ref,
             ]
         )
     return _write_csv(CHALLAN_281_HEADERS, out_rows)
@@ -368,6 +440,11 @@ def export_form_26q_working_csv(entries: list[TDSRegisterEntryRecord]) -> str:
                 deposit_due,
                 reason_code,
                 e.plain_english_summary,
+                e.statutory_act,
+                e.applicable_section_label,
+                _entry_form_at_export(e),
+                e.legacy_section_ref,
+                e.legacy_form_ref,
             ]
         )
     return _write_csv(FORM_26Q_HEADERS, out_rows)
@@ -375,11 +452,7 @@ def export_form_26q_working_csv(entries: list[TDSRegisterEntryRecord]) -> str:
 
 def export_form_27q_review_csv(entries: list[TDSRegisterEntryRecord]) -> str:
     """Serialize Sec 195 non-resident entries into a Form 27Q / DTAA review CSV."""
-    non_resident = [
-        e
-        for e in entries
-        if e.tds_return_form == "27Q" or e.section_code == "195"
-    ]
+    non_resident = [e for e in entries if _is_non_resident_entry(e)]
     non_resident.sort(
         key=lambda e: (
             e.financial_year,
@@ -414,11 +487,151 @@ def export_form_27q_review_csv(entries: list[TDSRegisterEntryRecord]) -> str:
                 _money(e.rcm_igst_inr),
                 "true" if review_required else "false",
                 deposit_due,
-                _FORM_15CA_NOTE,
+                _form_15ca_note(e.invoice_date),
                 e.plain_english_summary,
+                e.statutory_act,
+                e.applicable_section_label,
+                _entry_form_at_export(e),
+                e.legacy_section_ref,
+                e.legacy_form_ref,
             ]
         )
     return _write_csv(FORM_27Q_HEADERS, out_rows)
+
+
+def export_form_140_csv(entries: list[TDSRegisterEntryRecord]) -> str:
+    """Serialize post-1-April-2026 resident entries into Form 140 working CSV."""
+    eligible = [
+        e for e in entries if _entry_form_at_export(e) == "Form 140"
+    ]
+    eligible.sort(
+        key=lambda e: (
+            e.financial_year,
+            e.quarter,
+            e.invoice_date.isoformat(),
+            e.vendor_name,
+            e.invoice_no,
+            e.entry_id,
+        )
+    )
+    out_rows: list[list[Any]] = []
+    for e in eligible:
+        deductee_code = "1" if e.deductee_type == TDSDeducteeType.COMPANY else "2"
+        if e.sec_206aa_applied:
+            deductee_pan = "PANNOTAVBL"
+        elif e.vendor_pan:
+            deductee_pan = e.vendor_pan
+        else:
+            deductee_pan = "PAN_PENDING"
+        if e.sec_206aa_applied:
+            reason_code = "C"
+        elif e.tds_applicable:
+            reason_code = ""
+        else:
+            reason_code = "BELOW_THRESHOLD"
+        deposit_due = (
+            e.tds_deposit_due_date.isoformat()
+            if e.tds_deposit_due_date is not None
+            else ""
+        )
+        return_due = (
+            e.form_26q_due_date.isoformat()
+            if e.form_26q_due_date is not None
+            else ""
+        )
+        date_of_deduction = e.invoice_date.isoformat() if e.tds_applicable else ""
+        out_rows.append(
+            [
+                e.financial_year,
+                e.quarter,
+                return_due,
+                deductee_code,
+                deductee_pan,
+                e.vendor_name,
+                e.vendor_gstin,
+                e.challan_281_code or e.section_code,
+                e.applicable_section_label
+                or _form_26q_section_label(e.section_enum, e.section_code),
+                e.invoice_no,
+                e.invoice_date.isoformat(),
+                date_of_deduction,
+                _money(_entry_taxable_value(e)),
+                _money(e.new_fy_cumulative_spend_inr),
+                _rate_pct(e.tds_rate),
+                _money(e.tds_amount_inr),
+                _money(e.catchup_tds_inr),
+                _money(e.total_tds_payable_inr),
+                "0.00",
+                "0.00",
+                _money(e.total_tds_payable_inr),
+                deposit_due,
+                reason_code,
+                e.plain_english_summary,
+                e.statutory_act,
+                e.applicable_section_label,
+                _entry_form_at_export(e),
+                e.legacy_section_ref,
+                e.legacy_form_ref,
+            ]
+        )
+    return _write_csv(FORM_140_HEADERS, out_rows)
+
+
+def export_form_144_csv(entries: list[TDSRegisterEntryRecord]) -> str:
+    """Serialize post-1-April-2026 non-resident entries into Form 144 working CSV."""
+    eligible = [
+        e for e in entries if _entry_form_at_export(e) == "Form 144"
+    ]
+    eligible.sort(
+        key=lambda e: (
+            e.financial_year,
+            e.quarter,
+            e.invoice_date.isoformat(),
+            e.vendor_name,
+            e.invoice_no,
+            e.entry_id,
+        )
+    )
+    out_rows: list[list[Any]] = []
+    for e in eligible:
+        review_required = e.sec_195_dtaa_review_required or e.section_code == "195"
+        deposit_due = (
+            e.tds_deposit_due_date.isoformat()
+            if e.tds_deposit_due_date is not None
+            else ""
+        )
+        return_due = (
+            e.form_26q_due_date.isoformat()
+            if e.form_26q_due_date is not None
+            else ""
+        )
+        out_rows.append(
+            [
+                e.financial_year,
+                e.quarter,
+                return_due,
+                e.vendor_name,
+                e.vendor_pan,
+                e.vendor_gstin,
+                e.section_code,
+                e.invoice_no,
+                e.invoice_date.isoformat(),
+                _money(e.gross_invoice_inr),
+                _rate_pct(e.tds_rate),
+                _money(e.total_tds_payable_inr),
+                _money(e.rcm_igst_inr),
+                "true" if review_required else "false",
+                deposit_due,
+                _form_15ca_note(e.invoice_date),
+                e.plain_english_summary,
+                e.statutory_act,
+                e.applicable_section_label,
+                _entry_form_at_export(e),
+                e.legacy_section_ref,
+                e.legacy_form_ref,
+            ]
+        )
+    return _write_csv(FORM_144_HEADERS, out_rows)
 
 
 def build_tds_register_export(
@@ -429,7 +642,7 @@ def build_tds_register_export(
     *,
     quarter: str = "",
 ) -> TDSRegisterExportResult:
-    """Build full CA-ready Challan 281 + Form 26Q/27Q export bundle with exact Decimal totals."""
+    """Build full CA-ready Challan 281 + Form 26Q/27Q/140/144 export bundle with exact Decimal totals."""
     entry_count = len(entries)
     form_26q_entries = [
         e for e in entries if e.tds_return_form == "26Q" and e.section_code != "195"
@@ -461,14 +674,29 @@ def build_tds_register_export(
     challan_csv = export_challan_281_csv(challan_rows)
     form_26q_csv = export_form_26q_working_csv(entries)
     form_27q_csv = export_form_27q_review_csv(entries)
+    form_140_csv = export_form_140_csv(entries)
+    form_144_csv = export_form_144_csv(entries)
+    form_140_entry_count = sum(
+        1 for e in entries if _entry_form_at_export(e) == "Form 140"
+    )
+    form_144_entry_count = sum(
+        1 for e in entries if _entry_form_at_export(e) == "Form 144"
+    )
 
     warnings: list[str] = []
     if entry_count == 0:
         warnings.append("No TDS register entries matched the selected filters.")
     if sec_195_review_count > 0:
+        sec_195_date = max(e.invoice_date for e in sec_195_entries)
+        form_10f = tds_form_name("10F", sec_195_date)
+        form_15ca = tds_form_name("15CA", sec_195_date)
+        form_15cb = tds_form_name("15CB", sec_195_date)
+        form_27q = tds_non_resident_form_text(sec_195_date)
+        form_26q = tds_form_name("26Q", sec_195_date)
         warnings.append(
             f"{sec_195_review_count} Section 195 non-resident entries require DTAA / TRC / "
-            "Form 10F / No-PE / Form 15CA-15CB review and Form 27Q filing (excluded from Form 26Q)."
+            f"{form_10f} / No-PE / {form_15ca}/{form_15cb} review and {form_27q} filing "
+            f"(excluded from {form_26q})."
         )
     if sec_206aa_count > 0:
         warnings.append(
@@ -476,9 +704,10 @@ def build_tds_register_export(
             "rate; collect vendor PAN to avoid future higher deductions."
         )
     if any(e.catchup_tds_inr > ZERO for e in entries):
+        warning_date = max(e.invoice_date for e in entries)
         warnings.append(
             "Catch-up TDS on prior untaxed bills is included; verify Challan 281 deposit "
-            "timing and Form 26Q reporting for the catch-up amounts."
+            f"timing and {tds_form_name('26Q', warning_date)} reporting for the catch-up amounts."
         )
 
     needs_review = (
@@ -498,6 +727,8 @@ def build_tds_register_export(
         quarter=quarter,
         entry_count=entry_count,
         form_26q_entry_count=len(form_26q_entries),
+        form_140_entry_count=form_140_entry_count,
+        form_144_entry_count=form_144_entry_count,
         sec_195_review_count=sec_195_review_count,
         sec_206aa_count=sec_206aa_count,
         total_taxable_inr=total_taxable,
@@ -509,6 +740,8 @@ def build_tds_register_export(
         challan_281_csv=challan_csv,
         form_26q_csv=form_26q_csv,
         form_27q_review_csv=form_27q_csv,
+        form_140_csv=form_140_csv,
+        form_144_csv=form_144_csv,
         vendor_fy_totals=tuple(vendor_fy_totals),
         warnings=tuple(warnings),
     )

@@ -39,7 +39,16 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "t-shirt",
+        "tshirt",
+        "tee",
+        "vest",
+        "singlet"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "611020",
@@ -77,7 +86,14 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "hoodie",
+        "sweatshirt",
+        "pullover"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "620342",
@@ -115,7 +131,16 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "trouser",
+        "pant",
+        "jeans",
+        "shorts",
+        "chinos"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "620442",
@@ -153,7 +178,14 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "dress",
+        "kurta",
+        "kurti"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "620520",
@@ -191,7 +223,12 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "shirt"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "610990",
@@ -229,7 +266,14 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "t-shirt",
+        "tshirt",
+        "tee"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "611030",
@@ -267,7 +311,14 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "hoodie",
+        "sweatshirt",
+        "pullover"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "610510",
@@ -305,7 +356,13 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "shirt",
+        "polo"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "610610",
@@ -343,7 +400,13 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "shirt",
+        "blouse"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "610462",
@@ -381,7 +444,13 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "legging",
+        "jogger"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "610342",
@@ -419,7 +488,13 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "jogger",
+        "track pant"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "610711",
@@ -457,7 +532,14 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "underwear",
+        "briefs",
+        "boxer"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "610821",
@@ -495,7 +577,15 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "panty",
+        "panties",
+        "underwear",
+        "briefs"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "611120",
@@ -533,7 +623,14 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "baby clothes",
+        "romper",
+        "onesie"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "611595",
@@ -571,7 +668,12 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "sock"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "620462",
@@ -609,7 +711,16 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "trouser",
+        "pant",
+        "jeans",
+        "palazzo",
+        "skirt"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "620630",
@@ -647,7 +758,13 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "shirt",
+        "blouse"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "620192",
@@ -685,7 +802,12 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "jacket"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "620292",
@@ -723,7 +845,12 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "jacket"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "621142",
@@ -761,7 +888,14 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "kurta",
+        "kurti",
+        "co-ord"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "621210",
@@ -799,7 +933,12 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "bra"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "621410",
@@ -837,7 +976,14 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "shawl",
+        "scarf",
+        "stole"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "520811",
@@ -865,7 +1011,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "cotton fabric"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "540710",
@@ -893,7 +1044,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "synthetic fabric",
+        "polyester fabric"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "630221",
@@ -931,7 +1088,15 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "bedsheet",
+        "bed sheet",
+        "bed linen",
+        "pillow cover"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "630260",
@@ -969,7 +1134,12 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "towel"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "630419",
@@ -1007,7 +1177,13 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "bedspread",
+        "cushion cover"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "640299",
@@ -1038,11 +1214,11 @@
         {
           "effective_from": "2022-01-01",
           "effective_to": "2025-09-21",
-          "rate_rule": "flat",
+          "rate_rule": "value_threshold_1000",
           "flat_rate": "0.12",
           "low_rate": "0.12",
-          "high_rate": "0.12",
-          "threshold_pretax": "0.00",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
           "notification_ref": "Notification No. 14/2021-CT(R)"
         },
         {
@@ -1055,7 +1231,18 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "source_note": "Schedule I Sl. 392 (64): 5% up to Rs 2,500 a pair, else 18%. 2022 to 21 Sep 2025 corrected to 12%/18% at Rs 1,000.",
+      "keywords": [
+        "shoe",
+        "sneaker",
+        "footwear",
+        "slipper",
+        "slide",
+        "flip flop",
+        "sandal"
+      ],
+      "rate_checks": []
     },
     {
       "code": "640399",
@@ -1086,11 +1273,11 @@
         {
           "effective_from": "2022-01-01",
           "effective_to": "2025-09-21",
-          "rate_rule": "flat",
+          "rate_rule": "value_threshold_1000",
           "flat_rate": "0.12",
           "low_rate": "0.12",
-          "high_rate": "0.12",
-          "threshold_pretax": "0.00",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
           "notification_ref": "Notification No. 14/2021-CT(R)"
         },
         {
@@ -1103,7 +1290,16 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "source_note": "Schedule I Sl. 392 (64): 5% up to Rs 2,500 a pair, else 18%. 2022 to 21 Sep 2025 corrected to 12%/18% at Rs 1,000.",
+      "keywords": [
+        "shoe",
+        "footwear",
+        "leather shoe",
+        "boot",
+        "loafer"
+      ],
+      "rate_checks": []
     },
     {
       "code": "640411",
@@ -1134,11 +1330,11 @@
         {
           "effective_from": "2022-01-01",
           "effective_to": "2025-09-21",
-          "rate_rule": "flat",
+          "rate_rule": "value_threshold_1000",
           "flat_rate": "0.12",
           "low_rate": "0.12",
-          "high_rate": "0.12",
-          "threshold_pretax": "0.00",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
           "notification_ref": "Notification No. 14/2021-CT(R)"
         },
         {
@@ -1151,7 +1347,15 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "source_note": "Schedule I Sl. 392 (64): 5% up to Rs 2,500 a pair, else 18%. 2022 to 21 Sep 2025 corrected to 12%/18% at Rs 1,000.",
+      "keywords": [
+        "shoe",
+        "sneaker",
+        "footwear",
+        "running shoe"
+      ],
+      "rate_checks": []
     },
     {
       "code": "640419",
@@ -1182,11 +1386,11 @@
         {
           "effective_from": "2022-01-01",
           "effective_to": "2025-09-21",
-          "rate_rule": "flat",
+          "rate_rule": "value_threshold_1000",
           "flat_rate": "0.12",
           "low_rate": "0.12",
-          "high_rate": "0.12",
-          "threshold_pretax": "0.00",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
           "notification_ref": "Notification No. 14/2021-CT(R)"
         },
         {
@@ -1199,7 +1403,16 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "source_note": "Schedule I Sl. 392 (64): 5% up to Rs 2,500 a pair, else 18%. 2022 to 21 Sep 2025 corrected to 12%/18% at Rs 1,000.",
+      "keywords": [
+        "shoe",
+        "footwear",
+        "canvas shoe",
+        "slipper",
+        "sandal"
+      ],
+      "rate_checks": []
     },
     {
       "code": "640590",
@@ -1230,11 +1443,11 @@
         {
           "effective_from": "2022-01-01",
           "effective_to": "2025-09-21",
-          "rate_rule": "flat",
+          "rate_rule": "value_threshold_1000",
           "flat_rate": "0.12",
           "low_rate": "0.12",
-          "high_rate": "0.12",
-          "threshold_pretax": "0.00",
+          "high_rate": "0.18",
+          "threshold_pretax": "1000.00",
           "notification_ref": "Notification No. 14/2021-CT(R)"
         },
         {
@@ -1247,7 +1460,13 @@
           "threshold_pretax": "2500.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "source_note": "Schedule I Sl. 392 (64): 5% up to Rs 2,500 a pair, else 18%. 2022 to 21 Sep 2025 corrected to 12%/18% at Rs 1,000.",
+      "keywords": [
+        "shoe",
+        "footwear"
+      ],
+      "rate_checks": []
     },
     {
       "code": "650500",
@@ -1275,7 +1494,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "cap",
+        "hat",
+        "beanie"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "420221",
@@ -1303,13 +1529,19 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "leather bag",
+        "leather handbag"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "420222",
       "chapter": "42",
       "category": "bags",
-      "description": "Synthetic/plastic handbags, totes and shoulder bags",
+      "description": "Handbags and shoulder bags of plastic or synthetic cloth (not cotton or jute)",
       "rate_rule": "flat",
       "flat_rate": "0.18",
       "low_rate": "0.18",
@@ -1331,7 +1563,119 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
+      ],
+      "source_note": "Schedule II Sl. 145 (4202): 18%. Cotton and jute bags are 5%, listed separately.",
+      "keywords": [
+        "handbag",
+        "bag",
+        "tote",
+        "shoulder bag",
+        "sling bag"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "cotton",
+            "jute"
+          ],
+          "unless_words": [],
+          "rate": "0.05",
+          "question": "Cotton and jute hand bags and shopping bags are 5% GST; other handbags are 18%."
+        }
       ]
+    },
+    {
+      "code": "42022220",
+      "chapter": "42",
+      "category": "accessories",
+      "description": "Cotton hand bags, shopping bags and tote bags",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 289 (4202 22 20): 5%.",
+      "keywords": [
+        "cotton bag",
+        "cotton tote",
+        "cotton tote bag",
+        "tote",
+        "bag",
+        "cotton shopping bag"
+      ],
+      "rate_checks": []
+    },
+    {
+      "code": "42022230",
+      "chapter": "42",
+      "category": "accessories",
+      "description": "Jute hand bags and shopping bags",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 290 (4202 22 30): 5%.",
+      "keywords": [
+        "jute bag",
+        "jute tote",
+        "jute shopping bag"
+      ],
+      "rate_checks": []
     },
     {
       "code": "420231",
@@ -1359,7 +1703,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "wallet",
+        "cardholder",
+        "card holder"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "420330",
@@ -1387,7 +1738,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "belt"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "900410",
@@ -1415,7 +1771,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "sunglasses",
+        "sun glasses",
+        "goggles"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "900311",
@@ -1453,7 +1816,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "spectacle frame",
+        "eyeglass frame"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "910211",
@@ -1481,7 +1850,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "wrist watch",
+        "wristwatch",
+        "watches"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "711719",
@@ -1509,7 +1885,18 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "imitation jewellery",
+        "artificial jewellery",
+        "fashion jewellery",
+        "jewellery",
+        "jewelry",
+        "earring",
+        "necklace"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "711311",
@@ -1537,7 +1924,17 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "silver jewellery",
+        "silver jewelry",
+        "jewellery",
+        "jewelry",
+        "earring",
+        "necklace"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "711319",
@@ -1565,7 +1962,17 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "gold jewellery",
+        "gold jewelry",
+        "jewellery",
+        "jewelry",
+        "earring",
+        "necklace"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "330499",
@@ -1593,7 +2000,57 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "face cream",
+        "body cream",
+        "skin cream",
+        "night cream",
+        "day cream",
+        "serum",
+        "moisturiser",
+        "moisturizer",
+        "sunscreen",
+        "body lotion",
+        "face lotion",
+        "skincare",
+        "skin care",
+        "cosmetics"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "talcum",
+            "face powder",
+            "compact powder"
+          ],
+          "unless_words": [],
+          "rate": "0.05",
+          "question": "Talcum and face powder are 5% GST; creams and serums are 18%."
+        },
+        {
+          "words": [
+            "ice cream"
+          ],
+          "unless_words": [],
+          "rate": "0.05",
+          "question": "Ice cream is food, not a cosmetic, and is taxed at 5% GST."
+        },
+        {
+          "words": [
+            "kajal",
+            "kumkum",
+            "bindi",
+            "sindoor",
+            "sindur",
+            "alta"
+          ],
+          "unless_words": [],
+          "rate": "0.00",
+          "question": "Kumkum, bindi, sindur, alta and plain kajal are 0% GST; creams and serums are 18%."
+        }
+      ],
+      "source_note": ""
     },
     {
       "code": "330300",
@@ -1621,7 +2078,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "perfume",
+        "fragrance",
+        "eau de parfum"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "330510",
@@ -1659,7 +2123,24 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "shampoo"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "conditioner",
+            "hair serum",
+            "hair colour",
+            "hair color"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Only shampoo and hair oil are 5% GST; conditioner, hair serum and colour are 18%."
+        }
+      ],
+      "source_note": ""
     },
     {
       "code": "340111",
@@ -1697,7 +2178,28 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "soap",
+        "bath soap",
+        "soap bar",
+        "bathing bar"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "body wash",
+            "shower gel",
+            "liquid soap",
+            "hand wash",
+            "handwash"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Only bar soap is 5% GST; liquid body wash and hand wash are 18%."
+        }
+      ],
+      "source_note": ""
     },
     {
       "code": "330410",
@@ -1725,13 +2227,20 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "lipstick",
+        "lip colour",
+        "lip color"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "330420",
       "chapter": "33",
       "category": "personal_care",
-      "description": "Eye makeup, kajal, mascara and eyeshadow",
+      "description": "Eye makeup: eyeliner, mascara, eyeshadow and kajal pencils",
       "rate_rule": "flat",
       "flat_rate": "0.18",
       "low_rate": "0.18",
@@ -1753,7 +2262,78 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
+      ],
+      "source_note": "Schedule II Sl. 61 (3304): 18%. Plain kajal (not a pencil) is nil, Exempt Sl. 117.",
+      "keywords": [
+        "eyeliner",
+        "mascara",
+        "eyeshadow",
+        "eye makeup",
+        "kajal",
+        "kajal pencil"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "kajal"
+          ],
+          "unless_words": [
+            "pencil",
+            "eyeliner",
+            "mascara",
+            "eyeshadow"
+          ],
+          "rate": "0.00",
+          "question": "Plain kajal (not a pencil) is 0% GST; kajal pencils and other eye makeup are 18%."
+        }
       ]
+    },
+    {
+      "code": "330491",
+      "chapter": "33",
+      "category": "personal_care",
+      "description": "Talcum powder and face powder",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 244 (3304): 5%.",
+      "keywords": [
+        "talcum",
+        "talcum powder",
+        "talc",
+        "face powder",
+        "compact powder"
+      ],
+      "rate_checks": []
     },
     {
       "code": "330430",
@@ -1781,13 +2361,19 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "nail polish",
+        "nail paint"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "330610",
       "chapter": "33",
       "category": "personal_care_essentials",
-      "description": "Toothpaste, tooth powders and oral care",
+      "description": "Toothpaste, tooth powder and dental floss",
       "rate_rule": "flat",
       "flat_rate": "0.05",
       "low_rate": "0.05",
@@ -1819,13 +2405,64 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
+      ],
+      "source_note": "Schedule I Sl. 246-248 (3306): 5%. Mouthwash is separate at 18%.",
+      "keywords": [
+        "toothpaste",
+        "tooth powder",
+        "dental floss"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "mouthwash",
+            "mouth wash"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Mouthwash is 18% GST; toothpaste is 5%."
+        }
       ]
+    },
+    {
+      "code": "330690",
+      "chapter": "33",
+      "category": "personal_care",
+      "description": "Mouthwash and other mouth care",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule II Sl. 63 (3306): 18%.",
+      "keywords": [
+        "mouthwash",
+        "mouth wash"
+      ],
+      "rate_checks": []
     },
     {
       "code": "330710",
       "chapter": "33",
       "category": "personal_care_essentials",
-      "description": "Shaving cream, after-shave and pre-shave preparations",
+      "description": "Shaving cream, shaving lotion and aftershave lotion",
       "rate_rule": "flat",
       "flat_rate": "0.05",
       "low_rate": "0.05",
@@ -1856,6 +2493,25 @@
           "high_rate": "0.05",
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 249 (3307): 5%. Pre-shave is 18% (Schedule II Sl. 64).",
+      "keywords": [
+        "shaving cream",
+        "shaving foam",
+        "shaving lotion",
+        "aftershave",
+        "after shave"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "pre-shave",
+            "pre shave"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Pre-shave products are 18% GST; shaving cream and aftershave are 5%."
         }
       ]
     },
@@ -1885,7 +2541,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "deodorant",
+        "deo"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "960321",
@@ -1923,13 +2585,18 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "toothbrush"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "961900",
       "chapter": "96",
       "category": "personal_care_essentials",
-      "description": "Sanitary napkins, tampons and menstrual hygiene pads",
+      "description": "Sanitary pads, tampons and menstrual pads",
       "rate_rule": "flat",
       "flat_rate": "0.00",
       "low_rate": "0.00",
@@ -1939,7 +2606,7 @@
       "is_service": false,
       "effective_from": "2018-07-27",
       "effective_to": null,
-      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "notification_ref": "Notification No. 10/2025-CT(R)",
       "rate_schedules": [
         {
           "effective_from": "2017-07-01",
@@ -1959,9 +2626,163 @@
           "low_rate": "0.00",
           "high_rate": "0.00",
           "threshold_pretax": "0.00",
-          "notification_ref": "Notification No. 09/2025-CT(R)"
+          "notification_ref": "Notification No. 10/2025-CT(R)"
+        }
+      ],
+      "source_note": "Exempt schedule Sl. 165 (9619 00 10, 9619 00 20): nil. Diapers are 5%.",
+      "keywords": [
+        "sanitary pad",
+        "sanitary napkin",
+        "tampon",
+        "menstrual pad"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "diaper",
+            "nappy",
+            "nappies"
+          ],
+          "unless_words": [],
+          "rate": "0.05",
+          "question": "Baby diapers are 5% GST; sanitary pads and tampons are 0%."
         }
       ]
+    },
+    {
+      "code": "96190030",
+      "chapter": "96",
+      "category": "personal_care",
+      "description": "Baby diapers and napkin liners",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 507 (9619 00 30/40/90): 5%.",
+      "keywords": [
+        "diaper",
+        "nappy",
+        "nappies",
+        "baby diaper"
+      ],
+      "rate_checks": []
+    },
+    {
+      "code": "96190040",
+      "chapter": "96",
+      "category": "personal_care",
+      "description": "Clinical diapers",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 507 (9619 00 30/40/90): 5%.",
+      "keywords": [
+        "clinical diaper",
+        "adult diaper"
+      ],
+      "rate_checks": []
+    },
+    {
+      "code": "96190090",
+      "chapter": "96",
+      "category": "personal_care",
+      "description": "Other napkin liners and diapers",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "NOS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 507 (9619 00 30/40/90): 5%.",
+      "keywords": [
+        "napkin liner",
+        "cloth diaper",
+        "other diaper"
+      ],
+      "rate_checks": []
     },
     {
       "code": "190531",
@@ -1999,7 +2820,24 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "biscuit",
+        "cookie"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "dog",
+            "cat",
+            "pet"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Biscuits for dogs or cats are pet food at 18% GST, not 5%."
+        }
+      ],
+      "source_note": ""
     },
     {
       "code": "210690",
@@ -2037,7 +2875,26 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "namkeen",
+        "makhana",
+        "trail mix",
+        "bhujia",
+        "snack"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "loose makhana",
+            "unpackaged makhana"
+          ],
+          "unless_words": [],
+          "rate": "0.00",
+          "question": "Makhana that is not pre-packed and labelled is 0% GST; packed snacks are 5%."
+        }
+      ],
+      "source_note": ""
     },
     {
       "code": "220210",
@@ -2075,7 +2932,16 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "cola",
+        "soda",
+        "soft drink",
+        "aerated drink",
+        "energy drink"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "040590",
@@ -2113,7 +2979,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "ghee"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "040900",
@@ -2141,7 +3012,23 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "honey"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "loose",
+            "unpackaged",
+            "unbranded"
+          ],
+          "unless_words": [],
+          "rate": "0.00",
+          "question": "Honey that is not pre-packed and labelled is 0% GST; packed and labelled honey is 5%."
+        }
+      ],
+      "source_note": ""
     },
     {
       "code": "080212",
@@ -2179,7 +3066,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "almond",
+        "cashew",
+        "dry fruit"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "090121",
@@ -2207,7 +3101,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "coffee"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "090230",
@@ -2235,7 +3134,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "tea"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "091099",
@@ -2263,7 +3167,22 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "spice",
+        "masala"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "pan masala"
+          ],
+          "unless_words": [],
+          "rate": "0.40",
+          "question": "Pan masala is 40% GST, not the 5% rate for spices."
+        }
+      ],
+      "source_note": ""
     },
     {
       "code": "151319",
@@ -2291,7 +3210,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "coconut oil",
+        "edible oil"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "170490",
@@ -2329,7 +3254,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "candy",
+        "toffee",
+        "confectionery"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "180690",
@@ -2367,7 +3299,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "chocolate"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "190219",
@@ -2405,7 +3342,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "pasta",
+        "noodle"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "190410",
@@ -2443,7 +3386,15 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "granola",
+        "muesli",
+        "cereal",
+        "cornflakes"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "200799",
@@ -2481,7 +3432,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "jam",
+        "peanut butter"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "210111",
@@ -2519,7 +3476,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "coffee",
+        "instant coffee"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "210390",
@@ -2557,7 +3520,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "sauce",
+        "ketchup",
+        "mayonnaise"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "300490",
@@ -2595,7 +3565,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "ayurvedic medicine",
+        "medicine"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "340600",
@@ -2633,7 +3609,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "candle"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "392410",
@@ -2661,7 +3642,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "plastic tableware",
+        "plastic container",
+        "lunch box"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "441990",
@@ -2699,7 +3687,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "wooden kitchenware",
+        "chopping board",
+        "wooden spoon"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "691110",
@@ -2737,7 +3732,15 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "ceramic mug",
+        "ceramic plate",
+        "ceramic tableware",
+        "crockery"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "701349",
@@ -2765,13 +3768,19 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "glassware",
+        "glass tumbler"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "732393",
       "chapter": "73",
       "category": "home_kitchen",
-      "description": "Stainless steel flasks, bottles and cookware",
+      "description": "Stainless steel utensils, cookware and single-wall bottles (not vacuum flasks)",
       "rate_rule": "flat",
       "flat_rate": "0.05",
       "low_rate": "0.05",
@@ -2803,7 +3812,65 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
+      ],
+      "source_note": "Schedule I Sl. 416 (7323): 5%. Vacuum flasks are heading 9617, listed separately.",
+      "keywords": [
+        "utensil",
+        "cookware",
+        "bottle",
+        "single wall bottle",
+        "steel plate"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "insulated",
+            "vacuum",
+            "thermos",
+            "flask"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Insulated vacuum bottles and flasks are 18% GST; single-wall steel bottles and utensils are 5%."
+        }
       ]
+    },
+    {
+      "code": "961700",
+      "chapter": "96",
+      "category": "home_kitchen",
+      "description": "Vacuum flasks and insulated vacuum bottles",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule II Sl. 632 (9617): 18%.",
+      "keywords": [
+        "vacuum flask",
+        "flask",
+        "thermos",
+        "insulated bottle",
+        "bottle"
+      ],
+      "rate_checks": []
     },
     {
       "code": "940360",
@@ -2831,7 +3898,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "wooden furniture",
+        "wooden table"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "940429",
@@ -2859,7 +3932,29 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "mattress",
+        "pillow",
+        "cushion",
+        "quilt",
+        "comforter",
+        "duvet"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "quilt",
+            "comforter",
+            "duvet",
+            "razai"
+          ],
+          "unless_words": [],
+          "rate": "0.05",
+          "question": "Cotton quilts up to Rs 2,500 a piece are 5% GST; mattresses and pillows are 18%."
+        }
+      ],
+      "source_note": ""
     },
     {
       "code": "940540",
@@ -2887,7 +3982,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "lamp",
+        "lantern"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "851830",
@@ -2915,7 +4016,15 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "earbud",
+        "earphone",
+        "headphone",
+        "tws"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "851822",
@@ -2943,7 +4052,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "speaker"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "850440",
@@ -2971,7 +4085,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "charger",
+        "power bank",
+        "adapter"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "851762",
@@ -2999,7 +4120,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "smartwatch",
+        "smart watch"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "854442",
@@ -3027,7 +4154,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "cable"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "851679",
@@ -3055,7 +4187,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "kettle",
+        "air fryer"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "850940",
@@ -3083,7 +4221,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "blender",
+        "mixer grinder"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "851631",
@@ -3111,7 +4255,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "hair dryer"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "841510",
@@ -3149,13 +4298,18 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "air conditioner"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "230910",
       "chapter": "23",
       "category": "pet_care",
-      "description": "Packaged pet food and animal feed",
+      "description": "Dog and cat food packed for retail sale",
       "rate_rule": "flat",
       "flat_rate": "0.18",
       "low_rate": "0.18",
@@ -3177,23 +4331,156 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
+      ],
+      "source_note": "Schedule II Sl. 639 (residual): 18%. No 5% or nil entry covers dog or cat food.",
+      "keywords": [
+        "dog food",
+        "cat food",
+        "pet food",
+        "dog treat",
+        "cat treat",
+        "dog biscuit"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "cattle",
+            "poultry",
+            "fish feed",
+            "shrimp",
+            "aquatic"
+          ],
+          "unless_words": [],
+          "rate": "0.00",
+          "question": "Feed for cattle, poultry and fish farming is 0% GST; dog and cat food is 18%."
+        }
+      ]
+    },
+    {
+      "code": "230990",
+      "chapter": "23",
+      "category": "animal_feed",
+      "description": "Feed for cattle, poultry, fish and shrimp farming (not pet food)",
+      "rate_rule": "flat",
+      "flat_rate": "0.00",
+      "low_rate": "0.00",
+      "high_rate": "0.00",
+      "threshold_pretax": "0.00",
+      "uqc": "KGS",
+      "is_service": false,
+      "effective_from": "2017-07-01",
+      "effective_to": null,
+      "notification_ref": "Notification No. 10/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.00",
+          "low_rate": "0.00",
+          "high_rate": "0.00",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 10/2025-CT(R)"
+        }
+      ],
+      "source_note": "Exempt schedule Sl. 105 and 108 (2309): nil.",
+      "keywords": [
+        "cattle feed",
+        "poultry feed",
+        "fish feed",
+        "shrimp feed",
+        "animal feed"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "dog",
+            "cat",
+            "pet"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Pet food is 18% GST; only farm animal, poultry and fish feed is 0%."
+        }
       ]
     },
     {
       "code": "482010",
       "chapter": "48",
       "category": "stationery",
-      "description": "Notebooks, planners, journals and diaries",
+      "description": "Diaries, planners, journals, registers and letter pads",
       "rate_rule": "flat",
-      "flat_rate": "0.05",
-      "low_rate": "0.05",
-      "high_rate": "0.05",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
       "threshold_pretax": "0.00",
       "uqc": "PCS",
       "is_service": false,
       "effective_from": "2025-09-22",
       "effective_to": null,
       "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule II Sl. 186 (4820): 18%. Was 5% in Lemon, which is wrong.",
+      "keywords": [
+        "diary",
+        "diaries",
+        "planner",
+        "journal",
+        "registers",
+        "account book",
+        "letter pad",
+        "memo pad"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "notebook",
+            "note book",
+            "exercise book",
+            "graph book"
+          ],
+          "unless_words": [],
+          "rate": "0.00",
+          "question": "Notebooks and exercise books are 0% GST; diaries, planners and registers are 18%."
+        }
+      ]
+    },
+    {
+      "code": "482020",
+      "chapter": "48",
+      "category": "stationery",
+      "description": "Exercise books, notebooks, graph books and lab notebooks",
+      "rate_rule": "flat",
+      "flat_rate": "0.00",
+      "low_rate": "0.00",
+      "high_rate": "0.00",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 10/2025-CT(R)",
       "rate_schedules": [
         {
           "effective_from": "2017-07-01",
@@ -3209,11 +4496,34 @@
           "effective_from": "2025-09-22",
           "effective_to": null,
           "rate_rule": "flat",
-          "flat_rate": "0.05",
-          "low_rate": "0.05",
-          "high_rate": "0.05",
+          "flat_rate": "0.00",
+          "low_rate": "0.00",
+          "high_rate": "0.00",
           "threshold_pretax": "0.00",
-          "notification_ref": "Notification No. 09/2025-CT(R)"
+          "notification_ref": "Notification No. 10/2025-CT(R)"
+        }
+      ],
+      "source_note": "Exempt schedule Sl. 130 (4820): nil. 12% before 22 Sep 2025 (PIB, education list).",
+      "keywords": [
+        "notebook",
+        "note book",
+        "exercise book",
+        "graph book",
+        "lab notebook"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "diary",
+            "diaries",
+            "planner",
+            "registers",
+            "account book",
+            "letter pad"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Diaries, planners and registers are 18% GST; notebooks and exercise books are 0%."
         }
       ]
     },
@@ -3231,7 +4541,7 @@
       "is_service": false,
       "effective_from": "2017-07-01",
       "effective_to": null,
-      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "notification_ref": "Notification No. 10/2025-CT(R)",
       "rate_schedules": [
         {
           "effective_from": "2017-07-01",
@@ -3241,15 +4551,24 @@
           "low_rate": "0.00",
           "high_rate": "0.00",
           "threshold_pretax": "0.00",
-          "notification_ref": "Notification No. 09/2025-CT(R)"
+          "notification_ref": "Notification No. 10/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "book",
+        "printed book",
+        "novel",
+        "paperback",
+        "hardcover"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "950300",
       "chapter": "95",
       "category": "toys",
-      "description": "Toys, board games and children's play sets",
+      "description": "Toys and puzzles (not electronic)",
       "rate_rule": "flat",
       "flat_rate": "0.05",
       "low_rate": "0.05",
@@ -3280,6 +4599,81 @@
           "high_rate": "0.05",
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 497 (9503): 5%. Electronic toys are 18% (Schedule II Sl. 616).",
+      "keywords": [
+        "toy",
+        "puzzle",
+        "doll"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "electronic",
+            "battery",
+            "remote control"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Electronic toys are 18% GST; other toys are 5%."
+        }
+      ]
+    },
+    {
+      "code": "950490",
+      "chapter": "95",
+      "category": "toys",
+      "description": "Board games such as chess, carrom and ludo",
+      "rate_rule": "flat",
+      "flat_rate": "0.05",
+      "low_rate": "0.05",
+      "high_rate": "0.05",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.12",
+          "low_rate": "0.12",
+          "high_rate": "0.12",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.05",
+          "low_rate": "0.05",
+          "high_rate": "0.05",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 498 (9504): 5%.",
+      "keywords": [
+        "board game",
+        "chess",
+        "carrom",
+        "ludo",
+        "playing cards"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "video game",
+            "console"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Video game consoles are 18% GST; board games are 5%."
         }
       ]
     },
@@ -3287,7 +4681,85 @@
       "code": "950691",
       "chapter": "95",
       "category": "sports",
-      "description": "Yoga mats, home fitness gear and exercise equipment",
+      "description": "Gym and exercise equipment: dumbbells, yoga mats, resistance bands",
+      "rate_rule": "flat",
+      "flat_rate": "0.18",
+      "low_rate": "0.18",
+      "high_rate": "0.18",
+      "threshold_pretax": "0.00",
+      "uqc": "PCS",
+      "is_service": false,
+      "effective_from": "2025-09-22",
+      "effective_to": null,
+      "notification_ref": "Notification No. 09/2025-CT(R)",
+      "rate_schedules": [
+        {
+          "effective_from": "2017-07-01",
+          "effective_to": "2025-09-21",
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 01/2017-CT(R)"
+        },
+        {
+          "effective_from": "2025-09-22",
+          "effective_to": null,
+          "rate_rule": "flat",
+          "flat_rate": "0.18",
+          "low_rate": "0.18",
+          "high_rate": "0.18",
+          "threshold_pretax": "0.00",
+          "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule II Sl. 619 (9506): 18%. Was 5% in Lemon, which is wrong.",
+      "keywords": [
+        "dumbbell",
+        "kettlebell",
+        "barbell",
+        "gym equipment",
+        "exercise equipment",
+        "fitness equipment",
+        "resistance band",
+        "yoga mat",
+        "exercise mat",
+        "gym mat",
+        "treadmill",
+        "skipping rope"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "cricket",
+            "badminton",
+            "racket",
+            "racquet",
+            "football"
+          ],
+          "unless_words": [],
+          "rate": "0.05",
+          "question": "Sports goods such as bats, rackets and balls are 5% GST; gym equipment is 18%."
+        },
+        {
+          "words": [
+            "cotton mat",
+            "jute mat",
+            "cotton yoga mat",
+            "jute yoga mat"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "A cotton or jute mat may count as a textile rather than exercise gear. Ask your CA which applies; gym gear is 18% GST."
+        }
+      ]
+    },
+    {
+      "code": "950699",
+      "chapter": "95",
+      "category": "sports",
+      "description": "Cricket bats, rackets, balls and other sports goods",
       "rate_rule": "flat",
       "flat_rate": "0.05",
       "low_rate": "0.05",
@@ -3318,6 +4790,32 @@
           "high_rate": "0.05",
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
+        }
+      ],
+      "source_note": "Schedule I Sl. 499 (9506, other than exercise equipment): 5%.",
+      "keywords": [
+        "cricket bat",
+        "cricket",
+        "badminton",
+        "racket",
+        "racquet",
+        "football",
+        "basketball",
+        "sports goods"
+      ],
+      "rate_checks": [
+        {
+          "words": [
+            "dumbbell",
+            "kettlebell",
+            "barbell",
+            "yoga mat",
+            "treadmill",
+            "resistance band"
+          ],
+          "unless_words": [],
+          "rate": "0.18",
+          "question": "Gym and exercise equipment is 18% GST; other sports goods are 5%."
         }
       ]
     },
@@ -3377,7 +4875,15 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "carton",
+        "corrugated box",
+        "mailer box",
+        "shipping box"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "392321",
@@ -3405,7 +4911,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "poly mailer",
+        "courier bag",
+        "polybag"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "391910",
@@ -3433,7 +4946,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "packing tape",
+        "adhesive tape",
+        "bopp tape"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "996812",
@@ -3461,7 +4981,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "courier"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "998365",
@@ -3489,7 +5014,16 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "google ads",
+        "meta ads",
+        "facebook ads",
+        "online ads",
+        "digital ads"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "997159",
@@ -3517,7 +5051,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "payment gateway"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "998314",
@@ -3545,7 +5084,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "saas",
+        "software subscription"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "996729",
@@ -3573,7 +5118,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "warehousing",
+        "warehouse"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "998361",
@@ -3601,7 +5152,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "influencer",
+        "advertising agency",
+        "ad agency"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "998313",
@@ -3629,7 +5187,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "it consulting",
+        "software development"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "998221",
@@ -3657,7 +5221,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "accounting",
+        "bookkeeping"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "997212",
@@ -3685,7 +5255,14 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "office rent",
+        "commercial rent",
+        "shop rent"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "998599",
@@ -3713,7 +5290,12 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "marketplace commission"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     },
     {
       "code": "998821",
@@ -3741,7 +5323,13 @@
           "threshold_pretax": "0.00",
           "notification_ref": "Notification No. 09/2025-CT(R)"
         }
-      ]
+      ],
+      "keywords": [
+        "job work",
+        "stitching"
+      ],
+      "rate_checks": [],
+      "source_note": ""
     }
   ]
 }

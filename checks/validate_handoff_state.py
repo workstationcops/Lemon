@@ -70,7 +70,7 @@ def validate_handoff(root: Path = ROOT) -> list[str]:
             errors.append(f"Invariant '{name}' has empty command")
             continue
         cmd = [part.replace("{python}", sys.executable) for part in cmd_template]
-        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True)  # noqa: S603  # trusted static command list
+        proc = subprocess.run(cmd, cwd=root, capture_output=True, encoding="utf-8", errors="replace")  # noqa: S603  # trusted static command list
         if proc.returncode != 0:
             detail = (proc.stdout + proc.stderr).strip()
             errors.append(f"Invariant '{name}' failed (rc={proc.returncode}): {detail}")

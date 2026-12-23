@@ -16,8 +16,10 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -29,16 +31,18 @@ from typing import Any
 import httpx
 
 from src import secrets as secret_store
+from src.ai import guard
+from src.ai.guard import default_decisions_ledger_path
+from src.ai.models import resolve_model_pricing
 from src.paths import get_user_data_dir, is_frozen
 
 logger = logging.getLogger(__name__)
 
 DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
 DEFAULT_DECISIONS_MODEL = "gemini-decision-2"
-DECISIONS_USD_PER_MILLION_INPUT_TOKENS = Decimal("0.10")
 PROBABILITY_TOLERANCE = Decimal("0.02")
 DEFAULT_USD_TO_INR_RATE = Decimal("85.00")
-DEFAULT_BUDGET_INR = Decimal("5.00")
+DEFAULT_BUDGET_INR = Decimal("50.00")  # per feature, per calendar month
 PACING_TOKENS_PER_MINUTE = 45_000
 PACING_WINDOW_SECONDS = 60
 DEFAULT_RETRY_SLEEP_SECONDS = 2.0
@@ -52,7 +56,6 @@ ONE = Decimal("1")
 HALF = Decimal("0.5")
 _SCORE_ABS_TOLERANCE = Decimal("0.05")
 _MILLION = Decimal("1000000")
-_MAX_ATTEMPTS = 3
 
 _UNTRUSTED_BREAKOUT_RE = re.compile(r"<\s*/?\s*UNTRUSTED", re.IGNORECASE)
 _LABEL_SANITIZE_RE = re.compile(r"[^A-Z0-9_]")
@@ -607,55 +610,14 @@ def default_decisions_cache_dir() -> Path:
     return Path("reports/decisions_cache")
 
 
-def default_decisions_ledger_path() -> Path:
-    override = os.getenv("LEMON_DECISIONS_LEDGER", "").strip()
-    if override:
-        return Path(override).expanduser()
-    if is_frozen():
-        return get_user_data_dir() / "reports" / "decisions_ledger.jsonl"
-    return Path("reports/decisions_ledger.jsonl")
-
-
 def decisions_spent_inr(
     ledger_path: Path | None = None, *, feature: str | None = None
 ) -> Decimal:
+    """This calendar month's (Indian time) spend recorded in a decisions ledger."""
     path = ledger_path if ledger_path is not None else default_decisions_ledger_path()
-    if not path.exists():
-        return ZERO
-    total = ZERO
-    target_feature = feature.strip() if feature is not None else None
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
-        logger.debug("Could not read decisions ledger %s: %s", path, type(exc).__name__)
-        return ZERO
-    for line in lines:
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            row = json.loads(stripped, parse_float=Decimal)
-        except (json.JSONDecodeError, ValueError) as exc:
-            logger.debug("Skipping corrupt decisions ledger line: %s", type(exc).__name__)
-            continue
-        if not isinstance(row, dict):
-            logger.debug("Skipping non-object decisions ledger line")
-            continue
-        if (
-            target_feature is not None
-            and str(row.get("feature", "")).strip() != target_feature
-        ):
-            continue
-        try:
-            cost = Decimal(str(row.get("inr_cost", "0")))
-        except (InvalidOperation, ValueError) as exc:
-            logger.debug("Skipping invalid ledger cost: %s", type(exc).__name__)
-            continue
-        if not cost.is_finite() or cost < ZERO:
-            logger.debug("Skipping negative or non-finite ledger cost")
-            continue
-        total += cost
-    return total
+    return guard.month_spend(
+        (path,), feature=feature.strip() if feature is not None else None
+    )
 
 
 def canonical_cache_key(
@@ -773,22 +735,20 @@ class DecisionsClient:
         transport: httpx.BaseTransport | None = None,
         sleep_fn: Callable[[float], None] | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        jitter_fn: Callable[[], float | Decimal] | None = None,
+        other_ledgers: tuple[Path, ...] | None = None,
     ) -> None:
         dotenv = _load_dotenv_values(env_path)
         explicit_env = env_path is not None
-
-        if api_key is not None:
-            self.api_key = str(api_key).strip()
-        else:
-            primary = _get_setting(
-                "GEMINI_API_KEY", "", dotenv, explicit_env_path=explicit_env
-            ).strip()
-            if primary:
-                self.api_key = primary
-            else:
-                self.api_key = _get_setting(
-                    "GOOGLE_API_KEY", "", dotenv, explicit_env_path=explicit_env
-                ).strip()
+        self._dotenv = dotenv
+        self._explicit_env = explicit_env
+        self._failure = threading.local()
+        ai_state = secret_store.read_ai_state(
+            dotenv,
+            explicit_env_path=explicit_env,
+            api_key=str(api_key).strip() if api_key is not None else None,
+        )
+        self.api_key = ai_state.key
 
         if model_name is not None:
             self.model_name = str(model_name).strip()
@@ -800,13 +760,8 @@ class DecisionsClient:
                 explicit_env_path=explicit_env,
             ).strip()
 
-        if offline_mode is not None:
-            self.offline_mode = offline_mode
-        else:
-            env_offline = _get_setting(
-                "LEMON_OFFLINE_MODE", "1", dotenv, explicit_env_path=explicit_env
-            ).strip()
-            self.offline_mode = env_offline == "1" or not bool(self.api_key)
+        # AI is on only with a saved switch, a key and the founder's consent.
+        self.offline_mode = not ai_state.enabled if offline_mode is None else offline_mode
 
         if usd_to_inr_rate is not None:
             self.usd_to_inr_rate = _parse_positive_rate(usd_to_inr_rate)
@@ -865,7 +820,15 @@ class DecisionsClient:
         self.ledger_path = (
             ledger_path if ledger_path is not None else default_decisions_ledger_path()
         )
+        # Other ledgers that count towards the same monthly AI budget.
+        if other_ledgers is not None:
+            self.other_ledgers = other_ledgers
+        elif ledger_path is None:
+            self.other_ledgers = (guard.default_ai_ledger_path(),)
+        else:
+            self.other_ledgers = (ledger_path.parent / "ai_cost_ledger.jsonl",)
         self._transport = transport
+        self._jitter = jitter_fn or random.random
         self._sleep: Callable[[float], None] = (
             sleep_fn if sleep_fn is not None else time.sleep
         )
@@ -884,6 +847,16 @@ class DecisionsClient:
 
     def spent_inr(self, *, feature: str | None = None) -> Decimal:
         return decisions_spent_inr(self.ledger_path, feature=feature)
+
+    @property
+    def last_failure(self) -> guard.AIError | None:
+        """Why the latest ``call_decisions`` on this thread returned nothing."""
+        return getattr(self._failure, "error", None)
+
+    def _fail(
+        self, reason: str, *, budget: Decimal | None = None, feature_cap: bool = False
+    ) -> None:
+        self._failure.error = guard.AIError(reason, budget=budget, feature_cap=feature_cap)
 
     def _load_cache(
         self,
@@ -970,9 +943,9 @@ class DecisionsClient:
         input_tokens: int,
         raw_usd_cost: Decimal,
         inr_cost: Decimal,
+        status: str,
     ) -> None:
         try:
-            self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
             record = {
                 "ts": self._now().isoformat(),
                 "feature": feature,
@@ -982,11 +955,11 @@ class DecisionsClient:
                 "output_tokens": 0,
                 "raw_usd_cost": str(raw_usd_cost),
                 "inr_cost": str(inr_cost),
-                "status": "success",
+                "status": status,
                 "cache_hit": False,
+                "pricing_known": resolve_model_pricing(model_name)[2],
             }
-            with self.ledger_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(record) + "\n")
+            guard.append_row(self.ledger_path, record)
         except OSError as exc:
             logger.warning("Could not append decisions ledger row: %s", type(exc).__name__)
 
@@ -1056,17 +1029,6 @@ class DecisionsClient:
             self._sleep(wait)
             current_now = current_now + timedelta(seconds=wait)
 
-    def _retry_delay(self, response: httpx.Response, attempt: int) -> float:
-        raw_retry_after = response.headers.get("Retry-After")
-        if raw_retry_after is not None:
-            try:
-                retry_after = float(raw_retry_after.strip())
-            except ValueError:
-                retry_after = 0.0
-            if math.isfinite(retry_after) and retry_after > 0:
-                return min(retry_after, MAX_RETRY_SLEEP_SECONDS)
-        return min(self.retry_sleep_s * (2**attempt), MAX_RETRY_SLEEP_SECONDS)
-
     def call_decisions(
         self,
         *,
@@ -1081,17 +1043,21 @@ class DecisionsClient:
         no_cache: bool = False,
         timeout_s: float = 60.0,
     ) -> DecisionsResult | None:
-        if self.offline_mode or not self.api_key:
-            return None
+        """One calibrated call. ``None`` means no answer; ``last_failure`` says why."""
+        self._failure.error = None
+        if self.offline_mode:
+            return self._fail(guard.AI_OFF)
+        if not self.api_key:
+            return self._fail(guard.NO_KEY)
         rate = self.usd_to_inr_rate
         if rate is None:
-            return None
+            return self._fail(guard.FAILED)
         if not isinstance(input_blocks, list) or len(input_blocks) == 0:
-            return None
+            return self._fail(guard.FAILED)
         if not isinstance(questions, dict) or len(questions) == 0:
-            return None
+            return self._fail(guard.FAILED)
         if not isinstance(feature, str) or not feature.strip():
-            return None
+            return self._fail(guard.FAILED)
         feature_clean = feature.strip()
 
         if model_name is not None:
@@ -1101,7 +1067,7 @@ class DecisionsClient:
         else:
             resolved_model = self.model_name.strip()
         if not resolved_model:
-            return None
+            return self._fail(guard.FAILED)
 
         payload: dict[str, Any] = {
             "model": resolved_model,
@@ -1116,7 +1082,7 @@ class DecisionsClient:
             )
         except (TypeError, ValueError) as exc:
             logger.warning("Decisions payload not serializable: %s", type(exc).__name__)
-            return None
+            return self._fail(guard.FAILED)
 
         cache_path = self.cache_dir / f"{digest}.json"
         if not no_cache:
@@ -1126,18 +1092,11 @@ class DecisionsClient:
             if cached is not None:
                 return cached
 
-        if budget_inr is not None:
-            budget = _parse_budget_value(budget_inr)
-            if budget is None:
-                return None
-        else:
-            budget = (
-                self.default_budget_inr
-                if _parse_budget_value(self.default_budget_inr) is not None
-                else None
-            )
-        if budget is None or budget <= ZERO:
-            return None
+        budget = _parse_budget_value(
+            budget_inr if budget_inr is not None else self.default_budget_inr
+        )
+        if budget is None:
+            return self._fail(guard.FAILED)
 
         if (
             isinstance(estimated_input_tokens, int)
@@ -1148,103 +1107,98 @@ class DecisionsClient:
         else:
             effective_est = _estimate_input_tokens(input_blocks, questions)
 
-        estimated_inr = (
-            Decimal(effective_est)
-            * DECISIONS_USD_PER_MILLION_INPUT_TOKENS
-            / _MILLION
-            * rate
+        input_usd = resolve_model_pricing(resolved_model)[0]
+        estimated_inr = Decimal(effective_est) * input_usd / _MILLION * rate
+        monthly_budget = secret_store.read_ai_budget(
+            self._dotenv, explicit_env_path=self._explicit_env
         )
-        spent = self.spent_inr(feature=feature_clean)
-        if spent >= budget or spent + estimated_inr > budget:
+        try:
+            with guard.reserve(
+                (self.ledger_path, *self.other_ledgers), monthly_budget, estimated_inr
+            ):
+                spent = self.spent_inr(feature=feature_clean)
+                if spent >= budget or spent + estimated_inr > budget:
+                    return self._fail(guard.BUDGET_REACHED, budget=budget, feature_cap=True)
+                self._pace(effective_est)
+                return self._send_and_record(
+                    payload=payload,
+                    questions=questions,
+                    feature=feature_clean,
+                    source_doc_id=source_doc_id,
+                    schema_version=schema_version,
+                    model_name=resolved_model,
+                    input_usd=input_usd,
+                    rate=rate,
+                    cache_path=None if no_cache else cache_path,
+                    timeout_s=timeout_s,
+                )
+        except guard.AIError as exc:
+            self._failure.error = exc
             return None
 
-        self._pace(effective_est)
-
+    def _send_and_record(
+        self,
+        *,
+        payload: dict[str, Any],
+        questions: dict[str, Any],
+        feature: str,
+        source_doc_id: str,
+        schema_version: str,
+        model_name: str,
+        input_usd: Decimal,
+        rate: Decimal,
+        cache_path: Path | None,
+        timeout_s: float,
+    ) -> DecisionsResult | None:
         headers = {
             "x-goog-api-key": self.api_key,
             "Content-Type": "application/json",
         }
-        decoded: Any = None
         with httpx.Client(timeout=timeout_s, transport=self._transport) as client:
-            for attempt in range(_MAX_ATTEMPTS):
-                try:
-                    response = client.post(
-                        DECISIONS_ENDPOINT, headers=headers, json=payload
-                    )
-                except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    logger.warning(
-                        "Decisions request transport error (attempt %d): %s",
-                        attempt + 1,
-                        type(exc).__name__,
-                    )
-                    if attempt < _MAX_ATTEMPTS - 1:
-                        delay = min(
-                            self.retry_sleep_s * (2**attempt),
-                            MAX_RETRY_SLEEP_SECONDS,
-                        )
-                        self._sleep(delay)
-                        continue
-                    return None
-                except httpx.HTTPError as exc:
-                    logger.warning(
-                        "Decisions request HTTP error: %s", type(exc).__name__
-                    )
-                    return None
-
-                if response.status_code == 200:
-                    try:
-                        decoded = json.loads(response.text, parse_float=Decimal)
-                    except (json.JSONDecodeError, ValueError) as exc:
-                        logger.warning(
-                            "Decisions API returned invalid JSON: %s",
-                            type(exc).__name__,
-                        )
-                        return None
-                    break
-
-                if response.status_code == 429 or 500 <= response.status_code < 600:
-                    if attempt < _MAX_ATTEMPTS - 1:
-                        delay = self._retry_delay(response, attempt)
-                        self._sleep(delay)
-                        continue
-                    return None
-
-                logger.warning(
-                    "Decisions API non-retryable HTTP status %d", response.status_code
-                )
-                return None
+            response = guard.send_with_retries(
+                lambda timeout: client.post(
+                    DECISIONS_ENDPOINT, headers=headers, json=payload, timeout=timeout
+                ),
+                timeout_s=timeout_s,
+                sleep_fn=self._sleep,
+                jitter_fn=self._jitter,
+                base_delay_s=self.retry_sleep_s,
+            )
+        try:
+            decoded = json.loads(response.text, parse_float=Decimal)
+        except (json.JSONDecodeError, ValueError) as exc:
+            logger.warning("Decisions API returned invalid JSON: %s", type(exc).__name__)
+            return self._fail(guard.FAILED)
 
         if not isinstance(decoded, dict):
-            return None
+            return self._fail(guard.FAILED)
         answers = decoded.get("answers")
         usage = decoded.get("usage")
-        if not isinstance(answers, dict) or not isinstance(usage, dict):
-            return None
-        if not set(questions) <= set(answers):
-            return None
+        if not isinstance(usage, dict):
+            return self._fail(guard.FAILED)
         tokens = usage.get("total_input_tokens")
         if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
-            return None
+            return self._fail(guard.FAILED)
+        complete = isinstance(answers, dict) and set(questions) <= set(answers)
+        if not complete:
+            # Malformed or partial payloads fail closed without recording spend or cache.
+            return self._fail(guard.FAILED)
 
-        raw_usd = _clean_money(
-            Decimal(tokens)
-            * DECISIONS_USD_PER_MILLION_INPUT_TOKENS
-            / _MILLION
-        )
+        raw_usd = _clean_money(Decimal(tokens) * input_usd / _MILLION)
         inr_cost = _clean_money(raw_usd * rate)
-
         self._append_ledger(
-            feature=feature_clean,
-            model_name=resolved_model,
+            feature=feature,
+            model_name=model_name,
             source_doc_id=source_doc_id,
             input_tokens=tokens,
             raw_usd_cost=raw_usd,
             inr_cost=inr_cost,
+            status="success",
         )
-        if not no_cache:
+        if cache_path is not None:
             self._write_cache(
                 cache_path,
-                resolved_model=resolved_model,
+                resolved_model=model_name,
                 schema_version=schema_version,
                 answers=answers,
                 usage=usage,
@@ -1254,7 +1208,7 @@ class DecisionsClient:
         return DecisionsResult(
             answers=answers,
             usage=usage,
-            model_name=resolved_model,
+            model_name=model_name,
             input_tokens=tokens,
             raw_usd_cost=raw_usd,
             inr_cost=inr_cost,

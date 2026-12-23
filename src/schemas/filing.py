@@ -1,4 +1,4 @@
-"""Core Pydantic v2 schemas: GST filing preparation, IMS, GSTR-3B, and GSP submission schemas.
+"""Core Pydantic v2 schemas: GST filing preparation, IMS, GSTR-3B preparation schemas.
 
 All monetary values, tax rates, and quantities use exact Decimal precision.
 Floats are strictly forbidden in this module.
@@ -17,7 +17,6 @@ __all__ = [
     "GSPAuthMode",
     "IMSAction",
     "IMSDocumentType",
-    "GSPReturnType",
     "IMSInvoiceRecord",
     "IMSProcessedItem",
     "IMSRecomputeRequest",
@@ -28,9 +27,8 @@ __all__ = [
     "GSPFilingPrepareResult",
     "OpeningCreditLedgerRecord",
     "OpeningCreditLedgerUpdateRequest",
+    "BillCreditChoiceRequest",
     "UnifiedFilingPrepareRequest",
-    "GSPSubmitRequest",
-    "GSPSubmitResult",
 ]
 
 
@@ -51,13 +49,6 @@ class IMSDocumentType(str, Enum):
     DEBIT_NOTE = "debit_note"
     ORIGINAL_CREDIT_NOTE = "original_credit_note"
     RCM_INVOICE = "rcm_invoice"
-
-
-class GSPReturnType(str, Enum):
-    IMS_SAVE = "ims_save"
-    GSTR1 = "gstr1"
-    GSTR1A = "gstr1a"
-    GSTR3B = "gstr3b"
 
 
 class IMSInvoiceRecord(BaseModel):
@@ -128,6 +119,10 @@ class IMSRecomputeResult(BaseModel):
     table_4b2_cgst_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4b2_sgst_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4b2_itc_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_igst_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_cgst_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_sgst_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_sec_17_5_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4d1_ineligible_itc: Decimal = Field(default=Decimal("0.00"))
     table_4d1_igst: Decimal = Field(default=Decimal("0.00"))
     table_4d1_cgst: Decimal = Field(default=Decimal("0.00"))
@@ -175,8 +170,10 @@ class GSTR3BCashUtilization(BaseModel):
     closing_itc_cgst: Decimal = Field(default=Decimal("0.00"))
     closing_itc_sgst: Decimal = Field(default=Decimal("0.00"))
     table_4a3_rcm_itc: Decimal = Field(default=Decimal("0.00"))
+    table_4a2_import_services_itc: Decimal = Field(default=Decimal("0.00"))
     table_4a5_eligible_itc: Decimal = Field(default=Decimal("0.00"))
     table_4b2_itc_reversal: Decimal = Field(default=Decimal("0.00"))
+    table_4b1_sec_17_5_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4d1_ineligible_itc: Decimal = Field(default=Decimal("0.00"))
     opening_itc_igst: Decimal = Field(default=Decimal("0.00"))
     opening_itc_cgst: Decimal = Field(default=Decimal("0.00"))
@@ -214,6 +211,9 @@ class GSPFilingPrepareRequest(BaseModel):
     )
     rcm_igst: Decimal = Field(
         default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
+    )
+    rcm_import_services_igst: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
     )
     rcm_cgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
     rcm_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
@@ -261,12 +261,18 @@ class GSPFilingPrepareResult(BaseModel):
     gstr1a_payload: dict[str, Any] | None = None
     gstr3b_payload: dict[str, Any] = Field(default_factory=dict)
     gstr3b_utilization: GSTR3BCashUtilization
+    table_4b1_sec_17_5_reversal: Decimal = Field(default=Decimal("0.00"))
     gstr3b_table3_1_hard_locked: bool = True
     rule_88d_compliant: bool = True
     gsp_compliance_note: str = ""
     warnings: tuple[str, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
     plain_english_summary: str = ""
+    negative_liability_igst: Decimal = Field(default=Decimal("0.00"))
+    negative_liability_cgst: Decimal = Field(default=Decimal("0.00"))
+    negative_liability_sgst: Decimal = Field(default=Decimal("0.00"))
+    inter_sup_negative_txval: Decimal = Field(default=Decimal("0.00"))
+    inter_sup_negative_iamt: Decimal = Field(default=Decimal("0.00"))
 
 
 class OpeningCreditLedgerRecord(BaseModel):
@@ -289,6 +295,15 @@ class OpeningCreditLedgerUpdateRequest(BaseModel):
     opening_itc_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
 
 
+class BillCreditChoiceRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bill_id: str = ""
+    return_period: str = ""
+    choice: str = ""
+    company_id: str | None = None
+
+
 class UnifiedFilingPrepareRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -299,37 +314,10 @@ class UnifiedFilingPrepareRequest(BaseModel):
     opening_itc_cgst: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
     opening_itc_sgst: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
     persist_opening_itc: bool = False
-    ims_records: list[IMSInvoiceRecord] | None = None
     late_adjustments: list[GSPOutwardSupplyLine] = Field(default_factory=list, max_length=500)
     gstr1_already_filed: bool = False
     gstr1a_already_filed: bool = False
     gstr3b_already_filed: bool = False
     claimed_itc_override: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
     carry_forward_bill_ids: list[str] = Field(default_factory=list, max_length=500)
-
-
-class GSPSubmitRequest(GSPFilingPrepareRequest):
-    model_config = ConfigDict(frozen=True)
-
-    return_type: GSPReturnType = GSPReturnType.GSTR3B
-    explicit_founder_approval: bool = False
-    execute_live: bool = False
-    persist_audit: bool = True
-
-
-class GSPSubmitResult(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    safe_end_state: SafeEndState
-    return_type: GSPReturnType
-    taxpayer_gstin: str
-    return_period: str
-    auth_mode: GSPAuthMode
-    mode: str  # "offline_gsp_sandbox" | "live_gsp_api" | "blocked"
-    arn_or_reference_id: str = ""
-    gsp_provider_host: str = ""
-    cost_inr: Decimal = Field(default=Decimal("0.00"))
-    warnings: tuple[str, ...] = ()
-    exceptions: tuple[ReconciliationException, ...] = ()
-    payload_preview: dict[str, Any] = Field(default_factory=dict)
-    plain_english_summary: str = ""
+    nil_return_confirmed: bool = False

@@ -44,7 +44,7 @@ class TestF03GSTAndTDSAndInvoices(unittest.TestCase):
 
         bad_checksum = validate_gstin("27AABCL1234C1Z9")
         self.assertFalse(bad_checksum.valid)
-        self.assertIn("checksum", bad_checksum.error.lower())
+        self.assertIn("One of its letters or digits is wrong", bad_checksum.error)
 
         self.assertFalse(validate_gstin("90AABCL1234C1Z4").valid)
         self.assertFalse(validate_gstin("27AABCL1234").valid)
@@ -310,7 +310,7 @@ class TestF03GSTAndTDSAndInvoices(unittest.TestCase):
             )
         )
         self.assertEqual(b2b_no_addr.safe_end_state, SafeEndState.NEEDS_REVIEW)
-        self.assertTrue(any("Rule 46(d)" in w for w in b2b_no_addr.warnings))
+        self.assertTrue(any("business with a GST number" in w for w in b2b_no_addr.warnings))
 
         # B2C >= Rs 50,000 missing address MUST cite Rule 46(e)
         b2c_50k = generate_rule46_invoice(
@@ -330,7 +330,7 @@ class TestF03GSTAndTDSAndInvoices(unittest.TestCase):
             )
         )
         self.assertEqual(b2c_50k.safe_end_state, SafeEndState.NEEDS_REVIEW)
-        self.assertTrue(any("Rule 46(e)" in w for w in b2c_50k.warnings))
+        self.assertTrue(any("₹50,000 or more" in w for w in b2c_50k.warnings))
         self.assertIn("Maharashtra (27)", b2c_50k.html_preview)
         self.assertIn("2.5% + 2.5%", b2c_50k.html_preview)
 

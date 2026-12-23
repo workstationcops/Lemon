@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import (
     app,
     clear_workspace_store_cache,
@@ -175,6 +176,9 @@ def _make_legacy_v0_db(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+setUpModule = hold_december_2026
 
 
 class TestA1SQLiteDurability(unittest.TestCase):
@@ -395,7 +399,7 @@ class TestA1SQLiteDurability(unittest.TestCase):
             )
             res_prev, ws_fy = store.save_purchase_bill(prior_fy_alpha, booking_date=date(2026, 3, 20))
             self.assertEqual(ws_fy.total_bills, 3)
-            self.assertEqual(ws_fy.auto_verified_bills_count, 3)
+            self.assertEqual(ws_fy.auto_verified_bills_count, 2)
             self.assertNotEqual(res_prev.bill_id, res_a.bill_id)
 
     def test_24_thread_concurrent_bill_updates_lose_zero_fields(self) -> None:
@@ -582,7 +586,7 @@ class TestA1SQLiteDurability(unittest.TestCase):
                         self.assertEqual(r_bill_b.status_code, 200)
 
                         # Reset Company B leaves Company A untouched
-                        client.post("/api/v1/workspace/reset")
+                        client.post("/api/v1/workspace/reset", json={"confirm": True})
                         r_ws_a = client.get("/api/v1/workspace/state", params={"company_id": "default"})
                         self.assertEqual(r_ws_a.status_code, 200)
                         self.assertEqual(r_ws_a.json()["total_bills"], 1)

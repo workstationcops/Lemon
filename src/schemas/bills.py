@@ -13,8 +13,10 @@ from src.schemas.common import MAX_SAFE_MONEY, SafeEndState
 from src.schemas.gst import Posting, ReconciliationException, Voucher
 
 __all__ = [
+    "SUPPORTED_FOREIGN_CURRENCIES",
     "PurchaseBillSource",
     "ExpenseCategory",
+    "ReverseChargeKind",
     "PurchaseBillDraft",
     "PurchaseBillExtractRequest",
     "PurchaseBillVerifyRequest",
@@ -22,6 +24,8 @@ __all__ = [
     "PurchaseBillResult",
     "PurchaseBillBatchResult",
 ]
+
+SUPPORTED_FOREIGN_CURRENCIES = ("USD", "EUR", "GBP", "AUD", "CAD", "SGD", "AED")
 
 
 class PurchaseBillSource(str, Enum):
@@ -41,6 +45,19 @@ class ExpenseCategory(str, Enum):
     FOREIGN_SAAS_RCM = "foreign_saas_rcm"
     BLOCKED_SEC_17_5 = "blocked_sec_17_5"
     OTHER_OVERHEAD = "other_overhead"
+
+
+class ReverseChargeKind(str, Enum):
+    NONE = "none"
+    IMPORT_OF_SERVICES = "import_of_services"
+    LEGAL = "legal_services"
+    GOODS_TRANSPORT = "goods_transport"
+    COMMERCIAL_RENT = "commercial_rent"
+    RESIDENTIAL_RENT = "residential_rent"
+    SECURITY = "security_services"
+    SPONSORSHIP = "sponsorship"
+    DIRECTOR = "director_fees"
+    OTHER = "other_reverse_charge"
 
 
 class PurchaseBillDraft(BaseModel):
@@ -66,7 +83,15 @@ class PurchaseBillDraft(BaseModel):
     sgst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
     igst: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
     total_amount: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    round_off: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    other_charges: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+    reverse_charge_printed: bool | None = None
+    buyer_gstin_on_bill: bool | None = None
     category_hint: ExpenseCategory | None = None
+    founder_category: ExpenseCategory | None = None
+    rcm_choice: ReverseChargeKind | None = None
+    claim_credit: bool = True
+    received_on: date | None = None
     is_rcm_hint: bool = False
     sec_17_5_hint: bool = False
     confidence: Decimal = Field(
@@ -81,6 +106,8 @@ class PurchaseBillDraft(BaseModel):
     expense_bucket_hint: str = ""
     tax_classifier_needs_review: bool = False
     tax_classifier_reason: str = ""
+    ai_note: str = ""  # plain words when AI reading could not run for this bill
+    credit_choice: dict[str, str] = Field(default_factory=dict)
 
 
 class PurchaseBillExtractRequest(BaseModel):
@@ -151,9 +178,17 @@ class PurchaseBillResult(BaseModel):
     sgst: Decimal = Field(default=Decimal("0.00"))
     igst: Decimal = Field(default=Decimal("0.00"))
     total_amount: Decimal = Field(default=Decimal("0.00"))
+    round_off: Decimal = Field(default=Decimal("0.00"))
+    other_charges: Decimal = Field(default=Decimal("0.00"))
     rounding_diff: Decimal = Field(default=Decimal("0.00"))
     is_rcm: bool = False
+    rcm_kind: ReverseChargeKind = ReverseChargeKind.NONE
+    rcm_rate_pct: Decimal = Field(default=Decimal("0.00"))
     rcm_igst_payable: Decimal = Field(default=Decimal("0.00"))
+    rcm_cgst_payable: Decimal = Field(default=Decimal("0.00"))
+    rcm_sgst_payable: Decimal = Field(default=Decimal("0.00"))
+    itc_block_reason: str = ""
+    itc_claim_deadline: date | None = None
     sec_17_5_blocked: bool = False
     eligible_goods_itc: Decimal = Field(default=Decimal("0.00"))
     eligible_services_itc: Decimal = Field(default=Decimal("0.00"))
@@ -179,6 +214,8 @@ class PurchaseBillBatchResult(BaseModel):
     verified_goods_itc: Decimal = Field(default=Decimal("0.00"))
     verified_services_itc: Decimal = Field(default=Decimal("0.00"))
     verified_rcm_igst_payable: Decimal = Field(default=Decimal("0.00"))
+    verified_rcm_cgst_payable: Decimal = Field(default=Decimal("0.00"))
+    verified_rcm_sgst_payable: Decimal = Field(default=Decimal("0.00"))
     pending_review_itc: Decimal = Field(default=Decimal("0.00"))
     blocked_sec_17_5_itc: Decimal = Field(default=Decimal("0.00"))
     total_ai_cost_inr: Decimal = Field(default=Decimal("0.00"))

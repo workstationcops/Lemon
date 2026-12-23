@@ -4,7 +4,11 @@
 ; %LOCALAPPDATA%\Lemon\lemon.db and config.json are preserved.
 
 #define MyAppName "Lemon D2C Tax & Books OS"
-#define MyAppVersion "0.1.0"
+; build_windows.ps1 passes the version read from src\version.py via /DMyAppVersion.
+; The default below matches src\version.py for direct Inno Setup builds.
+#ifndef MyAppVersion
+  #define MyAppVersion "0.14.0"
+#endif
 #define MyAppPublisher "Lemon"
 #define MyAppExeName "Lemon.exe"
 
@@ -41,6 +45,30 @@ Name: "{autodesktop}\Lemon D2C Tax & Books OS"; Filename: "{app}\{#MyAppExeName}
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch Lemon"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// Lemon has no window to close, so ask it to stop before its files are replaced or removed.
+procedure StopLemon();
+var
+  ResultCode: Integer;
+  Cli: String;
+begin
+  Cli := ExpandConstant('{app}\lemon-cli.exe');
+  if FileExists(Cli) then
+    Exec(Cli, '--stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopLemon();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  StopLemon();
+  Result := True;
+end;
 
 [UninstallDelete]
 ; Only the installed application folder is removed. User books and secrets

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import random
 import sqlite3
 import subprocess
@@ -359,7 +360,9 @@ pay_5001,#5001,payment,2100.00,42.00,7.56,2050.44,0.00,UTR5001,2026-12-07
         )
 
     def test_A1_50k_orders_scale_and_balance(self) -> None:
-        t0 = time.perf_counter()
+        # Processor time, so that other programs do not count. GitHub's machines are slower.
+        limit = 45 if os.getenv("CI") else 15
+        t0 = time.process_time()
         header = "Name,Created at,Financial Status,Fulfillment Status,Shipping Province,Subtotal,Shipping,Discount Amount,Taxes,Total,Payment Method,Currency,Lineitem name,Lineitem quantity,Lineitem price\n"
         rows_50k = [
             f"#{100000 + i},2026-12-{(i % 28) + 1:02d} 12:00:00 +0530,paid,fulfilled,{'MH' if i % 2 == 0 else 'KA'},1050.00,0.00,0.00,50.00,1050.00,Razorpay,INR,Cotton Tee,1,1050.00"
@@ -370,12 +373,12 @@ pay_5001,#5001,payment,2100.00,42.00,7.56,2050.44,0.00,UTR5001,2026-12-07
         sum_50k = reconcile_d2c_sales(
             orders_50k, [], [], "MH", recon_date=date(2026, 12, 31)
         )
-        t_recon = time.perf_counter()
+        t_recon = time.process_time()
         tb_dr = sum((p.dr for p in sum_50k.trial_balance), ZERO)
         tb_cr = sum((p.cr for p in sum_50k.trial_balance), ZERO)
         self.assertEqual(len(orders_50k), 50_000)
         self.assertEqual(tb_dr, tb_cr)
-        self.assertLess(t_recon - t0, 15.0)
+        self.assertLess(t_recon - t0, limit)
 
     def test_A2_malformed_date_blocked_not_silent_fallback(self) -> None:
         bad_date_csv = """Name,Created at,Financial Status,Fulfillment Status,Shipping Province,Subtotal,Shipping,Discount Amount,Taxes,Total,Payment Method,Currency,Lineitem name,Lineitem quantity,Lineitem price

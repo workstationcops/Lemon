@@ -777,13 +777,14 @@
       "kind": "gsp_bridge",
       "expected_end_state": "auto_verified",
       "payload": {
-        "action": "stage",
+        "action": "prepare",
         "use_sample_bundle": true,
-        "reject_ims_05": true,
-        "return_type": "gstr3b",
-        "explicit_founder_approval": true
+        "reject_ims_05": true
       },
-      "assertions": {}
+      "assertions": {
+        "recomputed_2b_net_itc": "6830.00",
+        "total_cash_payable": "7070.00"
+      }
     },
     {
       "case_id": "f09_nil_return_rule67a_evc_allowed_and_gstr1a_cash_math",

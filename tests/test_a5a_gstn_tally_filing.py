@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from defusedxml import ElementTree as ET
 from datetime import date
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import app, set_workspace_store
 from src.db.migrations import LATEST_SCHEMA_VERSION, get_schema_version
 from src.db.store import WorkspaceStore
@@ -174,7 +176,20 @@ def _gstr2b_json_for_domestic_bill() -> str:
     )
 
 
+setUpModule = hold_december_2026
+
+
 class TestA5aGSTR1Schema(unittest.TestCase):
+    def test_a_big_month_does_not_slow_the_return_down(self) -> None:
+        # Every invoice number was compared with all others: 16,000 invoices took 10.6 s of
+        # processor time, now 0.3 s.
+        lines = [_line(doc_no=f"INV-{number:05d}") for number in range(16000)]
+        start = time.process_time()
+        payload = build_gstn_gstr1_payload(gstin=BRAND_GSTIN, fp="122026", lines=lines)
+        self.assertLess(time.process_time() - start, 4)
+        invoices = payload["doc_issue"]["doc_det"][0]["docs"]
+        self.assertEqual(sum(row["totnum"] for row in invoices), 16000)
+
     def test_b2cl_b2cs_b2b_grouping_and_strict_tax_heads(self) -> None:
         lines = [
             # Inter-state B2C > Rs 1 lakh -> B2CL
@@ -411,7 +426,10 @@ class TestA5aGSTR1Schema(unittest.TestCase):
         multi = payload["b2cl"][0]["inv"][0]
         self.assertEqual(multi["inum"], "INV-MULTI-B2CL")
         self.assertEqual(multi["val"], "129800.00")
-        self.assertEqual(len(multi["itms"]), 2)
+        self.assertEqual(len(multi["itms"]), 1)
+        self.assertEqual(multi["itms"][0]["itm_det"]["rt"], "18")
+        self.assertEqual(multi["itms"][0]["itm_det"]["txval"], "110000.00")
+        self.assertEqual(multi["itms"][0]["itm_det"]["iamt"], "19800.00")
         self.assertEqual(len(payload["cdnur"]), 1)
         self.assertEqual(payload["cdnur"][0]["ntty"], "D")
         self.assertEqual(payload["cdnur"][0]["typ"], "B2CL")
@@ -645,7 +663,7 @@ class TestA5aGSTR3BAndCreditLedger(unittest.TestCase):
             g3b_exp["tx_pmt"]["tx_py"]["other_than_rcm"]["igst"], "18000.00"
         )
 
-        # 2. IMS Sec 17(5) intra-state CGST 105 + SGST 105 must route per-head to 4(D)(1)
+        # 2. IMS Sec 17(5) intra-state CGST 105 + SGST 105 must show in 4(A)(5) and reverse in 4(B)(1)
         prep_sec17 = prepare_gsp_filing_bundle(
             GSPFilingPrepareRequest(
                 taxpayer_gstin=BRAND_GSTIN,
@@ -671,14 +689,27 @@ class TestA5aGSTR3BAndCreditLedger(unittest.TestCase):
                 ],
             )
         )
+        # Backward-compatible legacy 4(D)(1) fields still expose the blocked amount.
         self.assertEqual(prep_sec17.ims_summary.table_4d1_igst, ZERO)
         self.assertEqual(prep_sec17.ims_summary.table_4d1_cgst, Decimal("105.00"))
         self.assertEqual(prep_sec17.ims_summary.table_4d1_sgst, Decimal("105.00"))
+        self.assertEqual(
+            prep_sec17.ims_summary.table_4b1_sec_17_5_reversal, Decimal("210.00")
+        )
+        g3b_sec17 = prep_sec17.gstr3b_payload["itc_elg"]
+        avl_rows = {r["ty"]: r for r in g3b_sec17["itc_avl"]}
+        self.assertEqual(avl_rows["OTH"]["camt"], "105.00")
+        self.assertEqual(avl_rows["OTH"]["samt"], "105.00")
+        rev_rows = {r["ty"]: r for r in g3b_sec17["itc_rev"]}
+        self.assertEqual(rev_rows["RUL"]["camt"], "105.00")
+        self.assertEqual(rev_rows["RUL"]["samt"], "105.00")
+        self.assertEqual(g3b_sec17["itc_net"]["camt"], "0.00")
+        self.assertEqual(g3b_sec17["itc_net"]["samt"], "0.00")
         inelig_rows = prep_sec17.gstr3b_payload["itc_elg"]["itc_inelg"]
         rul_row = [r for r in inelig_rows if r["ty"] == "RUL"][0]
         self.assertEqual(rul_row["iamt"], "0.00")
-        self.assertEqual(rul_row["camt"], "105.00")
-        self.assertEqual(rul_row["samt"], "105.00")
+        self.assertEqual(rul_row["camt"], "0.00")
+        self.assertEqual(rul_row["samt"], "0.00")
         self.assertEqual(validate_gstn_gstr3b_payload(prep_sec17.gstr3b_payload), [])
 
         # 3. Negative Table 4(C) itc_net is legal; inter_sup iamt cap is enforced
@@ -925,7 +956,7 @@ class TestA5aTallyPrimeXML(unittest.TestCase):
             voucher = msg.find("VOUCHER")
             if ledger is not None:
                 self.assertFalse(seen_voucher, "LEDGER masters must appear before VOUCHER nodes.")
-                self.assertEqual(ledger.attrib.get("ACTION"), "Alter")
+                self.assertEqual(ledger.attrib.get("ACTION"), "Create")
                 name = ledger.attrib.get("NAME", "")
                 ledgers[name] = ledger
             if voucher is not None:
@@ -963,7 +994,7 @@ class TestA5aTallyPrimeXML(unittest.TestCase):
         expected_types = ["Sales", "Purchase", "Credit Note", "Receipt", "Payment", "Journal"]
         guids: list[str] = []
         for v_node, expected_type in zip(v_nodes, expected_types, strict=True):
-            self.assertEqual(v_node.attrib.get("ACTION"), "Alter")
+            self.assertEqual(v_node.attrib.get("ACTION"), "Create")
             self.assertEqual(v_node.findtext("VOUCHERTYPENAME"), expected_type)
             self.assertEqual(v_node.attrib.get("VCHTYPE"), expected_type)
             guid = v_node.findtext("GUID") or ""
@@ -1224,7 +1255,8 @@ class TestA5aUnifiedFilingCompilerAPI(unittest.TestCase):
         gstr3b = body["gstr3b_payload"]
         avl = {row["ty"]: row for row in gstr3b["itc_elg"]["itc_avl"]}
         self.assertEqual(avl["OTH"]["iamt"], "1000.00")
-        self.assertEqual(avl["ISRC"]["iamt"], "1530.00")
+        self.assertEqual(avl["IMPS"]["iamt"], "1530.00")
+        self.assertEqual(avl["ISRC"]["iamt"], "0.00")
         unreg = gstr3b["inter_sup"]["unreg_details"]
         self.assertEqual(len(unreg), 1)
         self.assertEqual(unreg[0]["pos"], "29")
@@ -1280,21 +1312,46 @@ class TestA5aUnifiedFilingCompilerAPI(unittest.TestCase):
             for grp in b_body["gstr1_payload"]["b2b"]
             for inv in grp["inv"]
         ]
-        self.assertTrue(all(doc.startswith("#9000") or doc == "" for doc in b_doc_nos))
-        self.assertFalse(any(doc.startswith("#200") for doc in b_doc_nos))
+        self.assertTrue(all(doc.startswith("9000") or doc == "" for doc in b_doc_nos))
+        self.assertFalse(any(doc.startswith("INV-200") for doc in b_doc_nos))
         self.assertTrue(b_body["schema_validation"]["gstr1_valid"])
         self.assertTrue(b_body["schema_validation"]["gstr3b_valid"])
 
-        # Company A Nov has no sales run (no leakage from Dec or Company B)
+        # Company A Nov has no sales run (no leakage from Dec or Company B):
+        # an empty month must ask for Nil-return confirmation, never claim "Verified Cleanly".
         r_a_nov = self.client.post(
             "/api/v1/filing/prepare/112026",
             headers=self.headers,
             json={"company_id": "co-a", "as_of_date": "2027-01-10"},
         )
-        self.assertEqual(r_a_nov.status_code, 200, r_a_nov.text)
+        self.assertEqual(r_a_nov.status_code, 422, r_a_nov.text)
         a_nov = r_a_nov.json()
         self.assertFalse(a_nov["has_sales_data"])
         self.assertEqual(a_nov["outward_lines_count"], 0)
+        self.assertEqual(a_nov["safe_end_state"], "needs_review")
+        self.assertNotIn("Verified Cleanly", a_nov["plain_english_summary"])
+        self.assertIn(
+            "No sales have been uploaded for November 2026 yet",
+            a_nov["plain_english_summary"],
+        )
+        self.assertEqual(a_nov["orders_total_count"], 0)
+        self.assertEqual(a_nov["orders_included_count"], 0)
+
+        r_a_nov_nil = self.client.post(
+            "/api/v1/filing/prepare/112026",
+            headers=self.headers,
+            json={
+                "company_id": "co-a",
+                "as_of_date": "2027-01-10",
+                "nil_return_confirmed": True,
+            },
+        )
+        self.assertEqual(r_a_nov_nil.status_code, 200, r_a_nov_nil.text)
+        a_nov_nil = r_a_nov_nil.json()
+        self.assertEqual(a_nov_nil["safe_end_state"], "auto_verified")
+        self.assertFalse(a_nov_nil["has_sales_data"])
+        self.assertEqual(a_nov_nil["outward_lines_count"], 0)
+        self.assertIs(a_nov_nil["result"]["is_nil_return"], True)
 
         # Company B Dec has no Company A sales leak
         b_ledger = self.client.get(

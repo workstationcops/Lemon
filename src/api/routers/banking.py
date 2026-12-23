@@ -15,13 +15,16 @@ from src.engine.bank_recon import reconcile_bank_statement
 from src.engine.gstp_pod import check_policy_1_2_1_isolation, evaluate_gstp_pod
 from src.ingest.bank_csv import (
     MAX_BANK_CSV_BYTES,
+    infer_opening_balance,
     load_sample_bank_bundle,
     parse_bank_statement_csv,
 )
 from src.schema import (
+    BankMatchStatus,
     BankRailType,
     BankReconRequest,
     BankReconResult,
+    BankReconRunRecord,
     GSTPPodRequest,
     MAX_SAFE_MONEY,
     Policy121CheckRequest,
@@ -36,8 +39,44 @@ from src.api.deps import (
 )
 
 from src.api.routers.bills import _bill_upload_error
+from src.db.migrations import date_to_return_period
 
 router = APIRouter()
+
+MAX_LINES_LISTED = 200
+_NEEDS_A_LOOK = {BankMatchStatus.UNMATCHED_SUSPENSE, BankMatchStatus.UTR_AMOUNT_MISMATCH}
+
+
+def _with_saved_flows(payload: BankReconRequest) -> BankReconRequest:
+    """Add the payouts and bills Lemon has saved for the statement's dates."""
+    if payload.statement_csv.strip():
+        rows, errors = parse_bank_statement_csv(payload.statement_csv)
+    else:
+        rows, errors = list(payload.rows), []
+    if errors or not rows:
+        return payload  # the check itself reports what is wrong with the statement
+    days = [row.txn_date for row in rows]
+    flows = get_workspace_store().bank_flows_for(min(days), max(days))
+    return payload.model_copy(update={"expected_flows": list(flows)})
+
+
+def _lines_to_check(run: BankReconRunRecord) -> BankReconRunRecord:
+    """A saved check without its matched lines, so a long statement stays small to send."""
+    if run.result is None:
+        return run
+    lines = tuple(line for line in run.result.lines if line.status in _NEEDS_A_LOOK)
+    lines = lines[:MAX_LINES_LISTED]
+    listed = {line.txn_id for line in lines}
+    result = run.result.model_copy(
+        update={
+            "lines": lines,
+            "trial_balance": (),
+            "suspense_suggestions": tuple(
+                hint for hint in run.result.suspense_suggestions if hint.txn_id in listed
+            ),
+        }
+    )
+    return run.model_copy(update={"result": result})
 
 
 @router.get("/api/v1/banking/sample-bundle")
@@ -73,6 +112,8 @@ def banking_reconcile_endpoint(payload: BankReconRequest) -> JSONResponse:
             )
         )
 
+    if payload.rail == BankRailType.CSV_STATEMENT_UPLOAD and not payload.expected_flows:
+        payload = _with_saved_flows(payload)
     res = reconcile_bank_statement(payload)
     res = attach_bank_suspense_suggestions(res)
     if payload.persist_audit and res.safe_end_state == SafeEndState.AUTO_VERIFIED:
@@ -86,13 +127,27 @@ def banking_reconcile_endpoint(payload: BankReconRequest) -> JSONResponse:
                 f"closing balance Rs {res.computed_closing_balance} (Dr == Cr)."
             ),
         )
+    if res.rows_processed > 0:
+        parsed_rows = list(payload.rows)
+        if not parsed_rows and payload.statement_csv.strip():
+            parsed_rows, _parse_errs = parse_bank_statement_csv(payload.statement_csv)
+        period = (
+            date_to_return_period(max(row.txn_date for row in parsed_rows))
+            if parsed_rows
+            else None
+        )
+        get_workspace_store().save_bank_recon_run(
+            res,
+            opening_balance=payload.opening_balance,
+            return_period=period,
+        )
     return _safe_response(res)
 
 
 @router.post("/api/v1/banking/upload-csv")
 async def banking_upload_csv_endpoint(
     file: Annotated[UploadFile, File()],
-    opening_balance: Annotated[str, Form()] = "0.00",
+    opening_balance: Annotated[str | None, Form()] = None,
     brand_name: Annotated[str, Form()] = "Lemon Apparel Studio Pvt. Ltd.",
     bank_name: Annotated[str, Form()] = "HDFC Bank",
 ) -> JSONResponse:
@@ -115,19 +170,29 @@ async def banking_upload_csv_endpoint(
     if len(raw_bytes) > MAX_BANK_CSV_BYTES:
         return _bill_upload_error("Uploaded bank statement CSV exceeds 5 MB limit.")
 
-    try:
-        open_dec = Decimal(opening_balance.strip() or "0.00")
-    except Exception:
-        return _bill_upload_error("Opening balance must be a valid Rupee number.")
+    csv_text = raw_bytes.decode("utf-8-sig", errors="replace")
+    rows, errs = parse_bank_statement_csv(csv_text)
+    if not rows:
+        return _bill_upload_error(
+            errs[0] if errs else "Bank statement CSV contained zero transaction rows."
+        )
+
+    raw_open = "" if opening_balance is None else opening_balance.strip()
+    if raw_open == "" or raw_open.lower() == "auto":
+        inferred = infer_opening_balance(rows)
+        open_dec = inferred if inferred is not None else Decimal("0.00")
+    else:
+        try:
+            open_dec = Decimal(raw_open)
+        except Exception:
+            return _bill_upload_error("Opening balance must be a valid Rupee number.")
     if not open_dec.is_finite() or abs(open_dec) > MAX_SAFE_MONEY:
         return _bill_upload_error("Opening balance must be a valid Rupee number.")
 
-    csv_text = raw_bytes.decode("utf-8-sig", errors="replace")
-    rows, errs = parse_bank_statement_csv(csv_text)
-    if errs and not rows:
-        return _bill_upload_error(errs[0])
-
+    days = [row.txn_date for row in rows]
+    flows = get_workspace_store().bank_flows_for(min(days), max(days))
     req = BankReconRequest(
+        expected_flows=list(flows),
         brand_name=brand_name,
         bank_name=bank_name,
         rail=BankRailType.CSV_STATEMENT_UPLOAD,
@@ -137,7 +202,37 @@ async def banking_upload_csv_endpoint(
     )
     res = reconcile_bank_statement(req)
     res = attach_bank_suspense_suggestions(res)
+    period = date_to_return_period(max(row.txn_date for row in rows))
+    get_workspace_store().save_bank_recon_run(
+        res,
+        opening_balance=open_dec,
+        return_period=period,
+    )
     return _safe_response(res)
+
+
+@router.get("/api/v1/banking/runs")
+def banking_runs_endpoint(
+    company_id: str | None = None,
+    return_period: str = "",
+    limit: int = 20,
+) -> JSONResponse:
+    """List saved bank statement reconciliation runs newest-first."""
+    try:
+        runs = get_workspace_store().list_bank_recon_runs(
+            company_id=company_id,
+            return_period=return_period,
+            limit=limit,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "count": len(runs),
+            "runs": [_lines_to_check(run).model_dump(mode="json") for run in runs],
+        },
+    )
 
 
 @router.post("/api/v1/pod/evaluate", include_in_schema=False, deprecated=True, tags=["internal-ops"])

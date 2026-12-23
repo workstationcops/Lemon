@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import httpx
 
+from src import secrets as secret_store
 from src.ai.decisions import (
     ALLOWED_DECISIONS_MIMES,
     DEFAULT_BUDGET_INR,
@@ -140,6 +141,7 @@ def _make_client(tmp: str, transport: httpx.BaseTransport, **overrides: Any) -> 
         "ledger_path": Path(tmp) / "ledger.jsonl",
         "transport": transport,
         "sleep_fn": lambda _seconds: None,
+        "jitter_fn": lambda: 0.0,
     }
     defaults.update(overrides)
     return DecisionsClient(**defaults)
@@ -1326,6 +1328,7 @@ class TestCacheBudgetAndLedger(unittest.TestCase):
                         "USD_TO_INR_RATE=85.00",
                         f"LEMON_DECISIONS_BUDGET_INR={DEFAULT_BUDGET_INR}",
                         "AI_MODEL_DECISIONS=gemini-decision-2",
+                        f"LEMON_AI_CONSENT_VERSION={secret_store.AI_CONSENT_VERSION}",
                     ]
                 ),
                 encoding="utf-8",
@@ -1336,6 +1339,8 @@ class TestCacheBudgetAndLedger(unittest.TestCase):
                     "GEMINI_API_KEY": "",
                     "GOOGLE_API_KEY": "",
                     "LEMON_OFFLINE_MODE": "",
+                    "LEMON_AI_ENABLED": "",
+                    "LEMON_AI_CONSENT_VERSION": "",
                     "USD_TO_INR_RATE": "",
                     "LEMON_DECISIONS_BUDGET_INR": "",
                     "AI_MODEL_DECISIONS": "",
@@ -1356,7 +1361,7 @@ class TestCacheBudgetAndLedger(unittest.TestCase):
                     sleep_fn=lambda _s: None,
                 )
                 self.assertTrue(client.is_enabled())
-                self.assertEqual(client.default_budget_inr, Decimal("5.00"))
+                self.assertEqual(client.default_budget_inr, Decimal("50.00"))
                 self.assertEqual(client.usd_to_inr_rate, Decimal("85.00"))
                 self.assertEqual(client.model_name, DEFAULT_DECISIONS_MODEL)
 
@@ -1741,7 +1746,7 @@ class TestRound1AuditFixes(unittest.TestCase):
                 sleep_fn=sleeps.append,
                 now_fn=lambda: fixed_now,
             )
-            self.assertEqual(client.default_budget_inr, Decimal("5.00"))
+            self.assertEqual(client.default_budget_inr, Decimal("50.00"))
             pdf_result = client.call_decisions(
                 input_blocks=pdf_blocks,
                 questions=questions,
@@ -1796,12 +1801,17 @@ class TestRound1AuditFixes(unittest.TestCase):
     def test_negative_ledger_cost_ignored_and_feature_filter_trimmed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "ledger.jsonl"
+            now = datetime.now(timezone.utc).isoformat()
+            old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
             rows = [
-                {"feature": " feature-a ", "inr_cost": "0.085"},
-                {"feature": "feature-a", "inr_cost": "-100.00"},
-                {"feature": "feature-a", "inr_cost": "NaN"},
-                {"feature": "feature-a", "inr_cost": "0.015"},
-                {"feature": "other", "inr_cost": "1.00"},
+                {"ts": now, "feature": " feature-a ", "inr_cost": "0.085"},
+                {"ts": now, "feature": "feature-a", "inr_cost": "-100.00"},
+                {"ts": now, "feature": "feature-a", "inr_cost": "NaN"},
+                {"ts": now, "feature": "feature-a", "inr_cost": "0.015"},
+                {"ts": now, "feature": "other", "inr_cost": "1.00"},
+                # Rows without a timestamp or from last month never count.
+                {"feature": "feature-a", "inr_cost": "50.00"},
+                {"ts": old, "feature": "feature-a", "inr_cost": "50.00"},
             ]
             ledger.write_text(
                 "\n".join(json.dumps(row) for row in rows) + "\n",

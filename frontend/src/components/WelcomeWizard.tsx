@@ -22,7 +22,7 @@ import {
   INDIAN_STATES,
   TURNOVER_PRESETS,
 } from '../lib/constants';
-import {routeUploadedFile} from '../lib/fileRouter';
+import {describeUpload, routeUploadedFile} from '../lib/fileRouter';
 import type {BrandProfile, EntityType} from '../lib/types';
 
 interface WelcomeWizardProps {
@@ -44,11 +44,7 @@ export function WelcomeWizard({
 }: WelcomeWizardProps) {
   const showToast = useToast();
   const [step, setStep] = useState(0);
-  const [brandName, setBrandName] = useState(
-    initialProfile.brand_name === 'Lemon Apparel Studio Pvt. Ltd.'
-      ? ''
-      : initialProfile.brand_name,
-  );
+  const [brandName, setBrandName] = useState(initialProfile.brand_name || '');
   const [brandState, setBrandState] = useState(initialProfile.brand_state || 'MH');
   const [entityType, setEntityType] = useState<EntityType>(
     initialProfile.entity_type || 'private_limited',
@@ -61,7 +57,11 @@ export function WelcomeWizard({
   } | null>(null);
   const [turnover, setTurnover] = useState('1200000.00');
   const [nameError, setNameError] = useState('');
-  const [uploadedSummary, setUploadedSummary] = useState('');
+  const [uploadedFeedback, setUploadedFeedback] = useState<{
+    status: 'success' | 'warning' | 'error';
+    title: string;
+    description: string;
+  } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -84,7 +84,7 @@ export function WelcomeWizard({
       }
       setGstinNote({
         type: 'success',
-        message: `Verified GST number (${res.data.state_name || res.data.state_code}).`,
+        message: `GSTIN format looks right (${res.data.state_name || res.data.state_code || 'state checked'}).`,
       });
     } else {
       setGstinNote({
@@ -134,7 +134,7 @@ export function WelcomeWizard({
       return;
     }
     showToast({
-      body: 'Loaded sample clothing brand workspace.',
+      body: 'Loaded the sample clothing brand in its own company. Your own books are untouched.',
       type: 'info',
       uniqueID: 'seed-ok',
     });
@@ -157,9 +157,18 @@ export function WelcomeWizard({
     const outcome = await routeUploadedFile(file, savedProfile);
     setIsUploading(false);
     if (outcome.kind === 'sales_csv_pair_needed') {
-      setUploadedSummary(`Attached ${outcome.filename}. Finish setup to match it in Money & Tax.`);
+      setUploadedFeedback({
+        status: 'warning',
+        title: 'Pair this sales file to check it',
+        description: `Attached ${outcome.filename}. Finish setup to match it in Money & Tax.`,
+      });
     } else {
-      setUploadedSummary(`${outcome.title} — ${outcome.message}`);
+      const notice = describeUpload(outcome);
+      setUploadedFeedback({
+        status: notice.status,
+        title: notice.title,
+        description: notice.message,
+      });
     }
   }
 
@@ -226,7 +235,7 @@ export function WelcomeWizard({
         </LayoutHeader>
       }
       content={
-        <LayoutContent padding={0}>
+        <LayoutContent>
           {step === 0 && (
             <VStack gap={5} paddingBlock={5}>
               <FormLayout>
@@ -247,6 +256,7 @@ export function WelcomeWizard({
                   label="Which state are you based in?"
                   description="Used automatically to pick the right local vs interstate GST rules."
                   options={INDIAN_STATES}
+                  hasSearch
                   value={brandState}
                   onChange={(val) => val && setBrandState(val)}
                 />
@@ -283,7 +293,7 @@ export function WelcomeWizard({
                   <TextInput
                     label="Your GST number (GSTIN)"
                     isOptional
-                    placeholder="e.g. 27AABCL1234C1Z4"
+                    placeholder="e.g. 27AABCP3322K1ZI"
                     value={gstin}
                     onChange={(val) => void validateGstinLive(val)}
                     status={
@@ -324,18 +334,22 @@ export function WelcomeWizard({
                 <input
                   ref={fileRef}
                   type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.json"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
                   hidden
-                  onChange={(e) => void handleFirstFile(e.target.files?.[0])}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    void handleFirstFile(file);
+                  }}
                 />
               </HStack>
 
-              {uploadedSummary && (
+              {uploadedFeedback && (
                 <Banner
-                  status="success"
+                  status={uploadedFeedback.status}
                   collapsible={false}
-                  title="File checked"
-                  description={uploadedSummary}
+                  title={uploadedFeedback.title}
+                  description={uploadedFeedback.description}
                 />
               )}
 

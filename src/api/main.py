@@ -11,7 +11,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from src.ai.fx_rates import lookup_usd_inr_rate
 from src.api.deps import (
     DEFAULT_DB_PATH,
     FEATURE_LIST_PATH,
@@ -38,7 +37,9 @@ from src.api.routers import ALL_ROUTERS
 from src.api.routers.bills import _run_gmail_sync
 from src.api.routers.filing import _compile_period_filing_context
 from src.api.security import LocalSecurityMiddleware
+from src.db.base import SavedDataUnreadableError
 from src.schema import SafeEndState
+from src.version import __version__
 
 logger = logging.getLogger("lemon.api")
 
@@ -53,11 +54,27 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     clear_workspace_store_cache()
 
 
-app = FastAPI(title="Lemon D2C OS", version="0.13.0", lifespan=lifespan)
+app = FastAPI(title="Lemon D2C OS", version=__version__, lifespan=lifespan)
 register_app(app)
 app.add_middleware(LocalSecurityMiddleware)
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.exception_handler(SavedDataUnreadableError)
+async def saved_data_unreadable_handler(
+    request: Request, exc: SavedDataUnreadableError
+) -> JSONResponse:
+    logger.error("Saved data unreadable on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={
+            "status": "internal_error",
+            "code": "SAVED_DATA_UNREADABLE",
+            "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+            "error": str(exc),
+        },
+    )
 
 
 @app.exception_handler(Exception)
@@ -112,5 +129,4 @@ __all__ = [
     "_build_approved_sample_drafts",
     "_compile_period_filing_context",
     "_run_gmail_sync",
-    "lookup_usd_inr_rate",
 ]

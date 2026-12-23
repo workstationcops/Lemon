@@ -13,14 +13,24 @@ from fastapi.responses import JSONResponse
 from src.ai.hsn_decisions import attach_shopify_hsn_suggestions
 from src.ai.shopify_graphql import ShopifyGraphQLClient
 from src.engine.gst import (
+    GST_RATE_SLABS_PCT,
     check_inverted_duty_trapped_itc,
     compute_apparel_gst,
     compute_d2c_gst,
     compute_rcm_igst,
+    lookup_hsn,
     search_hsn_catalog,
     validate_gstin,
 )
 from src.engine.invoices import generate_rule46_invoice
+from src.engine.marketplace_sales import (
+    build_marketplace_gst_sales,
+    cap_marketplace_problems,
+    main_month_for_rows,
+    marketplace_payouts,
+    rows_from_amazon,
+    rows_from_flipkart,
+)
 from src.engine.multichannel import (
     compute_isd_gstr6_distribution,
     generate_einvoice_irn_preflight,
@@ -43,9 +53,10 @@ from src.ingest.marketplace_csv import (
     parse_flipkart_sales_csv,
     parse_flipkart_settlement_csv,
 )
-from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
-from src.ingest.shiprocket_csv import parse_shiprocket_csv
-from src.ingest.shopify_csv import parse_shopify_orders
+from src.ingest.razorpay_csv import read_razorpay_settlements
+from src.ingest.sales_files import SalesFileError
+from src.ingest.shiprocket_csv import read_shiprocket_shipments
+from src.ingest.shopify_csv import read_shopify_orders
 from src.schema import (
     EInvoicePreFlightRequest,
     GSTCheckRequest,
@@ -53,7 +64,9 @@ from src.schema import (
     ISDGstr6Request,
     MarketplaceCSVImportRequest,
     MarketplaceCSVImportResponse,
+    MultiChannelOrderLine,
     MultiChannelReconRequest,
+    MultiChannelReconResult,
     MultiSlabCheckRequest,
     RCMCheckRequest,
     ReconciliationException,
@@ -67,6 +80,7 @@ from src.schema import (
     ShopifyAuditRequest,
     ShopifyVariantSnapshot,
     TriageBucket,
+    WorkspaceConfirmRequest,
 )
 
 
@@ -77,6 +91,8 @@ from src.api.deps import (
 )
 
 router = APIRouter()
+
+HUNDRED = Decimal("100")
 
 
 @router.post("/api/v1/audit/gst2-check")
@@ -120,7 +136,7 @@ def audit_rcm_check(payload: RCMCheckRequest) -> JSONResponse:
                 f"On a ${payload.usd_amount} foreign software bill (Rs {inr_value} at "
                 f"Rs {payload.fx_rate}/USD), pay Rs {igst} IGST under Reverse Charge in "
                 "GSTR-3B Table 3.1(d) — then claim the exact same Rs "
-                f"{igst} back as Input Tax Credit in Table 4(A)(3)."
+                f"{igst} back as Input Tax Credit on imported services in row 4(A)(2)."
             ),
         },
     )
@@ -129,12 +145,22 @@ def audit_rcm_check(payload: RCMCheckRequest) -> JSONResponse:
 @router.post("/api/v1/reconcile/sales")
 def reconcile_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
     """Reconcile Shopify Orders, Shiprocket COD/RTO, and Razorpay Settlement CSVs."""
-    orders = parse_shopify_orders(payload.shopify_csv, default_date=payload.recon_date)
-    shipments = parse_shiprocket_csv(payload.shiprocket_csv, default_date=payload.recon_date)
-    settlements = parse_razorpay_settlement_csv(
-        payload.razorpay_csv,
-        default_date=payload.recon_date,
-    )
+    try:
+        orders = read_shopify_orders(payload.shopify_csv)
+        shipments = read_shiprocket_shipments(payload.shiprocket_csv)
+        settlements = read_razorpay_settlements(payload.razorpay_csv)
+    except SalesFileError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+                "error_code": exc.code,
+                "row": exc.row,
+                "column": exc.column,
+            },
+        )
     summary = reconcile_d2c_sales(
         orders=orders,
         shipments=shipments,
@@ -172,19 +198,39 @@ def list_hsn_overrides_endpoint(
                 "error": str(exc),
             },
         )
-    return JSONResponse(
-        status_code=200,
-        content={
-            "count": len(items),
-            "overrides": [item.model_dump(mode="json") for item in items],
-        },
-    )
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        # What the catalogue charges for this code, so a picker can show the rate the engine uses.
+        entry = lookup_hsn(item.hsn_code)
+        rate = item.custom_gst_rate
+        rows.append(
+            {
+                **item.model_dump(mode="json"),
+                "rate_is_valid": rate is None or rate * HUNDRED in GST_RATE_SLABS_PCT,
+                "catalog_rate": None
+                if entry is None
+                else entry.model_dump(
+                    mode="json", include={"rate_rule", "flat_rate", "low_rate", "high_rate"}
+                ),
+            }
+        )
+    return JSONResponse(status_code=200, content={"count": len(rows), "overrides": rows})
 
 
 @router.post("/api/v1/hsn/overrides")
 def upsert_hsn_override_endpoint(payload: SKUHsnOverrideUpsertRequest) -> JSONResponse:
+    store = get_workspace_store()
     try:
-        rec = get_workspace_store().upsert_sku_hsn_override(payload)
+        rec = store.upsert_sku_hsn_override(payload)
+        product_key_value = " ".join(rec.sku.strip().upper().split())
+        periods = store.periods_containing_products(
+            [product_key_value], company_id=rec.company_id
+        )
+        summaries = (
+            store.recalculate_sales_months(periods, company_id=rec.company_id)
+            if periods
+            else {}
+        )
     except ValueError as exc:
         return JSONResponse(
             status_code=422,
@@ -196,7 +242,11 @@ def upsert_hsn_override_endpoint(payload: SKUHsnOverrideUpsertRequest) -> JSONRe
         )
     return JSONResponse(
         status_code=200,
-        content={"status": "saved", "override": rec.model_dump(mode="json")},
+        content={
+            "status": "saved",
+            "override": rec.model_dump(mode="json"),
+            "affected_periods": list(summaries.keys()),
+        },
     )
 
 
@@ -205,8 +255,20 @@ def delete_hsn_override_endpoint(
     sku: str,
     company_id: str | None = None,
 ) -> JSONResponse:
+    store = get_workspace_store()
     try:
-        deleted = get_workspace_store().delete_sku_hsn_override(sku, company_id=company_id)
+        deleted = store.delete_sku_hsn_override(sku, company_id=company_id)
+        affected_periods: list[str] = []
+        if deleted:
+            product_key_value = " ".join(sku.strip().upper().split())
+            periods = store.periods_containing_products(
+                [product_key_value], company_id=company_id
+            )
+            if periods:
+                summaries = store.recalculate_sales_months(
+                    periods, company_id=company_id
+                )
+                affected_periods = list(summaries.keys())
     except ValueError as exc:
         return JSONResponse(
             status_code=422,
@@ -225,7 +287,14 @@ def delete_hsn_override_endpoint(
                 "error": f"SKU override '{sku}' was not found.",
             },
         )
-    return JSONResponse(status_code=200, content={"status": "deleted", "sku": sku})
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "deleted",
+            "sku": sku,
+            "affected_periods": affected_periods,
+        },
+    )
 
 
 @router.get("/api/v1/gst/validate-gstin/{gstin}")
@@ -249,7 +318,10 @@ def check_inverted_duty_endpoint(payload: InvertedDutyCheckRequest) -> JSONRespo
 
 @router.post("/api/v1/invoices/generate")
 def generate_invoice_endpoint(payload: Rule46InvoiceRequest) -> JSONResponse:
-    return _safe_response(generate_rule46_invoice(payload))
+    sku_overrides = None
+    if any(item.sku.strip() for item in payload.items):
+        sku_overrides = get_workspace_store().get_sku_hsn_override_map()
+    return _safe_response(generate_rule46_invoice(payload, sku_hsn_overrides=sku_overrides))
 
 
 @router.get("/api/v1/shopify/sample-catalog")
@@ -462,8 +534,8 @@ def multichannel_import_csv_endpoint(
         ex = ReconciliationException(
             source="marketplace_csv_api",
             code="UNSUPPORTED_MARKETPLACE_CSV_CHANNEL",
-            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-            bucket=TriageBucket.A,
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
             amount_diff=Decimal("0.00"),
             narration=(
                 "UNSUPPORTED_MARKETPLACE_CSV_CHANNEL: CSV import supports only "
@@ -472,38 +544,30 @@ def multichannel_import_csv_endpoint(
         )
         return _safe_response(
             MarketplaceCSVImportResponse(
-                safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
+                safe_end_state=SafeEndState.NEEDS_REVIEW,
                 channel=payload.channel,
                 exceptions=(ex,),
                 plain_english_summary=ex.narration,
             )
         )
 
-    try:
-        parse_exceptions: list[ReconciliationException] = []
-        warnings: list[str] = []
-        parse_summary: dict[str, Any] = {}
+    channel_label = "Amazon" if payload.channel == SalesChannel.AMAZON_IN else "Flipkart"
+    settlement_given = bool(payload.settlement_csv.strip())
+    mtr = None
+    sales = None
+    settlement: Any = None
+    settlement_parse_error = ""
+    warnings: list[str] = []
+    parse_summary: dict[str, Any] = {}
+    tax_report_exceptions: list[ReconciliationException] = []
+    rows_parsed = 0
 
+    try:
         if payload.channel == SalesChannel.AMAZON_IN:
             mtr = parse_amazon_mtr_csv(payload.tax_report_csv)
-            settlement = (
-                parse_amazon_settlement_csv(payload.settlement_csv)
-                if payload.settlement_csv.strip()
-                else None
-            )
-            tax_report_exceptions = list(mtr.exceptions)
-            parse_exceptions.extend(tax_report_exceptions)
+            tax_report_exceptions.extend(mtr.exceptions)
             warnings.extend(mtr.warnings)
             rows_parsed = len(mtr.rows)
-            if settlement is not None:
-                parse_exceptions.extend(settlement.exceptions)
-                warnings.extend(settlement.warnings)
-            lines, bridge_exceptions = build_amazon_multichannel_lines(
-                mtr,
-                settlement,
-                default_dispatch_state=payload.default_dispatch_state,
-            )
-            parse_exceptions.extend(bridge_exceptions)
             parse_summary = {
                 "parser": "amazon_mtr",
                 "detected_segment": mtr.detected_segment,
@@ -525,51 +589,11 @@ def multichannel_import_csv_endpoint(
                 "tcs_reported_in_mtr": str(mtr.tcs_reported_in_mtr),
                 "tax_report_safe_end_state": mtr.safe_end_state.value,
             }
-            if settlement is not None:
-                parse_summary.update(
-                    {
-                        "settlement_format_detected": settlement.format_detected,
-                        "settlement_safe_end_state": settlement.safe_end_state.value,
-                        "settlement_rows_parsed": len(settlement.rows),
-                        "settlement_currency": settlement.currency,
-                        "settlement_gross_product_sales": str(
-                            settlement.gross_product_sales
-                        ),
-                        "settlement_refund_product_sales": str(
-                            settlement.refund_product_sales
-                        ),
-                        "settlement_commission_and_selling_fees": str(
-                            settlement.commission_and_selling_fees
-                        ),
-                        "settlement_commission_gst": str(settlement.commission_gst),
-                        "settlement_tcs_deducted": str(settlement.tcs_deducted),
-                        "settlement_tds_194o_deducted": str(
-                            settlement.tds_194o_deducted
-                        ),
-                        "settlement_net_payout_amount": str(
-                            settlement.net_payout_amount
-                        ),
-                    }
-                )
         else:
             sales = parse_flipkart_sales_csv(payload.tax_report_csv)
-            fk_settlement = (
-                parse_flipkart_settlement_csv(payload.settlement_csv)
-                if payload.settlement_csv.strip()
-                else None
-            )
-            parse_exceptions.extend(sales.exceptions)
+            tax_report_exceptions.extend(sales.exceptions)
             warnings.extend(sales.warnings)
             rows_parsed = len(sales.rows)
-            if fk_settlement is not None:
-                parse_exceptions.extend(fk_settlement.exceptions)
-                warnings.extend(fk_settlement.warnings)
-            lines, bridge_exceptions = build_flipkart_multichannel_lines(
-                sales,
-                fk_settlement,
-                default_dispatch_state=payload.default_dispatch_state,
-            )
-            parse_exceptions.extend(bridge_exceptions)
             parse_summary = {
                 "parser": "flipkart_sales",
                 "rows_parsed": rows_parsed,
@@ -597,24 +621,6 @@ def multichannel_import_csv_endpoint(
                 "has_settlement_columns": sales.has_settlement_columns,
                 "tax_report_safe_end_state": sales.safe_end_state.value,
             }
-            if fk_settlement is not None:
-                parse_summary.update(
-                    {
-                        "settlement_rows_parsed": len(fk_settlement.rows),
-                        "settlement_safe_end_state": fk_settlement.safe_end_state.value,
-                        "settlement_total_marketplace_fee": str(
-                            fk_settlement.total_marketplace_fee
-                        ),
-                        "settlement_total_marketplace_fee_gst": str(
-                            fk_settlement.total_marketplace_fee_gst
-                        ),
-                        "settlement_total_tcs": str(fk_settlement.total_tcs),
-                        "settlement_total_tds_194o": str(fk_settlement.total_tds_194o),
-                        "settlement_total_bank_settlement": str(
-                            fk_settlement.total_bank_settlement
-                        ),
-                    }
-                )
     except ValueError as exc:
         ex = ReconciliationException(
             source="marketplace_csv_api",
@@ -633,82 +639,258 @@ def multichannel_import_csv_endpoint(
             )
         )
 
-    reconciliation = None
-    has_hard_parse_block = any(
-        ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK for ex in parse_exceptions
+    tax_report_hard_block = any(
+        ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK
+        for ex in tax_report_exceptions
     )
-    if len(lines) == 0 and not has_hard_parse_block:
-        parse_exceptions.append(
-            ReconciliationException(
+
+    settlement_exceptions: list[ReconciliationException] = []
+    if settlement_given:
+        if payload.channel == SalesChannel.AMAZON_IN:
+            try:
+                amz_settlement = parse_amazon_settlement_csv(payload.settlement_csv)
+            except ValueError as exc:
+                settlement_parse_error = str(exc)
+            else:
+                settlement = amz_settlement
+                settlement_exceptions.extend(amz_settlement.exceptions)
+                warnings.extend(amz_settlement.warnings)
+                parse_summary.update(
+                    {
+                        "settlement_format_detected": amz_settlement.format_detected,
+                        "settlement_safe_end_state": amz_settlement.safe_end_state.value,
+                        "settlement_rows_parsed": len(amz_settlement.rows),
+                        "settlement_currency": amz_settlement.currency,
+                        "settlement_gross_product_sales": str(
+                            amz_settlement.gross_product_sales
+                        ),
+                        "settlement_refund_product_sales": str(
+                            amz_settlement.refund_product_sales
+                        ),
+                        "settlement_commission_and_selling_fees": str(
+                            amz_settlement.commission_and_selling_fees
+                        ),
+                        "settlement_commission_gst": str(
+                            amz_settlement.commission_gst
+                        ),
+                        "settlement_tcs_deducted": str(amz_settlement.tcs_deducted),
+                        "settlement_tds_194o_deducted": str(
+                            amz_settlement.tds_194o_deducted
+                        ),
+                        "settlement_net_payout_amount": str(
+                            amz_settlement.net_payout_amount
+                        ),
+                    }
+                )
+        else:
+            try:
+                fk_settlement = parse_flipkart_settlement_csv(payload.settlement_csv)
+            except ValueError as exc:
+                settlement_parse_error = str(exc)
+            else:
+                settlement = fk_settlement
+                settlement_exceptions.extend(fk_settlement.exceptions)
+                warnings.extend(fk_settlement.warnings)
+                parse_summary.update(
+                    {
+                        "settlement_rows_parsed": len(fk_settlement.rows),
+                        "settlement_safe_end_state": fk_settlement.safe_end_state.value,
+                        "settlement_total_marketplace_fee": str(
+                            fk_settlement.total_marketplace_fee
+                        ),
+                        "settlement_total_marketplace_fee_gst": str(
+                            fk_settlement.total_marketplace_fee_gst
+                        ),
+                        "settlement_total_tcs": str(fk_settlement.total_tcs),
+                        "settlement_total_tds_194o": str(fk_settlement.total_tds_194o),
+                        "settlement_total_bank_settlement": str(
+                            fk_settlement.total_bank_settlement
+                        ),
+                    }
+                )
+
+    parse_exceptions: list[ReconciliationException] = list(tax_report_exceptions)
+    gst_sales = None
+    affected_periods: list[str] = []
+    gst_problems: list[ReconciliationException] = []
+    invoices_total = 0
+    invoices_included = 0
+    main_month = ""
+
+    if not tax_report_hard_block:
+        if payload.channel == SalesChannel.AMAZON_IN:
+            marketplace_rows = rows_from_amazon(mtr.rows if mtr is not None else ())
+        else:
+            marketplace_rows = rows_from_flipkart(sales.rows if sales is not None else ())
+        main_month = main_month_for_rows(marketplace_rows)
+        profile = get_workspace_store().get_brand_profile()
+        gst_sales = build_marketplace_gst_sales(
+            marketplace_rows,
+            channel_label=channel_label,
+            brand_gstin=profile.brand_gstin,
+            brand_state=profile.brand_state,
+        )
+        period_keys = (
+            set(gst_sales.lines_by_period)
+            | set(gst_sales.problems_by_period)
+            | set(gst_sales.invoices_total)
+            | set(gst_sales.invoices_included)
+        )
+        affected_periods = sorted(
+            period_keys,
+            key=lambda p: (int(p[2:]), int(p[:2])) if len(p) == 6 and p.isdigit() else (0, 0),
+            reverse=True,
+        )
+        for period_key in affected_periods:
+            gst_problems.extend(
+                cap_marketplace_problems(
+                    gst_sales.problems_by_period.get(period_key, ()),
+                    period=period_key,
+                    channel_label=channel_label,
+                )
+            )
+            invoices_total += gst_sales.invoices_total.get(period_key, 0)
+            invoices_included += gst_sales.invoices_included.get(period_key, 0)
+        if rows_parsed == 0:
+            parse_exceptions.append(
+                ReconciliationException(
+                    source="marketplace_csv_api",
+                    code="EMPTY_MARKETPLACE_CSV_DATA",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=Decimal("0.00"),
+                    narration=(
+                        "No reconcilable marketplace sales/return lines were produced from "
+                        "the uploaded CSV."
+                    ),
+                )
+            )
+
+    lines: list[MultiChannelOrderLine] = []
+    bridge_exceptions: list[ReconciliationException] = []
+    reconciliation: MultiChannelReconResult | None = None
+    reconciliation_exceptions: list[ReconciliationException] = []
+    payout_notes: list[str] = []
+    if not tax_report_hard_block:
+        if payload.channel == SalesChannel.AMAZON_IN and mtr is not None:
+            lines, bridge_exceptions = build_amazon_multichannel_lines(
+                mtr,
+                settlement,
+                default_dispatch_state=payload.default_dispatch_state,
+            )
+        elif payload.channel == SalesChannel.FLIPKART and sales is not None:
+            lines, bridge_exceptions = build_flipkart_multichannel_lines(
+                sales,
+                settlement,
+                default_dispatch_state=payload.default_dispatch_state,
+            )
+
+    if settlement_given:
+        settlement_error_exception: ReconciliationException | None = None
+        if settlement_parse_error:
+            settlement_error_exception = ReconciliationException(
                 source="marketplace_csv_api",
-                code="EMPTY_MARKETPLACE_CSV_DATA",
+                code="INVALID_MARKETPLACE_SETTLEMENT_CSV",
                 severity=SafeEndState.NEEDS_REVIEW,
                 bucket=TriageBucket.C,
                 amount_diff=Decimal("0.00"),
-                narration=(
-                    "No reconcilable marketplace sales/return lines were produced from "
-                    "the uploaded CSV."
-                ),
+                narration=f"INVALID_MARKETPLACE_SETTLEMENT_CSV: {settlement_parse_error}",
             )
-        )
-    if payload.reconcile and not has_hard_parse_block and len(lines) >= 1:
-        reconciliation = reconcile_multichannel_and_tcs(
-            MultiChannelReconRequest(
-                brand_name=payload.brand_name,
-                return_period=payload.return_period,
-                recon_date=payload.recon_date,
-                aato_inr=payload.aato_inr,
-                ever_crossed_5cr_since_2017=payload.ever_crossed_5cr_since_2017,
-                registered_state_gstins=payload.registered_state_gstins,
-                lines=lines,
-                persist_audit=False,
+        if (
+            not tax_report_hard_block
+            and payload.reconcile
+            and settlement is not None
+            and len(lines) >= 1
+        ):
+            recon_period = payload.return_period or main_month or ""
+            reconciliation = reconcile_multichannel_and_tcs(
+                MultiChannelReconRequest(
+                    brand_name=payload.brand_name,
+                    return_period=recon_period,
+                    recon_date=payload.recon_date,
+                    aato_inr=payload.aato_inr,
+                    ever_crossed_5cr_since_2017=payload.ever_crossed_5cr_since_2017,
+                    registered_state_gstins=payload.registered_state_gstins,
+                    lines=lines,
+                    persist_audit=False,
+                )
             )
-        )
-        parse_exceptions.extend(reconciliation.exceptions)
-        warnings.extend(reconciliation.warnings)
+            reconciliation_exceptions = list(reconciliation.exceptions)
+            warnings.extend(reconciliation.warnings)
+        payout_problem_models: list[ReconciliationException] = []
+        if settlement_error_exception is not None:
+            payout_problem_models.append(settlement_error_exception)
+        payout_problem_models.extend(settlement_exceptions)
+        payout_problem_models.extend(bridge_exceptions)
+        payout_problem_models.extend(reconciliation_exceptions)
+        payout_notes = [problem.narration for problem in payout_problem_models]
+        if settlement_error_exception is not None:
+            parse_exceptions.append(settlement_error_exception)
+        parse_exceptions.extend(settlement_exceptions)
+        parse_exceptions.extend(bridge_exceptions)
+        parse_exceptions.extend(reconciliation_exceptions)
+    else:
+        payout_notes = ["Add the settlement file to check payouts and TCS."]
 
-    if any(
-        ex.severity == SafeEndState.HARD_INTEGRITY_BLOCK for ex in parse_exceptions
-    ) or (
-        reconciliation is not None
-        and (
-            reconciliation.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
-            or not reconciliation.books_balanced
-        )
-    ):
+    if tax_report_hard_block:
         final_state = SafeEndState.HARD_INTEGRITY_BLOCK
-    elif any(
-        ex.severity == SafeEndState.NEEDS_REVIEW for ex in parse_exceptions
-    ) or (
-        reconciliation is not None
-        and reconciliation.safe_end_state == SafeEndState.NEEDS_REVIEW
-    ):
-        final_state = SafeEndState.NEEDS_REVIEW
     else:
-        final_state = SafeEndState.AUTO_VERIFIED
-
-    if final_state == SafeEndState.AUTO_VERIFIED:
-        summary = (
-            f"Imported {rows_parsed} {payload.channel.value} CSV row(s) into {len(lines)} "
-            "grouped channel line(s)"
+        has_gst_needs_review = bool(gst_problems) or any(
+            ex.severity == SafeEndState.NEEDS_REVIEW for ex in tax_report_exceptions
         )
-        if reconciliation is not None:
-            summary += (
-                f"; reconciled with Rs {reconciliation.net_sales_revenue_inr} net sales, "
-                f"Rs {reconciliation.total_statutory_tcs_inr} statutory 0.5% TCS and "
-                "Dr == Cr books balanced."
-            )
+        extra_review_exceptions = [
+            ex
+            for ex in parse_exceptions
+            if ex.severity == SafeEndState.NEEDS_REVIEW
+            and ex not in tax_report_exceptions
+            and ex not in settlement_exceptions
+            and ex not in bridge_exceptions
+            and ex not in reconciliation_exceptions
+        ]
+        if extra_review_exceptions:
+            has_gst_needs_review = True
+        has_payout_needs_review = False
+        if settlement_given:
+            if payout_notes:
+                has_payout_needs_review = True
+            if reconciliation is not None and (
+                reconciliation.safe_end_state != SafeEndState.AUTO_VERIFIED
+                or not reconciliation.books_balanced
+            ):
+                has_payout_needs_review = True
+        if has_gst_needs_review or has_payout_needs_review:
+            final_state = SafeEndState.NEEDS_REVIEW
         else:
-            summary += "."
-    elif parse_exceptions:
-        summary = parse_exceptions[0].narration
-    else:
-        summary = "Marketplace CSV import requires review."
+            final_state = SafeEndState.AUTO_VERIFIED
+
+    if (
+        payload.save_to_workspace
+        and not tax_report_hard_block
+        and gst_sales is not None
+    ):
+        store = get_workspace_store()
+        # Kept with one month only, so a later bank statement can find each transfer.
+        payouts = marketplace_payouts(settlement) if settlement is not None else []
+        payout_period = main_month if main_month in affected_periods else next(iter(affected_periods), "")
+        for period_key in affected_periods:
+            store.save_marketplace_sales_run(
+                channel=payload.channel.value,
+                return_period=period_key,
+                summary=reconciliation,
+                outward_lines=gst_sales.lines_by_period.get(period_key, ()),
+                gst_problems=gst_sales.problems_by_period.get(period_key, ()),
+                invoices_total=gst_sales.invoices_total.get(period_key, 0),
+                invoices_included=gst_sales.invoices_included.get(period_key, 0),
+                payouts=payouts if period_key == payout_period else (),
+            )
 
     if payload.persist_audit and final_state == SafeEndState.AUTO_VERIFIED:
         get_workspace_store().record_audit_event(
             entity_type="marketplace_csv_import",
-            entity_id=f"{payload.channel.value}:{payload.return_period}",
+            entity_id=(
+                f"{payload.channel.value}:"
+                f"{payload.return_period or main_month or ','.join(affected_periods)}"
+            ),
             action="marketplace_csv_import_verified",
             actor="founder",
             detail=(
@@ -717,6 +899,61 @@ def multichannel_import_csv_endpoint(
             ),
         )
 
+    if tax_report_hard_block:
+        summary = (
+            parse_exceptions[0].narration
+            if parse_exceptions
+            else "Marketplace CSV import blocked."
+        )
+    else:
+        month_names = (
+            "Jan",
+            "Feb",
+            "Mar",
+            "Apr",
+            "May",
+            "Jun",
+            "Jul",
+            "Aug",
+            "Sep",
+            "Oct",
+            "Nov",
+            "Dec",
+        )
+        month_labels: list[str] = []
+        for period_key in affected_periods:
+            if len(period_key) == 6 and period_key.isdigit():
+                month_num = int(period_key[:2])
+                if 1 <= month_num <= 12:
+                    month_labels.append(f"{month_names[month_num - 1]} {period_key[2:]}")
+        if not month_labels and main_month:
+            month_num = int(main_month[:2])
+            if 1 <= month_num <= 12:
+                month_labels.append(f"{month_names[month_num - 1]} {main_month[2:]}")
+        if len(month_labels) <= 1:
+            months_text = month_labels[0] if month_labels else ""
+        elif len(month_labels) == 2:
+            months_text = f"{month_labels[0]} and {month_labels[1]}"
+        else:
+            months_text = f"{', '.join(month_labels[:-1])} and {month_labels[-1]}"
+        summary = f"Saved {invoices_included} of {invoices_total} {channel_label} invoices"
+        if months_text:
+            summary += f" for {months_text}"
+        summary += "."
+        if gst_problems:
+            problem_count = len(gst_problems)
+            verb = "needs" if problem_count == 1 else "need"
+            summary += f" {problem_count} {verb} a look: {gst_problems[0].narration}"
+        if not settlement_given:
+            summary += " Add the settlement file to check payouts and TCS."
+        elif payout_notes and final_state == SafeEndState.NEEDS_REVIEW:
+            summary += f" Payouts could not be verified cleanly: {payout_notes[0]}"
+
+    response_exceptions = list(parse_exceptions)
+    for problem in gst_problems:
+        if problem not in response_exceptions:
+            response_exceptions.append(problem)
+
     response = MarketplaceCSVImportResponse(
         safe_end_state=final_state,
         channel=payload.channel,
@@ -724,8 +961,86 @@ def multichannel_import_csv_endpoint(
         lines_generated=tuple(lines),
         parse_summary=parse_summary,
         reconciliation=reconciliation,
+        affected_periods=affected_periods,
+        invoices_total=invoices_total,
+        invoices_included=invoices_included,
+        gst_problems=gst_problems,
+        payout_notes=payout_notes,
         warnings=tuple(warnings),
-        exceptions=tuple(parse_exceptions),
+        exceptions=tuple(response_exceptions),
         plain_english_summary=summary,
     )
     return _safe_response(response)
+
+
+@router.get("/api/v1/multichannel/runs")
+def multichannel_runs_endpoint(
+    company_id: str | None = None,
+    return_period: str = "",
+    channel: str = "",
+    limit: int = 50,
+) -> JSONResponse:
+    """List saved marketplace CSV import & reconciliation runs newest-first."""
+    try:
+        runs = get_workspace_store().list_marketplace_sales_runs(
+            company_id=company_id,
+            return_period=return_period,
+            channel=channel,
+            limit=limit,
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "count": len(runs),
+            "runs": [run.model_dump(mode="json") for run in runs],
+        },
+    )
+
+
+@router.delete("/api/v1/multichannel/runs/{channel}/{return_period}")
+def delete_marketplace_month_endpoint(
+    channel: str,
+    return_period: str,
+    payload: WorkspaceConfirmRequest | None = None,
+) -> JSONResponse:
+    """Delete one channel's saved marketplace runs for a month after explicit confirmation."""
+    if payload is None or payload.confirm is not True:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                "error": "Deleting a marketplace month requires confirm: true.",
+            },
+        )
+    try:
+        deleted = get_workspace_store().delete_marketplace_month(
+            channel, return_period
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "deleted",
+            "channel": channel.strip().lower(),
+            "return_period": return_period.strip(),
+            "deleted_runs": deleted,
+        },
+    )

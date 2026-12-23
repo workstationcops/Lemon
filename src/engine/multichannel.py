@@ -21,7 +21,12 @@ from numbers import Real
 from src.paths import get_resource_root
 from typing import Any
 
-from src.engine.gst import FIVE_CRORE_INR, VALID_STATE_CODES, validate_gstin, validate_hsn_digits
+from src.engine.gst import (
+    FIVE_CRORE_INR,
+    VALID_STATE_CODES,
+    validate_gstin,
+    validate_hsn_digits,
+)
 from src.engine.ledger import Ledger
 from src.ingest.shopify_csv import normalize_state_code
 from src.schema import (
@@ -228,8 +233,8 @@ def reconcile_multichannel_and_tcs(
                     bucket=TriageBucket.A,
                     amount_diff=ZERO,
                     narration=(
-                        f"Registered GSTIN '{raw_gstin}' for state '{raw_state}' failed Mod-36 "
-                        "or state-prefix validation."
+                        f"The GST number {raw_gstin} for {raw_state} is not right, or it belongs "
+                        "to another state."
                     ),
                 )
             )

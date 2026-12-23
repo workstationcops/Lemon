@@ -7,11 +7,12 @@ Floats are strictly forbidden in this module.
 from datetime import date
 from decimal import Decimal
 from enum import Enum
+import re
 from typing import Any
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.schemas.common import MAX_SAFE_MONEY, SafeEndState, TaxSupplyType, default_return_period, default_today_ist
-from src.schemas.gst import Posting, ReconciliationException
+from src.schemas.gst import GSPOutwardSupplyLine, Posting, ReconciliationException
 
 __all__ = [
     "SalesChannel",
@@ -41,6 +42,8 @@ __all__ = [
     "FlipkartSettlementParseResult",
     "MarketplaceCSVImportRequest",
     "MarketplaceCSVImportResponse",
+    "MarketplaceSalesRunRecord",
+    "MarketplacePayout",
 ]
 
 
@@ -385,6 +388,7 @@ class AmazonMTRRow(BaseModel):
     invoice_amount: Decimal = Field(default=Decimal("0.00"))
     tcs_amount: Decimal = Field(default=Decimal("0.00"))
     credit_note_no: str = ""
+    credit_note_date: date | None = None
 
 
 class AmazonMTRParseResult(BaseModel):
@@ -490,6 +494,7 @@ class FlipkartSalesRow(BaseModel):
     marketplace_fee: Decimal = Field(default=Decimal("0.00"))
     marketplace_fee_gst: Decimal = Field(default=Decimal("0.00"))
     bank_settlement_value: Decimal | None = None
+    credit_note_date: date | None = None
 
 
 class FlipkartSalesParseResult(BaseModel):
@@ -565,7 +570,7 @@ class MarketplaceCSVImportRequest(BaseModel):
     brand_name: str = Field(
         default="Lemon Apparel Studio Pvt. Ltd.", min_length=1, max_length=200
     )
-    return_period: str = Field(default_factory=default_return_period, min_length=6, max_length=6)
+    return_period: str | None = None
     recon_date: date = Field(
         default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
@@ -577,6 +582,49 @@ class MarketplaceCSVImportRequest(BaseModel):
     default_dispatch_state: str = ""
     reconcile: bool = True
     persist_audit: bool = False
+    save_to_workspace: bool = True
+
+    @field_validator("return_period")
+    @classmethod
+    def _validate_return_period(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{4}", cleaned):
+            raise ValueError(
+                f"Return period '{value}' must be 6 digits MMYYYY (e.g. '122026' for Dec 2026)."
+            )
+        if int(cleaned[2:]) < 2017 or int(cleaned[2:]) > 2100:
+            raise ValueError(
+                f"Return period year '{int(cleaned[2:])}' is out of supported GST range (2017-2100)."
+            )
+        return cleaned
+
+
+class MarketplacePayout(BaseModel):
+    """One amount a marketplace sent to the bank, taken from its settlement file."""
+
+    model_config = ConfigDict(frozen=True)
+
+    channel: str
+    reference: str = Field(..., min_length=1)
+    paid_on: date
+    amount: Decimal = Field(..., ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
+
+
+class MarketplaceSalesRunRecord(BaseModel):
+    """Saved marketplace CSV import / reconciliation run persisted in SQLite."""
+
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    company_id: str = "default"
+    return_period: str
+    channel: str
+    summary: dict[str, Any] = Field(default_factory=dict)
+    outward_lines: tuple[GSPOutwardSupplyLine, ...] = ()
+    outward_lines_count: int = 0
+    created_at: str = ""
 
 
 class MarketplaceCSVImportResponse(BaseModel):
@@ -588,6 +636,11 @@ class MarketplaceCSVImportResponse(BaseModel):
     lines_generated: tuple[MultiChannelOrderLine, ...] = ()
     parse_summary: dict[str, Any] = Field(default_factory=dict)
     reconciliation: MultiChannelReconResult | None = None
+    affected_periods: list[str] = Field(default_factory=list)
+    invoices_total: int = 0
+    invoices_included: int = 0
+    gst_problems: list[ReconciliationException] = Field(default_factory=list)
+    payout_notes: list[str] = Field(default_factory=list)
     warnings: tuple[str, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
     plain_english_summary: str = ""

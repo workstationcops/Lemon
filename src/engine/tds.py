@@ -7,10 +7,11 @@ Implements:
 - Section 194J (technical 2%/10%, professional 10%, director 10% Rs 0 threshold)
 - Section 194I (plant 2%, land/building 10%; Rs 50k/month w.e.f. 2025-04-01 vs Rs 2.4L/FY prior)
 - Section 194Q (goods purchases: 0.1% on excess over Rs 50L per vendor/FY if buyer turnover > Rs 10 Cr)
-- Section 195 (non-resident / foreign SaaS: ALWAYS needs_review, DTAA/TRC/15CA-15CB/Form 27Q,
+- Section 195 (non-resident / foreign SaaS: ALWAYS needs_review, DTAA/TRC/15CA-15CB/Form 27Q
+  before 1 April 2026 and Form 144 (earlier Form 27Q) from that date,
   preserves 18% IGST RCM, supports optional CA-confirmed treaty withholding rate)
 - Section 206AA missing-PAN higher-rate rules (20%, or 5% for 194O/194Q per provisos)
-- March -> April 30 deposit due date; quarterly Form 26Q/27Q due dates
+- March -> April 30 deposit due date; quarterly Form 26Q/27Q/140/144 due dates
 - CBDT Circular 23/2017 (TDS strictly on pre-GST taxable value)
 - Exact Decimal math only (zero floats).
 """
@@ -30,7 +31,9 @@ from src.schema import (
     TDSCheckResult,
     TDSDeducteeType,
     TDSSection,
+    tds_statutory_regime_fields,
 )
+from src.schemas.tds import tds_form_name, tds_non_resident_form_text
 
 ZERO = Decimal("0.00")
 PAISE = Decimal("0.01")
@@ -250,6 +253,21 @@ def _meta_form_16a_oct_deadline(invoice_date: date) -> date:
 
 
 def _block_result(request: TDSCheckRequest, message: str, warning: str) -> TDSCheckResult:
+    fallback_section = request.section
+    if fallback_section is None:
+        fallback_section = (
+            TDSSection.SEC_195
+            if request.vendor_kind
+            in {MetaTDSVendorKind.META_IRELAND, MetaTDSVendorKind.FOREIGN_SAAS}
+            else TDSSection.SEC_194C
+        )
+    legacy_form = "27Q" if fallback_section == TDSSection.SEC_195 else "26Q"
+    regime = tds_statutory_regime_fields(
+        request.invoice_date,
+        fallback_section.value,
+        _section_code(fallback_section),
+        legacy_form,
+    )
     return TDSCheckResult(
         safe_end_state=SafeEndState.HARD_INTEGRITY_BLOCK,
         vendor_kind=request.vendor_kind,
@@ -257,6 +275,31 @@ def _block_result(request: TDSCheckRequest, message: str, warning: str) -> TDSCh
         tds_applicable=False,
         plain_english_summary=message,
         warnings=(warning,),
+        payment_date=request.invoice_date,
+        statutory_act=regime["statutory_act"],
+        applicable_section_label=regime["applicable_section_label"],
+        applicable_form=regime["applicable_form"],
+        legacy_section_ref=regime["legacy_section_ref"],
+        legacy_form_ref=regime["legacy_form_ref"],
+    )
+
+
+def _tax_act_2025_note(payment_date: date, section: TDSSection, legacy_form: str) -> str:
+    factors = tds_statutory_regime_fields(
+        payment_date, section.value, _section_code(section), legacy_form
+    )
+    if factors.get("statutory_act") != "Income-tax Act, 2025":
+        return ""
+    if factors.get("applicable_form") == "Form 144":
+        return (
+            "Income-tax Act, 2025 (w.e.f. 1 April 2026): Section 393 "
+            f"(formerly {factors.get('legacy_section_ref', '')}) applies; report in "
+            f"{tds_form_name('27Q', payment_date)}."
+        )
+    return (
+        "Income-tax Act, 2025 (w.e.f. 1 April 2026): Section 393 "
+        f"(formerly {factors.get('legacy_section_ref', '')}) applies; report in "
+        f"{tds_form_name('26Q', payment_date)}."
     )
 
 
@@ -397,11 +440,18 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         new_fy_cum = _q(request.fy_cumulative_spend_inr + inr_base)
         new_month_cum = _q(request.month_cumulative_spend_inr + inr_base)
 
+        form_195_label = tds_non_resident_form_text(request.invoice_date)
+        form_26q_label = tds_form_name("26Q", request.invoice_date)
+        form_10f_label = tds_form_name("10F", request.invoice_date)
+        form_15ca_label = tds_form_name("15CA", request.invoice_date)
+        form_15cb_label = tds_form_name("15CB", request.invoice_date)
         sec_195_warnings: list[str] = [
             "Section 195 non-resident withholding review required: verify India DTAA "
-            "(Business Profits Art. 7 vs Royalty/FTS Art. 12), collect TRC + Form 10F + "
-            "No-PE declaration, obtain Form 15CA/15CB (mandatory CA Form 15CB if taxable "
-            "FY remittance > Rs 5,00,000), and report in Form 27Q (NOT Form 26Q)."
+            "(Business Profits Art. 7 vs Royalty/FTS Art. 12), collect TRC + "
+            f"{form_10f_label} + No-PE declaration, obtain {form_15ca_label}/"
+            f"{form_15cb_label} (mandatory CA {form_15cb_label} if taxable FY "
+            f"remittance > Rs 5,00,000), and report in {form_195_label} "
+            f"(NOT {form_26q_label})."
         ]
         country = request.dtaa_country.strip()
         if country:
@@ -411,8 +461,8 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             )
         if not request.has_trc_and_form10f:
             sec_195_warnings.append(
-                "TRC + Form 10F + No-PE declaration are NOT yet on file; obtain them "
-                "before remitting to support treaty withholding."
+                f"TRC + {form_10f_label} + No-PE declaration are NOT yet on file; obtain "
+                "them before remitting to support treaty withholding."
             )
 
         if (
@@ -425,16 +475,16 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             net_payable = _q(inr_base - tds_amount)
             tds_section = (
                 f"Sec 195 ({_pct_label(tds_rate)} DTAA / Non-Resident — "
-                "Form 15CA/15CB & Form 27Q Review)"
+                f"{form_15ca_label}/{form_15cb_label} & {form_195_label} Review)"
             )
             summary = (
                 f"{request.vendor_name} is a non-resident vendor: Section 195 withholding "
                 f"applies at {_pct_label(tds_rate)} on Rs {inr_base} = Rs {tds_amount} "
-                f"(Form 27Q; deposit by {deposit_due.isoformat()}). "
+                f"({form_195_label}; deposit by {deposit_due.isoformat()}). "
                 f"Pay Rs {net_payable} to the vendor. Preserve Rs {rcm_igst} 18% IGST under "
                 "Reverse Charge (Sec 5(3) IGST Act) in GSTR-3B Table 3.1(d) and claim the same "
-                "credit in Table 4(A)(3). Verify DTAA/TRC/Form 10F/No-PE and obtain "
-                "Form 15CA/15CB before remittance."
+                f"credit in Table 4(A)(2). Verify DTAA/TRC/{form_10f_label}/No-PE and obtain "
+                f"{form_15ca_label}/{form_15cb_label} before remittance."
             )
         else:
             tds_rate = ZERO
@@ -442,18 +492,28 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             tds_applicable = False
             net_payable = inr_base
             tds_section = (
-                "Sec 195 (Foreign Vendor — DTAA / TRC / Form 15CA-15CB Review Required)"
+                "Sec 195 (Foreign Vendor — DTAA / TRC / "
+                f"{form_15ca_label}/{form_15cb_label} Review Required)"
             )
             summary = (
                 f"{request.vendor_name} is a foreign/non-resident entity: Section 195 review "
                 "is required before remitting — no CA-confirmed DTAA treaty rate was provided. "
                 f"Preserve Rs {rcm_igst} 18% IGST under Reverse Charge (Sec 5(3) IGST Act) in "
-                "GSTR-3B Table 3.1(d) and claim the same credit in Table 4(A)(3). Collect "
-                "TRC + Form 10F + No-PE declaration, determine DTAA Art. 7 vs Art. 12 taxability, "
-                "obtain Form 15CA/15CB where applicable, and report any withholding in Form 27Q "
-                "(NOT Form 26Q)."
+                "GSTR-3B Table 3.1(d) and claim the same credit in Table 4(A)(2). Collect "
+                f"TRC + {form_10f_label} + No-PE declaration, determine DTAA Art. 7 vs Art. 12 taxability, "
+                f"obtain {form_15ca_label}/{form_15cb_label} where applicable, and report any "
+                f"withholding in {form_195_label} (NOT {form_26q_label})."
             )
 
+        act_note_195 = _tax_act_2025_note(
+            request.invoice_date, section, "27Q"
+        )
+        if act_note_195:
+            sec_195_warnings.append(act_note_195)
+            summary = f"{summary} {act_note_195}"
+        regime_195 = tds_statutory_regime_fields(
+            request.invoice_date, section.value, section_code, "27Q"
+        )
         return TDSCheckResult(
             safe_end_state=SafeEndState.NEEDS_REVIEW,
             vendor_kind=request.vendor_kind,
@@ -484,7 +544,9 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             threshold_applied_inr=ZERO,
             threshold_basis="sec_195_dtaa_review",
             effective_rule_note=(
-                "Section 195 read with DTAA Art. 7/12; Form 15CA/15CB and Form 27Q apply."
+                f"Section 195 read with DTAA Art. 7/12; {form_15ca_label}/{form_15cb_label} "
+                f"and {form_195_label} apply."
+                + (f" {act_note_195}" if act_note_195 else "")
             ),
             taxable_base_for_tds=inr_base if tds_applicable else ZERO,
             total_tds_payable=tds_amount,
@@ -492,6 +554,12 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             sec_195_dtaa_review_required=True,
             new_fy_cumulative_spend_inr=new_fy_cum,
             new_month_cumulative_spend_inr=new_month_cum,
+            payment_date=request.invoice_date,
+            statutory_act=regime_195["statutory_act"],
+            applicable_section_label=regime_195["applicable_section_label"],
+            applicable_form=regime_195["applicable_form"],
+            legacy_section_ref=regime_195["legacy_section_ref"],
+            legacy_form_ref=regime_195["legacy_form_ref"],
         )
 
     # Branch 2: Domestic resident sections.
@@ -520,6 +588,17 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         effective_rule_note: str = "",
         warnings: tuple[str, ...] | list[str] = (),
     ) -> TDSCheckResult:
+        regime = tds_statutory_regime_fields(
+            request.invoice_date, section.value, section_code, "26Q"
+        )
+        act_note = _tax_act_2025_note(request.invoice_date, section, "26Q")
+        full_summary = f"{summary} {act_note}".strip() if act_note else summary
+        full_effective = (
+            f"{effective_rule_note} {act_note}".strip()
+            if act_note
+            else effective_rule_note
+        )
+        full_warnings = tuple(warnings) + ((act_note,) if act_note else ())
         return TDSCheckResult(
             safe_end_state=SafeEndState.AUTO_VERIFIED,
             vendor_kind=request.vendor_kind,
@@ -536,8 +615,8 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             net_payable_to_vendor=gross_invoice,
             form_26q_quarter="",
             form_26q_due_date=None,
-            plain_english_summary=summary,
-            warnings=tuple(warnings),
+            plain_english_summary=full_summary,
+            warnings=full_warnings,
             section_code=section_code,
             section_enum=section.value,
             challan_281_section_code=challan_code,
@@ -547,13 +626,19 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             quarter=quarter,
             threshold_applied_inr=threshold_applied,
             threshold_basis=threshold_basis,
-            effective_rule_note=effective_rule_note,
+            effective_rule_note=full_effective,
             taxable_base_for_tds=ZERO,
             total_tds_payable=ZERO,
             sec_206aa_applied=False,
             sec_195_dtaa_review_required=False,
             new_fy_cumulative_spend_inr=new_fy_cum,
             new_month_cumulative_spend_inr=new_month_cum,
+            payment_date=request.invoice_date,
+            statutory_act=regime["statutory_act"],
+            applicable_section_label=regime["applicable_section_label"],
+            applicable_form=regime["applicable_form"],
+            legacy_section_ref=regime["legacy_section_ref"],
+            legacy_form_ref=regime["legacy_form_ref"],
         )
 
     # Effective-date pre-inception checks.
@@ -914,18 +999,20 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             )
 
     oct_cutoff = _meta_form_16a_oct_deadline(request.invoice_date)
+    form_26q_label = tds_form_name("26Q", request.invoice_date)
+    form_16a_label = tds_form_name("16A", request.invoice_date)
     if request.vendor_kind == MetaTDSVendorKind.META_INDIA and section == TDSSection.SEC_194C:
         net_payable = gross_invoice
         meta_note = (
             f"Deposit Rs {total_tds_to_deposit} TDS to govt by {deposit_due.isoformat()} "
-            f"(Challan 281), file Form 26Q ({q_label}) by {q_due.isoformat()}, download "
-            f"Form 16A from TRACES, and submit it to Meta India (cutoff "
+            f"(Challan 281), file {form_26q_label} ({q_label}) by {q_due.isoformat()}, download "
+            f"{form_16a_label} from TRACES, and submit it to Meta India (cutoff "
             f"{oct_cutoff.isoformat()}) so Meta refunds Rs {total_tds_to_deposit} right "
             "back into your ad account as ad credits!"
         )
         warnings.append(
             f"Meta India Action Required: Deposit Rs {total_tds_to_deposit} TDS by "
-            f"{deposit_due.isoformat()} and upload Form 16A after {q_label} filing to "
+            f"{deposit_due.isoformat()} and upload {form_16a_label} after {q_label} filing to "
             f"recover Rs {total_tds_to_deposit} as Meta ad credits."
         )
     else:
@@ -933,7 +1020,7 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         meta_note = (
             f"Deduct Rs {total_tds_to_deposit} TDS when paying vendor (pay Rs {net_payable} "
             f"to vendor), deposit Rs {total_tds_to_deposit} via Challan 281 by "
-            f"{deposit_due.isoformat()}, and file Form 26Q ({q_label}) by "
+            f"{deposit_due.isoformat()}, and file {form_26q_label} ({q_label}) by "
             f"{q_due.isoformat()}."
         )
 
@@ -942,8 +1029,17 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         f"(pre-GST value Rs {taxable} per CBDT Circular 23/2017; GST of Rs {gst_amt} is "
         "claimable ITC)"
         f"{f' + Rs {catchup} catch-up TDS on prior untaxed bills' if catchup > ZERO else ''}. "
-        f"Deposit by {deposit_due.isoformat()} and report in Form 26Q ({q_label}) by "
+        f"Deposit by {deposit_due.isoformat()} and report in {form_26q_label} ({q_label}) by "
         f"{q_due.isoformat()}."
+    )
+
+    act_note = _tax_act_2025_note(request.invoice_date, section, "26Q")
+    if act_note:
+        summary = f"{summary} {act_note}"
+        meta_note = f"{meta_note} {act_note}"
+        warnings.append(act_note)
+    regime = tds_statutory_regime_fields(
+        request.invoice_date, section.value, section_code, "26Q"
     )
 
     return TDSCheckResult(
@@ -975,13 +1071,23 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         quarter=quarter,
         threshold_applied_inr=threshold_applied,
         threshold_basis=threshold_basis,
-        effective_rule_note=effective_rule_note,
+        effective_rule_note=(
+            f"{effective_rule_note} {act_note}".strip()
+            if act_note
+            else effective_rule_note
+        ),
         taxable_base_for_tds=taxable_base,
         total_tds_payable=total_tds_to_deposit,
         sec_206aa_applied=sec_206aa_applied,
         sec_195_dtaa_review_required=False,
         new_fy_cumulative_spend_inr=new_fy_cum,
         new_month_cumulative_spend_inr=new_month_cum,
+        payment_date=request.invoice_date,
+        statutory_act=regime["statutory_act"],
+        applicable_section_label=regime["applicable_section_label"],
+        applicable_form=regime["applicable_form"],
+        legacy_section_ref=regime["legacy_section_ref"],
+        legacy_form_ref=regime["legacy_form_ref"],
     )
 
 

@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
-import sys
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, Body, File, Form, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+from pydantic import ValidationError
 
 from src.api.security import (
     CSRF_HEADER_NAME,
@@ -19,8 +20,18 @@ from src.api.security import (
 )
 
 from src import secrets as secret_store
-from src.ai.fx_rates import lookup_usd_inr_rate
+from src.api.chat_facts import month_page_state
+from src.db.auto_backups import BackupFailedError, list_auto_backups
+from src.db.backup_crypto import (
+    BackupPasswordError,
+    is_protected_backup,
+    open_protected_backup,
+    protect_backup,
+)
+from src.db.filing_repo import OldMonthWouldBeReplacedError
 from src.db.migrations import normalize_return_period
+from src.db.sample_company import sample_brand_profile
+from src.engine.gst import FIVE_CRORE_INR, GST_RATE_SLABS_PCT
 from src.engine.gstr2b import reconcile_gstr2b
 from src.engine.reconcile_sales import reconcile_d2c_sales
 from src.ingest.gstr2b_json import (
@@ -31,21 +42,28 @@ from src.ingest.gstr2b_json import (
 from src.ingest.purchase_bills import (
     ALLOWED_UPLOAD_MIMES,
 )
-from src.ingest.razorpay_csv import parse_razorpay_settlement_csv
-from src.ingest.shiprocket_csv import parse_shiprocket_csv
-from src.ingest.shopify_csv import parse_shopify_orders
+from src.ingest.razorpay_csv import read_razorpay_settlements
+from src.ingest.sales_files import SalesFileError
+from src.ingest.shiprocket_csv import read_shiprocket_shipments
+from src.ingest.shopify_csv import read_shopify_orders
 from src.schema import (
-    BrandProfile,
+    BackupDownloadRequest,
     BrandProfileUpdateRequest,
     CompanyCreateRequest,
     CompanyGSTINCreateRequest,
     default_today_ist,
+    GSTR2BDocument,
     GSTR2BReconRequest,
+    GSTR2BReconResult,
+    SKUHsnOverrideUpsertRequest,
     SafeEndState,
+    SalesOrderFixRequest,
+    SalesProductsUpdateRequest,
     SalesReconRequest,
     SecretUpdateRequest,
     WorkspaceBillApproveRequest,
     WorkspaceBillSaveRequest,
+    WorkspaceConfirmRequest,
 )
 
 
@@ -59,18 +77,32 @@ from src.api.deps import (
     _build_initial_sample_drafts,
 )
 
-from src.api.routers.bills import _bill_upload_error
-
-def _lookup_usd_inr_rate(as_of: Any) -> Any:
-    """Honor legacy test patches on ``src.api.main.lookup_usd_inr_rate``."""
-    main_mod = sys.modules.get("src.api.main")
-    patched = getattr(main_mod, "lookup_usd_inr_rate", None) if main_mod is not None else None
-    if patched is not None:
-        return patched(as_of)
-    return lookup_usd_inr_rate(as_of)
+from src.api.routers.bills import _bill_upload_error, look_up_rupee_rate, with_live_rupee_rate
+from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES
 
 
 router = APIRouter()
+
+
+def _is_confirmed(payload: Any) -> bool:
+    """Accept only an explicit JSON boolean true (never strings, numbers or missing)."""
+    if not isinstance(payload, dict):
+        return False
+    try:
+        return WorkspaceConfirmRequest.model_validate(payload).confirm is True
+    except ValidationError:
+        return False
+
+
+def _not_confirmed_response(action: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "review_draft",
+            "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+            "error": f"Please confirm {action} first. Nothing was changed.",
+        },
+    )
 
 
 @router.get("/", include_in_schema=False)
@@ -125,6 +157,7 @@ def workspace_secrets_status_endpoint() -> JSONResponse:
                     "configured": entry.configured,
                     "source": entry.source,
                     "masked_preview": entry.masked_preview,
+                    "retired": entry.retired,
                 }
                 for entry in entries
             ],
@@ -137,7 +170,7 @@ def workspace_secrets_status_endpoint() -> JSONResponse:
 def workspace_secrets_save_endpoint(payload: SecretUpdateRequest) -> JSONResponse:
     """Store one allowlisted secret locally via keyring or out-of-repo config fallback."""
     clean_key = payload.key.strip()
-    if clean_key not in secret_store.MANAGED_SECRET_KEYS:
+    if clean_key not in secret_store.MANAGED_SECRET_KEYS | secret_store.RETIRED_KEY_NAMES:
         return _bill_upload_error(f"Unsupported secret key '{clean_key}'.")
     try:
         result = secret_store.set_secret(clean_key, payload.value)
@@ -161,7 +194,7 @@ def workspace_secrets_save_endpoint(payload: SecretUpdateRequest) -> JSONRespons
 def workspace_secrets_delete_endpoint(key: str) -> JSONResponse:
     """Delete one allowlisted secret from local keyring/config storage."""
     clean_key = key.strip()
-    if clean_key not in secret_store.MANAGED_SECRET_KEYS:
+    if clean_key not in secret_store.MANAGED_SECRET_KEYS | secret_store.RETIRED_KEY_NAMES:
         return _bill_upload_error(f"Unsupported secret key '{clean_key}'.")
     removed = secret_store.delete_secret(clean_key)
     return JSONResponse(
@@ -231,10 +264,11 @@ def get_workspace_state_endpoint(
 ) -> JSONResponse:
     """Return complete persisted SQLite workspace state, optionally scoped by company and return_period."""
     try:
-        ws = get_workspace_store().get_workspace_state(
-            company_id=company_id,
-            return_period=return_period,
-        )
+        store = get_workspace_store()
+        if return_period:
+            ws = month_page_state(store, company_id=company_id, return_period=return_period)
+        else:
+            ws = store.get_workspace_state(company_id=company_id)
     except ValueError as exc:
         return _bill_upload_error(str(exc))
     return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
@@ -342,50 +376,177 @@ def activate_company_gstin_endpoint(company_id: str, gstin_id: str) -> JSONRespo
 
 
 @router.post("/api/v1/workspace/backup")
-def backup_workspace_endpoint(format: str = "zip") -> Response:
-    """Create a verified SQLite online backup ZIP + SHA-256 checksum."""
+def backup_workspace_endpoint(
+    format: str = "zip",
+    payload: Annotated[BackupDownloadRequest | None, Body()] = None,
+) -> Response:
+    """Create a verified SQLite online backup ZIP, or an encrypted backup when a password is given."""
     store = get_workspace_store()
     zip_bytes, meta = store.create_backup_zip()
+    password = payload.password.get_secret_value() if payload is not None else ""
+    out_bytes = zip_bytes
+    filename = str(meta["filename"])
+    media_type = "application/zip"
+    if password:
+        try:
+            out_bytes = protect_backup(zip_bytes, password)
+        except ValueError as exc:
+            return _bill_upload_error(str(exc))
+        filename = (
+            filename[:-4] + ".lemonbak" if filename.endswith(".zip") else filename + ".lemonbak"
+        )
+        media_type = "application/octet-stream"
+    out_sha256 = hashlib.sha256(out_bytes).hexdigest()
     if format.strip().lower() == "json":
         return JSONResponse(
             status_code=200,
             content={
                 **meta,
-                "zip_base64": base64.b64encode(zip_bytes).decode("ascii"),
+                "filename": filename,
+                "zip_sha256": out_sha256,
+                "encrypted": bool(password),
+                "zip_base64": base64.b64encode(out_bytes).decode("ascii"),
             },
         )
     return Response(
-        content=zip_bytes,
-        media_type="application/zip",
+        content=out_bytes,
+        media_type=media_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{meta["filename"]}"',
-            "X-Lemon-Backup-SHA256": str(meta["zip_sha256"]),
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Lemon-Backup-SHA256": out_sha256,
             "X-Lemon-DB-SHA256": str(meta["db_sha256"]),
             "X-Lemon-Schema-Version": str(meta["schema_version"]),
+            "X-Lemon-Encrypted": "true" if password else "false",
         },
     )
 
 
 @router.post("/api/v1/workspace/restore")
 async def restore_workspace_endpoint(
-    file: Annotated[UploadFile, File()],
+    file: Annotated[UploadFile | None, File()] = None,
     expected_sha256: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
 ) -> JSONResponse:
-    """Restore SQLite workspace atomically from a verified Lemon backup ZIP."""
+    """Restore SQLite workspace atomically from a verified backup ZIP or encrypted .lemonbak."""
+    if file is None:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": "No backup file was uploaded."},
+        )
     raw_bytes = await file.read()
+    restore_bytes = raw_bytes
+    restore_expected_sha = expected_sha256
+    if is_protected_backup(raw_bytes):
+        if not password:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "review_draft",
+                    "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                    "needs_password": True,
+                    "error": (
+                        "This backup is password-protected. Enter its password to restore it. "
+                        "Nothing was changed."
+                    ),
+                },
+            )
+        try:
+            restore_bytes = open_protected_backup(raw_bytes, password)
+        except BackupPasswordError as exc:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "review_draft",
+                    "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                    "needs_password": True,
+                    "error": str(exc),
+                },
+            )
+        except ValueError as exc:
+            message = str(exc)
+            if "nothing was changed" not in message.lower():
+                message = f"{message} Nothing was changed."
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "review_draft",
+                    "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                    "needs_password": True,
+                    "error": message,
+                },
+            )
+        expected_norm = expected_sha256.strip().lower()
+        if expected_norm and expected_norm not in {
+            hashlib.sha256(raw_bytes).hexdigest(),
+            hashlib.sha256(restore_bytes).hexdigest(),
+        }:
+            return _bill_upload_error(
+                "Backup SHA-256 mismatch — backup file may be corrupted or tampered. "
+                "Nothing was changed."
+            )
+        restore_expected_sha = ""
     store = get_workspace_store()
     try:
         report = store.restore_from_backup_zip(
-            raw_bytes,
-            expected_sha256=expected_sha256,
+            restore_bytes,
+            expected_sha256=restore_expected_sha,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         return _bill_upload_error(str(exc))
     ws = store.get_workspace_state()
     return JSONResponse(
         status_code=200,
         content={
             **report,
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.get("/api/v1/workspace/backups")
+def list_auto_backups_endpoint() -> JSONResponse:
+    """List restorable automatic backups, newest first, in plain English."""
+    store = get_workspace_store()
+    backups = list_auto_backups(store.db_path)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "backups": [
+                {
+                    "name": backup.name,
+                    "reason_code": backup.reason,
+                    "reason": backup.reason_label,
+                    "created_at": backup.created_at.isoformat(),
+                    "size_bytes": backup.size_bytes,
+                }
+                for backup in backups
+            ]
+        },
+    )
+
+
+@router.post("/api/v1/workspace/backups/{name}/restore")
+def restore_auto_backup_endpoint(
+    name: str,
+    payload: Annotated[Any, Body()] = None,
+) -> JSONResponse:
+    """Restore one listed automatic backup after confirmation and a pre_restore snapshot."""
+    if not _is_confirmed(payload):
+        return _not_confirmed_response("restoring that backup")
+    store = get_workspace_store()
+    try:
+        ws = store.restore_auto_backup(name)
+    except LookupError as exc:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": str(exc)},
+        )
+    except (ValueError, BackupFailedError) as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "restored",
             "workspace": ws.model_dump(mode="json"),
         },
     )
@@ -406,18 +567,18 @@ def update_workspace_profile_endpoint(payload: BrandProfileUpdateRequest) -> JSO
 
 @router.post("/api/v1/workspace/seed-sample")
 def seed_sample_workspace_endpoint() -> JSONResponse:
-    """Seed Dec 2026 sample D2C sales, 6 purchase bills (3 verified + 3 pending), and GSTR-2B into SQLite."""
+    """Load the sample brand into its own separate sample company, leaving real books untouched."""
     store = get_workspace_store()
-    brand_profile = BrandProfile()
+    brand_profile = sample_brand_profile()
     recon_dt = date(2026, 12, 14)
 
     shopify_csv = (SAMPLE_DIR / "shopify_orders.csv").read_text(encoding="utf-8")
     shiprocket_csv = (SAMPLE_DIR / "shiprocket_shipments.csv").read_text(encoding="utf-8")
     razorpay_csv = (SAMPLE_DIR / "razorpay_settlements.csv").read_text(encoding="utf-8")
 
-    orders = parse_shopify_orders(shopify_csv, default_date=recon_dt)
-    shipments = parse_shiprocket_csv(shiprocket_csv, default_date=recon_dt)
-    settlements = parse_razorpay_settlement_csv(razorpay_csv, default_date=recon_dt)
+    orders = read_shopify_orders(shopify_csv)
+    shipments = read_shiprocket_shipments(shiprocket_csv)
+    settlements = read_razorpay_settlements(razorpay_csv)
     sales_summary = reconcile_d2c_sales(
         orders=orders,
         shipments=shipments,
@@ -429,21 +590,70 @@ def seed_sample_workspace_endpoint() -> JSONResponse:
     drafts = _build_initial_sample_drafts(brand_gstin=brand_profile.brand_gstin)
     gstr2b_json = load_sample_gstr2b_json()
 
-    ws = store.seed_workspace(
-        brand_profile=brand_profile,
-        bills=drafts,
-        sales_summary=sales_summary,
-        sales_recon_date=recon_dt,
-        gstr2b_json=gstr2b_json,
-        booking_date=recon_dt,
-    )
+    try:
+        ws = store.seed_sample_workspace(
+            brand_profile=brand_profile,
+            bills=drafts,
+            sales_summary=sales_summary,
+            orders=orders,
+            shipments=shipments,
+            settlements=settlements,
+            sales_recon_date=recon_dt,
+            gstr2b_json=gstr2b_json,
+            booking_date=recon_dt,
+        )
+    except (ValueError, BackupFailedError) as exc:
+        return _bill_upload_error(str(exc))
     return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
 
 
+@router.post("/api/v1/workspace/leave-sample")
+def leave_sample_workspace_endpoint() -> JSONResponse:
+    """Return to the real business with all of its books intact; delete nothing."""
+    store = get_workspace_store()
+    try:
+        ws = store.leave_sample_workspace()
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.get("/api/v1/workspace/reset-preview")
+def reset_preview_endpoint() -> JSONResponse:
+    """List exactly what a reset would remove before the founder confirms."""
+    store = get_workspace_store()
+    try:
+        preview = store.reset_preview()
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=preview)
+
+
 @router.post("/api/v1/workspace/reset")
-def reset_workspace_endpoint() -> JSONResponse:
-    """Clear saved workspace books, runs, chat, and audit logs cleanly."""
-    ws = get_workspace_store().reset_workspace()
+def reset_workspace_endpoint(payload: Annotated[Any, Body()] = None) -> JSONResponse:
+    """Snapshot first, then clear only the active company's books; needs explicit confirmation."""
+    if not _is_confirmed(payload):
+        return _not_confirmed_response("resetting this company's saved books")
+    store = get_workspace_store()
+    try:
+        ws = store.reset_workspace()
+    except (ValueError, BackupFailedError) as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.post("/api/v1/workspace/sample-entries/remove")
+def remove_sample_entries_endpoint(
+    payload: Annotated[Any, Body()] = None,
+) -> JSONResponse:
+    """Remove only known sample rows mixed into a real company, keeping founder rows."""
+    if not _is_confirmed(payload):
+        return _not_confirmed_response("removing the sample entries")
+    store = get_workspace_store()
+    try:
+        ws = store.remove_sample_entries()
+    except (ValueError, BackupFailedError) as exc:
+        return _bill_upload_error(str(exc))
     return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
 
 
@@ -451,9 +661,10 @@ def reset_workspace_endpoint() -> JSONResponse:
 def save_workspace_bill_endpoint(payload: WorkspaceBillSaveRequest) -> JSONResponse:
     """Save or update a purchase bill draft in SQLite after deterministic verification."""
     store = get_workspace_store()
+    draft_with_fx = with_live_rupee_rate(payload.draft)
     try:
         bill_res, ws = store.save_purchase_bill(
-            payload.draft,
+            draft_with_fx,
             booking_date=payload.booking_date,
             return_period=payload.return_period,
             company_id=payload.company_id,
@@ -546,8 +757,42 @@ def approve_workspace_bill_endpoint(
 ) -> JSONResponse:
     """Edit and verify/approve a saved bill in SQLite, enforcing all non-bypassable tax guards."""
     store = get_workspace_store()
+    target_id = bill_id.strip()
+    existing = next(
+        (draft for draft in store.get_saved_drafts() if draft.bill_id == target_id),
+        None,
+    )
+    if existing is not None and payload.fx_rate is None:
+        candidate_updates: dict[str, Any] = {}
+        if payload.currency is not None:
+            candidate_updates["currency"] = payload.currency.strip().upper()
+        if payload.clear_invoice_date:
+            candidate_updates["invoice_date"] = None
+        elif payload.invoice_date is not None:
+            candidate_updates["invoice_date"] = payload.invoice_date
+        if payload.usd_amount is not None:
+            candidate_updates["usd_amount"] = payload.usd_amount
+        if payload.fx_rate_source is not None:
+            candidate_updates["fx_rate_source"] = payload.fx_rate_source
+        candidate = (
+            existing.model_copy(update=candidate_updates)
+            if candidate_updates
+            else existing
+        )
+        fx_candidate = with_live_rupee_rate(candidate)
+        if fx_candidate is not candidate:
+            payload_updates: dict[str, Any] = {
+                "fx_rate": fx_candidate.fx_rate,
+                "fx_rate_source": fx_candidate.fx_rate_source,
+                "fx_rate_date": fx_candidate.fx_rate_date,
+            }
+            if payload.taxable_value is None:
+                payload_updates["taxable_value"] = fx_candidate.taxable_value
+            if payload.total_amount is None:
+                payload_updates["total_amount"] = fx_candidate.total_amount
+            payload = payload.model_copy(update=payload_updates)
     try:
-        bill_res, ws, err = store.approve_or_update_bill(bill_id, payload)
+        bill_res, ws, err = store.approve_or_update_bill(target_id, payload)
     except ValueError as exc:
         return _bill_upload_error(str(exc))
     if err is not None or bill_res is None:
@@ -580,12 +825,16 @@ def approve_workspace_bill_endpoint(
 
 
 @router.get("/api/v1/fx/usd-inr")
-def lookup_usd_inr_endpoint(as_of: date | None = None) -> JSONResponse:
-    """Return CGST Rule 34(2) compliant historical/reference USD-to-INR exchange rate."""
-    quote = _lookup_usd_inr_rate(as_of)
+def lookup_usd_inr_endpoint(
+    as_of: date | None = None, currency: str = "USD"
+) -> JSONResponse:
+    """Return CGST Rule 34(2) compliant historical/reference currency-to-INR exchange rate."""
+    cur = (currency or "USD").strip().upper() or "USD"
+    quote = look_up_rupee_rate(as_of, cur)
     return JSONResponse(
         status_code=200,
         content={
+            "currency": cur,
             "rate": str(quote.rate),
             "requested_date": quote.requested_date.isoformat(),
             "effective_date": quote.effective_date.isoformat(),
@@ -598,7 +847,7 @@ def lookup_usd_inr_endpoint(as_of: date | None = None) -> JSONResponse:
 
 @router.post("/api/v1/workspace/bills/{bill_id}/refresh-fx")
 def refresh_bill_fx_endpoint(bill_id: str) -> JSONResponse:
-    """Populate a foreign USD bill with the Rule 34(2) exchange rate for its Time of Supply date without auto-approving."""
+    """Populate a foreign bill with the Rule 34(2) exchange rate for its Time of Supply date without auto-approving."""
     store = get_workspace_store()
     target_id = bill_id.strip()
     existing = next((d for d in store.get_saved_drafts() if d.bill_id == target_id), None)
@@ -610,10 +859,19 @@ def refresh_bill_fx_endpoint(bill_id: str) -> JSONResponse:
                 "error": f"Bill '{target_id}' was not found.",
             },
         )
-    if existing.usd_amount <= Decimal("0.00"):
-        return _bill_upload_error("Only foreign USD bills require an exchange rate lookup.")
+    currency = (existing.currency or "INR").strip().upper()
+    if currency == "INR" or existing.usd_amount <= Decimal("0.00"):
+        return _bill_upload_error("Only foreign currency bills require an exchange rate lookup.")
+    if currency not in SUPPORTED_FOREIGN_CURRENCIES:
+        return _bill_upload_error(
+            "Could not look up the rate. Try again when you are online, or type it."
+        )
 
-    quote = _lookup_usd_inr_rate(existing.invoice_date)
+    quote = look_up_rupee_rate(existing.invoice_date, currency)
+    if not quote.is_live_reference or quote.rate <= Decimal("0.00"):
+        return _bill_upload_error(
+            "Could not look up the rate. Try again when you are online, or type it."
+        )
     req = WorkspaceBillApproveRequest(
         fx_rate=quote.rate,
         fx_rate_source=quote.source_label,
@@ -654,17 +912,25 @@ def refresh_bill_fx_endpoint(bill_id: str) -> JSONResponse:
 
 @router.post("/api/v1/workspace/sales/save")
 def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
-    """Reconcile D2C sales CSVs and persist summary in SQLite."""
+    """Split Shopify orders by IST order month, merge by order number, and persist summary."""
     store = get_workspace_store()
-    effective_recon_date = payload.recon_date or date.today()
+    effective_recon_date = payload.recon_date or default_today_ist()
     try:
         normalize_return_period(payload.return_period)
-        sku_overrides = store.get_sku_hsn_override_map(company_id=payload.company_id)
-        orders = parse_shopify_orders(payload.shopify_csv, default_date=payload.recon_date)
-        shipments = parse_shiprocket_csv(payload.shiprocket_csv, default_date=payload.recon_date)
-        settlements = parse_razorpay_settlement_csv(
-            payload.razorpay_csv,
-            default_date=payload.recon_date,
+        orders = read_shopify_orders(payload.shopify_csv)
+        shipments = read_shiprocket_shipments(payload.shiprocket_csv)
+        settlements = read_razorpay_settlements(payload.razorpay_csv)
+    except SalesFileError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": "hard_integrity_block",
+                "error": str(exc),
+                "error_code": exc.code,
+                "row": exc.row,
+                "column": exc.column,
+            },
         )
     except ValueError as exc:
         return JSONResponse(
@@ -675,26 +941,62 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
                 "error": str(exc),
             },
         )
-    summary = reconcile_d2c_sales(
-        orders=orders,
-        shipments=shipments,
-        settlements=settlements,
-        seller_state=payload.seller_state,
-        recon_date=effective_recon_date,
-        cn_number_allocator=store.make_credit_note_allocator(company_id=payload.company_id),
-        sku_overrides=sku_overrides,
-    )
-    store.save_sales_recon(
-        summary,
-        seller_state=payload.seller_state,
-        recon_date=effective_recon_date,
-        return_period=payload.return_period,
-        company_id=payload.company_id,
-    )
+    try:
+        primary_period, affected_periods, orders_merged, summaries = (
+            store.merge_sales_orders_and_reconcile(
+                orders=orders,
+                shipments=shipments,
+                settlements=settlements,
+                seller_state=payload.seller_state,
+                recon_date=effective_recon_date,
+                explicit_return_period=payload.return_period,
+                company_id=payload.company_id,
+                replace_old_months=payload.replace_old_months,
+            )
+        )
+    except OldMonthWouldBeReplacedError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": "hard_integrity_block",
+                "error_code": exc.error_code,
+                "months": exc.months,
+                "error": str(exc),
+            },
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": "hard_integrity_block",
+                "error": str(exc),
+            },
+        )
+    summary = summaries.get(primary_period)
+    if summary is None:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": "hard_integrity_block",
+                "error": "No sales orders were saved for the uploaded files.",
+            },
+        )
     ws = store.get_workspace_state(
         company_id=payload.company_id,
-        return_period=payload.return_period,
+        return_period=primary_period,
     )
+    extra = {
+        "affected_periods": affected_periods,
+        "orders_merged_by_period": orders_merged,
+        "return_period": primary_period,
+        "summaries_by_period": {
+            period: item.model_dump(mode="json")
+            for period, item in summaries.items()
+        },
+    }
     if summary.safe_end_state == SafeEndState.AUTO_VERIFIED:
         return JSONResponse(
             status_code=200,
@@ -703,6 +1005,7 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
                 "safe_end_state": summary.safe_end_state.value,
                 "summary": summary.model_dump(mode="json"),
                 "workspace": ws.model_dump(mode="json"),
+                **extra,
             },
         )
     return JSONResponse(
@@ -712,8 +1015,246 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
             "safe_end_state": summary.safe_end_state.value,
             "summary": summary.model_dump(mode="json"),
             "workspace": ws.model_dump(mode="json"),
+            **extra,
         },
     )
+
+
+@router.get("/api/v1/workspace/sales/order-fixes")
+def list_sales_order_fixes_endpoint(company_id: str | None = None) -> JSONResponse:
+    """List saved order fixes for this company."""
+    store = get_workspace_store()
+    try:
+        fixes = store.list_sales_order_fixes(company_id=company_id)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={"status": "ok", "count": len(fixes), "fixes": fixes},
+    )
+
+
+@router.post("/api/v1/workspace/sales/order-fixes")
+def save_sales_order_fixes_endpoint(payload: SalesOrderFixRequest) -> JSONResponse:
+    """Validate and save order fixes, then recalculate affected months."""
+    store = get_workspace_store()
+    try:
+        saved_count, affected_periods, summaries = store.save_sales_order_fixes(
+            payload, actor="founder"
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "saved",
+            "saved_count": saved_count,
+            "affected_periods": affected_periods,
+            "summaries_by_period": {
+                period: summary.model_dump(mode="json")
+                for period, summary in summaries.items()
+            },
+        },
+    )
+
+
+@router.get("/api/v1/workspace/sales/orders")
+def list_sales_orders_endpoint(
+    return_period: str = "",
+    order_ids: str = "",
+    company_id: str | None = None,
+) -> JSONResponse:
+    """Return uploaded order facts and saved fixes for the To-Do form."""
+    raw_ids = [part.strip() for part in order_ids.split(",") if part.strip()]
+    if len(raw_ids) > 200:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+                "error": "Please ask for at most 200 orders at once.",
+            },
+        )
+    store = get_workspace_store()
+    try:
+        orders = store.list_sales_orders_for_ui(
+            return_period,
+            raw_ids if raw_ids else None,
+            company_id=company_id,
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(status_code=200, content={"orders": orders})
+
+
+@router.get("/api/v1/workspace/sales/products")
+def list_sales_products_endpoint(
+    return_period: str = "",
+    company_id: str | None = None,
+) -> JSONResponse:
+    """List products sold in the uploaded months with HSN status and GST rate."""
+    store = get_workspace_store()
+    try:
+        products = store.get_sales_products(
+            return_period, company_id=company_id
+        )
+        profile = store.get_brand_profile(company_id=company_id)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    min_digits = (
+        products[0].min_digits
+        if products
+        else (6 if profile.prior_fy_turnover_inr > FIVE_CRORE_INR else 4)
+    )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "products": [product.model_dump(mode="json") for product in products],
+            "needs_code_count": sum(1 for product in products if product.needs_code),
+            "min_digits": min_digits,
+        },
+    )
+
+
+@router.post("/api/v1/workspace/sales/products")
+def save_sales_products_endpoint(payload: SalesProductsUpdateRequest) -> JSONResponse:
+    """Save product HSN overrides and recalculate months that contain those products."""
+    store = get_workspace_store()
+    prepared: list[tuple[str, str, str, Decimal | None]] = []
+    for item in payload.items:
+        product_key = " ".join(item.product_key.strip().upper().split())
+        if not product_key:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "review_draft",
+                    "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                    "error": "A product needs a product name or SKU.",
+                },
+            )
+        hsn_code = item.hsn_code.strip()
+        if not (
+            hsn_code.isascii()
+            and hsn_code.isdigit()
+            and len(hsn_code) in {4, 6, 8}
+        ):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "status": "review_draft",
+                    "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                    "error": (
+                        f"Product '{item.product_key}': the tax code must be 4, 6 or 8 digits."
+                    ),
+                },
+            )
+        rate_fraction: Decimal | None = None
+        if item.gst_rate_pct is not None:
+            rate_pct = item.gst_rate_pct
+            if rate_pct not in GST_RATE_SLABS_PCT:
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "status": "review_draft",
+                        "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                        "error": (
+                            f"Product '{item.product_key}': {rate_pct}% is not a GST rate."
+                        ),
+                    },
+                )
+            rate_fraction = (rate_pct / Decimal("100")).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
+        prepared.append(
+            (product_key, hsn_code, item.title.strip(), rate_fraction)
+        )
+    try:
+        for product_key, hsn_code, title, rate_fraction in prepared:
+            store.upsert_sku_hsn_override(
+                SKUHsnOverrideUpsertRequest(
+                    sku=product_key,
+                    hsn_code=hsn_code,
+                    description=title,
+                    custom_gst_rate=rate_fraction,
+                    company_id=payload.company_id,
+                ),
+                actor="founder",
+            )
+        period_keys = [entry[0] for entry in prepared]
+        periods = store.periods_containing_products(
+            period_keys, company_id=payload.company_id
+        )
+        summaries = (
+            store.recalculate_sales_months(
+                periods, company_id=payload.company_id, actor="founder"
+            )
+            if periods
+            else {}
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "saved",
+            "saved_count": len(prepared),
+            "affected_periods": list(summaries.keys()),
+        },
+    )
+
+
+def _gst_credit_file_problem(doc: GSTR2BDocument, recon: GSTR2BReconResult) -> str:
+    """Say in plain words why a GST credit file cannot be used; empty when it can."""
+    download_again = "Download the JSON file of the month from the GST portal and add it again."
+    for problem in recon.exceptions:
+        if (
+            problem.severity != SafeEndState.HARD_INTEGRITY_BLOCK
+            or problem.code == "BOOK_BILL_HARD_BLOCKED"
+        ):
+            continue
+        if problem.code == "RECIPIENT_GSTIN_MISMATCH":
+            return problem.narration
+        if problem.code in {"INVALID_BRAND_STATE", "INVALID_BRAND_GSTIN"}:
+            return f"{problem.narration} Correct it in Setup first."
+        return f"Lemon cannot use this GST credit file (GSTR-2B). {download_again}"
+    if not normalize_return_period(doc.return_period):
+        return f"This GST credit file (GSTR-2B) does not say its month. {download_again}"
+    return ""
 
 
 @router.post("/api/v1/workspace/gstr2b/save")
@@ -740,6 +1281,20 @@ def save_workspace_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
         booking_date=payload.booking_date or default_today_ist(),
         scope_to_return_period=True,
     )
+    file_problem = _gst_credit_file_problem(doc, recon)
+    if file_problem:
+        # A file that cannot be used never replaces the good one that is already saved.
+        unchanged = store.get_workspace_state(company_id=payload.company_id)
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error": file_problem,
+                "recon": recon.model_dump(mode="json"),
+                "workspace": unchanged.model_dump(mode="json"),
+            },
+        )
     store.save_gstr2b_recon(
         payload.gstr2b_json,
         recon,

@@ -12,10 +12,15 @@ from __future__ import annotations
 import json
 import re
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
-from src.engine.gst import GST_STATE_PREFIX_MAP, lookup_hsn, validate_gstin
+from src.engine.gst import (
+    B2CL_INVOICE_THRESHOLD_INR,
+    GST_STATE_PREFIX_MAP,
+    lookup_hsn,
+    validate_gstin,
+)
 from src.schema import GSPOutwardSupplyLine
 
 ZERO = Decimal("0.00")
@@ -24,7 +29,6 @@ HUNDRED = Decimal("100")
 TWO_DECIMALS = Decimal("0.01")
 
 GSTN_GSTR1_VERSION = "GST3.2.2"
-B2CL_INVOICE_THRESHOLD_INR = Decimal("100000.00")
 VALID_GST_SLABS = (
     Decimal("0"),
     Decimal("0.25"),
@@ -104,6 +108,9 @@ _GSTN_NUMERIC_KEYS = frozenset(
         "totnum",
         "cancel",
         "net_issue",
+        "nil_amt",
+        "expt_amt",
+        "ngsup_amt",
     }
 )
 _CREDIT_NOTE_KINDS = frozenset({"cdnr_credit_note", "cdnur_credit_note"})
@@ -175,6 +182,8 @@ def _doc_series_prefix(doc_no: str) -> str:
     cleaned = doc_no.strip().upper()
     if not cleaned:
         return "DOC"
+    if cleaned.isdigit():
+        return ""
     if "-" in cleaned:
         parts = [p for p in cleaned.split("-") if p]
         if len(parts) >= 2:
@@ -265,22 +274,26 @@ def build_gstn_gstr1_payload(
     b2b_map: dict[str, dict[tuple[str, str, str, str, str], dict[str, Any]]] = {}
     b2cl_map: dict[str, dict[tuple[str, str, str], dict[str, Any]]] = {}
     b2cs_buckets: dict[tuple[str, str, str, str], dict[str, Decimal]] = {}
-    cdnr_map: dict[str, list[dict[str, Any]]] = {}
-    cdnur_list: list[dict[str, Any]] = []
-    exp_map: dict[str, list[dict[str, Any]]] = {}
+    cdnr_map: dict[str, dict[tuple[str, str, str, str, str, str, str], dict[str, Any]]] = {}
+    cdnur_map: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+    exp_map: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
     hsn_b2b: dict[tuple[str, str, str], dict[str, Decimal]] = {}
     hsn_b2c: dict[tuple[str, str, str], dict[str, Decimal]] = {}
     hsn_desc: dict[str, str] = {}
+    nil_totals: dict[str, dict[str, Decimal]] = {}
+    saw_nil_kind = False
     doc_series: dict[int, dict[str, list[str]]] = {1: {}, 4: {}, 5: {}}
+    seen_docs: set[tuple[int, str, str]] = set()
 
     def _record_doc(doc_num: int, doc_no: str) -> None:
         clean_doc = doc_no.strip()
         if not clean_doc:
             return
         prefix = _doc_series_prefix(clean_doc)
-        bucket = doc_series[doc_num].setdefault(prefix, [])
-        if not any(existing.upper() == clean_doc.upper() for existing in bucket):
-            bucket.append(clean_doc)
+        seen = (doc_num, prefix, clean_doc.upper())
+        if seen not in seen_docs:
+            seen_docs.add(seen)
+            doc_series[doc_num].setdefault(prefix, []).append(clean_doc)
 
     # Register cancelled-only document numbers (absent from taxable outward_lines) in Table 13.
     for cancelled_doc in cancelled_doc_nos or []:
@@ -314,6 +327,81 @@ def build_gstn_gstr1_payload(
         b2c_invoice_totals[line_key] = _q(
             b2c_invoice_totals.get(line_key, ZERO) + line_total
         )
+
+    def _rate_sort_key(rate: str) -> tuple[int, Decimal, str]:
+        try:
+            return (0, Decimal(rate), rate)
+        except InvalidOperation:
+            return (1, ZERO, rate)
+
+    def _add_item(
+        items_map: dict[str, dict[str, Decimal]],
+        rate: str,
+        taxable: Decimal,
+        cgst: Decimal,
+        sgst: Decimal,
+        igst: Decimal,
+        cess: Decimal,
+    ) -> None:
+        rec = items_map.get(rate)
+        if rec is None:
+            rec = {
+                "txval": ZERO,
+                "iamt": ZERO,
+                "camt": ZERO,
+                "samt": ZERO,
+                "csamt": ZERO,
+            }
+            items_map[rate] = rec
+        rec["txval"] = _q(rec["txval"] + taxable)
+        rec["iamt"] = _q(rec["iamt"] + igst)
+        rec["camt"] = _q(rec["camt"] + cgst)
+        rec["samt"] = _q(rec["samt"] + sgst)
+        rec["csamt"] = _q(rec["csamt"] + cess)
+
+    def _render_items(
+        items_map: dict[str, dict[str, Decimal]],
+        *,
+        force_inter: bool,
+        pos: str,
+    ) -> list[dict[str, Any]]:
+        rendered: list[dict[str, Any]] = []
+        sorted_items = sorted(items_map.items(), key=lambda kv: _rate_sort_key(kv[0]))
+        for idx, (rate, rec) in enumerate(sorted_items, start=1):
+            is_inter = force_inter or pos != seller or rec["iamt"] > ZERO
+            det: dict[str, str] = {
+                "txval": _fmt_money(rec["txval"]),
+                "rt": rate,
+                "csamt": _fmt_money(rec["csamt"]),
+            }
+            if is_inter:
+                det["iamt"] = _fmt_money(rec["iamt"])
+            else:
+                det["camt"] = _fmt_money(rec["camt"])
+                det["samt"] = _fmt_money(rec["samt"])
+            rendered.append({"num": idx, "itm_det": det})
+        return rendered
+
+    def _render_exp_items(items_map: dict[str, dict[str, Decimal]]) -> list[dict[str, str]]:
+        rendered: list[dict[str, str]] = []
+        sorted_items = sorted(items_map.items(), key=lambda kv: _rate_sort_key(kv[0]))
+        for rate, rec in sorted_items:
+            rendered.append(
+                {
+                    "txval": _fmt_money(rec["txval"]),
+                    "rt": rate,
+                    "iamt": _fmt_money(rec["iamt"]),
+                    "csamt": _fmt_money(rec["csamt"]),
+                }
+            )
+        return rendered
+
+    def _nil_sply_ty(pos: str, recipient: str) -> str:
+        is_intra = pos == seller
+        is_b2b = bool(recipient)
+        if is_intra:
+            return "INTRAB2B" if is_b2b else "INTRAB2C"
+        return "INTRB2B" if is_b2b else "INTRB2C"
 
     def _accumulate_hsn(
         *,
@@ -377,26 +465,58 @@ def build_gstn_gstr1_payload(
         )
         doc_date_str = format_gstn_date(line.doc_date, fp_clean)
 
-        if kind in {"exempt", "nil_rated", "non_gst"}:
-            _record_doc(1, line.doc_no)
+        if kind in {"exempt", "nil_rated", "nil_rated_return", "non_gst"}:
+            saw_nil_kind = True
+            if kind == "nil_rated_return":
+                _record_doc(5, line.doc_no)
+            else:
+                _record_doc(1, line.doc_no)
+            sign_nil = Decimal("-1") if kind == "nil_rated_return" else Decimal("1")
+            _accumulate_hsn(
+                registered=bool(recipient),
+                hsn_sc=line.hsn_code,
+                line=line,
+                rate="0",
+                sign=sign_nil,
+                taxable=taxable,
+                igst=ZERO,
+                cgst=ZERO,
+                sgst=ZERO,
+                cess=ZERO,
+                quantity=quantity,
+            )
+            sply_ty_nil = _nil_sply_ty(pos, recipient)
+            vals = nil_totals.setdefault(
+                sply_ty_nil,
+                {"nil_amt": ZERO, "expt_amt": ZERO, "ngsup_amt": ZERO},
+            )
+            if kind == "nil_rated":
+                vals["nil_amt"] = _q(vals["nil_amt"] + taxable)
+            elif kind == "nil_rated_return":
+                vals["nil_amt"] = _q(vals["nil_amt"] - taxable)
+            elif kind == "exempt":
+                vals["expt_amt"] = _q(vals["expt_amt"] + taxable)
+            else:
+                vals["ngsup_amt"] = _q(vals["ngsup_amt"] + taxable)
             continue
 
         if kind in {"exp_wp", "exp_wop"}:
             exp_typ = "WPAY" if kind == "exp_wp" else "WOPAY"
             inv_val = _q(taxable + cgst + sgst + igst + cess)
-            item_det = {
-                "txval": _fmt_money(taxable),
-                "rt": rate,
-                "iamt": _fmt_money(igst),
-                "csamt": _fmt_money(cess),
-            }
-            exp_map.setdefault(exp_typ, []).append(
-                {
+            exp_inv_key = (line.doc_no.strip(), doc_date_str)
+            exp_bucket = exp_map.setdefault(exp_typ, {})
+            exp_inv = exp_bucket.get(exp_inv_key)
+            if exp_inv is None:
+                exp_inv = {
                     "inum": line.doc_no.strip(),
                     "idt": doc_date_str,
-                    "val": _fmt_money(inv_val),
-                    "itms": [item_det],
+                    "val": ZERO,
+                    "items": {},
                 }
+                exp_bucket[exp_inv_key] = exp_inv
+            exp_inv["val"] = _q(exp_inv["val"] + inv_val)
+            _add_item(
+                exp_inv["items"], rate, taxable, cgst, sgst, igst, cess
             )
             _record_doc(1, line.doc_no)
             _accumulate_hsn(
@@ -421,50 +541,66 @@ def build_gstn_gstr1_payload(
             doc_num = 5 if is_credit else 4
             _record_doc(doc_num, line.doc_no)
             cdnur_typ = line.cdnur_typ.strip().upper()
-            if not recipient:
-                route_cdnur = (
-                    kind in {"cdnur_credit_note", "cdnur_debit_note"}
-                    or cdnur_typ in {"B2CL", "EXPWP", "EXPWOP"}
-                    or (pos != seller and note_val > B2CL_INVOICE_THRESHOLD_INR)
-                )
-                if route_cdnur:
-                    typ = cdnur_typ if cdnur_typ in {"B2CL", "EXPWP", "EXPWOP"} else "B2CL"
-                    item_det = _item_det(
-                        line,
-                        seller_state_prefix=seller,
-                        pos=pos,
-                        igst=igst,
-                        cgst=cgst,
-                        sgst=sgst,
-                        cess=cess,
-                        taxable=taxable,
-                        inter_override=True,
+            route_cdnur = (
+                kind in {"cdnur_credit_note", "cdnur_debit_note"}
+                or cdnur_typ in {"EXPWP", "EXPWOP"}
+                or (
+                    not recipient
+                    and (
+                        cdnur_typ == "B2CL"
+                        or (
+                            pos != seller
+                            and note_val > B2CL_INVOICE_THRESHOLD_INR
+                        )
                     )
-                    note: dict[str, Any] = {
+                )
+            )
+            if route_cdnur:
+                typ = (
+                    cdnur_typ
+                    if cdnur_typ in {"B2CL", "EXPWP", "EXPWOP"}
+                    else "B2CL"
+                )
+                ntty = "C" if is_credit else "D"
+                cdnur_key = (
+                    typ,
+                    ntty,
+                    line.doc_no.strip(),
+                    doc_date_str,
+                    pos if typ == "B2CL" else "",
+                )
+                note_rec = cdnur_map.get(cdnur_key)
+                if note_rec is None:
+                    note_rec = {
                         "typ": typ,
-                        "ntty": "C" if is_credit else "D",
+                        "ntty": ntty,
                         "nt_num": line.doc_no.strip(),
                         "nt_dt": doc_date_str,
-                        "val": _fmt_money(note_val),
-                        "itms": [{"num": 1, "itm_det": item_det}],
+                        "val": ZERO,
+                        "items": {},
                     }
                     if typ == "B2CL":
-                        note["pos"] = pos or "27"
-                    cdnur_list.append(note)
-                    _accumulate_hsn(
-                        registered=False,
-                        hsn_sc=line.hsn_code,
-                        line=line,
-                        rate=rate,
-                        sign=sign_note,
-                        taxable=taxable,
-                        igst=igst,
-                        cgst=cgst,
-                        sgst=sgst,
-                        cess=cess,
-                        quantity=quantity,
-                    )
-                    continue
+                        note_rec["pos"] = pos or "27"
+                    cdnur_map[cdnur_key] = note_rec
+                note_rec["val"] = _q(note_rec["val"] + note_val)
+                _add_item(
+                    note_rec["items"], rate, taxable, cgst, sgst, igst, cess
+                )
+                _accumulate_hsn(
+                    registered=False,
+                    hsn_sc=line.hsn_code,
+                    line=line,
+                    rate=rate,
+                    sign=sign_note,
+                    taxable=taxable,
+                    igst=igst,
+                    cgst=cgst,
+                    sgst=sgst,
+                    cess=cess,
+                    quantity=quantity,
+                )
+                continue
+            if not recipient:
                 sply_ty = "INTRA" if pos == seller else "INTER"
                 key = (pos, rate, sply_ty, "OE")
                 vals = b2cs_buckets.setdefault(
@@ -497,28 +633,35 @@ def build_gstn_gstr1_payload(
                 )
                 continue
             # Registered credit / debit note -> Table 9B CDNR
-            item_det = _item_det(
-                line,
-                seller_state_prefix=seller,
-                pos=pos,
-                igst=igst,
-                cgst=cgst,
-                sgst=sgst,
-                cess=cess,
-                taxable=taxable,
+            ntty = "C" if is_credit else "D"
+            rchrg = "Y" if line.reverse_charge else "N"
+            inv_typ = line.inv_typ.strip().upper() or "R"
+            nt_key = (
+                line.doc_no.strip(),
+                doc_date_str,
+                pos,
+                ntty,
+                "N",
+                rchrg,
+                inv_typ,
             )
-            nt = {
-                "ntty": "C" if is_credit else "D",
-                "nt_num": line.doc_no.strip(),
-                "nt_dt": doc_date_str,
-                "p_gst": "N",
-                "pos": pos,
-                "rchrg": "Y" if line.reverse_charge else "N",
-                "inv_typ": line.inv_typ.strip().upper() or "R",
-                "val": _fmt_money(note_val),
-                "itms": [{"num": 1, "itm_det": item_det}],
-            }
-            cdnr_map.setdefault(recipient, []).append(nt)
+            cdnr_bucket = cdnr_map.setdefault(recipient, {})
+            nt_rec = cdnr_bucket.get(nt_key)
+            if nt_rec is None:
+                nt_rec = {
+                    "ntty": ntty,
+                    "nt_num": line.doc_no.strip(),
+                    "nt_dt": doc_date_str,
+                    "p_gst": "N",
+                    "pos": pos,
+                    "rchrg": rchrg,
+                    "inv_typ": inv_typ,
+                    "val": ZERO,
+                    "items": {},
+                }
+                cdnr_bucket[nt_key] = nt_rec
+            nt_rec["val"] = _q(nt_rec["val"] + note_val)
+            _add_item(nt_rec["items"], rate, taxable, cgst, sgst, igst, cess)
             _accumulate_hsn(
                 registered=True,
                 hsn_sc=line.hsn_code,
@@ -550,27 +693,16 @@ def build_gstn_gstr1_payload(
                     inv_rec = {
                         "inum": line.doc_no.strip(),
                         "idt": doc_date_str,
-                        "val": inv_val,
+                        "val": ZERO,
                         "pos": pos,
                         "rchrg": "Y" if line.reverse_charge else "N",
                         "inv_typ": line.inv_typ.strip().upper() or "R",
-                        "itms": [],
+                        "items": {},
                     }
                     ctin_bucket[inv_key] = inv_rec
-                else:
-                    inv_rec["val"] = _q(inv_rec["val"] + inv_val)
-                item_det = _item_det(
-                    line,
-                    seller_state_prefix=seller,
-                    pos=pos,
-                    igst=igst,
-                    cgst=cgst,
-                    sgst=sgst,
-                    cess=cess,
-                    taxable=taxable,
-                )
-                inv_rec["itms"].append(
-                    {"num": len(inv_rec["itms"]) + 1, "itm_det": item_det}
+                inv_rec["val"] = _q(inv_rec["val"] + inv_val)
+                _add_item(
+                    inv_rec["items"], rate, taxable, cgst, sgst, igst, cess
                 )
                 _record_doc(1, line.doc_no)
                 _accumulate_hsn(
@@ -598,17 +730,6 @@ def build_gstn_gstr1_payload(
                 else inv_val
             )
             if pos != seller and route_invoice_value > B2CL_INVOICE_THRESHOLD_INR:
-                item_det = _item_det(
-                    line,
-                    seller_state_prefix=seller,
-                    pos=pos,
-                    igst=igst,
-                    cgst=cgst,
-                    sgst=sgst,
-                    cess=cess,
-                    taxable=taxable,
-                    inter_override=True,
-                )
                 b2cl_inv_key = (line.doc_no.strip(), doc_date_str, pos)
                 pos_bucket = b2cl_map.setdefault(pos, {})
                 inv_rec = pos_bucket.get(b2cl_inv_key)
@@ -616,14 +737,13 @@ def build_gstn_gstr1_payload(
                     inv_rec = {
                         "inum": line.doc_no.strip(),
                         "idt": doc_date_str,
-                        "val": inv_val,
-                        "itms": [],
+                        "val": ZERO,
+                        "items": {},
                     }
                     pos_bucket[b2cl_inv_key] = inv_rec
-                else:
-                    inv_rec["val"] = _q(inv_rec["val"] + inv_val)
-                inv_rec["itms"].append(
-                    {"num": len(inv_rec["itms"]) + 1, "itm_det": item_det}
+                inv_rec["val"] = _q(inv_rec["val"] + inv_val)
+                _add_item(
+                    inv_rec["items"], rate, taxable, cgst, sgst, igst, cess
                 )
             else:
                 sply_ty = "INTRA" if pos == seller else "INTER"
@@ -672,7 +792,11 @@ def build_gstn_gstr1_payload(
                     "pos": inv_rec["pos"],
                     "rchrg": inv_rec["rchrg"],
                     "inv_typ": inv_rec["inv_typ"],
-                    "itms": inv_rec["itms"],
+                    "itms": _render_items(
+                        inv_rec["items"],
+                        force_inter=False,
+                        pos=str(inv_rec["pos"]),
+                    ),
                 }
             )
         b2b_out.append({"ctin": ctin, "inv": invs})
@@ -688,7 +812,9 @@ def build_gstn_gstr1_payload(
                     "inum": inv_rec["inum"],
                     "idt": inv_rec["idt"],
                     "val": _fmt_money(inv_rec["val"]),
-                    "itms": inv_rec["itms"],
+                    "itms": _render_items(
+                        inv_rec["items"], force_inter=True, pos=pos
+                    ),
                 }
             )
         b2cl_out.append({"pos": pos, "inv": invs})
@@ -722,29 +848,67 @@ def build_gstn_gstr1_payload(
 
     cdnr_out: list[dict[str, Any]] = []
     for ctin in sorted(cdnr_map):
-        cdnr_out.append(
-            {
-                "ctin": ctin,
-                "nt": sorted(
-                    cdnr_map[ctin], key=lambda n: (str(n["nt_num"]), str(n["nt_dt"]))
-                ),
-            }
-        )
+        notes_out: list[dict[str, Any]] = []
+        for nt_rec in sorted(
+            cdnr_map[ctin].values(),
+            key=lambda n: (str(n["nt_num"]), str(n["nt_dt"])),
+        ):
+            notes_out.append(
+                {
+                    "ntty": nt_rec["ntty"],
+                    "nt_num": nt_rec["nt_num"],
+                    "nt_dt": nt_rec["nt_dt"],
+                    "p_gst": nt_rec["p_gst"],
+                    "pos": nt_rec["pos"],
+                    "rchrg": nt_rec["rchrg"],
+                    "inv_typ": nt_rec["inv_typ"],
+                    "val": _fmt_money(nt_rec["val"]),
+                    "itms": _render_items(
+                        nt_rec["items"],
+                        force_inter=False,
+                        pos=str(nt_rec["pos"]),
+                    ),
+                }
+            )
+        cdnr_out.append({"ctin": ctin, "nt": notes_out})
 
-    cdnur_out = sorted(
-        cdnur_list, key=lambda n: (str(n.get("typ", "")), str(n.get("nt_num", "")))
-    )
+    cdnur_out: list[dict[str, Any]] = []
+    for note_rec in sorted(
+        cdnur_map.values(),
+        key=lambda n: (str(n.get("typ", "")), str(n.get("nt_num", ""))),
+    ):
+        note: dict[str, Any] = {
+            "typ": note_rec["typ"],
+            "ntty": note_rec["ntty"],
+            "nt_num": note_rec["nt_num"],
+            "nt_dt": note_rec["nt_dt"],
+            "val": _fmt_money(note_rec["val"]),
+            "itms": _render_items(
+                note_rec["items"],
+                force_inter=True,
+                pos=str(note_rec.get("pos", "")),
+            ),
+        }
+        if note_rec["typ"] == "B2CL":
+            note["pos"] = note_rec.get("pos", "27")
+        cdnur_out.append(note)
 
     exp_out: list[dict[str, Any]] = []
     for exp_typ in sorted(exp_map):
-        exp_out.append(
-            {
-                "exp_typ": exp_typ,
-                "inv": sorted(
-                    exp_map[exp_typ], key=lambda inv: (str(inv["inum"]), str(inv["idt"]))
-                ),
-            }
-        )
+        exp_invs: list[dict[str, Any]] = []
+        for inv_rec in sorted(
+            exp_map[exp_typ].values(),
+            key=lambda inv: (str(inv["inum"]), str(inv["idt"])),
+        ):
+            exp_invs.append(
+                {
+                    "inum": inv_rec["inum"],
+                    "idt": inv_rec["idt"],
+                    "val": _fmt_money(inv_rec["val"]),
+                    "itms": _render_exp_items(inv_rec["items"]),
+                }
+            )
+        exp_out.append({"exp_typ": exp_typ, "inv": exp_invs})
 
     def _hsn_rows(bucket: dict[tuple[str, str, str], dict[str, Decimal]]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -781,26 +945,66 @@ def build_gstn_gstr1_payload(
         4: "Debit Note",
         5: "Credit Note",
     }
-    doc_det: list[dict[str, Any]] = []
-    for doc_num in (1, 4, 5):
-        docs_rows: list[dict[str, Any]] = []
-        num_idx = 1
-        for prefix in sorted(doc_series[doc_num]):
-            values = sorted(doc_series[doc_num][prefix])
-            totnum = len(values)
-            cancel = sum(1 for v in values if v.strip().upper() in cancelled_set)
-            net_issue = totnum - cancel
-            docs_rows.append(
+    trailing_int_re = re.compile(r"^(.*?)(\d+)$")
+
+    def _doc_range_rows(values: list[str]) -> list[dict[str, Any]]:
+        numeric: list[tuple[int, str]] = []
+        non_numeric: list[str] = []
+        for doc in sorted(values):
+            match = trailing_int_re.match(doc)
+            if match is None:
+                non_numeric.append(doc)
+            else:
+                numeric.append((int(match.group(2)), doc))
+        numeric.sort(key=lambda pair: (pair[0], pair[1]))
+        rows: list[dict[str, Any]] = []
+        run: list[tuple[int, str]] = []
+
+        def _flush_run() -> None:
+            if not run:
+                return
+            run_docs = [doc for _, doc in run]
+            totnum = len(run_docs)
+            cancel = sum(1 for v in run_docs if v.strip().upper() in cancelled_set)
+            rows.append(
                 {
-                    "num": num_idx,
-                    "from": values[0] if values else "",
-                    "to": values[-1] if values else "",
+                    "from": run_docs[0],
+                    "to": run_docs[-1],
                     "totnum": totnum,
                     "cancel": cancel,
-                    "net_issue": net_issue,
+                    "net_issue": totnum - cancel,
                 }
             )
-            num_idx += 1
+            run.clear()
+
+        for suffix, doc in numeric:
+            if run and suffix != run[-1][0] + 1:
+                _flush_run()
+            run.append((suffix, doc))
+        _flush_run()
+        for doc in non_numeric:
+            cancel = 1 if doc.strip().upper() in cancelled_set else 0
+            rows.append(
+                {
+                    "from": doc,
+                    "to": doc,
+                    "totnum": 1,
+                    "cancel": cancel,
+                    "net_issue": 1 - cancel,
+                }
+            )
+        rows.sort(key=lambda row: (str(row["from"]), str(row["to"])))
+        return rows
+
+    doc_det: list[dict[str, Any]] = []
+    for doc_num in (1, 4, 5):
+        all_rows: list[dict[str, Any]] = []
+        for prefix in sorted(doc_series[doc_num]):
+            all_rows.extend(_doc_range_rows(doc_series[doc_num][prefix]))
+        all_rows.sort(key=lambda row: (str(row["from"]), str(row["to"])))
+        docs_rows: list[dict[str, Any]] = []
+        for idx, row in enumerate(all_rows, start=1):
+            docs_rows.append({"num": idx, **row})
         doc_det.append(
             {
                 "doc_num": doc_num,
@@ -809,7 +1013,7 @@ def build_gstn_gstr1_payload(
             }
         )
 
-    return {
+    payload: dict[str, Any] = {
         "gstin": gstin_clean,
         "fp": fp_clean,
         "version": version,
@@ -826,6 +1030,27 @@ def build_gstn_gstr1_payload(
         },
         "doc_issue": {"doc_det": doc_det},
     }
+    if saw_nil_kind:
+        nil_inv: list[dict[str, str]] = []
+        for sply_ty in ("INTRB2B", "INTRAB2B", "INTRB2C", "INTRAB2C"):
+            nil_vals = nil_totals.get(sply_ty)
+            if nil_vals is None:
+                continue
+            if all(
+                nil_vals[key] == ZERO
+                for key in ("nil_amt", "expt_amt", "ngsup_amt")
+            ):
+                continue
+            nil_inv.append(
+                {
+                    "sply_ty": sply_ty,
+                    "nil_amt": _fmt_money(nil_vals["nil_amt"]),
+                    "expt_amt": _fmt_money(nil_vals["expt_amt"]),
+                    "ngsup_amt": _fmt_money(nil_vals["ngsup_amt"]),
+                }
+            )
+        payload["nil"] = {"inv": nil_inv}
+    return payload
 
 
 def _to_decimal(value: Any) -> tuple[Decimal | None, str]:
@@ -1085,6 +1310,38 @@ def validate_gstn_gstr1_payload(payload: dict[str, Any]) -> list[str]:
                     dec, err = _to_decimal(row[key])
                     if dec is None:
                         errors.append(f"{where}.{key} invalid ({err}).")
+
+    if "nil" in payload:
+        nil_section = payload.get("nil")
+        if not isinstance(nil_section, dict):
+            errors.append("nil must be an object.")
+        else:
+            nil_invs = nil_section.get("inv")
+            if not isinstance(nil_invs, list):
+                errors.append("nil.inv must be a list.")
+            else:
+                for ni, row in enumerate(nil_invs):
+                    nw = f"nil.inv[{ni}]"
+                    if not isinstance(row, dict):
+                        errors.append(f"{nw} must be an object.")
+                        continue
+                    for req in ("sply_ty", "nil_amt", "expt_amt", "ngsup_amt"):
+                        if req not in row:
+                            errors.append(f"{nw}: missing {req}.")
+                    if str(row.get("sply_ty", "")) not in {
+                        "INTRB2B",
+                        "INTRAB2B",
+                        "INTRB2C",
+                        "INTRAB2C",
+                    }:
+                        errors.append(
+                            f"{nw}.sply_ty must be INTRB2B, INTRAB2B, INTRB2C or INTRAB2C."
+                        )
+                    for key in ("nil_amt", "expt_amt", "ngsup_amt"):
+                        if key in row:
+                            dec, err = _to_decimal(row[key])
+                            if dec is None:
+                                errors.append(f"{nw}.{key} invalid ({err}).")
 
     cdnr = payload.get("cdnr")
     if not isinstance(cdnr, list):

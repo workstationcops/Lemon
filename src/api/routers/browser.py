@@ -93,10 +93,6 @@ def browser_session_start_endpoint(payload: BrowserSessionStartRequest) -> JSONR
                     "mode": "live_browser",
                     "live_browser_active": True,
                     "last_page_snapshot": snap,
-                    "plain_english_summary": (
-                        f"Opened visible browser window on {state.portal_title}. "
-                        f"First active step: {state.steps[state.current_step_index].title}"
-                    ),
                 }
             )
         else:
@@ -104,9 +100,9 @@ def browser_session_start_endpoint(payload: BrowserSessionStartRequest) -> JSONR
                 update={
                     "mode": "guided_preview",
                     "live_browser_active": False,
-                    "preflight_warnings": (*state.preflight_warnings, msg),
-                    "plain_english_summary": (
-                        f"Could not open live browser window ({msg}). Continuing cleanly in Guided Preview mode."
+                    "preflight_warnings": (
+                        *state.preflight_warnings,
+                        f"Could not open a browser window ({msg}). You can still follow the steps below.",
                     ),
                 }
             )
@@ -179,7 +175,7 @@ def browser_session_close_endpoint(session_id: str) -> JSONResponse:
             "live_browser_active": False,
             "session_status": "closed",
             "waiting_for_human_gate": False,
-            "plain_english_summary": "Closed the browser co-pilot session cleanly.",
+            "plain_english_summary": "Closed this website guide.",
             "updated_at": now_iso,
         }
     )
@@ -218,15 +214,15 @@ def browser_session_navigate_endpoint(
         host = urlparse(safe_url).hostname or safe_url
         snap = BrowserPageSnapshot(
             url=safe_url,
-            title=f"Preview Target: {host}",
+            title=f"Preview: {host}",
             text_excerpt=(
-                f"Guided Preview ready on {safe_url}. Start Live Browser Co-Pilot to interact with this site in Chromium."
+                f"Preview of {safe_url}. Open the website in your browser to use it."
             ),
             detected_human_gate=False,
             captured_at=now_iso,
         )
         executed = True
-        msg = f"Updated session target URL to {safe_url} cleanly."
+        msg = f"Updated the website address to {safe_url}."
 
     updated = state.model_copy(
         update={
@@ -251,7 +247,7 @@ def browser_session_navigate_endpoint(
             executed=executed,
             page_snapshot=snap,
             plain_english_message=(
-                f"{msg} Human Gate detected ({snap.detected_human_gate_reason}) — please handle that directly."
+                f"{msg} This needs you: {snap.detected_human_gate_reason}."
                 if gate_found and snap is not None
                 else msg
             ),
@@ -284,9 +280,9 @@ def browser_session_read_page_endpoint(session_id: str) -> JSONResponse:
         host = urlparse(state.portal_url).hostname or state.portal_url
         snap = state.last_page_snapshot or BrowserPageSnapshot(
             url=state.portal_url,
-            title=f"Preview Mode: {host}",
+            title=f"Preview: {host}",
             text_excerpt=(
-                f"Guided Preview active on {state.portal_url}. Step: {state.steps[state.current_step_index].title}"
+                f"Preview of {state.portal_url}. Step: {state.steps[state.current_step_index].title}"
             ),
             detected_human_gate=state.waiting_for_human_gate,
             detected_human_gate_reason=state.active_human_gate_reason,
@@ -297,9 +293,9 @@ def browser_session_read_page_endpoint(session_id: str) -> JSONResponse:
     store.save_browser_session(updated, action="page_read", actor="founder")
     end_state = SafeEndState.NEEDS_REVIEW if snap.detected_human_gate else SafeEndState.AUTO_VERIFIED
     msg = (
-        f"Read '{snap.title or snap.url}'. Human Gate detected: {snap.detected_human_gate_reason}"
+        f"Read '{snap.title or snap.url}'. This needs you: {snap.detected_human_gate_reason}"
         if snap.detected_human_gate
-        else f"Read '{snap.title or snap.url}' cleanly."
+        else f"Read '{snap.title or snap.url}'."
     )
     return _safe_response(
         BrowserActionResponse(
@@ -331,7 +327,7 @@ def browser_session_action_endpoint(
                 session_id=session_id,
                 action_type=act_type,
                 executed=False,
-                plain_english_message="Unsupported browser action. Use navigate, click_text, or fill_label.",
+                plain_english_message="Lemon can only open a page, click a link or fill a field.",
             )
         )
 
@@ -354,7 +350,7 @@ def browser_session_action_endpoint(
                 raise ValueError(verdict.plain_english_message)
             if not is_safe_action_target(payload.target):
                 raise ValueError(
-                    f"Blocked unsafe action target '{payload.target}'. Lemon never clicks or fills CAPTCHA, OTP, Aadhaar, password, DSC, or payment fields."
+                    f"Blocked unsafe action target '{payload.target}'. Lemon never clicks or fills picture codes, OTPs, Aadhaar, password, DSC, or payment fields."
                 )
         runtime = get_browser_runtime()
         try:

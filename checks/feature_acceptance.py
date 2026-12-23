@@ -18,7 +18,7 @@ import tempfile
 import tomllib
 from defusedxml import ElementTree as ET
 import zipfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -27,6 +27,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import today_is
+from checks.scenario_types import ScenarioOutcome
+from checks.ship_scenarios import discover_ship_scenarios
 from src.ai.banking_feed import BankingFeedClient
 from src.ai.bill_extractor import extract_bill_fields_from_text, extract_purchase_bill
 from src.ai.browser_copilot import (
@@ -48,9 +51,9 @@ from src.ai.decisions import (
     parse_score_decision,
 )
 from src.ai.founder_chat import answer_founder_question
+from src.ai.fx_rates import FxRateQuote
 from src.ai.gateway import AIGateway, HarnessJudgeVerdict
 from src.ai.gmail_connector import ComposioGmailClient
-from src.ai.gsp_client import GSPClient
 from src.ai.shopify_graphql import ShopifyGraphQLClient
 from src.api.main import (
     _build_initial_sample_drafts,
@@ -81,7 +84,6 @@ from src.engine.gst import (
 from src.engine.gsp_bridge import (
     load_sample_gsp_bundle,
     prepare_gsp_filing_bundle,
-    validate_gsp_submission,
 )
 from src.engine.gstp_pod import check_policy_1_2_1_isolation, evaluate_gstp_pod
 from src.engine.gstr2b import reconcile_gstr2b
@@ -163,7 +165,6 @@ from src.schema import (
     EntityType,
     ExpectedBankFlow,
     GSPFilingPrepareRequest,
-    GSPReturnType,
     GSTPPodRequest,
     InvertedDutyCheckRequest,
     LaunchPricingSKUInput,
@@ -202,19 +203,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_DIR = ROOT / "datasets" / "sample_d2c_month"
 REPORT_PATH = ROOT / "reports" / "latest_harness_report.md"
 ZERO = Decimal("0.00")
-
-
-@dataclass(frozen=True)
-class ScenarioOutcome:
-    feature_id: str
-    scenario_id: str
-    title: str
-    passed: bool
-    safe_end_state: str
-    books_balanced: bool
-    metrics: dict[str, Any]
-    alerts: tuple[str, ...]
-    detail: str
 
 
 def _tb_map(trial_balance) -> dict[str, tuple[Decimal, Decimal]]:
@@ -520,12 +508,18 @@ def _scenario_f02_api_round_trip() -> ScenarioOutcome:
         and resp_clean.status_code == 200
         and clean_body.get("safe_end_state") == "auto_verified"
         and resp_block.status_code == 422
-        and block_body.get("safe_end_state") == "hard_integrity_block"
+        and block_body.get("safe_end_state") == "needs_review"
+        and "RAZORPAY_SETTLEMENT_MATH_ERROR"
+        in {
+            ex.get("code")
+            for ex in block_body.get("result", {}).get("exceptions", [])
+            if isinstance(ex, dict)
+        }
     )
     return ScenarioOutcome(
         feature_id="F02",
         scenario_id="F02-S3",
-        title="App API Boundary: 422 needs_review, 200 auto_verified & 422 hard_integrity_block",
+        title="App API Boundary: 422 needs_review, 200 auto_verified & 422 needs_review math error",
         passed=checks_ok,
         safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
         books_balanced=review_balanced and clean_balanced,
@@ -1203,12 +1197,12 @@ def _scenario_f03_rule46_invoice_and_ui() -> ScenarioOutcome:
         inv.safe_end_state == SafeEndState.AUTO_VERIFIED
         and inv.grand_total == Decimal("10500.00")
         and inv.total_igst == Decimal("500.00")
-        and "TAX INVOICE (CGST RULE 46)" in inv.html_preview
+        and ">Tax invoice<" in inv.html_preview
         and "Maharashtra (27)" in inv.html_preview
         and "<script>" not in inv.html_preview
         and bad_inv.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
         and b2c_50k.safe_end_state == SafeEndState.NEEDS_REVIEW
-        and any("Rule 46(e)" in w for w in b2c_50k.warnings)
+        and any("₹50,000 or more" in w for w in b2c_50k.warnings)
         and _astryx_shell_ok(client)
         and r_cat.status_code == 200
         and any(e["code"] == "340111" and e["flat_rate"] == "0.05" for e in cat_entries)
@@ -1870,9 +1864,10 @@ def _scenario_f04_adversarial_blocks() -> ScenarioOutcome:
     checks_ok = (
         broken.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
         and not broken.posted_to_ledger
-        and other_state.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and other_state.safe_end_state == SafeEndState.AUTO_VERIFIED
         and other_state.eligible_goods_itc == ZERO
         and other_state.blocked_itc == Decimal("50.00")
+        and other_state.posted_to_ledger
         and dup_batch.auto_verified_count == 1
         and dup_batch.verified_goods_itc == Decimal("50.00")
         and "DUPLICATE_PURCHASE_BILL" in {e.code for e in dup_batch.exceptions}
@@ -2527,7 +2522,8 @@ def _scenario_f05_gstr2b_leaks_and_nudges() -> ScenarioOutcome:
     checks_ok = (
         recon.safe_end_state == SafeEndState.NEEDS_REVIEW
         and recon.safe_claimable_itc_table_4a5 == Decimal("10930.00")
-        and recon.rcm_itc_table_4a3 == Decimal("596.70")
+        and recon.rcm_itc_table_4a3 == Decimal("0.00")
+        and recon.rcm_itc_table_4a2 == Decimal("596.70")
         and recon.at_risk_itc_missing_or_mismatch == Decimal("1500.00")
         and recon.ineligible_itc_table_4d1 == Decimal("210.00")
         and recon.unbooked_only_in_2b_itc == Decimal("540.00")
@@ -2543,13 +2539,14 @@ def _scenario_f05_gstr2b_leaks_and_nudges() -> ScenarioOutcome:
         metrics={
             "safe_table_4a5": str(recon.safe_claimable_itc_table_4a5),
             "rcm_table_4a3": str(recon.rcm_itc_table_4a3),
+            "rcm_table_4a2": str(recon.rcm_itc_table_4a2),
             "at_risk_itc": str(recon.at_risk_itc_missing_or_mismatch),
             "sec17_5_blocked_4d1": str(recon.ineligible_itc_table_4d1),
             "only_in_2b_extra": str(recon.unbooked_only_in_2b_itc),
             "nudges": len(recon.whatsapp_nudges),
         },
         alerts=tuple(e.narration for e in recon.exceptions),
-        detail="Verified exact Table 4(A)(5) Rs 10,930, Table 4(A)(3) Rs 596.70, Sec 17(5) Rs 210, extra Rs 540, and 2 WhatsApp nudges."
+        detail="Verified exact Table 4(A)(5) Rs 10,930, Table 4(A)(2) Rs 596.70, Sec 17(5) Rs 210, extra Rs 540, and 2 WhatsApp nudges."
         if checks_ok
         else "F05 sample GSTR-2B reconciliation assertion failed.",
     )
@@ -2944,7 +2941,8 @@ def _scenario_f06_sqlite_persistence_and_approvals() -> ScenarioOutcome:
             and ws.blocked_sec_17_5_itc == Decimal("210.00")
             and ws.pending_approval_count == 1
             and ws.latest_gstr2b_recon is not None
-            and ws.latest_gstr2b_recon.rcm_itc_table_4a3 == Decimal("596.70")
+            and ws.latest_gstr2b_recon.rcm_itc_table_4a3 == Decimal("0.00")
+            and ws.latest_gstr2b_recon.rcm_itc_table_4a2 == Decimal("596.70")
         )
     return ScenarioOutcome(
         feature_id="F06",
@@ -3016,7 +3014,7 @@ def _scenario_f06_grounded_chat_zero_hallucination() -> ScenarioOutcome:
             gateway=AIGateway(offline_mode=True),
         )
         checks_ok = (
-            "Load Sample Brand Workspace" in empty_reply.content
+            "no saved bills or sales" in empty_reply.content
             and "10,930.00" in itc_reply.content
             and "1,499.00" in cod_reply.content
             and "Section 17(5)" in lunch_reply.content
@@ -3075,7 +3073,8 @@ def _scenario_f06_api_and_2pane_ui_roundtrip() -> ScenarioOutcome:
                 and r_fix_approve.status_code == 200
                 and r_fix_approve.json().get("workspace", {}).get("pending_approval_count") == 2
                 and r_chat.status_code == 200
-                and "2 purchase bill(s)" in r_chat.json().get("assistant_message", {}).get("content", "")
+                and "2 bills are waiting for your OK."
+                in r_chat.json().get("assistant_message", {}).get("content", "")
                 and r_state.status_code == 200
                 and r_state.json().get("pending_approval_count") == 2
                 and r_404.status_code == 404
@@ -3473,13 +3472,19 @@ def _scenario_f07_browser_copilot_walkthrough() -> ScenarioOutcome:
                 "/api/v1/browser/sessions/start",
                 json={
                     "portal_type": "gst_reg01",
+                    "brand_name": "Test Brand",
+                    "state_code": "MH",
                     "live_browser": False,
                     "owner_name_matches_electricity_bill": False,
                 },
             )
             r_start = api.post(
                 "/api/v1/browser/sessions/start",
-                json={"portal_type": "udyam_msme", "live_browser": False},
+                json={
+                    "portal_type": "udyam_msme",
+                    "brand_name": "Test Brand",
+                    "live_browser": False,
+                },
             )
             sid = r_start.json().get("result", {}).get("session_id", "")
             r_g1 = api.post(f"/api/v1/browser/sessions/{sid}/advance", json={"human_gate_confirmed": True})
@@ -3551,7 +3556,11 @@ def _scenario_f07_browser_safety_guards() -> ScenarioOutcome:
             api = TestClient(app)
             r_start = api.post(
                 "/api/v1/browser/sessions/start",
-                json={"portal_type": "trademark_search", "live_browser": False},
+                json={
+                    "portal_type": "trademark_search",
+                    "brand_name": "Test Brand",
+                    "live_browser": False,
+                },
             )
             r_step2 = api.post(
                 f"/api/v1/browser/sessions/{r_start.json()['result']['session_id']}/advance",
@@ -3629,6 +3638,7 @@ def _scenario_f07_custom_public_website_copilot() -> ScenarioOutcome:
                 "/api/v1/browser/sessions/start",
                 json={
                     "portal_type": "custom_website",
+                    "brand_name": "Test Brand",
                     "live_browser": False,
                     "custom_url": "https://www.startupindia.gov.in",
                     "custom_goal": "Check DPIIT recognition benefits",
@@ -3868,7 +3878,6 @@ def _scenario_f09_ims_and_cash_rcm_utilization() -> ScenarioOutcome:
         "ims_records": b["ims_records"],
     }
     prep_risk = prepare_gsp_filing_bundle(GSPFilingPrepareRequest.model_validate(base_req))
-    blocks = validate_gsp_submission(prep_risk, GSPReturnType.GSTR3B, True)
 
     fixed_req = dict(base_req)
     fixed_req["ims_records"] = [
@@ -3876,32 +3885,38 @@ def _scenario_f09_ims_and_cash_rcm_utilization() -> ScenarioOutcome:
         for r in b["ims_records"]
     ]
     prep_ok = prepare_gsp_filing_bundle(GSPFilingPrepareRequest.model_validate(fixed_req))
+    g3b_ok = prep_ok.gstr3b_payload["itc_elg"]
+    g3b_rev = {row["ty"]: row for row in g3b_ok["itc_rev"]}
     passed = (
         prep_risk.ims_summary.no_action_risk_count == 1
-        and any(e.code == "UNRESOLVED_IMS_DEEMED_ACCEPT_RISK" for e in blocks)
+        and prep_risk.safe_end_state == SafeEndState.NEEDS_REVIEW
+        and "1 bill(s) in your GST credit file are not in your books yet" in prep_risk.plain_english_summary
         and prep_ok.ims_summary.recomputed_2b_net_itc == Decimal("6830.00")
         and prep_ok.ims_summary.table_4d1_ineligible_itc == Decimal("210.00")
+        and prep_ok.table_4b1_sec_17_5_reversal == Decimal("210.00")
+        and g3b_rev["RUL"]["camt"] == "105.00"
+        and g3b_rev["RUL"]["samt"] == "105.00"
         and prep_ok.gstr3b_utilization.cash_payable_rcm_igst == Decimal("596.70")
         and prep_ok.gstr3b_utilization.total_cash_payable == Decimal("7070.00")
     )
     return ScenarioOutcome(
         feature_id="F09",
         scenario_id="F09-S1",
-        title="F09 IMS Deemed-Accept Guard, Sec 17(5) 4(D)(1) & Rule 88A Cash RCM",
+        title="F09 IMS Deemed-Accept Guard, Sec 17(5) 4(B)(1) Reversal & Rule 88A Cash RCM",
         passed=passed,
         safe_end_state=prep_ok.safe_end_state.value,
         books_balanced=True,
         metrics={
             "net_2b_itc": str(prep_ok.ims_summary.recomputed_2b_net_itc),
-            "sec17_5_4d1": str(prep_ok.ims_summary.table_4d1_ineligible_itc),
+            "sec17_5_4b1_reversal": str(prep_ok.table_4b1_sec_17_5_reversal),
             "cash_rcm": str(prep_ok.gstr3b_utilization.cash_payable_rcm_igst),
             "total_cash": str(prep_ok.gstr3b_utilization.total_cash_payable),
         },
         alerts=(
-            "Blocked GSTR-3B staging until unrecognized IMS-05 bill rejected.",
-            "Kept Sec 17(5) Rs 210 in Table 4(D)(1) and Foreign RCM Rs 596.70 in Cash.",
+            "Held GSTR-3B for review while the IMS-05 bill was unrecognized.",
+            "Showed Sec 17(5) Rs 210 full credit in 4(A)(5), reversed in 4(B)(1) per Circular 170, and kept Foreign RCM Rs 596.70 in Cash.",
         ),
-        detail="Verified IMS->2B recomputation, deemed-accept protection, and exact GSTR-3B cash.",
+        detail="Verified IMS->2B recomputation, deemed-accept protection, Circular 170 4(B)(1) reversal, and exact GSTR-3B cash.",
     )
 
 
@@ -3988,45 +4003,38 @@ def _scenario_f09_api_and_ui_roundtrip() -> ScenarioOutcome:
             ]
             prep_payload = {**prep_raw_payload, "ims_records": fixed_ims}
             r_prep = client.post("/api/v1/gsp/prepare-returns", json=prep_payload)
-            r_stage = client.post(
-                "/api/v1/gsp/stage-or-file",
-                json={
-                    **prep_payload,
-                    "return_type": "gstr3b",
-                    "explicit_founder_approval": True,
-                    "execute_live": False,
-                    "persist_audit": True,
-                },
-            )
+            r_stage = client.post("/api/v1/gsp/stage-or-file", json=prep_payload)
             ws = store.get_workspace_state()
         finally:
             set_workspace_store(None)
 
-    gsp_host_ok = GSPClient()._validate_base_url()[1] is None
+    prepared = r_prep.json()
     checks_ok = (
-        gsp_host_ok
-        and _astryx_shell_ok(client)
+        _astryx_shell_ok(client)
         and r_sample.status_code == 200
         and r_prep_raw.status_code == 422
         and r_prep.status_code == 200
-        and r_stage.status_code == 200
-        and r_stage.json()["mode"] == "offline_gsp_sandbox"
-        and any(ev.action == "gsp_return_staged" for ev in ws.audit_events)
+        and r_stage.status_code == 404
+        and prepared["gstr3b_utilization"]["total_cash_payable"] == "7070.00"
+        and prepared["gstr1_payload"]["gstin"] == b["taxpayer_gstin"]
+        and prepared["gstr3b_payload"]["gstin"] == b["taxpayer_gstin"]
+        and "gst.gov.in" in prepared["gsp_compliance_note"]
+        and not any(ev.action == "gsp_return_staged" for ev in ws.audit_events)
     )
     return ScenarioOutcome(
         feature_id="F09",
         scenario_id="F09-S3",
-        title="F09 GSP REST APIs, Offline Sandbox Staging, SQLite Audit Trail & Live UI",
+        title="F09 Return Preparation APIs, Offline GSTR Files, No Filing Path & Live UI",
         passed=checks_ok,
         safe_end_state="auto_verified" if checks_ok else "hard_integrity_block",
         books_balanced=True,
         metrics={
             "sample_http": r_sample.status_code,
             "prep_http": r_prep.status_code,
-            "stage_http": r_stage.status_code,
+            "removed_filing_http": r_stage.status_code,
         },
         alerts=(),
-        detail="Verified sample-bundle, prepare-returns, Rs 0 GSP sandbox staging & live F09 UI."
+        detail="Verified sample-bundle, prepare-returns offline JSON, no filing endpoint & live F09 UI."
         if checks_ok
         else "F09 API or UI roundtrip failed.",
     )
@@ -4157,7 +4165,7 @@ def _scenario_f09_a5a_official_gstn_tally_and_filing_compiler() -> ScenarioOutco
         and tally_a == tally_b
         and "<GUID>lemon-acc-co-" in tally_a
         and "<REMOTEID>lemon-acc-co-" in tally_a
-        and 'ACTION="Alter"' in tally_a
+        and 'ACTION="Create"' in tally_a
     )
 
     checks_ok = (
@@ -4410,10 +4418,11 @@ def _scenario_f09_a5b_real_company_filing_ui_e2e() -> ScenarioOutcome:
         and ws_body.get("verified_rcm_igst_payable") == "596.70"
         and (ws_body.get("latest_sales_recon") or {}).get("return_period") == "122026"
         and r_put.status_code == 200
-        and r_prep.status_code == 200
-        and body.get("status") == "auto_verified"
-        and body.get("safe_end_state") == "auto_verified"
-        and body.get("exceptions") == []
+        and r_prep.status_code == 422
+        and body.get("status") == "review_draft"
+        and body.get("safe_end_state") == "needs_review"
+        and "Verified Cleanly" not in body.get("plain_english_summary", "")
+        and "TAX_RATE_MISMATCH" in {e.get("code") for e in body.get("exceptions", [])}
         and body.get("has_sales_data") is True
         and body.get("outward_lines_count") == 3
         and len(b2cl) == 1
@@ -4440,7 +4449,8 @@ def _scenario_f09_a5b_real_company_filing_ui_e2e() -> ScenarioOutcome:
         and body.get("rcm_igst") == "596.70"
         and isup_rev.get("txval") == "3315.00"
         and isup_rev.get("iamt") == "596.70"
-        and itc_avl.get("ISRC", {}).get("iamt") == "596.70"
+        and itc_avl.get("IMPS", {}).get("iamt") == "596.70"
+        and itc_avl.get("ISRC", {}).get("iamt") == "0.00"
         and body.get("opening_credit_ledger")
         == {"igst": "1000.00", "cgst": "200.00", "sgst": "200.00"}
         and util.get("cash_payable_rcm_igst") == "596.70"
@@ -5651,6 +5661,7 @@ def _scenario_f13_b2_complete_ca_audit_pack_zip() -> ScenarioOutcome:
             headers = {"X-Lemon-CSRF": token_resp.json()["csrf_token"]}
             client.post("/api/v1/workspace/seed-sample", headers=headers)
             ws_seeded = store.get_workspace_state()
+            sample_company_id = ws_seeded.active_company_id
             target_bill_id = (
                 ws_seeded.verified_bills[0].bill_id
                 if ws_seeded.verified_bills
@@ -5661,11 +5672,11 @@ def _scenario_f13_b2_complete_ca_audit_pack_zip() -> ScenarioOutcome:
                 filename="../../acceptance/invoice.pdf",
                 mime_type="application/pdf",
                 file_bytes=pdf_bytes,
-                company_id="default",
+                company_id=sample_company_id,
             )
             store.record_tds_entry(
                 TDSRegisterCreateRequest(
-                    company_id="default",
+                    company_id=sample_company_id,
                     section="194C",
                     vendor_name="Acceptance Packaging Pvt Ltd",
                     vendor_pan="AABCP1234C",
@@ -6062,10 +6073,21 @@ def _scenario_founder_os_ux() -> ScenarioOutcome:
                 "/api/v1/founder/assist",
                 json={"question": "Will 15% off on a ₹2,999 jacket cause a GST trap?"},
             )
-            r_rcm = client.post(
-                "/api/v1/founder/assist",
-                json={"question": "Check my $39 Shopify USD bill"},
+            offline_quote = FxRateQuote(
+                rate=Decimal("85.00"),
+                requested_date=date(2026, 12, 23),
+                effective_date=date(2026, 12, 23),
+                source_label="Offline fallback placeholder",
+                is_live_reference=False,
             )
+            with patch(
+                "src.api.routers.founder.lookup_usd_inr_rate",
+                return_value=offline_quote,
+            ):
+                r_rcm = client.post(
+                    "/api/v1/founder/assist",
+                    json={"question": "Check my $39 Shopify USD bill"},
+                )
         finally:
             set_workspace_store(None)
 
@@ -6504,8 +6526,8 @@ def _scenario_d1_decisions_gateway() -> ScenarioOutcome:
         gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
         env_ok = (
             "AI_MODEL_DECISIONS=gemini-decision-2" in env_example
-            and "LEMON_DECISIONS_BUDGET_INR=5.00" in env_example
-            and DEFAULT_BUDGET_INR == Decimal("5.00")
+            and "LEMON_DECISIONS_BUDGET_INR=50.00" in env_example
+            and DEFAULT_BUDGET_INR == Decimal("50.00")
             and "reports/decisions_cache/" in gitignore
             and "reports/decisions_ledger.jsonl" in gitignore
         )
@@ -7873,7 +7895,7 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
                         return_value=mock_client,
                     ),
                 ):
-                    # 1. Hinglish founder intent routed -> grounded exact SQLite response.
+                    # 1. Hinglish founder intent routed -> deterministic GST-to-pay answer.
                     before = calls["http"]
                     r_gst = api.post(
                         "/api/v1/founder/assist",
@@ -7881,9 +7903,9 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
                     )
                     gst_ok = (
                         r_gst.status_code == 200
-                        and r_gst.json().get("mode") == "deterministic_grounded"
-                        and "Safe Input Tax Credit" in r_gst.json().get("reply", "")
-                        and "Monthly GST breakdown" in r_gst.json().get("reply", "")
+                        and r_gst.json().get("mode") == "deterministic_gst_to_pay"
+                        and "GST on your sales: Rs 435.48"
+                        in r_gst.json().get("reply", "")
                         and calls["http"] - before == 1
                     )
 
@@ -7903,7 +7925,7 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
                         and calls["http"] - before == 1
                     )
 
-                    # 3. Chat endpoint uses one Decisions call, zero duplicates.
+                    # 3. Chat endpoint uses deterministic GST answer with zero Decisions calls.
                     before = calls["http"]
                     r_chat = api.post(
                         "/api/v1/chat/ask",
@@ -7912,15 +7934,21 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
                     chat_body = r_chat.json()
                     chat_ok = (
                         r_chat.status_code == 200
-                        and "Safe Input Tax Credit"
+                        and chat_body.get("assistant_message", {}).get("mode")
+                        == "deterministic_gst_to_pay"
+                        and "GST on your sales: Rs 435.48"
                         in chat_body.get("assistant_message", {}).get("content", "")
-                        and calls["http"] - before == 1
+                        and calls["http"] - before == 0
                     )
 
                     # 4. Browser safety guard blocks subtle SMS OTP request + action.
                     r_start = api.post(
                         "/api/v1/browser/sessions/start",
-                        json={"portal_type": "udyam_msme", "live_browser": False},
+                        json={
+                            "portal_type": "udyam_msme",
+                            "brand_name": "Test Brand",
+                            "live_browser": False,
+                        },
                     )
                     sessions = store.list_browser_sessions(limit=1)
                     sid = sessions[0].session_id if sessions else ""
@@ -8123,6 +8151,8 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
     )
 
 
+# The scenarios hold books of December 2026, so they run on a day of that month.
+@today_is(date(2026, 12, 20))
 def run_feature_acceptance(
     gateway: AIGateway | None = None,
     write_report: bool = True,
@@ -8200,6 +8230,7 @@ def run_feature_acceptance(
         ("F13", _scenario_d4_bank_triage),
         ("F13", _scenario_d5_hsn_matcher),
         ("F13", _scenario_d6_intent_safety_gstr2b),
+        *discover_ship_scenarios(),
     ]
 
     outcomes: list[ScenarioOutcome] = []

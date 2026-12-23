@@ -16,6 +16,7 @@ import json
 import re
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from src.paths import get_resource_root
 from typing import Any
 
@@ -180,6 +181,7 @@ def _parse_decimal_str(raw: Any) -> Decimal | None:
     return _q(val)
 
 
+@lru_cache(maxsize=4096)
 def _propose_hsn_from_product(title: str, product_type: str) -> str | None:
     """Propose a curated 6-digit HSN ONLY when exactly one unambiguous rule matches."""
     haystack = f" {title.lower()} {product_type.lower()} "

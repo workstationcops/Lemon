@@ -2,49 +2,44 @@
 
 ## Repository Map
 ```text
-AGENTS.md
-pyproject.toml
-handoff_state.json
-feature_list.json
-progress.txt
-docs/
-└── references/
-    └── LOOP_OBJECTIVES.md
-datasets/
-└── dev_corpus_manifest.json
-reports/
-└── dev_regression_lock.json
+AGENTS.md, README.md, progress.txt, feature_list.json, handoff_state.json
+.github/workflows/ci.yml       # Gate on Windows and Linux, then Windows build, smoke test, installer
+packaging/                     # PyInstaller spec, Inno Setup script, smoke_test.py (runs the packed app)
+datasets/                      # HSN master, official GST rate reference, sample brand files
 src/
-├── schema.py              # Pydantic v2 models (Decimal ONLY, zero floats)
-├── ai/
-│   └── gateway.py         # ONLY module allowed to import LLM/HTTP clients; must NOT import src.engine
+├── version.py, cli.py, paths.py, app_log.py, app_control.py   # version, start/stop, data folder, log, quit
+├── schema.py                  # Re-exports src/schemas/ (Pydantic v2, Decimal ONLY, zero floats)
+├── ai/                        # ONLY place for LLM/HTTP clients; must NOT import src.engine
+│   ├── gateway.py, models.py, guard.py         # model calls, prices, monthly budget, consent
+│   ├── decisions.py, *_decisions.py, bank_triage.py   # Decision 2 suggestions (advice, never booked alone)
+│   ├── bill_extractor.py, browser_copilot.py, fx_rates.py
+│   ├── founder_chat.py, question_topics.py, *_answers.py, answer_parts.py   # Ask Lemon: what is asked, answers from the books
+│   └── gmail_connector.py, imap_connector.py, shopify_graphql.py, local_client.py
 ├── api/
-│   ├── main.py            # FastAPI boundary (200 auto_verified, 422 review_draft)
-│   └── static/            # Compiled Astryx React production bundle built from frontend/
-├── engine/
-│   ├── gst.py             # Deterministic GST 2.0, RCM, and Table 12 HSN engine
-│   ├── founder_inbox.py   # Plain-English To-Do & snapshot aggregator
-│   └── ledger.py          # Strict Decimal Dr == Cr double-entry ledger
-├── export/
-│   └── ca_pack.py         # CA-ready JSON/CSV serializer (Decimal strings, zero AI/floats)
-└── ingest/
-    └── shopify_csv.py     # Deterministic Shopify CSV parser
-frontend/                  # Astryx Neutral React 19 + TypeScript Founder OS (compiles to src/api/static/)
+│   ├── main.py, deps.py, security.py           # FastAPI boundary (200 auto_verified, 422 needs review)
+│   ├── chat_facts.py          # The saved figures of one month or period for Ask Lemon
+│   ├── routers/               # workspace, sales, bills, banking, gstr2b, filing, exports, founder, tds, roc, browser, ai_settings
+│   └── static/                # Compiled from frontend/ (npm run build)
+├── engine/                    # Deterministic rules
+│   ├── gst.py, hsn_words.py, reverse_charge.py, tds.py, compliance_schemes.py, roc_dataroom.py
+│   ├── reconcile_sales.py, payment_match.py, sales_products.py, marketplace_sales.py, multichannel.py
+│   ├── purchase_bills.py, gstr2b.py, ledger.py (strict Decimal Dr == Cr)
+│   ├── bank_recon.py, bank_match.py, bank_expected.py, bank_text.py
+│   ├── gsp_bridge.py          # GSTR-1 / GSTR-3B figures from the saved month
+│   ├── founder_inbox.py, inbox_sales.py        # To-Do cards and month snapshot
+│   └── invoices.py, launch_toolkit.py, browser_playbooks.py, shopify_sync.py, gstp_pod.py
+├── db/                        # SQLite: base.py (read_saved, _write_tx), migrations.py, *_repo.py, store.py, backups
+├── ingest/                    # Shopify, Razorpay, Shiprocket, marketplace, bank and GSTR-2B files
+└── export/                    # GSTN JSON (gstn_gstr1.py, gstn_gstr3b.py), Tally and CA packs, TDS register
+                               # (month_books.py: the month's sales entries, same GST as the return)
+frontend/src/                  # React 19 + TypeScript on Astryx: pages/, components/, features/, lib/
 checks/
-├── gate.py                # One-command full quality gate (`uv run python -m checks.gate`)
-├── lint_ai_boundary.py    # AST sensor: AI/HTTP clients strictly in src/ai/; zero AI in engine/export
-├── lint_decimal_money.py  # AST sensor: zero float() / float literals in money paths
-├── lint_secret_hygiene.py # Secret scanner across source files
-├── validate_handoff_state.py
-└── evals/
-    ├── base.py
-    ├── runner.py
-    └── suites/
-        └── gst_d2c_suite.py
-tests/
-├── test_api_contract.py
-├── test_gst_engine.py
-└── test_harness_sensors.py
+├── gate.py                    # One-command full quality gate (`uv run python -m checks.gate`)
+├── lint_ai_boundary.py, lint_decimal_money.py, lint_secret_hygiene.py, check_hsn_rates.py
+├── feature_acceptance.py, ship_scenarios/      # End-to-end scenarios, one file per area
+├── fixed_day.py               # `today_is(day)`: tests with dated books run on a fixed day
+└── evals/                     # Offline golden evals (k=3) and regression lock
+tests/                         # unittest; test_ship_*.py cover the ship-readiness audit
 ```
 
 ## Non-Negotiable Architecture Rules
