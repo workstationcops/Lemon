@@ -8,6 +8,7 @@ import unittest
 from datetime import date
 from decimal import Decimal
 
+from checks.fixed_day import hold_december_2026
 from src.engine.gstr2b import reconcile_gstr2b
 from src.export.ca_pack import export_gstr3b_ca_summary_json
 from src.ingest.gstr2b_json import parse_gstr2b_json
@@ -17,6 +18,7 @@ from src.schema import (
     PurchaseBillDraft,
     PurchaseBillResult,
     PurchaseBillSource,
+    ReverseChargeKind,
     SafeEndState,
     TriageBucket,
 )
@@ -304,6 +306,9 @@ def _full_10_section_payload() -> dict:
             "itcsumm": itcsumm,
         }
     }
+
+
+setUpModule = hold_december_2026
 
 
 class TestA4GSTR2BAllSections(unittest.TestCase):
@@ -686,13 +691,15 @@ class TestA4GSTR2BAllSections(unittest.TestCase):
         self.assertEqual(recon.matched_count, 4)
         self.assertEqual(recon.safe_claimable_itc_table_4a5, Decimal("2250.00"))
         self.assertEqual(recon.cdnr_net_itc_adjustment, Decimal("-270.00"))
-        self.assertEqual(recon.rcm_itc_table_4a3, Decimal("153.00"))
+        self.assertEqual(recon.rcm_itc_table_4a3, Decimal("0.00"))
+        self.assertEqual(recon.rcm_itc_table_4a2, Decimal("153.00"))
         self.assertEqual(recon.import_goods_itc_table_4a1, Decimal("4500.00"))
         self.assertEqual(recon.isd_itc_table_4a4, Decimal("2200.00"))
         self.assertEqual(recon.import_goods_count, 2)
         self.assertEqual(recon.isd_credit_count, 2)
         self.assertEqual(recon.gstr3b_table_totals["4(A)(1)"], Decimal("4500.00"))
-        self.assertEqual(recon.gstr3b_table_totals["4(A)(3)"], Decimal("153.00"))
+        self.assertEqual(recon.gstr3b_table_totals["4(A)(3)"], Decimal("0.00"))
+        self.assertEqual(recon.gstr3b_table_totals["4(A)(2)"], Decimal("153.00"))
         self.assertEqual(recon.gstr3b_table_totals["4(A)(4)"], Decimal("2200.00"))
         self.assertEqual(recon.gstr3b_table_totals["4(A)(5)"], Decimal("2250.00"))
 
@@ -707,7 +714,7 @@ class TestA4GSTR2BAllSections(unittest.TestCase):
         self.assertEqual(by_invoice["ECOM-M1"][0].gstr3b_table, "4(A)(5)")
         self.assertEqual(by_invoice["ECOMA-M1"][0].section, "ecoma")
         self.assertEqual(by_invoice["ECOMA-M1"][0].gstr3b_table, "4(A)(5)")
-        self.assertEqual(by_invoice["OAI-A4-1"][0].gstr3b_table, "4(A)(3)")
+        self.assertEqual(by_invoice["OAI-A4-1"][0].gstr3b_table, "4(A)(2)")
         self.assertEqual(by_invoice["B2B-RCM1"][0].gstr3b_table, "4(A)(3)")
         self.assertEqual(by_invoice["IMP-M1"][0].gstr3b_table, "4(A)(1)")
         self.assertEqual(by_invoice["SEZ-M1"][0].gstr3b_table, "4(A)(1)")
@@ -1209,6 +1216,7 @@ class TestA4GSTR2BAllSections(unittest.TestCase):
             igst=Decimal("240.00"),
             total_amount=Decimal("1240.00"),
             is_rcm=True,
+            rcm_kind=ReverseChargeKind.GOODS_TRANSPORT,
             rcm_igst_payable=Decimal("240.00"),
         )
         recon = reconcile_gstr2b(

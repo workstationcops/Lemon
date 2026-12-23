@@ -20,10 +20,10 @@ import {
 } from './lib/api';
 import {
   buildFilingPeriodOptions,
-  getCurrentReturnPeriod,
+  getFilingPeriod,
   isValidReturnPeriod,
 } from './lib/constants';
-import {routeUploadedFile} from './lib/fileRouter';
+import {describeUpload, routeUploadedFile} from './lib/fileRouter';
 import type {
   AgentTraceStep,
   FounderAssistResponse,
@@ -137,7 +137,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     () => readLemonUrlState().setupSection,
   );
   const [activeReturnPeriod, setActiveReturnPeriod] = useState<string>(() =>
-    getCurrentReturnPeriod(),
+    getFilingPeriod(),
   );
   const [bootError, setBootError] = useState<string | null>(null);
   const [isBootLoading, setIsBootLoading] = useState(true);
@@ -203,7 +203,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         setActiveReturnPeriod(savedPeriod);
       } else {
         setActiveReturnPeriod((prev) =>
-          isValidReturnPeriod(prev) ? prev : getCurrentReturnPeriod(),
+          isValidReturnPeriod(prev) ? prev : getFilingPeriod(),
         );
       }
     }
@@ -224,7 +224,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       setActiveNav('setup');
       if (params.get('status') === 'success') {
         showToast({
-          body: 'Gmail inbox connected cleanly. You can sync bills or add another inbox.',
+          body: 'Your Gmail inbox is connected. You can now bring in bills.',
           type: 'info',
           uniqueID: 'gmail-oauth-return',
         });
@@ -375,40 +375,28 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             content: `Got ${outcome.filename}. Pair it with your Shopify / courier / gateway sheets in the dialog to match every rupee.`,
           },
         ]);
-      } else if (outcome.kind === 'unsupported') {
-        setTurns((prev) => [
-          ...prev,
-          {
-            id: `a-file-${Date.now()}-${file.name}`,
-            role: 'assistant',
-            content: `${outcome.title} — ${outcome.message}`,
-          },
-        ]);
       } else {
-        const safeEndState =
-          outcome.kind === 'bill' && outcome.bill
-            ? outcome.bill.safe_end_state
-            : outcome.status === 'success'
-              ? 'auto_verified'
-              : outcome.status === 'warning'
-                ? 'needs_review'
-                : 'hard_integrity_block';
+        const notice = describeUpload(outcome);
+        const content = `${notice.title}. ${notice.message}`;
         setTurns((prev) => [
           ...prev,
           {
             id: `a-file-${Date.now()}-${file.name}`,
             role: 'assistant',
-            content: `${outcome.title}. ${outcome.message}`,
+            content,
             cardType: 'file_result',
-            cardData: {
-              status: outcome.status,
-              title: outcome.title,
-              message: outcome.message,
-              safe_end_state: safeEndState,
-            },
-            caDetails: outcome.caDetails,
+            cardData: {status: notice.status, is_in_todo: notice.isInTodo},
+            caDetails: outcome.kind === 'unsupported' ? undefined : outcome.caDetails,
           },
         ]);
+        if (activeNav !== 'ask') {
+          // The chat is not on screen, so say it where the founder is.
+          showToast({
+            body: content,
+            type: notice.status === 'error' ? 'error' : 'info',
+            uniqueID: `upload-${file.name}`,
+          });
+        }
       }
     }
     setIsBusy(false);
@@ -427,7 +415,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     chatHydratedRef.current = false;
     periodTouchedRef.current = false;
     setTurns([]);
-    setActiveReturnPeriod(getCurrentReturnPeriod());
+    setActiveReturnPeriod(getFilingPeriod());
     await refreshState();
     showToast({body: message, type: 'info', uniqueID: 'company-switch-ok'});
   }
@@ -436,7 +424,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     chatHydratedRef.current = false;
     periodTouchedRef.current = false;
     setTurns([]);
-    setActiveReturnPeriod(getCurrentReturnPeriod());
+    setActiveReturnPeriod(getFilingPeriod());
     await refreshState();
   }
 
@@ -455,7 +443,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     chatHydratedRef.current = false;
     periodTouchedRef.current = false;
     setTurns([]);
-    setActiveReturnPeriod(getCurrentReturnPeriod());
+    setActiveReturnPeriod(getFilingPeriod());
     showToast({
       body: 'Back to your own business. Your books are exactly where you left them.',
       type: 'info',
@@ -592,7 +580,6 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
           ) : (
             <AskLemonPage
               profile={inbox.brand_profile}
-              isSampleMode={workspace.seeded}
               activeReturnPeriod={activeReturnPeriod}
               onChangeReturnPeriod={handleChangeReturnPeriod}
               turns={turns}
@@ -617,7 +604,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
           <TodoInboxPage
             inbox={inbox}
             onMutated={refreshState}
-            onJumpToMoneyTab={(tab, helper) => {
+            onJumpToMoneyTab={(tab, helper, returnPeriod) => {
+              if (returnPeriod) {
+                handleChangeReturnPeriod(returnPeriod);
+              }
               setMoneyTab(tab);
               setActiveHelper(helper ?? null);
               setActiveNav('money');
@@ -639,6 +629,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             onDropFiles={(files) => void handleDropFiles(files)}
             onMutated={refreshState}
             onJumpToNav={(dest) => setActiveNav(dest)}
+            onOpenSetup={(section) => {
+              setSetupSection(section);
+              setActiveNav('setup');
+            }}
           />
         )}
 

@@ -17,20 +17,22 @@ from __future__ import annotations
 import sqlite3
 import threading
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from src.db.bank_flows import load_bank_flows
 from src.db.base import DatabaseCore, MAX_BACKUP_ZIP_BYTES, RATE_PRECISION, ZERO, _new_id, _new_uuid_id, _now_iso, resolve_default_db_path
 from src.db.bills_repo import BillsRepository
 from src.db.company_repo import CompanyRepository
 from src.db.filing_repo import FilingRepository, _format_cn_number, _normalize_cn_financial_year, _row_to_sku_override, _sanitize_cn_prefix
+from src.db.gstr2b_check import list_gstr2b_months as _list_gstr2b_months
 from src.db.integrations_repo import IntegrationsRepository
 from src.db.migrations import DEFAULT_COMPANY_ID
 from src.db.tds_repo import TDSRepository, _row_to_tds_entry_record
 from src.db.workspace_repo import WorkspaceRepository
-from src.schemas import BankReconResult, BankReconRunRecord, BrandProfile, BrandProfileUpdateRequest, BrowserSessionState, ChatCitation, ChatMessageRecord, CompanyCreateRequest, CompanyGSTINCreateRequest, CompanyGSTINRecord, CompanyRecord, GSTR2BReconResult, GSPOutwardSupplyLine, MarketplaceSalesRunRecord, MultiChannelReconResult, OpeningCreditLedgerRecord, PurchaseBillDraft, PurchaseBillResult, RazorpaySettlement, SKUHsnOverrideRecord, SKUHsnOverrideUpsertRequest, SalesReconSummary, ShiprocketShipment, ShopifyOrder, StoredPurchaseBill, TDSCheckResult, TDSRegisterCreateRequest, TDSRegisterEntryRecord, TDSSection, TDSVendorFYSummary, WorkspaceBillApproveRequest, WorkspaceGSTR2BSnapshot, WorkspaceSalesSnapshot, WorkspaceStateResponse
+from src.schemas import BankReconResult, BankReconRunRecord, BrandProfile, BrandProfileUpdateRequest, BrowserSessionState, ChatCitation, ChatMessageRecord, CompanyCreateRequest, CompanyGSTINCreateRequest, CompanyGSTINRecord, CompanyRecord, CreditNote, ExpectedBankFlow, GSPOutwardSupplyLine, GSTR2BReconResult, MarketplacePayout, MarketplaceSalesRunRecord, MultiChannelReconResult, OpeningCreditLedgerRecord, PurchaseBillDraft, PurchaseBillResult, RazorpaySettlement, ReconciliationException, SKUHsnOverrideRecord, SKUHsnOverrideUpsertRequest, SalesOrderFixRequest, SalesProduct, SalesReconSummary, ShiprocketShipment, ShopifyOrder, StoredPurchaseBill, TDSCheckResult, TDSRegisterCreateRequest, TDSRegisterEntryRecord, TDSSection, TDSVendorFYSummary, WorkspaceBillApproveRequest, WorkspaceGSTR2BSnapshot, WorkspaceSalesMonth, WorkspaceSalesSnapshot, WorkspaceStateResponse
 from typing import Any
 
 __all__ = [
@@ -149,6 +151,10 @@ class WorkspaceStore:
         return self.tds.delete_tds_entry(entry_id, company_id=company_id, actor=actor)
     def get_latest_sales_summary(self, *, return_period: str, company_id: str | None=None) -> tuple[SalesReconSummary, date, str] | None:
         return self.filing.get_latest_sales_summary(return_period=return_period, company_id=company_id)
+    def list_sales_months(self, *, company_id: str | None=None, selected: str='', limit: int=24) -> list[WorkspaceSalesMonth]:
+        return self.filing.list_sales_months(company_id=company_id, selected=selected, limit=limit)
+    def list_gstr2b_months(self, *, company_id: str | None=None, limit: int=24, today: date | None=None) -> list[WorkspaceGSTR2BSnapshot]:
+        return _list_gstr2b_months(self._db, company_id=company_id, limit=limit, today=today)
     def get_latest_gstr2b_run(self, *, return_period: str, company_id: str | None=None) -> tuple[GSTR2BReconResult, str, str] | None:
         return self.filing.get_latest_gstr2b_run(return_period=return_period, company_id=company_id)
     def get_period_stored_bills(self, *, return_period: str, company_id: str | None=None) -> list[StoredPurchaseBill]:
@@ -179,8 +185,6 @@ class WorkspaceStore:
         return self._db._load_drafts_with_meta(conn, company_id=company_id, return_period=return_period)
     def _reconcile_and_sync_bills(self, conn: sqlite3.Connection, *, company_id: str=DEFAULT_COMPANY_ID, profile: BrandProfile, booking_date: date | None=None, now: str | None=None) -> list[PurchaseBillDraft]:
         return self.bills.reconcile_and_sync_bills(conn, company_id=company_id, profile=profile, booking_date=booking_date, now=now)
-    def _refresh_latest_gstr2b_if_present(self, conn: sqlite3.Connection, *, company_id: str=DEFAULT_COMPANY_ID, profile: BrandProfile, drafts: list[PurchaseBillDraft], booking_date: date | None=None, return_period: str | None=None) -> None:
-        return self.bills.refresh_latest_gstr2b_if_present(conn, company_id=company_id, profile=profile, drafts=drafts, booking_date=booking_date, return_period=return_period)
     def update_brand_profile(self, req: BrandProfileUpdateRequest, *, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:
         return self.companies.update_brand_profile(req, company_id=company_id, actor=actor)
     def _check_unique_vendor_invoice_conflict(self, conn: sqlite3.Connection, *, company_id: str, vendor_gstin: str, invoice_no: str, invoice_fy: str, exclude_bill_id: str) -> str | None:
@@ -193,22 +197,48 @@ class WorkspaceStore:
         return self.bills.delete_purchase_bill(bill_id, company_id=company_id, actor=actor)
     def save_sales_recon(self, summary: SalesReconSummary, *, seller_state: str, recon_date: date, return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> WorkspaceSalesSnapshot:
         return self.filing.save_sales_recon(summary, seller_state=seller_state, recon_date=recon_date, return_period=return_period, company_id=company_id, actor=actor)
-    def merge_sales_orders_and_reconcile(self, *, orders: list[ShopifyOrder], shipments: list[ShiprocketShipment], settlements: list[RazorpaySettlement], seller_state: str, recon_date: date, explicit_return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> tuple[str, list[str], dict[str, int], dict[str, SalesReconSummary]]:
-        return self.filing.merge_sales_orders_and_reconcile(orders=orders, shipments=shipments, settlements=settlements, seller_state=seller_state, recon_date=recon_date, explicit_return_period=explicit_return_period, company_id=company_id, actor=actor)
+    def merge_sales_orders_and_reconcile(self, *, orders: list[ShopifyOrder], shipments: list[ShiprocketShipment], settlements: list[RazorpaySettlement], seller_state: str, recon_date: date, explicit_return_period: str | None=None, company_id: str | None=None, actor: str='founder', replace_old_months: bool=False) -> tuple[str, list[str], dict[str, int], dict[str, SalesReconSummary]]:
+        return self.filing.merge_sales_orders_and_reconcile(orders=orders, shipments=shipments, settlements=settlements, seller_state=seller_state, recon_date=recon_date, explicit_return_period=explicit_return_period, company_id=company_id, actor=actor, replace_old_months=replace_old_months)
+    def recalculate_sales_months(self, periods: Iterable[str] | None=None, *, company_id: str | None=None, actor: str='founder') -> dict[str, SalesReconSummary]:
+        return self.filing.recalculate_sales_months(periods, company_id=company_id, actor=actor)
+    def list_credit_notes_by_month(self, *, company_id: str | None=None) -> dict[str, list[CreditNote]]:
+        return self.filing.list_credit_notes_by_month(company_id=company_id)
+    def list_credit_notes_for_month(self, return_period: str, *, company_id: str | None=None) -> tuple[list[CreditNote], list[ReconciliationException]]:
+        return self.filing.list_credit_notes_for_month(return_period, company_id=company_id)
+    def save_sales_order_fixes(self, req: SalesOrderFixRequest, *, company_id: str | None=None, actor: str='founder') -> tuple[int, list[str], dict[str, SalesReconSummary]]:
+        return self.filing.save_sales_order_fixes(req, company_id=company_id, actor=actor)
+    def list_sales_order_fixes(self, *, company_id: str | None=None) -> list[dict[str, Any]]:
+        return self.filing.list_sales_order_fixes(company_id=company_id)
+    def list_sales_orders_for_ui(self, return_period: str='', order_ids: list[str] | None=None, *, company_id: str | None=None) -> list[dict[str, Any]]:
+        return self.filing.list_sales_orders_for_ui(return_period, order_ids, company_id=company_id)
+    def get_sales_products(self, return_period: str='', *, company_id: str | None=None) -> list[SalesProduct]:
+        return self.filing.get_sales_products(return_period, company_id=company_id)
+    def periods_containing_products(self, product_keys: Iterable[str] | str, *, company_id: str | None=None) -> list[str]:
+        return self.filing.periods_containing_products(product_keys, company_id=company_id)
     def save_bank_recon_run(self, result: BankReconResult, *, opening_balance: Decimal, return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> BankReconRunRecord:
         return self.filing.save_bank_recon_run(result, opening_balance=opening_balance, return_period=return_period, company_id=company_id, actor=actor)
     def list_bank_recon_runs(self, *, company_id: str | None=None, return_period: str='', limit: int=20) -> list[BankReconRunRecord]:
         return self.filing.list_bank_recon_runs(company_id=company_id, return_period=return_period, limit=limit)
-    def save_marketplace_sales_run(self, *, channel: str, return_period: str, summary: MultiChannelReconResult, outward_lines: list[GSPOutwardSupplyLine] | tuple[GSPOutwardSupplyLine, ...], company_id: str | None=None, actor: str='founder') -> MarketplaceSalesRunRecord:
-        return self.filing.save_marketplace_sales_run(channel=channel, return_period=return_period, summary=summary, outward_lines=outward_lines, company_id=company_id, actor=actor)
+    def save_marketplace_sales_run(self, *, channel: str, return_period: str, summary: MultiChannelReconResult | None=None, outward_lines: list[GSPOutwardSupplyLine] | tuple[GSPOutwardSupplyLine, ...] = (), company_id: str | None=None, actor: str='founder', gst_problems: list[ReconciliationException] | tuple[ReconciliationException, ...] = (), invoices_total: int | None=None, invoices_included: int | None=None, payouts: Sequence[MarketplacePayout] = ()) -> MarketplaceSalesRunRecord:
+        return self.filing.save_marketplace_sales_run(channel=channel, return_period=return_period, summary=summary, outward_lines=outward_lines, company_id=company_id, actor=actor, gst_problems=gst_problems, invoices_total=invoices_total, invoices_included=invoices_included, payouts=payouts)
+    def bank_flows_for(self, first_day: date, last_day: date, company_id: str | None=None) -> tuple[ExpectedBankFlow, ...]:
+        return load_bank_flows(self._db, first_day, last_day, company_id)
     def list_marketplace_sales_runs(self, *, company_id: str | None=None, return_period: str='', channel: str='', limit: int=50) -> list[MarketplaceSalesRunRecord]:
         return self.filing.list_marketplace_sales_runs(company_id=company_id, return_period=return_period, channel=channel, limit=limit)
+    def get_period_marketplace_sales(self, return_period: str, *, company_id: str | None=None) -> dict[str, list[GSPOutwardSupplyLine]]:
+        return self.filing.get_period_marketplace_sales(return_period, company_id=company_id)
     def get_period_marketplace_outward_lines(self, return_period: str, *, company_id: str | None=None) -> list[GSPOutwardSupplyLine]:
         return self.filing.get_period_marketplace_outward_lines(return_period, company_id=company_id)
+    def get_period_marketplace_status(self, return_period: str, *, company_id: str | None=None) -> dict[str, Any]:
+        return self.filing.get_period_marketplace_status(return_period, company_id=company_id)
+    def delete_marketplace_month(self, channel: str, return_period: str, *, company_id: str | None=None, actor: str='founder') -> int:
+        return self.filing.delete_marketplace_month(channel, return_period, company_id=company_id, actor=actor)
     def clear_company_aux_runs(self, company_id: str) -> None:
         self.filing.clear_company_aux_runs(company_id)
     def save_gstr2b_recon(self, gstr2b_json: str, recon: GSTR2BReconResult, *, return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> WorkspaceGSTR2BSnapshot:
         return self.filing.save_gstr2b_recon(gstr2b_json, recon, return_period=return_period, company_id=company_id, actor=actor)
+    def set_bill_credit_choice(self, bill_id: str, return_period: str, choice: str, *, company_id: str | None=None, actor: str='founder') -> PurchaseBillDraft:
+        return self.bills.set_bill_credit_choice(bill_id, return_period, choice, company_id=company_id, actor=actor)
     def append_chat_exchange(self, user_text: str, assistant_text: str, *, mode: str='deterministic_grounded', citations: tuple[ChatCitation, ...]=(), ai_cost_inr: Decimal=ZERO, company_id: str | None=None) -> tuple[ChatMessageRecord, ChatMessageRecord]:
         return self.integrations.append_chat_exchange(user_text, assistant_text, mode=mode, citations=citations, ai_cost_inr=ai_cost_inr, company_id=company_id)
     def reset_preview(self, *, company_id: str | None=None) -> dict[str, Any]:
@@ -222,8 +252,8 @@ class WorkspaceStore:
         return ws
     def seed_workspace(self, *, brand_profile: BrandProfile, bills: list[PurchaseBillDraft], sales_summary: SalesReconSummary, sales_recon_date: date, gstr2b_json: str, booking_date: date | None=None, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:
         return self.workspace.seed_workspace(brand_profile=brand_profile, bills=bills, sales_summary=sales_summary, sales_recon_date=sales_recon_date, gstr2b_json=gstr2b_json, booking_date=booking_date, company_id=company_id, actor=actor)
-    def seed_sample_workspace(self, *, brand_profile: BrandProfile, bills: list[PurchaseBillDraft], sales_summary: SalesReconSummary, sales_recon_date: date, gstr2b_json: str, booking_date: date | None=None, actor: str='founder') -> WorkspaceStateResponse:
-        return self.workspace.seed_sample_workspace(brand_profile=brand_profile, bills=bills, sales_summary=sales_summary, sales_recon_date=sales_recon_date, gstr2b_json=gstr2b_json, booking_date=booking_date, actor=actor)
+    def seed_sample_workspace(self, *, brand_profile: BrandProfile, bills: list[PurchaseBillDraft], sales_summary: SalesReconSummary, sales_recon_date: date, gstr2b_json: str, orders: Sequence[ShopifyOrder]=(), shipments: Sequence[ShiprocketShipment]=(), settlements: Sequence[RazorpaySettlement]=(), booking_date: date | None=None, actor: str='founder') -> WorkspaceStateResponse:
+        return self.workspace.seed_sample_workspace(brand_profile=brand_profile, bills=bills, sales_summary=sales_summary, sales_recon_date=sales_recon_date, gstr2b_json=gstr2b_json, orders=orders, shipments=shipments, settlements=settlements, booking_date=booking_date, actor=actor)
     def leave_sample_workspace(self, *, actor: str='founder') -> WorkspaceStateResponse:
         return self.workspace.leave_sample_workspace(actor=actor)
     def remove_sample_entries(self, *, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:

@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from checks.lint_ai_boundary import find_ai_boundary_violations
 from src.ai.gmail_connector import ComposioGmailClient
 from src.ai.imap_connector import (
@@ -21,6 +22,7 @@ from src.ai.imap_connector import (
     _format_imap_since,
     _sanitize_attachment_filename,
     _sanitize_imap_error,
+    plain_mail_error,
 )
 from src.api.main import (
     _build_approved_sample_drafts,
@@ -37,6 +39,7 @@ from src.api.main import (
     set_imap_client,
     set_workspace_store,
 )
+from src.api.routers.bills import _sync_summary
 from src.db.store import WorkspaceStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,6 +89,9 @@ def _build_mime_message(
     maintype, subtype = mime_type.split("/", 1)
     msg.add_attachment(payload, maintype=maintype, subtype=subtype, filename=filename)
     return msg.as_bytes()
+
+
+setUpModule = hold_december_2026
 
 
 class _FakeIMAPConnection:
@@ -353,8 +359,16 @@ class TestC1bRoutersUiAndImap(unittest.TestCase):
         self.assertFalse(res.connected)
         self.assertNotIn("my secret app pw", res.plain_english_message)
         self.assertNotIn("mysecretapppw", res.plain_english_message)
-        self.assertIn("[redacted]", res.plain_english_message)
+        self.assertIn("did not accept the email address", res.plain_english_message)
         self.assertEqual(created[0].logout_calls, 1)
+
+        for error, expected in (
+            (imaplib.IMAP4.error("SELECT failed near mysecretapppw"), "error: SELECT failed near [redacted]"),
+            (imaplib.IMAP4.abort("command: LOGIN => socket error: EOF"), "could not reach the mail server"),
+            (TimeoutError("timed out"), "could not reach the mail server"),
+        ):
+            with self.subTest(error=str(error)):
+                self.assertIn(expected, plain_mail_error(error, secret="my secret app pw"))
 
         self.assertEqual(
             _format_imap_since(0, today=__import__("datetime").date(2026, 11, 17)),
@@ -463,6 +477,11 @@ class TestC1bRoutersUiAndImap(unittest.TestCase):
                 self.assertEqual(body1["unsupported_skipped_count"], 1)
                 self.assertEqual(body1["auto_verified_count"], 1)
                 self.assertIn("IMAP SINCE", body1["query_used"])
+                self.assertEqual(
+                    body1["plain_english_summary"],
+                    "Lemon looked at 2 emails of the last 30 days and added 1 bill: 1 booked. "
+                    "1 file could not be read. Lemon reads PDF, photo and text files up to 10 MB.",
+                )
 
                 ws = api.get("/api/v1/workspace/state").json()
                 self.assertEqual(ws["total_bills"], 1)
@@ -612,6 +631,37 @@ class TestC1bRoutersUiAndImap(unittest.TestCase):
                 set_gmail_client(None)
                 set_workspace_store(None)
 
+    def test_the_summary_of_an_inbox_search_counts_in_plain_words(self) -> None:
+        nothing = dict.fromkeys(
+            ("added", "booked", "waiting", "with_error", "already_saved", "left_out", "unreadable"), 0
+        )
+        for counts, expected in (
+            (
+                {"emails": 1},
+                "Lemon looked at 1 email of the last 90 days and found no bill. Try a longer time, "
+                "or search for a supplier's name.",
+            ),
+            (
+                {"emails": 9, "added": 6, "booked": 3, "waiting": 2, "with_error": 1},
+                "Lemon looked at 9 emails of the last 90 days and added 6 bills: 3 booked, "
+                "2 waiting for your OK in To-Do, 1 with an error in To-Do.",
+            ),
+            (
+                {"emails": 4, "already_saved": 1, "left_out": 1},
+                "Lemon looked at 4 emails of the last 90 days. No new bill was found. 1 file was "
+                "already saved. 1 file was left out, because Lemon found no GST bill for your "
+                "company in it.",
+            ),
+            (
+                {"emails": 4, "already_saved": 2, "left_out": 3},
+                "Lemon looked at 4 emails of the last 90 days. No new bill was found. 2 files were "
+                "already saved. 3 files were left out, because Lemon found no GST bill for your "
+                "company in them.",
+            ),
+        ):
+            with self.subTest(counts=counts):
+                self.assertEqual(_sync_summary(days_back=90, **{**nothing, **counts}), expected)
+
     def test_imap_sync_auth_failure_scrubs_password_and_reports_sync_error(self) -> None:
         secret = "my-secret-app-pw"
 
@@ -649,8 +699,7 @@ class TestC1bRoutersUiAndImap(unittest.TestCase):
                 result = body.get("result", body)
                 self.assertEqual(result["mode"], "sync_error")
                 summary = result["plain_english_summary"]
-                self.assertIn("AUTHENTICATIONFAILED", summary)
-                self.assertIn("[redacted]", summary)
+                self.assertIn("did not accept the email address or the app password", summary)
                 self.assertNotIn(secret, summary)
                 self.assertNotIn(secret, resp.text)
                 self.assertTrue(created)

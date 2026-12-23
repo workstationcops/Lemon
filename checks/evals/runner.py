@@ -6,10 +6,12 @@ import argparse
 import json
 import sys
 from collections import defaultdict
+from datetime import date
 from pathlib import Path
 
 from checks.evals.base import EvalCase, EvalReport, TrialResult
 from checks.evals.suites.gst_d2c_suite import VALID_SAFE_STATES, grade_case
+from checks.fixed_day import today_is
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MANIFEST = ROOT / "datasets" / "dev_corpus_manifest.json"
@@ -30,6 +32,8 @@ def load_manifest(manifest_path: Path) -> list[EvalCase]:
     ]
 
 
+# The golden cases are books of December 2026, so they run on a day of that month.
+@today_is(date(2026, 12, 20))
 def run_evals(
     manifest_path: Path = DEFAULT_MANIFEST,
     lock_path: Path = DEFAULT_LOCK,

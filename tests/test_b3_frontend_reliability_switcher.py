@@ -15,6 +15,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import app, set_workspace_store
 from src.db.store import WorkspaceStore
 from src.schema import (
@@ -47,6 +48,9 @@ def _function_body(source: str, start_marker: str) -> str:
     rest = source[start + len(start_marker) :]
     next_export = re.search(r"\nexport (?:async )?function ", rest)
     return source[start : start + len(start_marker) + (next_export.start() if next_export else len(rest))]
+
+
+setUpModule = hold_december_2026
 
 
 class TestB3DynamicDatesAndSchemaDefaults(unittest.TestCase):
@@ -91,7 +95,7 @@ class TestB3DynamicDatesAndSchemaDefaults(unittest.TestCase):
             channel=SalesChannel.AMAZON_IN,
             tax_report_csv="a,b\n1,2",
         )
-        self.assertEqual(marketplace.return_period, default_return_period())
+        self.assertIsNone(marketplace.return_period)
         self.assertEqual(marketplace.recon_date, today)
 
         roc = ROCComplianceRequest()
@@ -101,7 +105,8 @@ class TestB3DynamicDatesAndSchemaDefaults(unittest.TestCase):
         self.assertEqual(dir3.as_of_date, today)
 
         browser = BrowserSessionStartRequest(
-            portal_type=BrowserPortalType.GST_GSTR2B_DOWNLOAD
+            portal_type=BrowserPortalType.GST_GSTR2B_DOWNLOAD,
+            brand_name="Test Brand",
         )
         self.assertEqual(browser.return_period, default_return_period())
 
@@ -570,6 +575,13 @@ class TestB3FrontendReliabilityAndWiring(unittest.TestCase):
             "pages/MonthlyFilingTab.tsx",
             "pages/MoneyAndTaxPage.tsx",
             "pages/HelpersTab.tsx",
+            "features/helpers/AdsSoftwareHelper.tsx",
+            "features/helpers/DeadlinesHelper.tsx",
+            "features/helpers/InvoiceHelper.tsx",
+            "features/helpers/LaunchHelper.tsx",
+            "features/helpers/PriceHelper.tsx",
+            "features/helpers/ProductCodesHelper.tsx",
+            "components/ProductTypePicker.tsx",
             "pages/AskLemonPage.tsx",
             "components/AppErrorBoundary.tsx",
             "components/CompanySwitcherDialog.tsx",
@@ -597,7 +609,7 @@ class TestB3FrontendReliabilityAndWiring(unittest.TestCase):
             "prepareMonthlyFiling",
             "getOpeningCreditLedger",
             "saveOpeningCreditLedger",
-            "hasImsOverrides",
+            "saveCreditChoice",
             "GSTR-1 Offline JSON",
             "GSTR-3B Offline JSON",
             "Tally Prime XML",
@@ -609,8 +621,15 @@ class TestB3FrontendReliabilityAndWiring(unittest.TestCase):
             self.assertIn(token, monthly_source)
 
         setup_source = (FRONTEND_SRC / "pages" / "SetupPage.tsx").read_text(encoding="utf-8")
-        helper_source = (FRONTEND_SRC / "pages" / "HelpersTab.tsx").read_text(encoding="utf-8")
-        for source in (setup_source, monthly_source, helper_source):
+        helper_source = (FRONTEND_SRC / "features" / "helpers" / "DeadlinesHelper.tsx").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Download Complete CA Audit Pack (.zip)", helper_source)
+        self.assertIn(
+            "Yearly deadlines and CA pack",
+            (FRONTEND_SRC / "pages" / "HelpersTab.tsx").read_text(encoding="utf-8"),
+        )
+        for source in (setup_source, monthly_source):
             self.assertIn("Download Complete CA Audit Pack (.zip)", source)
             self.assertIn("ROC Deadline Tracker & CA Audit Data Room", source)
         self.assertIn("does not file forms directly on the MCA portal", setup_source)
@@ -649,7 +668,7 @@ class TestB3FrontendReliabilityAndWiring(unittest.TestCase):
         )
         self.assertIn("}, [activeReturnPeriod]);", setup_source)
         self.assertIn(
-            "return_period: activeReturnPeriod || getCurrentReturnPeriod(),",
+            "const result = await downloadCaFile(format, activeReturnPeriod);",
             setup_source,
         )
         self.assertGreaterEqual(setup_source.count("await onWorkspaceReplaced();"), 3)

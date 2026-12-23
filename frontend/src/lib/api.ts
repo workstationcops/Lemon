@@ -9,6 +9,10 @@ import type {
   CompanyGSTINCreatePayload,
   CompanyGSTINRecord,
   CompanyRecord,
+  CreditChoice,
+  CreditChoicesResponse,
+  FounderInboxResponse,
+  FxQuoteResponse,
   OpeningCreditLedgerRecord,
   OpeningCreditLedgerUpdatePayload,
   ResetPreviewResponse,
@@ -23,11 +27,20 @@ import type {
   HsnOverrideUpsertPayload,
   MarketplaceImportPayload,
   MarketplaceImportResponse,
+  MarketplaceRunsResponse,
+  MonthOverview,
+  SalesOrderFix,
+  SalesOrdersResponse,
+  SalesProductsResponse,
+  SalesProductUpdate,
+  SalesSaveResult,
   WorkspaceBackupDownloadResult,
   WorkspaceCompaniesResponse,
   WorkspaceRestoreResponse,
   WorkspaceStateResponse,
 } from './types';
+import {readableSentence} from './constants';
+import {latestRuns} from './marketplaces';
 
 export interface ApiResult<T = Record<string, unknown>> {
   ok: boolean;
@@ -53,7 +66,34 @@ function httpErrorDetail(status: number): string {
   return `Lemon returned an unexpected error (HTTP ${status}).`;
 }
 
-function unwrapPayload<T>(raw: unknown): {safeEndState: SafeEndState; data: T; error?: string} {
+/** Fields that hold sentences for the founder. Values that are calculated or sent back are never here. */
+const SENTENCE_FIELD = new RegExp(
+  '^(error|narration|plain_reason|pause_reason|rupee_impact_label|plain_english\\w*' +
+    '|warnings|validation_errors|mandatory_reasons|orders_excluded_reasons|open_points' +
+    '|portal_steps|money_notes|payout_notes|excluded_bill_notes)$',
+);
+
+/** Writes amounts and dates in every sentence of an answer the way the screen does. */
+function withReadableSentences(value: unknown, isSentence = false): unknown {
+  if (typeof value === 'string') {
+    return isSentence ? readableSentence(value) : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => withReadableSentences(item, isSentence));
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        withReadableSentences(item, SENTENCE_FIELD.test(key)),
+      ]),
+    );
+  }
+  return value;
+}
+
+function unwrapPayload<T>(answer: unknown): {safeEndState: SafeEndState; data: T; error?: string} {
+  const raw = withReadableSentences(answer);
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
     if ('result' in obj && obj.result && typeof obj.result === 'object') {
@@ -247,7 +287,7 @@ export async function apiPostRaw<T = Record<string, unknown>>(
       }
     }
     if (raw && typeof raw === 'object') {
-      const obj = raw as Record<string, unknown>;
+      const obj = withReadableSentences(raw) as Record<string, unknown>;
       const state =
         (obj.safe_end_state as SafeEndState) || (res.ok ? 'auto_verified' : 'needs_review');
       const error =
@@ -276,15 +316,20 @@ export async function apiPostRaw<T = Record<string, unknown>>(
   }
 }
 
-export async function apiDelete<T = Record<string, unknown>>(path: string): Promise<ApiResult<T>> {
+export async function apiDelete<T = Record<string, unknown>>(
+  path: string,
+  body?: unknown,
+): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
       fetch(path, {
         method: 'DELETE',
         headers: {
           Accept: 'application/json',
+          ...(body !== undefined ? {'Content-Type': 'application/json'} : {}),
           ...(token ? {[CSRF_HEADER]: token} : {}),
         },
+        ...(body !== undefined ? {body: JSON.stringify(body)} : {}),
       });
 
     let res = await send(await ensureCsrfToken());
@@ -507,6 +552,22 @@ export async function prepareMonthlyFiling(
     `/api/v1/filing/prepare/${encodeURIComponent(returnPeriod)}`,
     payload,
   );
+}
+
+export async function getCreditChoices(
+  returnPeriod: string,
+): Promise<ApiResult<CreditChoicesResponse>> {
+  return apiGet<CreditChoicesResponse>(
+    `/api/v1/filing/credit-choices/${encodeURIComponent(returnPeriod)}`,
+  );
+}
+
+export async function saveCreditChoice(payload: {
+  bill_id: string;
+  return_period: string;
+  choice: CreditChoice;
+}): Promise<ApiResult<{error?: string}>> {
+  return apiPost<{error?: string}>('/api/v1/filing/credit-choice', payload);
 }
 
 export async function listWorkspaceCompanies(): Promise<ApiResult<WorkspaceCompaniesResponse>> {
@@ -817,6 +878,88 @@ export async function deleteHsnOverride(
   const query = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
   return apiDelete<{status?: string; sku?: string; error?: string}>(
     `/api/v1/hsn/overrides/${encodeURIComponent(sku)}${query}`,
+  );
+}
+
+export async function listSalesOrders(
+  returnPeriod: string,
+  orderIds: string[],
+): Promise<ApiResult<SalesOrdersResponse>> {
+  const params = new URLSearchParams({
+    return_period: returnPeriod,
+    order_ids: orderIds.join(','),
+  });
+  return apiGet<SalesOrdersResponse>(`/api/v1/workspace/sales/orders?${params.toString()}`);
+}
+
+export async function saveSalesOrderFixes(
+  fixes: SalesOrderFix[],
+): Promise<ApiResult<SalesSaveResult>> {
+  return apiPost<SalesSaveResult>('/api/v1/workspace/sales/order-fixes', {fixes});
+}
+
+export async function listSalesProducts(
+  returnPeriod?: string,
+): Promise<ApiResult<SalesProductsResponse>> {
+  const query = returnPeriod ? `?return_period=${encodeURIComponent(returnPeriod)}` : '';
+  return apiGet<SalesProductsResponse>(`/api/v1/workspace/sales/products${query}`);
+}
+
+export async function saveSalesProducts(
+  items: SalesProductUpdate[],
+): Promise<ApiResult<SalesSaveResult>> {
+  return apiPost<SalesSaveResult>('/api/v1/workspace/sales/products', {items});
+}
+
+export async function lookupFxRate(
+  currency: string,
+  asOf?: string,
+): Promise<ApiResult<FxQuoteResponse>> {
+  const params = new URLSearchParams({currency});
+  if (asOf) {
+    params.set('as_of', asOf);
+  }
+  return apiGet<FxQuoteResponse>(`/api/v1/fx/usd-inr?${params.toString()}`);
+}
+
+export async function listMarketplaceRuns(
+  returnPeriod?: string,
+): Promise<ApiResult<MarketplaceRunsResponse>> {
+  const query = returnPeriod ? `?return_period=${encodeURIComponent(returnPeriod)}` : '';
+  return apiGet<MarketplaceRunsResponse>(`/api/v1/multichannel/runs${query}`);
+}
+
+export async function loadMonthOverview(
+  period: string,
+): Promise<{month: MonthOverview | null; error: string}> {
+  const query = `?return_period=${encodeURIComponent(period)}`;
+  const [inbox, workspace, marketplaces] = await Promise.all([
+    apiGet<FounderInboxResponse>(`/api/v1/founder/inbox${query}`),
+    apiGet<WorkspaceStateResponse>(`/api/v1/workspace/state${query}`),
+    listMarketplaceRuns(period),
+  ]);
+  const failed = [inbox, workspace, marketplaces].find((res) => !res.ok);
+  if (failed) {
+    return {month: null, error: failed.error || 'Could not load this month.'};
+  }
+  return {
+    month: {
+      period,
+      inbox: inbox.data,
+      workspace: workspace.data,
+      marketplaces: latestRuns(marketplaces.data.runs ?? []),
+    },
+    error: '',
+  };
+}
+
+export async function deleteMarketplaceRun(
+  channel: string,
+  returnPeriod: string,
+): Promise<ApiResult<{status?: string; error?: string}>> {
+  return apiDelete<{status?: string; error?: string}>(
+    `/api/v1/multichannel/runs/${encodeURIComponent(channel)}/${encodeURIComponent(returnPeriod)}`,
+    {confirm: true},
   );
 }
 

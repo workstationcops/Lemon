@@ -43,7 +43,38 @@ _BOOK_QUERIES: tuple[str, ...] = (
     "SELECT COUNT(*) FROM credit_note_sequences WHERE company_id = ?",
     "SELECT COUNT(*) FROM electronic_credit_ledger_opening WHERE company_id = ?",
     "SELECT COUNT(*) FROM gmail_synced_attachments WHERE company_id = ?",
+    "SELECT COUNT(*) FROM sales_orders WHERE company_id = ?",
+    "SELECT COUNT(*) FROM sales_shipments WHERE company_id = ?",
+    "SELECT COUNT(*) FROM sales_settlements WHERE company_id = ?",
+    "SELECT COUNT(*) FROM bank_recon_runs WHERE company_id = ?",
+    "SELECT COUNT(*) FROM marketplace_sales_runs WHERE company_id = ?",
+    "SELECT COUNT(*) FROM sales_order_fixes WHERE company_id = ?",
+    "SELECT COUNT(*) FROM sales_credit_note_numbers WHERE company_id = ?",
 )
+
+# Orders, parcels and payments that the sample itself saved.
+_SEEDED_SALES_QUERIES: tuple[str, ...] = (
+    "SELECT COUNT(*) FROM sales_orders AS s JOIN audit_events AS a "
+    "ON a.company_id = s.company_id AND a.created_at = s.updated_at "
+    "WHERE s.company_id = ? AND a.action = 'workspace_seeded'",
+    "SELECT COUNT(*) FROM sales_shipments AS s JOIN audit_events AS a "
+    "ON a.company_id = s.company_id AND a.created_at = s.updated_at "
+    "WHERE s.company_id = ? AND a.action = 'workspace_seeded'",
+    "SELECT COUNT(*) FROM sales_settlements AS s JOIN audit_events AS a "
+    "ON a.company_id = s.company_id AND a.created_at = s.updated_at "
+    "WHERE s.company_id = ? AND a.action = 'workspace_seeded'",
+)
+
+
+def _book_count(conn: sqlite3.Connection, query: str, company_id: str) -> int:
+    """Count one book table, treating a not-yet-created migration table as empty."""
+    try:
+        row = conn.execute(query, (company_id,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return 0
+        raise
+    return int(row[0]) if row is not None else 0
 
 
 @dataclass(frozen=True)
@@ -78,7 +109,7 @@ def is_sample_company(conn: sqlite3.Connection, company_id: str) -> bool:
 
 def has_any_books(conn: sqlite3.Connection, company_id: str) -> bool:
     return any(
-        int(conn.execute(query, (company_id,)).fetchone()[0]) > 0 for query in _BOOK_QUERIES
+        _book_count(conn, query, company_id) > 0 for query in _BOOK_QUERIES
     )
 
 
@@ -213,6 +244,9 @@ def find_sample_entries(conn: sqlite3.Connection, company_id: str) -> SampleEntr
 def has_founder_books(conn: sqlite3.Connection, company_id: str) -> bool:
     """True when a company holds any books row that the sample seed did not create."""
     total = sum(
-        int(conn.execute(query, (company_id,)).fetchone()[0]) for query in _BOOK_QUERIES
+        _book_count(conn, query, company_id) for query in _BOOK_QUERIES
     )
-    return total > find_sample_entries(conn, company_id).count
+    seeded_sales = sum(
+        _book_count(conn, query, company_id) for query in _SEEDED_SALES_QUERIES
+    )
+    return total > find_sample_entries(conn, company_id).count + seeded_sales

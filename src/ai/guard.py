@@ -417,6 +417,7 @@ def ai_status(now: datetime | None = None) -> dict[str, Any]:
         "enabled": state.enabled,
         "consent_given": state.consent_given,
         "consent_at": state.consent_at,
+        "consent_outdated": state.consent_outdated,
         "model_label": model_label(model, thinking),
         "monthly_budget_inr": _money(budget),
         "spent_this_month_inr": _money(spent),

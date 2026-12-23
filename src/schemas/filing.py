@@ -27,6 +27,7 @@ __all__ = [
     "GSPFilingPrepareResult",
     "OpeningCreditLedgerRecord",
     "OpeningCreditLedgerUpdateRequest",
+    "BillCreditChoiceRequest",
     "UnifiedFilingPrepareRequest",
 ]
 
@@ -169,6 +170,7 @@ class GSTR3BCashUtilization(BaseModel):
     closing_itc_cgst: Decimal = Field(default=Decimal("0.00"))
     closing_itc_sgst: Decimal = Field(default=Decimal("0.00"))
     table_4a3_rcm_itc: Decimal = Field(default=Decimal("0.00"))
+    table_4a2_import_services_itc: Decimal = Field(default=Decimal("0.00"))
     table_4a5_eligible_itc: Decimal = Field(default=Decimal("0.00"))
     table_4b2_itc_reversal: Decimal = Field(default=Decimal("0.00"))
     table_4b1_sec_17_5_reversal: Decimal = Field(default=Decimal("0.00"))
@@ -209,6 +211,9 @@ class GSPFilingPrepareRequest(BaseModel):
     )
     rcm_igst: Decimal = Field(
         default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY
+    )
+    rcm_import_services_igst: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
     )
     rcm_cgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
     rcm_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
@@ -263,6 +268,11 @@ class GSPFilingPrepareResult(BaseModel):
     warnings: tuple[str, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()
     plain_english_summary: str = ""
+    negative_liability_igst: Decimal = Field(default=Decimal("0.00"))
+    negative_liability_cgst: Decimal = Field(default=Decimal("0.00"))
+    negative_liability_sgst: Decimal = Field(default=Decimal("0.00"))
+    inter_sup_negative_txval: Decimal = Field(default=Decimal("0.00"))
+    inter_sup_negative_iamt: Decimal = Field(default=Decimal("0.00"))
 
 
 class OpeningCreditLedgerRecord(BaseModel):
@@ -285,6 +295,15 @@ class OpeningCreditLedgerUpdateRequest(BaseModel):
     opening_itc_sgst: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
 
 
+class BillCreditChoiceRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bill_id: str = ""
+    return_period: str = ""
+    choice: str = ""
+    company_id: str | None = None
+
+
 class UnifiedFilingPrepareRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -295,7 +314,6 @@ class UnifiedFilingPrepareRequest(BaseModel):
     opening_itc_cgst: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
     opening_itc_sgst: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=MAX_SAFE_MONEY)
     persist_opening_itc: bool = False
-    ims_records: list[IMSInvoiceRecord] | None = None
     late_adjustments: list[GSPOutwardSupplyLine] = Field(default_factory=list, max_length=500)
     gstr1_already_filed: bool = False
     gstr1a_already_filed: bool = False

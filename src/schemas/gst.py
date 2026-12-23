@@ -6,7 +6,7 @@ Floats are strictly forbidden in this module.
 
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.schemas.common import MAX_SAFE_MONEY, MAX_SAFE_QTY, PaymentMode, SafeEndState, ShipmentStatus, TaxSupplyType, TriageBucket
@@ -21,8 +21,14 @@ __all__ = [
     "ShopifyTaxLine",
     "ShopifyOrderLine",
     "ShopifyOrder",
+    "SalesOrderFix",
+    "SalesOrderFixRequest",
+    "SalesProduct",
+    "SalesProductUpsertItem",
+    "SalesProductsUpdateRequest",
     "ShiprocketShipment",
     "RazorpaySettlement",
+    "CreditNoteTaxLine",
     "CreditNote",
     "SalesReconRequest",
     "RCMCheckRequest",
@@ -132,6 +138,10 @@ class ShopifyOrderLine(BaseModel):
     line_discount: Decimal = Field(default=Decimal("0.00"))
     hsn_code: str = ""
     tax_rate_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
+    # Shopify's "Lineitem taxable": was the product taxable when it was ordered?
+    taxable: bool | None = None
+    # GST taken out of a price that was shown without GST (founder's answer "GST is due").
+    gst_from_price: Decimal = Field(default=Decimal("0.00"))
 
 
 class ShopifyOrder(BaseModel):
@@ -156,13 +166,73 @@ class ShopifyOrder(BaseModel):
     tax_lines: tuple[ShopifyTaxLine, ...] = ()
     subtotal: Decimal = Field(default=Decimal("0.00"))
     shipping: Decimal = Field(default=Decimal("0.00"))
+    shipping_rate_pct: Decimal | None = None
     discount_amount: Decimal = Field(default=Decimal("0.00"))
     taxes: Decimal = Field(default=Decimal("0.00"))
     total: Decimal = Field(default=Decimal("0.00"))
     refunded_amount: Decimal = Field(default=Decimal("0.00"))
     currency: str = "INR"
+    zero_gst_confirmed: bool = False
+    gst_in_price: bool = False
+    charged_gst_confirmed: bool = False
+    export_choice: Literal["", "with_tax", "without_tax"] = ""
+    refund_item: str = ""
     lines: tuple[ShopifyOrderLine, ...] = ()
     notes: str = ""
+
+
+class SalesOrderFix(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    order_id: str
+    buyer_state: str = ""
+    buyer_gstin: str | None = None
+    no_buyer_gstin: bool = False
+    export_choice: str = ""
+    zero_gst_confirmed: bool | None = None
+    gst_in_price: bool | None = None
+    charged_gst_confirmed: bool | None = None
+    refund_item: str = ""
+    clear: bool = False
+
+
+class SalesOrderFixRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    fixes: list[SalesOrderFix] = Field(..., min_length=1, max_length=500)
+    company_id: str | None = None
+
+
+class SalesProduct(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    product_key: str
+    sku: str
+    title: str
+    orders_count: int
+    sales_value: Decimal
+    hsn_code: str
+    hsn_source: str
+    gst_rate_pct: Decimal | None = None
+    needs_code: bool
+    min_digits: int
+
+
+class SalesProductUpsertItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    product_key: str
+    sku: str = ""
+    title: str = ""
+    hsn_code: str
+    gst_rate_pct: Decimal | None = None
+
+
+class SalesProductsUpdateRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    items: list[SalesProductUpsertItem] = Field(..., min_length=1, max_length=500)
+    company_id: str | None = None
 
 
 class ShiprocketShipment(BaseModel):
@@ -203,6 +273,19 @@ class RazorpaySettlement(BaseModel):
     match_references: tuple[str, ...] = ()
 
 
+class CreditNoteTaxLine(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    gst_rate_pct: Decimal
+    hsn_code: str = ""
+    uqc: str = "PCS"
+    quantity: Decimal = Field(default=Decimal("1"))
+    taxable_value: Decimal
+    cgst: Decimal = Field(default=Decimal("0.00"))
+    sgst: Decimal = Field(default=Decimal("0.00"))
+    igst: Decimal = Field(default=Decimal("0.00"))
+
+
 class CreditNote(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -223,6 +306,9 @@ class CreditNote(BaseModel):
     hsn_code: str = ""
     uqc: str = "PCS"
     quantity: Decimal = Field(default=Decimal("1"))
+    tax_lines: tuple[CreditNoteTaxLine, ...] = ()
+    date_is_estimated: bool = False
+    export_kind: str = ""
 
 
 class SalesReconRequest(BaseModel):
@@ -235,6 +321,7 @@ class SalesReconRequest(BaseModel):
     recon_date: date | None = None
     company_id: str | None = None
     return_period: str | None = None
+    replace_old_months: bool = False
 
 
 class RCMCheckRequest(BaseModel):

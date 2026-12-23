@@ -18,10 +18,12 @@ from src.ai.bill_decisions import (
     BillGatekeeperDecision,
     apply_tax_classification_to_draft,
     classify_draft_tax_with_decisions,
+    find_buyer_gstin_in_text,
     screen_bill_document_with_decisions,
 )
 from src.ai import guard
 from src.ai.gateway import AIGateway
+from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES
 from src.schema import MAX_SAFE_MONEY, PurchaseBillDraft, PurchaseBillSource
 
 ZERO = Decimal("0.00")
@@ -35,8 +37,215 @@ GSTIN_CANDIDATE_RE = re.compile(
 )
 # Also catch slightly mistyped 15-char GSTIN strings explicitly labeled as Vendor GSTIN
 LOOSE_GSTIN_RE = re.compile(r"\b[0-9]{2}[A-Z0-9]{13}\b")
-CURRENCY_CLEAN_RE = re.compile(r"(?:₹|\binr\b|\brs\.?|\busd\b|\$|\s|,)", re.IGNORECASE)
+KNOWN_FOREIGN_CURRENCIES = frozenset(
+    {
+        *SUPPORTED_FOREIGN_CURRENCIES,
+        "JPY",
+        "CHF",
+        "CNY",
+        "HKD",
+        "NZD",
+        "ZAR",
+        "SEK",
+        "NOK",
+        "DKK",
+        "MYR",
+        "THB",
+        "IDR",
+        "PHP",
+        "KRW",
+        "BRL",
+        "MXN",
+        "RUB",
+        "TRY",
+        "SAR",
+        "QAR",
+        "KWD",
+        "BHD",
+        "OMR",
+        "LKR",
+        "NPR",
+        "BDT",
+        "PKR",
+    }
+)
+_ALL_CURRENCY_CODES = KNOWN_FOREIGN_CURRENCIES | {"INR"}
+_FOREIGN_CODES_SORTED = tuple(
+    sorted(KNOWN_FOREIGN_CURRENCIES, key=lambda code: (-len(code), code))
+)
+CURRENCY_CLEAN_RE = re.compile(
+    r"(?:₹|€|£|US\$|AU\$|CA\$|SG\$|A\$|C\$|S\$|\$|\b(?:"
+    + "|".join(sorted(_ALL_CURRENCY_CODES))
+    + r"|rs)\b\.?|\s|,)",
+    re.IGNORECASE,
+)
 USD_VALUE_MARKER_RE = re.compile(r"(?:\$|\busd\b)", re.IGNORECASE)
+_AMOUNT_NUM = r"([0-9][0-9,]*(?:\.[0-9]{1,2})?)"
+_NUMBER_PATTERN = r"[0-9][0-9,]*(?:\.[0-9]{1,2})?"
+_NUM_SEPARATOR = r"[ .:]*"
+_FOREIGN_SIGNS: tuple[tuple[str, str], ...] = (
+    ("US$", "USD"),
+    ("AU$", "AUD"),
+    ("CA$", "CAD"),
+    ("SG$", "SGD"),
+    ("A$", "AUD"),
+    ("C$", "CAD"),
+    ("S$", "SGD"),
+    ("€", "EUR"),
+    ("£", "GBP"),
+    ("$", "USD"),
+)
+_EXACT_SIGN_MAP = {
+    "US$": "USD",
+    "AU$": "AUD",
+    "CA$": "CAD",
+    "SG$": "SGD",
+    "A$": "AUD",
+    "C$": "CAD",
+    "S$": "SGD",
+    "€": "EUR",
+    "£": "GBP",
+    "$": "USD",
+    "₹": "INR",
+}
+_EXACT_CURRENCY_WORD_MAP = {
+    "EURO": "EUR",
+    "EUROS": "EUR",
+    "US DOLLAR": "USD",
+    "US DOLLARS": "USD",
+    "AUSTRALIAN DOLLAR": "AUD",
+    "AUSTRALIAN DOLLARS": "AUD",
+    "CANADIAN DOLLAR": "CAD",
+    "CANADIAN DOLLARS": "CAD",
+    "SINGAPORE DOLLAR": "SGD",
+    "SINGAPORE DOLLARS": "SGD",
+    "BRITISH POUND": "GBP",
+    "BRITISH POUNDS": "GBP",
+    "POUND STERLING": "GBP",
+    "POUNDS STERLING": "GBP",
+    "POUND": "GBP",
+    "POUNDS": "GBP",
+    "STERLING": "GBP",
+    "DIRHAM": "AED",
+    "DIRHAMS": "AED",
+    "UAE DIRHAM": "AED",
+    "UAE DIRHAMS": "AED",
+    "RUPEE": "INR",
+    "RUPEES": "INR",
+    "INDIAN RUPEE": "INR",
+    "INDIAN RUPEES": "INR",
+}
+_PREFERRED_TOTAL_LINE_RE = re.compile(
+    r"^[ \t]*(?:grand\s+total|amount\s+due|total\s+due|total)\b",
+    re.IGNORECASE,
+)
+_CURRENCY_AFFIX_ALT = "|".join(
+    re.escape(token)
+    for token in sorted(
+        {sign for sign, _ in _FOREIGN_SIGNS}
+        | {"₹", "Rs.", "Rs"}
+        | _ALL_CURRENCY_CODES,
+        key=lambda token: (-len(token), token),
+    )
+)
+_LINE_AMOUNT_RE = re.compile(r"(?<![0-9.,])[0-9][0-9,]*(?:\.[0-9]{1,2})?(?![0-9.,])")
+_PREFIX_CURRENCY_RE = re.compile(
+    rf"(?<![A-Za-z0-9])(?:{_CURRENCY_AFFIX_ALT}){_NUM_SEPARATOR}$"
+)
+_SUFFIX_CURRENCY_RE = re.compile(
+    rf"^{_NUM_SEPARATOR}(?:{_CURRENCY_AFFIX_ALT})(?![A-Za-z0-9])"
+)
+_LINE_FIELD_LABEL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("total_amount", re.compile(r"^\s*grand\s+total\b", re.IGNORECASE)),
+    ("total_amount", re.compile(r"^\s*total\s+amount\b", re.IGNORECASE)),
+    ("total_amount", re.compile(r"^\s*total\s+due\b", re.IGNORECASE)),
+    ("total_amount", re.compile(r"^\s*amount\s+due\b", re.IGNORECASE)),
+    ("taxable_value", re.compile(r"^\s*taxable\s+value\b", re.IGNORECASE)),
+    ("taxable_value", re.compile(r"^\s*taxable\s+amount\b", re.IGNORECASE)),
+    ("taxable_value", re.compile(r"^\s*sub[\s-]?total\b", re.IGNORECASE)),
+    ("total_amount", re.compile(r"^\s*total\b", re.IGNORECASE)),
+    ("igst", re.compile(r"^\s*igst\b", re.IGNORECASE)),
+    ("cgst", re.compile(r"^\s*cgst\b", re.IGNORECASE)),
+    ("sgst", re.compile(r"^\s*sgst\b", re.IGNORECASE)),
+)
+_TITLE_OR_COPY_LINES = frozenset(
+    {
+        "invoice",
+        "tax invoice",
+        "bill",
+        "bill of supply",
+        "receipt",
+        "rent receipt",
+        "cash memo",
+        "cash bill",
+        "cash receipt",
+        "payment receipt",
+        "retail invoice",
+        "gst invoice",
+        "commercial invoice",
+        "invoice cum receipt",
+        "bill of fees",
+        "fee bill",
+        "fee note",
+        "memo of fees",
+        "consignment note",
+        "lorry receipt",
+        "voucher",
+        "payment voucher",
+        "original",
+        "original for recipient",
+        "duplicate",
+        "duplicate for transporter",
+        "triplicate for supplier",
+    }
+)
+# Lines that name a person, a place, a number or an amount, not what was bought.
+_NOT_AN_ITEM_LINE_RE = re.compile(
+    r"^(?:to|m/s|messrs|dear|bill(?:ed)?\s+to|ship(?:ped)?\s+to|buyer|customer|consign(?:ee|or)|"
+    r"phone|mobile|mob|tel|e-?mail|web(?:site)?|pan|gst(?:in)?|cin|udyam|state|place|address|"
+    r"date|dated|due|invoice|bill|receipt|memo|cash\s+memo|voucher|(?:grand|sub)[\s-]*total|total|"
+    r"amount|taxable|cgst|sgst|igst|round|rupees|page|thank|terms|note|bank|account|a/c|ifsc|upi|"
+    r"signature|authori[sz]ed)\b",
+    re.IGNORECASE,
+)
+_RECEIPT_SENTENCE_RE = re.compile(r"^received\b", re.IGNORECASE)
+_ONLY_RUPEE_AMOUNT_RE = re.compile(
+    rf"(?:₹|(?<![A-Za-z])(?:Rs\.?|INR)){_NUM_SEPARATOR}({_NUMBER_PATTERN})|({_NUMBER_PATTERN})\s*/-",
+    re.IGNORECASE,
+)
+_DATE_CANDIDATE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b\d{4}-\d{1,2}-\d{1,2}\b"),
+    re.compile(r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b"),
+    re.compile(
+        r"\b\d{1,2}(?:st|nd|rd|th)?[\s-]+[A-Za-z]+\.?,?[\s-]+\d{4}\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b[A-Za-z]+\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b",
+        re.IGNORECASE,
+    ),
+)
+_PERSONAL_MARKERS = (
+    "swiggy one",
+    "zomato gold",
+    "netflix",
+    "spotify",
+    "prime membership",
+    "boarding pass",
+    "e-ticket",
+    "apartment owners",
+    "society registration act",
+    "cam demand",
+    "prepaid meter",
+    "mygateliving",
+    "fixed deposit",
+    "credit report",
+    "crif",
+)
+FOUNDER_NO_COMPANY_DETAILS_REASON = (
+    "Your company's name and GST number are not on this bill. "
+    "Save it only if it was for the business."
+)
 
 MIN_VALID_DATE = date(2017, 7, 1)
 MAX_VALID_DATE = date(2100, 12, 31)
@@ -82,7 +291,7 @@ GEMINI_BILL_SYSTEM_PROMPT = (
     "(one of 'gst_purchase_invoice', 'foreign_saas_invoice', 'bank_or_card_statement', 'loan_document', "
     "'proposal_or_quote', 'personal_consumer_receipt', 'other_non_invoice'), buyer_name, buyer_gstin, "
     "rejection_reason, vendor_name, vendor_gstin, invoice_no, invoice_date (YYYY-MM-DD or null), "
-    "place_of_supply, hsn_or_sac, description, currency (INR or USD), usd_amount, fx_rate, "
+    "place_of_supply, hsn_or_sac, description, currency (ISO code such as INR, USD, EUR), usd_amount, fx_rate, "
     "taxable_value, cgst, sgst, igst, other_charges, round_off, total_amount, "
     "reverse_charge_printed (boolean or null: whether the bill prints 'reverse charge' / RCM), "
     "buyer_gstin_on_bill (boolean or null: whether the buyer's GSTIN is printed on the bill), "
@@ -156,6 +365,197 @@ def _normalize_brand_stem(brand_name: str) -> str:
     return " ".join(cleaned.replace(".", " ").split()).strip()
 
 
+def _normalize_currency_code(raw: str) -> str:
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    upper = " ".join(text.upper().split())
+    if upper in _ALL_CURRENCY_CODES:
+        return upper
+    if text in _EXACT_SIGN_MAP:
+        return _EXACT_SIGN_MAP[text]
+    if upper in _EXACT_SIGN_MAP:
+        return _EXACT_SIGN_MAP[upper]
+    if upper in {"RS", "RS.", "RUPEE", "RUPEES", "INDIAN RUPEE", "INDIAN RUPEES"}:
+        return "INR"
+    if upper in _EXACT_CURRENCY_WORD_MAP:
+        return _EXACT_CURRENCY_WORD_MAP[upper]
+    sign = _detect_foreign_sign_in_text(text)
+    if sign:
+        return sign
+    code = _detect_foreign_code_in_text(text)
+    if code:
+        return code
+    if _has_indian_near_number(text):
+        return "INR"
+    return ""
+
+
+def _sign_amount_patterns(sign: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    escaped = re.escape(sign)
+    return (
+        re.compile(rf"(?<![A-Za-z]){escaped}{_NUM_SEPARATOR}({_NUMBER_PATTERN})"),
+        re.compile(rf"({_NUMBER_PATTERN}){_NUM_SEPARATOR}{escaped}(?![A-Za-z])"),
+    )
+
+
+def _code_amount_patterns(code: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    escaped = re.escape(code)
+    return (
+        re.compile(rf"(?<![A-Za-z0-9]){escaped}{_NUM_SEPARATOR}({_NUMBER_PATTERN})"),
+        re.compile(rf"({_NUMBER_PATTERN}){_NUM_SEPARATOR}{escaped}(?![A-Za-z0-9])"),
+    )
+
+
+_INDIAN_NEAR_NUM_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(rf"₹{_NUM_SEPARATOR}({_NUMBER_PATTERN})"),
+    re.compile(rf"({_NUMBER_PATTERN}){_NUM_SEPARATOR}₹"),
+    re.compile(rf"(?<![A-Za-z])Rs\.?{_NUM_SEPARATOR}({_NUMBER_PATTERN})"),
+    re.compile(rf"({_NUMBER_PATTERN}){_NUM_SEPARATOR}Rs\.?(?![A-Za-z])"),
+    re.compile(rf"(?<![A-Za-z])INR{_NUM_SEPARATOR}({_NUMBER_PATTERN})"),
+    re.compile(rf"({_NUMBER_PATTERN}){_NUM_SEPARATOR}INR(?![A-Za-z])"),
+)
+
+
+def _detect_foreign_sign_in_text(blob: str) -> str:
+    if not blob:
+        return ""
+    for sign, code in _FOREIGN_SIGNS:
+        before, after = _sign_amount_patterns(sign)
+        if before.search(blob) or after.search(blob):
+            return code
+    return ""
+
+
+def _detect_foreign_code_in_text(blob: str) -> str:
+    if not blob:
+        return ""
+    best_pos: int | None = None
+    best_code = ""
+    for code in _FOREIGN_CODES_SORTED:
+        before, after = _code_amount_patterns(code)
+        for pattern in (before, after):
+            match = pattern.search(blob)
+            if match is not None:
+                pos = match.start()
+                if best_pos is None or pos < best_pos:
+                    best_pos = pos
+                    best_code = code
+    return best_code
+
+
+def _detect_foreign_currency_code(blob: str) -> str:
+    sign_code = _detect_foreign_sign_in_text(blob)
+    if sign_code:
+        return sign_code
+    return _detect_foreign_code_in_text(blob)
+
+
+def _has_indian_near_number(blob: str) -> bool:
+    if not blob:
+        return False
+    return any(pattern.search(blob) is not None for pattern in _INDIAN_NEAR_NUM_PATTERNS)
+
+
+def _detect_currency_near_number(blob: str) -> str:
+    foreign = _detect_foreign_currency_code(blob)
+    if foreign:
+        return foreign
+    if _has_indian_near_number(blob):
+        return "INR"
+    return ""
+
+
+def _has_indian_currency_signals(full_text: str, has_supplier_gstin: bool) -> bool:
+    if has_supplier_gstin:
+        return True
+    if not full_text:
+        return False
+    if re.search(r"₹|\bRs\.?\b|\bINR\b", full_text, re.IGNORECASE):
+        return True
+    if re.search(
+        r"\b(?:CGST|SGST|IGST)\b[\s\S]{0,30}?[0-9]", full_text, re.IGNORECASE
+    ):
+        return True
+    return False
+
+
+def _resolve_text_currency(
+    *,
+    raw_currency: str,
+    amount_fields_text: str,
+    full_text: str,
+    has_explicit_usd_amount: bool,
+    has_supplier_gstin: bool = False,
+) -> str:
+    _ = has_explicit_usd_amount
+    normalized = _normalize_currency_code(raw_currency)
+    if normalized and normalized != "INR":
+        return normalized
+    if normalized == "INR":
+        detected_in_amounts = _detect_currency_near_number(amount_fields_text)
+        if detected_in_amounts and detected_in_amounts != "INR":
+            return detected_in_amounts
+        return "INR"
+    detected_in_amounts = _detect_currency_near_number(amount_fields_text)
+    if detected_in_amounts:
+        return detected_in_amounts
+    if _has_indian_currency_signals(full_text, has_supplier_gstin):
+        return "INR"
+    detected_in_text = _detect_foreign_currency_code(full_text)
+    if detected_in_text:
+        return detected_in_text
+    return "INR"
+
+
+def _amount_patterns_for_currency(currency: str) -> list[re.Pattern[str]]:
+    cur = (currency or "").strip().upper()
+    patterns: list[re.Pattern[str]] = []
+    if cur in _ALL_CURRENCY_CODES:
+        patterns.extend(_code_amount_patterns(cur))
+    for sign, code in _FOREIGN_SIGNS:
+        if code == cur:
+            patterns.extend(_sign_amount_patterns(sign))
+    if cur == "INR":
+        patterns.extend(_INDIAN_NEAR_NUM_PATTERNS)
+    return patterns
+
+
+def _extract_foreign_amount(text: str, currency: str) -> Decimal:
+    if not text:
+        return ZERO
+    patterns = _amount_patterns_for_currency(currency)
+    if not patterns:
+        return ZERO
+    preferred: list[Decimal] = []
+    all_values: list[Decimal] = []
+    for line in text.splitlines():
+        line_values: list[Decimal] = []
+        for pattern in patterns:
+            for match in pattern.finditer(line):
+                val, ok = _safe_decimal(match.group(1), ZERO)
+                if ok and val > ZERO:
+                    line_values.append(val)
+        if not line_values:
+            continue
+        all_values.extend(line_values)
+        if _PREFERRED_TOTAL_LINE_RE.match(line):
+            preferred.extend(line_values)
+    if preferred:
+        return max(preferred)
+    if all_values:
+        return max(all_values)
+    return ZERO
+
+
+def _personal_markers_matched(
+    *, filename: str, subject: str, sender: str, raw_text: str
+) -> bool:
+    meta_blob = f"{filename} {subject} {sender}".lower()
+    head_text = (raw_text or "").strip()[:1800].lower()
+    return any(m in meta_blob or m in head_text for m in _PERSONAL_MARKERS)
+
+
 def screen_document_for_gst_relevance(
     *,
     filename: str = "",
@@ -165,6 +565,7 @@ def screen_document_for_gst_relevance(
     is_encrypted: bool = False,
     brand_name: str = "",
     brand_gstin: str = "",
+    founder_chose_file: bool = False,
 ) -> BillScreeningDecision:
     """Deterministically screen out password-protected statements, loans, proposals, and non-company bills."""
     if is_encrypted:
@@ -187,25 +588,10 @@ def screen_document_for_gst_relevance(
         len(clean_brand) >= 4 and clean_brand in full_lower
     )
 
-    personal_markers = (
-        "swiggy one",
-        "zomato gold",
-        "netflix",
-        "spotify",
-        "prime membership",
-        "boarding pass",
-        "e-ticket",
-        "apartment owners",
-        "society registration act",
-        "cam demand",
-        "prepaid meter",
-        "mygateliving",
-        "fixed deposit",
-        "credit report",
-        "crif",
-    )
-    if any(m in meta_blob or m in head_text for m in personal_markers):
-        if not brand_present:
+    if _personal_markers_matched(
+        filename=filename, subject=subject, sender=sender, raw_text=raw_text
+    ):
+        if not brand_present and not founder_chose_file:
             return BillScreeningDecision(
                 is_relevant_gst_invoice=False,
                 document_kind="personal_consumer_receipt",
@@ -213,71 +599,155 @@ def screen_document_for_gst_relevance(
                 skip_reason="Personal, housing society, or consumer receipt without your company details — not a GST business invoice.",
             )
 
-    has_explicit_tax_inv = "tax invoice" in head_text
-
-    if not has_explicit_tax_inv:
-        loan_markers = (
-            "sanction letter",
-            "key fact statement",
-            "kfs loan",
-            "loan agreement",
-            "loan application",
-            "loan offer",
-            "loan disbursed",
-            "emi schedule",
-        )
-        if any(m in meta_blob or m in head_text for m in loan_markers):
-            return BillScreeningDecision(
-                is_relevant_gst_invoice=False,
-                document_kind="loan_document",
-                company_match="mismatch",
-                skip_reason="Loan or credit agreement document — not a GST purchase invoice.",
-            )
-
-        stmt_markers = (
-            "bank statement",
-            "credit card statement",
-            "weekly funds statement",
+    loan_markers = (
+        "sanction letter",
+        "key fact statement",
+        "kfs loan",
+        "loan agreement",
+        "loan application",
+        "loan offer",
+        "loan disbursed",
+        "emi schedule",
+    )
+    proposal_markers = (
+        "terms & conditions",
+        "terms and conditions",
+        "proposal",
+        "quotation",
+        "proforma",
+        "brochure",
+        "pitch deck",
+        "major benefits",
+        "registration kit",
+    )
+    full_stmt_markers = (
+        "bank statement",
+        "credit card statement",
+        "weekly funds statement",
+        "monthly statement",
+        "wi-fi+tv",
+        "wifi+tv",
+        "broadband statement",
+        "securities balance",
+        "funds/securities",
+        "demat",
+        "holding statement",
+        "slice_statement",
+        "slice bank statement",
+        "account statement",
+    )
+    founder_stmt_markers = tuple(
+        marker
+        for marker in full_stmt_markers
+        if marker
+        not in {
             "monthly statement",
             "wi-fi+tv",
             "wifi+tv",
             "broadband statement",
-            "securities balance",
-            "funds/securities",
-            "demat",
-            "holding statement",
-            "slice_statement",
-            "slice bank statement",
-            "account statement",
-        )
-        if any(m in meta_blob or m in head_text for m in stmt_markers):
-            return BillScreeningDecision(
-                is_relevant_gst_invoice=False,
-                document_kind="bank_or_card_statement",
-                company_match="mismatch",
-                skip_reason="Bank, credit card, or brokerage statement — not a GST purchase invoice.",
-            )
+        }
+    )
 
-        proposal_markers = (
+    if founder_chose_file:
+        first_non_empty_lines: list[str] = []
+        for raw_line in clean_text[:1800].splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            first_non_empty_lines.append(stripped)
+            if len(first_non_empty_lines) == 5:
+                break
+        title_lowers = [
+            line.lower()
+            for line in first_non_empty_lines
+            if ":" not in line and not re.search(r"\d", line)
+        ]
+        title_blob = " ".join(title_lowers)
+        quote_title_terms = (
+            "quotation",
+            "quote",
+            "proposal",
+            "estimate",
             "terms & conditions",
             "terms and conditions",
-            "proposal",
-            "quotation",
-            "proforma",
-            "brochure",
-            "pitch deck",
-            "major benefits",
-            "registration kit",
         )
-        if any(m in meta_blob or m in head_text for m in proposal_markers):
+        has_proforma_title = any(
+            "proforma" in line or "pro forma" in line or "pro-forma" in line
+            for line in title_lowers
+        )
+        has_quote_title = any(
+            any(term in line for term in quote_title_terms) for line in title_lowers
+        )
+        has_positive_title = any(
+            term in title_blob for term in ("invoice", "bill", "receipt")
+        )
+        if (
+            "not a tax invoice" in head_text
+            or has_proforma_title
+            or (has_quote_title and not has_positive_title)
+        ):
             return BillScreeningDecision(
                 is_relevant_gst_invoice=False,
                 document_kind="proposal_or_quote",
                 company_match="mismatch",
                 skip_reason="Proposal, quotation, or Terms & Conditions — not a final GST tax invoice.",
             )
+        title_accepted = (
+            "tax invoice" in head_text
+            or any(
+                term in line
+                for line in title_lowers
+                for term in ("invoice", "bill", "receipt", "cash memo", "credit memo")
+            )
+        )
+        if not title_accepted:
+            if any(m in meta_blob or m in head_text for m in loan_markers):
+                return BillScreeningDecision(
+                    is_relevant_gst_invoice=False,
+                    document_kind="loan_document",
+                    company_match="mismatch",
+                    skip_reason="Loan or credit agreement document — not a GST purchase invoice.",
+                )
+            if any(m in meta_blob or m in head_text for m in founder_stmt_markers):
+                return BillScreeningDecision(
+                    is_relevant_gst_invoice=False,
+                    document_kind="bank_or_card_statement",
+                    company_match="mismatch",
+                    skip_reason="Bank, credit card, or brokerage statement — not a GST purchase invoice.",
+                )
+            if any(m in meta_blob or m in head_text for m in proposal_markers):
+                return BillScreeningDecision(
+                    is_relevant_gst_invoice=False,
+                    document_kind="proposal_or_quote",
+                    company_match="mismatch",
+                    skip_reason="Proposal, quotation, or Terms & Conditions — not a final GST tax invoice.",
+                )
+    else:
+        has_explicit_tax_inv = "tax invoice" in head_text
+        if not has_explicit_tax_inv:
+            if any(m in meta_blob or m in head_text for m in loan_markers):
+                return BillScreeningDecision(
+                    is_relevant_gst_invoice=False,
+                    document_kind="loan_document",
+                    company_match="mismatch",
+                    skip_reason="Loan or credit agreement document — not a GST purchase invoice.",
+                )
+            if any(m in meta_blob or m in head_text for m in full_stmt_markers):
+                return BillScreeningDecision(
+                    is_relevant_gst_invoice=False,
+                    document_kind="bank_or_card_statement",
+                    company_match="mismatch",
+                    skip_reason="Bank, credit card, or brokerage statement — not a GST purchase invoice.",
+                )
+            if any(m in meta_blob or m in head_text for m in proposal_markers):
+                return BillScreeningDecision(
+                    is_relevant_gst_invoice=False,
+                    document_kind="proposal_or_quote",
+                    company_match="mismatch",
+                    skip_reason="Proposal, quotation, or Terms & Conditions — not a final GST tax invoice.",
+                )
 
-    if len(clean_text) >= 100:
+    if len(clean_text) >= 100 and not founder_chose_file:
         has_gstin = bool(GSTIN_CANDIDATE_RE.search(full_upper))
         has_tax_kw = any(
             kw in full_lower
@@ -305,7 +775,8 @@ def screen_document_for_gst_relevance(
             )
 
     if (
-        clean_text
+        not founder_chose_file
+        and clean_text
         and any(
             m in meta_blob or m in head_text
             for m in ("monthly statement", "wi-fi+tv", "wifi+tv", "broadband statement")
@@ -331,32 +802,28 @@ def screen_document_for_gst_relevance(
 
     if clean_text and len(norm_brand_gstin) == 15:
         if norm_brand_gstin not in full_upper:
-            buyer_match = re.search(
-                r"(?:buyer|recipient|customer|billed?\s*to)[^:\n]{0,25}gstin\s*[:\-]?\s*([0-9]{2}[A-Z0-9]{13})",
-                full_upper,
-                re.IGNORECASE,
-            )
-            if buyer_match:
-                found_buyer = buyer_match.group(1)
+            found_buyer = find_buyer_gstin_in_text(clean_text)
+            if found_buyer:
                 return BillScreeningDecision(
                     is_relevant_gst_invoice=False,
                     document_kind="other_non_invoice",
                     company_match="mismatch",
                     skip_reason=(
-                        f"Billed to GSTIN {found_buyer}, which does not match "
-                        f"{brand_name or 'your company'} ({norm_brand_gstin})."
+                        f"This bill is made out to GST number {found_buyer}, not yours. "
+                        "Ask the supplier to correct it."
                     ),
                 )
-            return BillScreeningDecision(
-                is_relevant_gst_invoice=False,
-                document_kind="personal_consumer_receipt",
-                company_match="mismatch",
-                skip_reason=(
-                    f"Your company GSTIN ({norm_brand_gstin}) is not printed on this bill — "
-                    "skipped as personal/B2C (not eligible for GST purchase credit)."
-                ),
-            )
-    elif clean_text and len(clean_brand) >= 4 and not brand_present:
+            if not founder_chose_file:
+                return BillScreeningDecision(
+                    is_relevant_gst_invoice=False,
+                    document_kind="personal_consumer_receipt",
+                    company_match="mismatch",
+                    skip_reason=(
+                        f"Your company GSTIN ({norm_brand_gstin}) is not printed on this bill — "
+                        "skipped as personal/B2C (not eligible for GST purchase credit)."
+                    ),
+                )
+    elif clean_text and len(clean_brand) >= 4 and not brand_present and not founder_chose_file:
         return BillScreeningDecision(
             is_relevant_gst_invoice=False,
             document_kind="personal_consumer_receipt",
@@ -368,10 +835,15 @@ def screen_document_for_gst_relevance(
         )
 
     if clean_text:
-        bill_to_match = re.search(
-            r"\b(?:bill(?:ed)?\s*to|ship(?:ped)?\s*to|buyer(?:\s+details|\s+gstin)?|recipient(?:\s+details|\s+gstin))\b",
-            full_lower,
+        bill_to_pattern = (
+            r"\b(?:bill(?:ed)?\s*to|ship(?:ped)?\s*to|sold\s*to|"
+            r"buyer(?:\s+details|\s+gstin)?|customer(?:\s+details)?|"
+            r"recipient(?:\s+details|\s+gstin))\b"
+            if founder_chose_file
+            else r"\b(?:bill(?:ed)?\s*to|ship(?:ped)?\s*to|"
+            r"buyer(?:\s+details|\s+gstin)?|recipient(?:\s+details|\s+gstin))\b"
         )
+        bill_to_match = re.search(bill_to_pattern, full_lower)
         if bill_to_match:
             before_bt = full_upper[: bill_to_match.start()]
             after_bt = full_upper[bill_to_match.start() :]
@@ -471,6 +943,10 @@ def _parse_date_strict(raw: Any) -> tuple[date | None, bool]:
         return None, True
 
     token = text.split("T", 1)[0].strip()
+    token = token.replace(",", " ")
+    token = re.sub(r"\b([A-Za-z]{3,9})\.", r"\1", token)
+    token = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", token, flags=re.IGNORECASE)
+    token = " ".join(token.split()).strip(" .")
     parsed: date | None = None
     if len(token) == 10 and token[4] == "-" and token[7] == "-":
         try:
@@ -479,7 +955,26 @@ def _parse_date_strict(raw: Any) -> tuple[date | None, bool]:
             parsed = None
 
     if parsed is None:
-        for fmt in ("%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y", "%d/%b/%Y", "%d %b %Y", "%d %B %Y"):
+        for fmt in (
+            "%d-%m-%Y",
+            "%d/%m/%Y",
+            "%d.%m.%Y",
+            "%d-%m-%y",
+            "%d/%m/%y",
+            "%d.%m.%y",
+            "%d-%b-%Y",
+            "%d-%B-%Y",
+            "%d %b %Y",
+            "%d %B %Y",
+            "%b %d %Y",
+            "%B %d %Y",
+            "%d-%b-%y",
+            "%d/%b/%Y",
+            "%d/%b/%y",
+            "%d %b %y",
+            "%b %d %y",
+            "%B %d %y",
+        ):
             try:
                 parsed = datetime.strptime(token, fmt).date()
                 break
@@ -493,6 +988,64 @@ def _parse_date_strict(raw: Any) -> tuple[date | None, bool]:
     return parsed, True
 
 
+def _extract_last_amount_with_currency(line: str) -> str:
+    matches = list(_LINE_AMOUNT_RE.finditer(line))
+    chosen: re.Match[str] | None = None
+    for match in reversed(matches):
+        if line[match.end() :].lstrip().startswith("%"):
+            continue
+        chosen = match
+        break
+    if chosen is None:
+        return ""
+    prefix_text = line[: chosen.start()]
+    suffix_text = line[chosen.end() :]
+    start = chosen.start()
+    prefix_match = _PREFIX_CURRENCY_RE.search(prefix_text)
+    if prefix_match is not None:
+        start = prefix_match.start()
+    end = chosen.end()
+    suffix_match = _SUFFIX_CURRENCY_RE.match(suffix_text)
+    if suffix_match is not None:
+        end = chosen.end() + suffix_match.end()
+    return line[start:end].strip()
+
+
+def _is_title_or_copy_line(line: str) -> bool:
+    stripped = line.strip()
+    cleaned = stripped.strip("[](){} ").lower()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .:-")
+    if cleaned in _TITLE_OR_COPY_LINES:
+        return True
+    if re.fullmatch(r"page\s+\d+\s+of\s+\d+", cleaned):
+        return True
+    parts = [
+        part.strip(" [](){}.-").lower()
+        for part in re.split(r"\s*[/|]\s*|\s+-\s+", stripped)
+    ]
+    meaningful = [part for part in parts if part]
+    if len(meaningful) > 1 and all(
+        part in _TITLE_OR_COPY_LINES or re.fullmatch(r"page\s+\d+\s+of\s+\d+", part)
+        for part in meaningful
+    ):
+        return True
+    return False
+
+
+def _find_date_after_word_date(text: str) -> date | None:
+    for date_word in re.finditer(r"\bdate\b", text, re.IGNORECASE):
+        window = text[date_word.end() : date_word.end() + 80]
+        candidates: list[tuple[int, str]] = []
+        for pattern in _DATE_CANDIDATE_PATTERNS:
+            for match in pattern.finditer(window):
+                candidates.append((match.start(), match.group(0)))
+        for _, candidate in sorted(candidates, key=lambda item: item[0]):
+            parsed, ok = _parse_date_strict(candidate)
+            if ok and parsed is not None:
+                return parsed
+    return None
+
+
 def _extract_labeled_fields(raw_text: str) -> dict[str, str]:
     """Extract Case-insensitive Key: Value lines without colliding similar keys."""
     aliases: dict[str, str] = {
@@ -500,6 +1053,7 @@ def _extract_labeled_fields(raw_text: str) -> dict[str, str]:
         "vendor name": "vendor_name",
         "supplier": "vendor_name",
         "supplier name": "vendor_name",
+        "landlord": "vendor_name",
         "from": "vendor_name",
         "billed by": "vendor_name",
         "vendor gstin": "vendor_gstin",
@@ -507,13 +1061,24 @@ def _extract_labeled_fields(raw_text: str) -> dict[str, str]:
         "seller gstin": "vendor_gstin",
         "gstin": "generic_gstin",
         "buyer gstin": "buyer_gstin",
+        "invoice": "invoice_no",
         "invoice no": "invoice_no",
         "invoice number": "invoice_no",
         "inv no": "invoice_no",
         "bill no": "invoice_no",
+        "bill number": "invoice_no",
+        "receipt no": "invoice_no",
+        "receipt number": "invoice_no",
+        "cash memo no": "invoice_no",
+        "memo no": "invoice_no",
+        "voucher no": "invoice_no",
+        "consignment note no": "invoice_no",
+        "lr no": "invoice_no",
         "invoice date": "invoice_date",
         "bill date": "invoice_date",
         "date": "invoice_date",
+        "date of issue": "invoice_date",
+        "issue date": "invoice_date",
         "place of supply": "place_of_supply",
         "vendor state": "place_of_supply",
         "state": "place_of_supply",
@@ -534,6 +1099,8 @@ def _extract_labeled_fields(raw_text: str) -> dict[str, str]:
         "taxable value": "taxable_value",
         "taxable amount": "taxable_value",
         "subtotal": "taxable_value",
+        "sub total": "taxable_value",
+        "sub-total": "taxable_value",
         "cgst": "cgst",
         "sgst": "sgst",
         "igst": "igst",
@@ -541,17 +1108,76 @@ def _extract_labeled_fields(raw_text: str) -> dict[str, str]:
         "grand total": "total_amount",
         "invoice total": "total_amount",
         "total amount": "total_amount",
+        "total due": "total_amount",
+        "amount due": "total_amount",
+        "amount payable": "total_amount",
+        "invoice amount": "total_amount",
+        "bill amount": "total_amount",
+        "amount": "total_amount",
     }
     found: dict[str, str] = {}
     for line in raw_text.splitlines():
-        if ":" not in line:
+        if ":" in line:
+            raw_key, raw_val = line.split(":", 1)
+            cleaned_key = re.sub(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}", " ", raw_key)
+            cleaned_key = re.sub(r"\d+(?:\.\d+)?\s*%", " ", cleaned_key)
+            cleaned_key = cleaned_key.replace("#", " ").replace("@", " ").replace(".", " ")
+            norm_key = " ".join(cleaned_key.lower().split()).strip(" -_")
+            canonical = aliases.get(norm_key)
+            if canonical and raw_val.strip():
+                found.setdefault(canonical, raw_val.strip())
             continue
-        raw_key, raw_val = line.split(":", 1)
-        norm_key = " ".join(raw_key.strip().lower().replace(".", "").split())
-        canonical = aliases.get(norm_key)
-        if canonical and raw_val.strip():
-            found.setdefault(canonical, raw_val.strip())
+        stripped_line = line.strip()
+        if not stripped_line:
+            continue
+        for canonical, label_pattern in _LINE_FIELD_LABEL_PATTERNS:
+            label_match = label_pattern.match(stripped_line)
+            if label_match is None:
+                continue
+            remainder = stripped_line[label_match.end() :]
+            if canonical == "total_amount" and re.match(
+                r"\s*(?:items?|qty|quantity)\b", remainder, re.IGNORECASE
+            ):
+                break
+            amount_text = _extract_last_amount_with_currency(stripped_line)
+            if amount_text:
+                found.setdefault(canonical, amount_text)
+            break
     return found
+
+
+def _describe_purchase(text: str, vendor_name: str) -> str:
+    """Join the lines that say what was bought, for a bill without a description field."""
+    lines: list[str] = []
+    for raw_line in text.splitlines():
+        line = " ".join(raw_line.split())
+        if (
+            sum(ch.isalpha() for ch in line) < 4
+            or line == vendor_name
+            or _is_title_or_copy_line(line)
+            or _NOT_AN_ITEM_LINE_RE.match(line)
+            or "@" in line
+            or "www." in line.lower()
+            or re.search(r"\b[1-9][0-9]{5}\b", line)
+            or GSTIN_CANDIDATE_RE.search(line.upper())
+        ):
+            continue
+        if ":" in line and _extract_labeled_fields(line):
+            continue
+        lines.append(line)
+        if len(lines) == 3:
+            break
+    return "; ".join(lines)[:200]
+
+
+def _only_rupee_amount(text: str) -> str:
+    """The total of a receipt that names one single rupee amount and has no total line."""
+    amounts = {
+        (match.group(1) or match.group(2)).replace(",", "")
+        for match in _ONLY_RUPEE_AMOUNT_RE.finditer(text)
+    }
+    values = {Decimal(amount) for amount in amounts}
+    return str(values.pop()) if len(values) == 1 else ""
 
 
 def extract_bill_fields_from_text(
@@ -571,9 +1197,17 @@ def extract_bill_fields_from_text(
     if not vendor_name:
         for line in text.splitlines():
             clean = line.strip()
-            if clean and ":" not in clean and not GSTIN_CANDIDATE_RE.search(clean.upper()):
-                vendor_name = clean[:120]
-                break
+            if (
+                not clean
+                or ":" in clean
+                or GSTIN_CANDIDATE_RE.search(clean.upper())
+                or _is_title_or_copy_line(clean)
+                or _RECEIPT_SENTENCE_RE.match(clean)
+                or _NOT_AN_ITEM_LINE_RE.match(clean)
+            ):
+                continue
+            vendor_name = clean[:120]
+            break
 
     vendor_gstin = ""
     if fields.get("vendor_gstin"):
@@ -601,40 +1235,42 @@ def extract_bill_fields_from_text(
                 break
 
     invoice_no = fields.get("invoice_no", "").strip()
+    if not invoice_no:
+        for inv_match in re.finditer(
+            r"\b(?:invoice|bill|receipt|memo|voucher)\s*(?:no|number|#)\.?\s*[:#]?\s*"
+            r"([A-Z0-9][A-Z0-9/\-]{0,15})",
+            text,
+            re.IGNORECASE,
+        ):
+            candidate = inv_match.group(1)
+            if any(ch.isdigit() for ch in candidate):
+                invoice_no = candidate
+                break
     invoice_date, date_ok = _parse_date_strict(fields.get("invoice_date"))
+    if invoice_date is None:
+        fallback_date = _find_date_after_word_date(text)
+        if fallback_date is not None:
+            invoice_date = fallback_date
+            date_ok = True
 
     place_of_supply = fields.get("place_of_supply", "").strip()
     hsn_or_sac = re.sub(r"[^0-9]", "", fields.get("hsn_or_sac", ""))
     description = fields.get("description", "").strip()
 
-    raw_currency = fields.get("currency", "").strip().upper()
+    raw_currency = fields.get("currency", "").strip()
     amount_fields_text = " ".join(
         fields[k] for k in ("usd_amount", "total_amount", "taxable_value") if fields.get(k)
     )
-    if raw_currency == "USD":
-        currency = "USD"
-    elif (
-        raw_currency == "INR"
-        and not fields.get("usd_amount")
-        and not USD_VALUE_MARKER_RE.search(amount_fields_text)
-    ):
-        currency = "INR"
-    elif (
-        fields.get("usd_amount")
-        or USD_VALUE_MARKER_RE.search(amount_fields_text)
-        or (not raw_currency and ("$" in text or bool(re.search(r"\bUSD\b", text, re.IGNORECASE))))
-    ):
-        currency = "USD"
-    else:
-        currency = raw_currency if raw_currency in {"INR", "USD"} else "INR"
+    currency = _resolve_text_currency(
+        raw_currency=raw_currency,
+        amount_fields_text=amount_fields_text,
+        full_text=text,
+        has_explicit_usd_amount=bool(fields.get("usd_amount", "").strip()),
+        has_supplier_gstin=bool(vendor_gstin and vendor_gstin != norm_brand_gstin),
+    )
 
     usd_amount, usd_ok = _safe_decimal(fields.get("usd_amount"), ZERO)
-    if usd_amount == ZERO and currency == "USD":
-        usd_pattern = re.compile(
-            r"(?:\$\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)|([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*USD\b)",
-            re.IGNORECASE,
-        )
-        # Prioritize explicit monetary fields (Total / Taxable) before scanning description/promo notes
+    if usd_amount <= ZERO and currency != "INR":
         for search_blob in (
             fields.get("total_amount", ""),
             fields.get("taxable_value", ""),
@@ -642,17 +1278,27 @@ def extract_bill_fields_from_text(
         ):
             if not search_blob:
                 continue
-            usd_match = usd_pattern.search(search_blob)
-            if usd_match:
-                usd_token = usd_match.group(1) or usd_match.group(2)
-                usd_amount, usd_ok = _safe_decimal(usd_token, ZERO)
+            found_amount = _extract_foreign_amount(search_blob, currency)
+            if found_amount > ZERO:
+                usd_amount = found_amount
                 break
+    if usd_amount <= ZERO and currency != "INR":
+        for field_key in ("total_amount", "taxable_value"):
+            if fields.get(field_key):
+                fallback_val, fallback_ok = _safe_decimal(fields.get(field_key), ZERO)
+                if fallback_ok and fallback_val > ZERO:
+                    usd_amount = fallback_val
+                    break
 
+    default_fx = Decimal("85.00") if currency == "INR" else ZERO
     fx_rate, fx_ok = _safe_decimal(
-        fields.get("fx_rate"), Decimal("85.00"), max_val=MAX_FX_RATE
+        fields.get("fx_rate"), default_fx, max_val=MAX_FX_RATE
     )
     if fx_rate <= ZERO:
-        fx_rate = Decimal("85.00")
+        if currency == "INR":
+            fx_rate = Decimal("85.00")
+        else:
+            fx_rate = ZERO
         if fields.get("fx_rate"):
             fx_ok = False
 
@@ -660,18 +1306,48 @@ def extract_bill_fields_from_text(
     cgst, cgst_ok = _safe_decimal(fields.get("cgst"), ZERO)
     sgst, sgst_ok = _safe_decimal(fields.get("sgst"), ZERO)
     igst, igst_ok = _safe_decimal(fields.get("igst"), ZERO)
+    if currency == "INR" and not (fields.get("total_amount") or fields.get("taxable_value")):
+        fields["total_amount"] = _only_rupee_amount(text)
     total_amount, total_ok = _safe_decimal(fields.get("total_amount"), ZERO)
+    if not description and cgst + sgst + igst == ZERO:
+        # Without GST on the bill, what was bought decides who has to pay it.
+        description = _describe_purchase(text, vendor_name)
 
-    # If USD bill expressed Total/Taxable in USD (e.g. "Total: $20.00") without explicit INR total,
-    # normalize INR total/taxable to usd_amount * fx_rate so engine doesn't flag 20 != 1700 mismatch.
-    if currency == "USD" and usd_amount > ZERO:
-        expected_inr = (usd_amount * fx_rate).quantize(PAISE, rounding=ROUND_HALF_UP)
-        raw_tot = fields.get("total_amount", "")
+    # Foreign amounts must never sit in taxable_value/total_amount as if they were rupees.
+    if currency != "INR" and usd_amount > ZERO:
         raw_tax = fields.get("taxable_value", "")
-        if raw_tot and USD_VALUE_MARKER_RE.search(raw_tot):
-            total_amount = expected_inr
-        if raw_tax and USD_VALUE_MARKER_RE.search(raw_tax):
-            taxable_value = expected_inr
+        raw_tot = fields.get("total_amount", "")
+        if fx_rate <= ZERO:
+            taxable_value = ZERO
+            total_amount = ZERO
+            cgst = ZERO
+            sgst = ZERO
+            igst = ZERO
+        else:
+            tax_has_foreign_marker = (
+                bool(raw_tax) and _detect_foreign_currency_code(raw_tax) == currency
+            )
+            tot_has_foreign_marker = (
+                bool(raw_tot) and _detect_foreign_currency_code(raw_tot) == currency
+            )
+            small_foreign_cutoff = (usd_amount * Decimal("1.50")).quantize(
+                PAISE, rounding=ROUND_HALF_UP
+            )
+            expected_inr = (usd_amount * fx_rate).quantize(
+                PAISE, rounding=ROUND_HALF_UP
+            )
+            if (
+                not raw_tax
+                or tax_has_foreign_marker
+                or taxable_value <= small_foreign_cutoff
+            ):
+                taxable_value = expected_inr
+            if (
+                not raw_tot
+                or tot_has_foreign_marker
+                or total_amount <= small_foreign_cutoff
+            ):
+                total_amount = expected_inr
 
     confidence = Decimal("0.98")
     if not vendor_name:
@@ -752,6 +1428,7 @@ def _draft_from_gemini_json(
     source_text: str = "",
     model_name: str = "",
 ) -> PurchaseBillDraft:
+    currency = _normalize_currency_code(str(payload.get("currency") or "INR")) or "INR"
     inv_date, date_ok = _parse_date_strict(payload.get("invoice_date"))
     taxable, t_ok = _safe_decimal(payload.get("taxable_value"), ZERO)
     cgst, c_ok = _safe_decimal(payload.get("cgst"), ZERO)
@@ -761,11 +1438,15 @@ def _draft_from_gemini_json(
     round_off, ro_ok = _safe_decimal(payload.get("round_off"), ZERO)
     total, tot_ok = _safe_decimal(payload.get("total_amount"), ZERO)
     usd_amt, u_ok = _safe_decimal(payload.get("usd_amount"), ZERO)
+    default_fx = Decimal("85.00") if currency == "INR" else ZERO
     fx_rate, f_ok = _safe_decimal(
-        payload.get("fx_rate"), Decimal("85.00"), max_val=MAX_FX_RATE
+        payload.get("fx_rate"), default_fx, max_val=MAX_FX_RATE
     )
     if fx_rate <= ZERO:
-        fx_rate = Decimal("85.00")
+        if currency == "INR":
+            fx_rate = Decimal("85.00")
+        else:
+            fx_rate = ZERO
         if payload.get("fx_rate") not in (None, "", "0", "0.00"):
             f_ok = False
 
@@ -786,25 +1467,30 @@ def _draft_from_gemini_json(
     ):
         conf = min(conf, Decimal("0.70"))
 
-    currency = str(payload.get("currency") or "INR").strip().upper()
-    if currency not in {"INR", "USD"}:
-        currency = "INR"
-
     reverse_charge_printed = _parse_optional_bool(payload.get("reverse_charge_printed"))
     buyer_gstin_on_bill = _parse_optional_bool(payload.get("buyer_gstin_on_bill"))
 
     raw_gstin = str(payload.get("vendor_gstin") or "").strip().upper()[:15]
-    if currency == "USD" or (
+    if currency != "INR" or (
         raw_gstin and not raw_gstin[0].isdigit() and not GSTIN_CANDIDATE_RE.fullmatch(raw_gstin)
     ):
         raw_gstin = ""
 
-    if currency == "USD":
+    if currency != "INR":
         if usd_amt <= ZERO and total > ZERO:
             usd_amt = total
         if usd_amt > ZERO:
-            expected_inr = (usd_amt * fx_rate).quantize(PAISE, rounding=ROUND_HALF_UP)
-            if not f_ok or total <= ZERO or total <= usd_amt * Decimal("1.50"):
+            expected_inr = (
+                (usd_amt * fx_rate).quantize(PAISE, rounding=ROUND_HALF_UP)
+                if fx_rate > ZERO
+                else ZERO
+            )
+            if (
+                not f_ok
+                or fx_rate <= ZERO
+                or total <= ZERO
+                or total <= usd_amt * Decimal("1.50")
+            ):
                 total = expected_inr
                 taxable = expected_inr
                 cgst = ZERO
@@ -830,7 +1516,7 @@ def _draft_from_gemini_json(
         conf = min(conf, Decimal("0.75"))
     if inv_date is None or not date_ok:
         conf = min(conf, Decimal("0.80"))
-    if currency != "USD" and total > ZERO and abs(total - (taxable + cgst + sgst + igst)) > Decimal("0.05"):
+    if currency == "INR" and total > ZERO and abs(total - (taxable + cgst + sgst + igst)) > Decimal("0.05"):
         conf = min(conf, Decimal("0.70"))
     if source_text and any(
         tok in source_text.lower() for tok in ("blurry", "smudged", "unclear", "handwritten", "crop")
@@ -892,6 +1578,7 @@ def _screen_gemini_payload(
     brand_name: str,
     brand_gstin: str,
     raw_text: str,
+    founder_chose_file: bool = False,
 ) -> BillScreeningDecision:
     is_inv = parsed.get("is_gst_purchase_invoice")
     doc_type = str(parsed.get("document_type") or "gst_purchase_invoice").strip().lower()
@@ -902,6 +1589,26 @@ def _screen_gemini_payload(
     clean_brand = _normalize_brand_stem(brand_name)
 
     if is_inv is False or doc_type in _NON_INVOICE_DOC_KINDS:
+        if founder_chose_file and doc_type in {"personal_consumer_receipt", "other_non_invoice"}:
+            return BillScreeningDecision(
+                is_relevant_gst_invoice=True,
+                document_kind=doc_type,
+                company_match="unclear",
+                skip_reason="",
+                gatekeeper_action="needs_review",
+            )
+        if (
+            founder_chose_file
+            and is_inv is False
+            and doc_type not in {"bank_or_card_statement", "loan_document", "proposal_or_quote"}
+        ):
+            return BillScreeningDecision(
+                is_relevant_gst_invoice=True,
+                document_kind=doc_type if doc_type in _NON_INVOICE_DOC_KINDS else "other_non_invoice",
+                company_match="unclear",
+                skip_reason="",
+                gatekeeper_action="needs_review",
+            )
         return BillScreeningDecision(
             is_relevant_gst_invoice=False,
             document_kind=doc_type if doc_type in _NON_INVOICE_DOC_KINDS else "other_non_invoice",
@@ -920,21 +1627,22 @@ def _screen_gemini_payload(
                 document_kind="other_non_invoice",
                 company_match="mismatch",
                 skip_reason=(
-                    f"Billed to GSTIN {buyer_gstin}, which does not match "
-                    f"{brand_name or 'your company'} ({norm_brand})."
+                    f"This bill is made out to GST number {buyer_gstin}, not yours. "
+                    "Ask the supplier to correct it."
                 ),
             )
-        return BillScreeningDecision(
-            is_relevant_gst_invoice=False,
-            document_kind="personal_consumer_receipt",
-            company_match="mismatch",
-            skip_reason=(
-                f"Company GSTIN ({norm_brand}) was not found as the buyer on this document — "
-                "skipped as personal/B2C."
-            ),
-        )
+        if not founder_chose_file:
+            return BillScreeningDecision(
+                is_relevant_gst_invoice=False,
+                document_kind="personal_consumer_receipt",
+                company_match="mismatch",
+                skip_reason=(
+                    f"Company GSTIN ({norm_brand}) was not found as the buyer on this document — "
+                    "skipped as personal/B2C."
+                ),
+            )
 
-    if len(norm_brand) < 15 and len(clean_brand) >= 4:
+    if len(norm_brand) < 15 and len(clean_brand) >= 4 and not founder_chose_file:
         if clean_brand not in buyer_name and clean_brand not in raw_text.lower():
             return BillScreeningDecision(
                 is_relevant_gst_invoice=False,
@@ -1033,10 +1741,12 @@ def _extract_purchase_bill_core(
     subject: str = "",
     sender: str = "",
     is_encrypted: bool = False,
+    founder_chose_file: bool = False,
 ) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
     """Extract purchase bill fields cost-first with Decisions gatekeeper & GST screening."""
     gw = gateway or AIGateway()
     clean_text = (raw_text or "").strip()
+    gemini_evidence: dict[str, Any] | None = None
     gate = screen_bill_document_with_decisions(
         raw_text=raw_text,
         file_bytes=file_bytes,
@@ -1049,6 +1759,7 @@ def _extract_purchase_bill_core(
         is_encrypted=is_encrypted,
         source_doc_id=bill_id or filename,
         gateway=gw,
+        founder_chose_file=founder_chose_file,
     )
 
     def _screened_out(
@@ -1176,6 +1887,7 @@ def _extract_purchase_bill_core(
             is_encrypted=is_encrypted,
             brand_name=brand_name,
             brand_gstin=brand_gstin,
+            founder_chose_file=founder_chose_file,
         )
         if not pre.is_relevant_gst_invoice:
             offline_warnings = list(pre.warnings)
@@ -1235,6 +1947,7 @@ def _extract_purchase_bill_core(
             clf = classify_draft_tax_with_decisions(
                 draft_obj,
                 raw_text=clean_text or draft_obj.raw_excerpt,
+                brand_name=brand_name,
                 brand_gstin=brand_gstin,
                 gateway=gw,
             )
@@ -1248,6 +1961,79 @@ def _extract_purchase_bill_core(
                         "ai_cost_inr": (
                             draft_obj.ai_cost_inr + clf_cost
                         ).quantize(FOUR_DP, rounding=ROUND_HALF_UP)
+                    }
+                )
+        if founder_chose_file:
+            norm_brand_gstin = brand_gstin.strip().upper()
+            clean_brand_match = _normalize_brand_stem(brand_name)
+            brand_configured = bool(norm_brand_gstin or len(clean_brand_match) >= 4)
+            gemini_payload = gemini_evidence or {}
+            gemini_answered = gemini_evidence is not None
+            gemini_buyer_gstin = str(gemini_payload.get("buyer_gstin") or "").strip().upper()[:15]
+            gemini_buyer_name = str(gemini_payload.get("buyer_name") or "").strip().lower()
+            buyer_on_bill = draft_obj.buyer_gstin_on_bill
+            explicit_gemini_buyer_flag = _parse_optional_bool(
+                gemini_payload.get("buyer_gstin_on_bill")
+            )
+            if norm_brand_gstin and clean_text:
+                buyer_on_bill = bool(norm_brand_gstin in clean_text.upper())
+                if not buyer_on_bill and (
+                    explicit_gemini_buyer_flag is True
+                    or (
+                        gemini_answered
+                        and gemini_buyer_gstin == norm_brand_gstin
+                    )
+                ):
+                    buyer_on_bill = True
+            elif norm_brand_gstin and gemini_answered:
+                if explicit_gemini_buyer_flag is not None:
+                    buyer_on_bill = explicit_gemini_buyer_flag
+                else:
+                    buyer_on_bill = bool(gemini_buyer_gstin == norm_brand_gstin)
+            draft_obj = draft_obj.model_copy(
+                update={"buyer_gstin_on_bill": buyer_on_bill}
+            )
+            personal_matched = _personal_markers_matched(
+                filename=filename,
+                subject=subject,
+                sender=sender,
+                raw_text=clean_text,
+            )
+            if str(gemini_payload.get("document_type") or "").strip().lower() == "personal_consumer_receipt":
+                personal_matched = True
+            if clean_text:
+                brand_present = bool(
+                    (norm_brand_gstin and norm_brand_gstin in clean_text.upper())
+                    or (
+                        len(clean_brand_match) >= 4
+                        and clean_brand_match in clean_text.lower()
+                    )
+                )
+            elif gemini_answered:
+                brand_present = bool(
+                    (norm_brand_gstin and gemini_buyer_gstin == norm_brand_gstin)
+                    or (
+                        len(clean_brand_match) >= 4
+                        and clean_brand_match in gemini_buyer_name
+                    )
+                )
+            else:
+                brand_present = False
+            is_indian_bill = (draft_obj.currency or "INR").strip().upper() in {"", "INR"}
+            if (brand_configured and is_indian_bill and not brand_present) or personal_matched:
+                draft_obj = draft_obj.model_copy(
+                    update={
+                        "tax_classifier_needs_review": True,
+                        "tax_classifier_reason": FOUNDER_NO_COMPANY_DETAILS_REASON,
+                    }
+                )
+            elif (
+                decision_obj.gatekeeper_action == "needs_review"
+                and decision_obj.is_relevant_gst_invoice
+            ):
+                draft_obj = draft_obj.model_copy(
+                    update={
+                        "confidence": min(draft_obj.confidence, Decimal("0.55"))
                     }
                 )
         if gate.ai_note and not draft_obj.ai_note:
@@ -1337,7 +2123,7 @@ def _extract_purchase_bill_core(
         )
         return final_draft, final_decision
 
-    if len(clean_text) >= 25:
+    if len(clean_text) >= 25 or (founder_chose_file and clean_text):
         draft = extract_bill_fields_from_text(
             clean_text,
             source=source,
@@ -1357,6 +2143,7 @@ def _extract_purchase_bill_core(
                 )
                 parsed = json.loads(resp.text)
                 if isinstance(parsed, dict):
+                    gemini_evidence = parsed
                     ai_draft = _draft_from_gemini_json(
                         parsed,
                         source=source,
@@ -1375,6 +2162,7 @@ def _extract_purchase_bill_core(
                                 brand_name=brand_name,
                                 brand_gstin=brand_gstin,
                                 raw_text=clean_text,
+                                founder_chose_file=founder_chose_file,
                             ),
                             brand_name=brand_name,
                             brand_gstin=brand_gstin,
@@ -1439,6 +2227,7 @@ def _extract_purchase_bill_core(
             )
             parsed = json.loads(resp.text)
             if isinstance(parsed, dict):
+                gemini_evidence = parsed
                 ai_draft = _draft_from_gemini_json(
                     parsed,
                     source=source,
@@ -1456,6 +2245,7 @@ def _extract_purchase_bill_core(
                             brand_name=brand_name,
                             brand_gstin=brand_gstin,
                             raw_text="",
+                            founder_chose_file=founder_chose_file,
                         ),
                         brand_name=brand_name,
                         brand_gstin=brand_gstin,
@@ -1509,6 +2299,7 @@ def extract_and_screen_purchase_bill(
     sender: str = "",
     is_encrypted: bool = False,
     gateway: AIGateway | None = None,
+    founder_chose_file: bool = False,
 ) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
     """Extract bill fields and verify GST/company relevance in one pass."""
     return _extract_purchase_bill_core(
@@ -1525,6 +2316,7 @@ def extract_and_screen_purchase_bill(
         is_encrypted=is_encrypted,
         gateway=gateway,
         run_screening=True,
+        founder_chose_file=founder_chose_file,
     )
 
 

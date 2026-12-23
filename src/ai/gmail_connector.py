@@ -30,6 +30,7 @@ from src.ingest.purchase_bills import (
     MAX_UPLOAD_BYTES,
     infer_mime_type,
 )
+from src.paths import cli_name
 from src.schema import (
     GmailAccountInfo,
     GmailConnectionStatus,
@@ -55,10 +56,12 @@ ALLOWED_ATTACHMENT_DOWNLOAD_SUFFIXES = (
 )
 ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,80}$")
 
-DEFAULT_GMAIL_SETUP_STEPS: tuple[str, ...] = (
-    "Create a free account at app.composio.dev (no credit card required, 20,000 free calls/month).",
-    "Copy your Project API Key and save it securely with `lemon secrets set COMPOSIO_API_KEY`.",
-    "Restart Lemon and click 'Connect Gmail (1-Click)' to authorize read-only invoice fetching for one or more inboxes.",
+GMAIL_SETUP_STEPS: tuple[str, ...] = (
+    "Google sign-in works through Composio, an outside service. Make an account at "
+    "app.composio.dev and copy the API key of your project.",
+    f"Save the key on this computer: run `{cli_name()} secrets set COMPOSIO_API_KEY` in a "
+    "terminal and paste it when asked.",
+    "Restart Lemon. Then open Setup, Connected Accounts, and press \"Connect Gmail (1-Click)\".",
 )
 
 
@@ -393,11 +396,8 @@ class ComposioGmailClient:
                 auth_config_id=self.auth_config_id,
                 synced_emails_count=synced_emails_count,
                 last_sync_at=last_sync_at,
-                plain_english_status=(
-                    "Ready for 1-Click Gmail preview right now. To connect your real Gmail inbox, "
-                    "save a free COMPOSIO_API_KEY with `lemon secrets set COMPOSIO_API_KEY`."
-                ),
-                setup_steps=DEFAULT_GMAIL_SETUP_STEPS,
+                plain_english_status="Google sign-in is not set up on this computer yet.",
+                setup_steps=GMAIL_SETUP_STEPS,
             )
 
         try:
@@ -423,8 +423,8 @@ class ComposioGmailClient:
                 synced_emails_count=synced_emails_count,
                 last_sync_at=last_sync_at,
                 plain_english_status=(
-                    "Could not reach Composio right now to check Gmail status. "
-                    "Verify your COMPOSIO_API_KEY and internet connection, or test with the 3-email Preview button."
+                    "Lemon could not reach Composio, the Google sign-in service. Check your "
+                    "internet connection and the saved key."
                 ),
                 setup_steps=(),
             )
@@ -465,18 +465,15 @@ class ComposioGmailClient:
             primary = active_accounts[0]
             if len(active_accounts) == 1:
                 label = primary.email_address or primary.alias or primary.connected_account_id
-                plain_msg = (
-                    f"Gmail connected cleanly via Composio ({label}). "
-                    "Click 'Fetch My Gmail Invoices' or '+ Add Another Gmail' to link a second inbox."
-                )
+                plain_msg = f"Gmail is connected ({label})."
             else:
                 labels = ", ".join(
                     a.email_address or a.alias or a.connected_account_id
                     for a in active_accounts
                 )
                 plain_msg = (
-                    f"{len(active_accounts)} Gmail inboxes connected via Composio ({labels}). "
-                    "Lemon scans all of them at once and skips cross-inbox CC duplicates."
+                    f"{len(active_accounts)} Gmail inboxes are connected ({labels}). A bill that "
+                    "is in two of them is saved once."
                 )
             return GmailConnectionStatus(
                 configured=True,
@@ -503,7 +500,7 @@ class ComposioGmailClient:
             synced_emails_count=synced_emails_count,
             last_sync_at=last_sync_at,
             plain_english_status=(
-                "Composio key is ready. Click 'Connect Gmail (1-Click)' once to sign in with Google."
+                "Google sign-in is ready. Press \"Connect Gmail (1-Click)\" to sign in."
             ),
             setup_steps=(),
         )
@@ -573,10 +570,10 @@ class ComposioGmailClient:
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 mode="composio_key_missing",
                 plain_english_message=(
-                    "Save your free COMPOSIO_API_KEY with `lemon secrets set COMPOSIO_API_KEY` first, or click 'Preview Multi-Gmail Sync' "
-                    "to see how Lemon pulls and verifies invoices across multiple Gmail inboxes right now."
+                    "Google sign-in is not set up on this computer yet. You can use an app "
+                    "password instead."
                 ),
-                setup_steps=DEFAULT_GMAIL_SETUP_STEPS,
+                setup_steps=GMAIL_SETUP_STEPS,
             )
 
         clean_alias = re.sub(r"[^A-Za-z0-9_-]+", "-", alias.strip()).strip("-")[:48]
@@ -652,9 +649,10 @@ class ComposioGmailClient:
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 mode="composio_error",
                 plain_english_message=(
-                    f"Could not open Gmail sign-in ({err_msg}). Check your inbox label or try again."
+                    "Lemon could not open the Google sign-in. Try another inbox label, or try "
+                    f"again in a few minutes. Composio said: {err_msg}"
                 ),
-                setup_steps=DEFAULT_GMAIL_SETUP_STEPS,
+                setup_steps=GMAIL_SETUP_STEPS,
             )
 
         redirect_url = str(data.get("redirect_url") or data.get("redirectUrl") or "").strip()
@@ -663,9 +661,10 @@ class ComposioGmailClient:
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 mode="composio_error",
                 plain_english_message=(
-                    "Composio did not return a Google sign-in link. Check your Gmail auth config in app.composio.dev."
+                    "Composio, the Google sign-in service, sent no sign-in link. Check the Gmail "
+                    "entry in your account at app.composio.dev."
                 ),
-                setup_steps=DEFAULT_GMAIL_SETUP_STEPS,
+                setup_steps=GMAIL_SETUP_STEPS,
             )
 
         return GmailConnectResponse(
@@ -676,7 +675,8 @@ class ComposioGmailClient:
             expires_at=str(data.get("expires_at") or ""),
             auth_config_id=auth_cfg,
             plain_english_message=(
-                "Google permission link is ready! Sign in and click Allow, then come back to Lemon and click 'Fetch My Gmail Invoices'."
+                "Sign in with Google and allow access. Then come back to Lemon and press \"Sync "
+                "bills now\"."
             ),
             setup_steps=(),
         )
@@ -689,7 +689,7 @@ class ComposioGmailClient:
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 connected_account_id=clean_id,
                 disconnected=False,
-                plain_english_message="COMPOSIO_API_KEY is not configured; nothing to disconnect.",
+                plain_english_message="Google sign-in is not set up, so no inbox is connected.",
             )
         try:
             with self._client(timeout_s=15.0) as client:
@@ -699,22 +699,20 @@ class ComposioGmailClient:
                     params={"revoke_on_delete": "true"},
                 )
                 resp.raise_for_status()
-        except httpx.HTTPError as exc:
+        except httpx.HTTPError:
             return GmailDisconnectResponse(
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 connected_account_id=clean_id,
                 disconnected=False,
                 plain_english_message=(
-                    f"Could not disconnect Gmail account '{clean_id}' right now ({type(exc).__name__})."
+                    "Lemon could not disconnect this inbox. Try again in a few minutes."
                 ),
             )
         return GmailDisconnectResponse(
             safe_end_state=SafeEndState.AUTO_VERIFIED,
             connected_account_id=clean_id,
             disconnected=True,
-            plain_english_message=(
-                f"Disconnected Gmail inbox '{clean_id}' cleanly. Your already-saved bills in SQLite remain safe."
-            ),
+            plain_english_message="The inbox is disconnected. The bills you saved stay in Lemon.",
         )
 
     @staticmethod
@@ -918,7 +916,7 @@ class ComposioGmailClient:
             )
 
         uid = (user_id or self.user_id).strip() or self.user_id
-        _emit("check_inboxes", "running", "Checking connected Gmail inboxes", "")
+        _emit("check_inboxes", "running", "Checking your Gmail inboxes", "")
         status = self.get_connection_status(user_id=uid)
         if not status.configured:
             raise ValueError("COMPOSIO_API_KEY_MISSING")
@@ -936,7 +934,7 @@ class ComposioGmailClient:
         _emit(
             "check_inboxes",
             "done",
-            f"Using {len(target_accounts)} connected Gmail inbox(es)",
+            f"Gmail inboxes connected: {len(target_accounts)}",
             ", ".join(a.email_address or a.alias or a.connected_account_id for a in target_accounts),
         )
 
@@ -952,7 +950,7 @@ class ComposioGmailClient:
                 f"search_{acct.connected_account_id}",
                 "running",
                 f"Searching {acct_label}",
-                f"Scanning last {max(1, min(int(days_back), 365))} days for invoice emails...",
+                f"Looking through the last {max(1, min(int(days_back), 365))} days",
             )
             fetch_res = self._execute_tool(
                 "GMAIL_FETCH_EMAILS",
@@ -978,7 +976,7 @@ class ComposioGmailClient:
                 f"search_{acct.connected_account_id}",
                 "done",
                 f"Searched {acct_label}",
-                f"Found {len(messages)} email(s) matching query",
+                f"Emails found: {len(messages)}",
             )
 
             for msg in messages:
@@ -1003,8 +1001,8 @@ class ComposioGmailClient:
                         _emit(
                             f"dl_{msg_id}_{att_id}",
                             "skipped",
-                            f"Skipped {filename}",
-                            "Unsupported file type (only PDF/JPG/PNG/WEBP/TXT are scanned)",
+                            f"Left out {filename}",
+                            "Lemon reads PDF, photo and text files",
                         )
                         skipped_unsupported.append(
                             (msg_id, att_id, sender, subject, filename, acct_label)
@@ -1034,7 +1032,7 @@ class ComposioGmailClient:
                                 f"dl_{msg_id}_{att_id}",
                                 "skipped",
                                 f"Could not download {filename}",
-                                "Attachment host returned an error",
+                                "Try again in a few minutes",
                             )
                             skipped_unsupported.append(
                                 (msg_id, att_id, sender, subject, filename, acct_label)
@@ -1044,8 +1042,8 @@ class ComposioGmailClient:
                         _emit(
                             f"dl_{msg_id}_{att_id}",
                             "skipped",
-                            f"Skipped {filename}",
-                            "Empty file or over 10 MB limit",
+                            f"Left out {filename}",
+                            "The file is empty or larger than 10 MB",
                         )
                         skipped_unsupported.append(
                             (msg_id, att_id, sender, subject, filename, acct_label)
@@ -1056,7 +1054,7 @@ class ComposioGmailClient:
                         f"dl_{msg_id}_{att_id}",
                         "done",
                         f"Downloaded {filename}",
-                        f"{len(file_bytes):,} bytes ({mime_type})",
+                        f"From {sender}",
                     )
 
                     attachments.append(

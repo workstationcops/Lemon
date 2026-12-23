@@ -1,4 +1,4 @@
-"""Deterministic F13 Engine: ROC Deadline Tracker & CA Audit Data Room, Triennial DIR-3 KYC & 0%-Commission CA/CS Handoff.
+"""Deterministic ROC Deadline Tracker & CA Audit Data Room, Triennial DIR-3 KYC & 0%-Commission CA/CS Handoff.
 
 Lemon tracks MCA/ROC statutory deadlines and assembles offline CA Audit Data Room packs;
 it never claims live MCA V3 portal filing. Zero AI/HTTP calls and zero floats — pure Indian
@@ -1216,7 +1216,7 @@ def build_ca_cs_data_room_handoff(
         if pending_cnt > 0:
             msg = (
                 f"Workspace has {pending_cnt} unapproved purchase bill(s) awaiting founder confirmation — "
-                "approve or clear them in Feature F06 before your CA finalizes the Statutory Audit."
+                "approve or clear them in To-Do before your CA finalizes the Statutory Audit."
             )
             warnings.append(msg)
             exceptions.append(
@@ -1310,7 +1310,7 @@ def build_ca_cs_data_room_handoff(
         if final_state == SafeEndState.AUTO_VERIFIED
         else (
             "ROC Deadline Tracker & CA Audit Data Room packaged with Rs 0.00 commission, "
-            f"but {pending_cnt} unapproved bill(s) in F06 need confirmation before final CA sign-off. "
+            f"but {pending_cnt} unapproved bill(s) in To-Do need confirmation before final CA sign-off. "
             "Lemon does not file forms directly on MCA V3 — share the verified ZIP with your CA/CS."
         )
     )

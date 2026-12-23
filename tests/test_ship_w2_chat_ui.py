@@ -16,9 +16,11 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.ai.decisions import DecisionsClient
 from src.ai.founder_chat import answer_founder_question
 from src.ai.gateway import AIGateway, AIGatewayResponse
+from src.ai.gmail_connector import GMAIL_SETUP_STEPS
 from src.ai.intent_decisions import CLARIFY_INTENT, FounderIntentRoute, route_founder_intent
 from src.api.main import app, set_workspace_store
 from src.db.store import WorkspaceStore
@@ -182,6 +184,9 @@ def _accepted_route(intent: str = "gst_credit_and_payable") -> FounderIntentRout
     )
 
 
+setUpModule = hold_december_2026
+
+
 class TestW2ChatSalesAndGrounding(unittest.TestCase):
     def test_total_sales_is_not_labeled_gst_payable_and_real_gst_is_quoted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -208,11 +213,12 @@ class TestW2ChatSalesAndGrounding(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 body = response.json()
                 reply = body["reply"]
+                self.assertEqual(body["mode"], "deterministic_gst_to_pay")
                 self.assertNotIn("Net GST Sales Payable", reply)
                 self.assertNotIn("Net GST Sales Payable", json.dumps(body))
-                self.assertIn("Total sales", reply)
-                self.assertIn("Rs 10,500.00", reply)
-                self.assertIn("Rs 500.00", reply)
+                self.assertIn("need to pay Rs 500.00 GST", reply)
+                self.assertIn("- GST on your sales: Rs 500.00", reply)
+                self.assertIn("- Less GST credit from your bills: Rs 0.00", reply)
                 self.assertNotRegex(reply, r"GST payable[^.]{0,40}Rs 10,500\.00")
                 self.assertNotRegex(body.get("ca_details", ""), r"Net GST Sales Payable")
 
@@ -245,7 +251,7 @@ class TestW2ChatSalesAndGrounding(unittest.TestCase):
                 self.assertEqual(len(captured), 1)
                 prompt = captured[0]
                 self.assertNotIn("Net GST Sales Payable", prompt)
-                self.assertIn("sales_gst_payable", prompt)
+                self.assertIn('"gst_on_all_sales": "Rs 500.00"', prompt)
                 self.assertIn("Rs 500.00", prompt)
                 self.assertIn("Rs 10,500.00", prompt)
             finally:
@@ -363,9 +369,9 @@ class TestW2HeliumRoutingAndHonestAnswers(unittest.TestCase):
                     "What is the composition scheme limit?": ("composition", "1.5 crore"),
                     "My GSTIN got suspended what do I do": ("suspended", "REG-21"),
                     "how do I file income tax return for my pvt ltd": ("ITR-6", "private limited"),
-                    "Can I claim GST on my lawyer bill?": ("legal", "ITC"),
-                    "What is the TDS on my Rs 40,000 shop rent?": ("194-I", "10%"),
-                    "What is the TDS rate on rent of 60000 per month?": ("194-I", "60,000"),
+                    "Can I claim GST on my lawyer bill?": ("lawyer", "reverse charge", "18%"),
+                    "What is the TDS on my Rs 40,000 shop rent?": ("194-I", "10%", "no TDS"),
+                    "What is the TDS rate on rent of 60000 per month?": ("194-I", "60,000", "6,000.00"),
                 }
                 for question, tokens in expectations.items():
                     with self.subTest(question=question):
@@ -436,7 +442,7 @@ class TestW2HeliumRoutingAndHonestAnswers(unittest.TestCase):
                 env_patch.stop()
                 set_workspace_store(None)
 
-    def test_gstin_honest_wording_and_fake_placeholder_rejected(self) -> None:
+    def test_gstin_honest_wording_and_valid_checksum_format_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = WorkspaceStore(Path(tmp) / "w2_gstin.db")
             env_patch = patch.dict(
@@ -459,11 +465,13 @@ class TestW2HeliumRoutingAndHonestAnswers(unittest.TestCase):
                 )
                 self.assertEqual(fake.status_code, 200)
                 fake_reply = fake.json()["reply"]
-                self.assertIn("NOT a valid GSTIN", fake_reply)
-                self.assertIn("checksum", fake_reply.lower())
+                self.assertIn("GSTIN format looks right", fake_reply)
+                self.assertIn("Maharashtra", fake_reply)
+                self.assertIn("check gst.gov.in", fake_reply)
+                self.assertNotIn("is not a valid GST number", fake_reply)
                 self.assertNotIn("registered in Maharashtra", fake_reply)
                 self.assertNotIn("is a valid GST number", fake_reply)
-                self.assertEqual(fake.json()["safe_end_state"], "needs_review")
+                self.assertEqual(fake.json()["safe_end_state"], "auto_verified")
 
                 valid = client.post(
                     "/api/v1/founder/assist",
@@ -476,6 +484,10 @@ class TestW2HeliumRoutingAndHonestAnswers(unittest.TestCase):
                 self.assertIn("check gst.gov.in", valid_reply)
                 self.assertNotIn("registered in Maharashtra", valid_reply)
                 self.assertNotIn("Verified GST number", valid_reply)
+                self.assertEqual(
+                    fake_reply.replace("27AABCF1234C1ZA", "GSTIN"),
+                    valid_reply.replace("27AABCL1234C1Z4", "GSTIN"),
+                )
 
                 bad_checksum = client.post(
                     "/api/v1/founder/assist",
@@ -483,7 +495,10 @@ class TestW2HeliumRoutingAndHonestAnswers(unittest.TestCase):
                 )
                 self.assertEqual(bad_checksum.status_code, 200)
                 self.assertNotIn("GSTIN format looks right", bad_checksum.json()["reply"])
-                self.assertIn("checksum", bad_checksum.json()["reply"].lower())
+                self.assertIn("is not a valid GST number", bad_checksum.json()["reply"])
+                self.assertEqual(
+                    bad_checksum.json()["safe_end_state"], "needs_review"
+                )
             finally:
                 env_patch.stop()
                 set_workspace_store(None)
@@ -509,8 +524,8 @@ class TestW2HeliumRoutingAndHonestAnswers(unittest.TestCase):
                 )
                 self.assertEqual(due.status_code, 200)
                 due_body = due.json()
-                self.assertIn("20th", due_body["reply"])
-                self.assertIn("11th", due_body["reply"])
+                self.assertIn("is due on 20 December 2026", due_body["reply"])
+                self.assertIn("is due on 11 January 2027", due_body["reply"])
                 self.assertIn("22nd", due_body["reply"])
                 self.assertIn("24th", due_body["reply"])
                 self.assertNotEqual(due_body["card_type"], "filing_wizard")
@@ -519,15 +534,15 @@ class TestW2HeliumRoutingAndHonestAnswers(unittest.TestCase):
                     "/api/v1/founder/assist",
                     json={"question": "When is TDS deposit due?"},
                 )
-                self.assertIn("7th", tds_due.json()["reply"])
-                self.assertIn("30th April", tds_due.json()["reply"])
+                self.assertIn("is due on 7 January 2027", tds_due.json()["reply"])
+                self.assertIn("30 April", tds_due.json()["reply"])
 
                 file_now = client.post(
                     "/api/v1/founder/assist",
                     json={"question": "File my GST return now"},
                 )
-                self.assertIn("11th", file_now.json()["reply"])
-                self.assertIn("20th", file_now.json()["reply"])
+                self.assertIn("File GSTR-1 by 11 January 2027.", file_now.json()["reply"])
+                self.assertIn("file GSTR-3B by 20 January 2027.", file_now.json()["reply"])
 
                 before = store.get_workspace_state().total_bills
                 deleted = client.post(
@@ -625,8 +640,10 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertNotIn("BODY.PEEK[]", source)
         self.assertNotIn(".env", source)
-        self.assertIn("lemon secrets set COMPOSIO_API_KEY", source)
         self.assertIn("never deletes or marks", source)
+        # The command comes from the server, because the Windows app has another name for it.
+        self.assertNotIn("secrets set", source)
+        self.assertIn("lemon secrets set COMPOSIO_API_KEY", " ".join(GMAIL_SETUP_STEPS))
 
     def test_honest_gstin_wording_across_ui(self) -> None:
         for rel in (
@@ -644,21 +661,30 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         chat = (FRONTEND_SRC / "pages" / "AskLemonPage.tsx").read_text(encoding="utf-8")
         self.assertIn("scrollIntoView", chat)
         self.assertIn("behavior: 'smooth'", chat)
-        self.assertIn("hard_integrity_block", chat)
-        self.assertIn("needs_review", chat)
-        self.assertIn("Could not read file", chat)
-        self.assertIn("Bill needs attention", chat)
+        # The chat scrolls by itself, so the question box never leaves the screen.
+        self.assertIn('<LayoutContent role="main" padding={0} isScrollable={false}>', chat)
+        self.assertNotIn("<StackItem size=\"fill\" isScrollable>\n                  <ChatLayout", chat)
+        # AI text is shown as formatted text, but its links and pictures stay plain words.
+        self.assertIn("components={ANSWER_COMPONENTS}", chat)
         self.assertNotIn("File checked", chat)
+
+        # One helper decides the colour and the title from the server's result, never from
+        # words in the message.
+        router = (FRONTEND_SRC / "lib" / "fileRouter.ts").read_text(encoding="utf-8")
+        helper = router[router.index("export function describeUpload") :]
+        helper = helper[: helper.index("\n}\n")]
+        self.assertIn("Could not read file", helper)
+        self.assertIn("Bill needs attention", helper)
+        self.assertIn("status: outcome.status", helper)
+        self.assertNotIn(".test(", helper)
 
         wizard = (FRONTEND_SRC / "components" / "WelcomeWizard.tsx").read_text(
             encoding="utf-8"
         )
-        self.assertNotIn('title="File checked"', wizard)
-        self.assertNotIn("File checked", wizard)
-        self.assertIn("hard_integrity_block", wizard)
-        self.assertIn("needs_review", wizard)
-        self.assertIn("Could not read file", wizard)
-        self.assertIn("Bill needs attention", wizard)
+        app = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8")
+        for source in (wizard, app):
+            self.assertIn("describeUpload(outcome)", source)
+            self.assertNotIn("File checked", source)
 
     def test_history_navigation_and_layout_constraints(self) -> None:
         app_source = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8")
@@ -691,7 +717,7 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         self.assertNotIn("Verified GST number", bundle)
         self.assertNotIn("Valid GSTIN", bundle)
         self.assertIn("GSTIN format looks right", bundle)
-        self.assertIn("lemon secrets set COMPOSIO_API_KEY", bundle)
+        self.assertNotIn("secrets set COMPOSIO_API_KEY", bundle)
         self.assertIn("popstate", bundle)
         self.assertIn("scrollIntoView", bundle)
 

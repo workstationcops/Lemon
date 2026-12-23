@@ -16,6 +16,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src import cli
 from src.ai.bill_extractor import extract_bill_fields_from_text, extract_purchase_bill
 from src.ai.gateway import AIGateway
@@ -26,6 +27,9 @@ from src.engine.purchase_bills import verify_and_book_purchase_bill
 from src.schema import BrandProfileUpdateRequest, PurchaseBillDraft, SafeEndState
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+setUpModule = hold_december_2026
 
 
 class TestA2LocalSecurityCSRF(unittest.TestCase):
@@ -318,7 +322,11 @@ class TestP104BillsUploadScreening(unittest.TestCase):
                     data={"save_to_workspace": "true"},
                 )
                 self.assertEqual(r_other_buyer.status_code, 422)
-                self.assertIn("27AABCK1111M1ZS", r_other_buyer.json().get("error", ""))
+                self.assertIn(
+                    "This bill is made out to GST number 29AAAAA0000A1Z5, not yours. "
+                    "Ask the supplier to correct it.",
+                    r_other_buyer.json().get("error", ""),
+                )
                 self.assertEqual(store.get_workspace_state().total_bills, 0)
 
                 # 3. Own outward sales invoice (brand GSTIN is seller, not buyer) must be rejected

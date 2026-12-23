@@ -9,7 +9,7 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 
 from src.schemas.common import EntityType, MAX_SAFE_MONEY, SafeEndState
-from src.schemas.gst import Posting, ReconciliationException
+from src.schemas.gst import GSPOutwardSupplyLine, Posting, ReconciliationException
 from src.schemas.bills import (
     ExpenseCategory,
     PurchaseBillDraft,
@@ -26,6 +26,8 @@ __all__ = [
     "BrandProfile",
     "StoredPurchaseBill",
     "WorkspaceSalesSnapshot",
+    "WorkspaceSalesMonth",
+    "LateSupplierBill",
     "WorkspaceGSTR2BSnapshot",
     "ChatCitation",
     "ChatMessageRecord",
@@ -129,8 +131,12 @@ class WorkspaceSalesSnapshot(BaseModel):
     recon_date: date
     seller_state: str
     safe_end_state: SafeEndState
+    # Both are about the orders of the file, whenever they came back.
     net_gst_sales_total: Decimal = Field(default=Decimal("0.00"))
     rto_credit_notes_total: Decimal = Field(default=Decimal("0.00"))
+    # The orders of the month less what came back in the month, as the GST return counts them.
+    # Only worked out for the page of one month.
+    sales_after_returns_total: Decimal | None = None
     cod_pending_total: Decimal = Field(default=Decimal("0.00"))
     weight_discrepancy_total: Decimal = Field(default=Decimal("0.00"))
     bank_received_total: Decimal = Field(default=Decimal("0.00"))
@@ -138,6 +144,31 @@ class WorkspaceSalesSnapshot(BaseModel):
     exceptions: tuple[ReconciliationException, ...] = ()
     created_at: str = ""
     company_id: str = "default"
+    return_period: str = ""
+
+
+class WorkspaceSalesMonth(BaseModel):
+    """Newest saved sales and marketplace results of one month, for the To-Do page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    return_period: str = ""
+    exceptions: tuple[ReconciliationException, ...] = ()
+    outward_lines: tuple[GSPOutwardSupplyLine, ...] = ()
+    cod_pending_total: Decimal = Field(default=Decimal("0.00"))
+    weight_discrepancy_total: Decimal = Field(default=Decimal("0.00"))
+    marketplace_problems: tuple[ReconciliationException, ...] = ()
+    marketplace_channels: tuple[str, ...] = ()
+
+
+class LateSupplierBill(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bill_id: str = ""
+    vendor_name: str = ""
+    invoice_no: str = ""
+    invoice_date: date | None = None
+    gst: Decimal = Field(default=Decimal("0.00"))
     return_period: str = ""
 
 
@@ -150,10 +181,12 @@ class WorkspaceGSTR2BSnapshot(BaseModel):
     safe_end_state: SafeEndState
     safe_claimable_itc_table_4a5: Decimal = Field(default=Decimal("0.00"))
     rcm_itc_table_4a3: Decimal = Field(default=Decimal("0.00"))
+    rcm_itc_table_4a2: Decimal = Field(default=Decimal("0.00"))
     at_risk_itc_missing_or_mismatch: Decimal = Field(default=Decimal("0.00"))
     ineligible_itc_table_4d1: Decimal = Field(default=Decimal("0.00"))
     unbooked_only_in_2b_itc: Decimal = Field(default=Decimal("0.00"))
     whatsapp_nudges: tuple[VendorWhatsAppNudge, ...] = ()
+    late_bills: tuple[LateSupplierBill, ...] = ()
     plain_english_summary: str = ""
     created_at: str = ""
     company_id: str = "default"

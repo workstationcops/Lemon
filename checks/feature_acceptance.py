@@ -27,6 +27,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import today_is
 from checks.scenario_types import ScenarioOutcome
 from checks.ship_scenarios import discover_ship_scenarios
 from src.ai.banking_feed import BankingFeedClient
@@ -50,6 +51,7 @@ from src.ai.decisions import (
     parse_score_decision,
 )
 from src.ai.founder_chat import answer_founder_question
+from src.ai.fx_rates import FxRateQuote
 from src.ai.gateway import AIGateway, HarnessJudgeVerdict
 from src.ai.gmail_connector import ComposioGmailClient
 from src.ai.shopify_graphql import ShopifyGraphQLClient
@@ -1195,12 +1197,12 @@ def _scenario_f03_rule46_invoice_and_ui() -> ScenarioOutcome:
         inv.safe_end_state == SafeEndState.AUTO_VERIFIED
         and inv.grand_total == Decimal("10500.00")
         and inv.total_igst == Decimal("500.00")
-        and "TAX INVOICE (CGST RULE 46)" in inv.html_preview
+        and ">Tax invoice<" in inv.html_preview
         and "Maharashtra (27)" in inv.html_preview
         and "<script>" not in inv.html_preview
         and bad_inv.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK
         and b2c_50k.safe_end_state == SafeEndState.NEEDS_REVIEW
-        and any("Rule 46(e)" in w for w in b2c_50k.warnings)
+        and any("₹50,000 or more" in w for w in b2c_50k.warnings)
         and _astryx_shell_ok(client)
         and r_cat.status_code == 200
         and any(e["code"] == "340111" and e["flat_rate"] == "0.05" for e in cat_entries)
@@ -2520,7 +2522,8 @@ def _scenario_f05_gstr2b_leaks_and_nudges() -> ScenarioOutcome:
     checks_ok = (
         recon.safe_end_state == SafeEndState.NEEDS_REVIEW
         and recon.safe_claimable_itc_table_4a5 == Decimal("10930.00")
-        and recon.rcm_itc_table_4a3 == Decimal("596.70")
+        and recon.rcm_itc_table_4a3 == Decimal("0.00")
+        and recon.rcm_itc_table_4a2 == Decimal("596.70")
         and recon.at_risk_itc_missing_or_mismatch == Decimal("1500.00")
         and recon.ineligible_itc_table_4d1 == Decimal("210.00")
         and recon.unbooked_only_in_2b_itc == Decimal("540.00")
@@ -2536,13 +2539,14 @@ def _scenario_f05_gstr2b_leaks_and_nudges() -> ScenarioOutcome:
         metrics={
             "safe_table_4a5": str(recon.safe_claimable_itc_table_4a5),
             "rcm_table_4a3": str(recon.rcm_itc_table_4a3),
+            "rcm_table_4a2": str(recon.rcm_itc_table_4a2),
             "at_risk_itc": str(recon.at_risk_itc_missing_or_mismatch),
             "sec17_5_blocked_4d1": str(recon.ineligible_itc_table_4d1),
             "only_in_2b_extra": str(recon.unbooked_only_in_2b_itc),
             "nudges": len(recon.whatsapp_nudges),
         },
         alerts=tuple(e.narration for e in recon.exceptions),
-        detail="Verified exact Table 4(A)(5) Rs 10,930, Table 4(A)(3) Rs 596.70, Sec 17(5) Rs 210, extra Rs 540, and 2 WhatsApp nudges."
+        detail="Verified exact Table 4(A)(5) Rs 10,930, Table 4(A)(2) Rs 596.70, Sec 17(5) Rs 210, extra Rs 540, and 2 WhatsApp nudges."
         if checks_ok
         else "F05 sample GSTR-2B reconciliation assertion failed.",
     )
@@ -2937,7 +2941,8 @@ def _scenario_f06_sqlite_persistence_and_approvals() -> ScenarioOutcome:
             and ws.blocked_sec_17_5_itc == Decimal("210.00")
             and ws.pending_approval_count == 1
             and ws.latest_gstr2b_recon is not None
-            and ws.latest_gstr2b_recon.rcm_itc_table_4a3 == Decimal("596.70")
+            and ws.latest_gstr2b_recon.rcm_itc_table_4a3 == Decimal("0.00")
+            and ws.latest_gstr2b_recon.rcm_itc_table_4a2 == Decimal("596.70")
         )
     return ScenarioOutcome(
         feature_id="F06",
@@ -3009,7 +3014,7 @@ def _scenario_f06_grounded_chat_zero_hallucination() -> ScenarioOutcome:
             gateway=AIGateway(offline_mode=True),
         )
         checks_ok = (
-            "Load Sample Brand Workspace" in empty_reply.content
+            "no saved bills or sales" in empty_reply.content
             and "10,930.00" in itc_reply.content
             and "1,499.00" in cod_reply.content
             and "Section 17(5)" in lunch_reply.content
@@ -3068,7 +3073,8 @@ def _scenario_f06_api_and_2pane_ui_roundtrip() -> ScenarioOutcome:
                 and r_fix_approve.status_code == 200
                 and r_fix_approve.json().get("workspace", {}).get("pending_approval_count") == 2
                 and r_chat.status_code == 200
-                and "2 purchase bill(s)" in r_chat.json().get("assistant_message", {}).get("content", "")
+                and "2 bills are waiting for your OK."
+                in r_chat.json().get("assistant_message", {}).get("content", "")
                 and r_state.status_code == 200
                 and r_state.json().get("pending_approval_count") == 2
                 and r_404.status_code == 404
@@ -3466,13 +3472,19 @@ def _scenario_f07_browser_copilot_walkthrough() -> ScenarioOutcome:
                 "/api/v1/browser/sessions/start",
                 json={
                     "portal_type": "gst_reg01",
+                    "brand_name": "Test Brand",
+                    "state_code": "MH",
                     "live_browser": False,
                     "owner_name_matches_electricity_bill": False,
                 },
             )
             r_start = api.post(
                 "/api/v1/browser/sessions/start",
-                json={"portal_type": "udyam_msme", "live_browser": False},
+                json={
+                    "portal_type": "udyam_msme",
+                    "brand_name": "Test Brand",
+                    "live_browser": False,
+                },
             )
             sid = r_start.json().get("result", {}).get("session_id", "")
             r_g1 = api.post(f"/api/v1/browser/sessions/{sid}/advance", json={"human_gate_confirmed": True})
@@ -3544,7 +3556,11 @@ def _scenario_f07_browser_safety_guards() -> ScenarioOutcome:
             api = TestClient(app)
             r_start = api.post(
                 "/api/v1/browser/sessions/start",
-                json={"portal_type": "trademark_search", "live_browser": False},
+                json={
+                    "portal_type": "trademark_search",
+                    "brand_name": "Test Brand",
+                    "live_browser": False,
+                },
             )
             r_step2 = api.post(
                 f"/api/v1/browser/sessions/{r_start.json()['result']['session_id']}/advance",
@@ -3622,6 +3638,7 @@ def _scenario_f07_custom_public_website_copilot() -> ScenarioOutcome:
                 "/api/v1/browser/sessions/start",
                 json={
                     "portal_type": "custom_website",
+                    "brand_name": "Test Brand",
                     "live_browser": False,
                     "custom_url": "https://www.startupindia.gov.in",
                     "custom_goal": "Check DPIIT recognition benefits",
@@ -3873,7 +3890,7 @@ def _scenario_f09_ims_and_cash_rcm_utilization() -> ScenarioOutcome:
     passed = (
         prep_risk.ims_summary.no_action_risk_count == 1
         and prep_risk.safe_end_state == SafeEndState.NEEDS_REVIEW
-        and "Resolve 1 unrecognized IMS bill" in prep_risk.plain_english_summary
+        and "1 bill(s) in your GST credit file are not in your books yet" in prep_risk.plain_english_summary
         and prep_ok.ims_summary.recomputed_2b_net_itc == Decimal("6830.00")
         and prep_ok.ims_summary.table_4d1_ineligible_itc == Decimal("210.00")
         and prep_ok.table_4b1_sec_17_5_reversal == Decimal("210.00")
@@ -4148,7 +4165,7 @@ def _scenario_f09_a5a_official_gstn_tally_and_filing_compiler() -> ScenarioOutco
         and tally_a == tally_b
         and "<GUID>lemon-acc-co-" in tally_a
         and "<REMOTEID>lemon-acc-co-" in tally_a
-        and 'ACTION="Alter"' in tally_a
+        and 'ACTION="Create"' in tally_a
     )
 
     checks_ok = (
@@ -4432,7 +4449,8 @@ def _scenario_f09_a5b_real_company_filing_ui_e2e() -> ScenarioOutcome:
         and body.get("rcm_igst") == "596.70"
         and isup_rev.get("txval") == "3315.00"
         and isup_rev.get("iamt") == "596.70"
-        and itc_avl.get("ISRC", {}).get("iamt") == "596.70"
+        and itc_avl.get("IMPS", {}).get("iamt") == "596.70"
+        and itc_avl.get("ISRC", {}).get("iamt") == "0.00"
         and body.get("opening_credit_ledger")
         == {"igst": "1000.00", "cgst": "200.00", "sgst": "200.00"}
         and util.get("cash_payable_rcm_igst") == "596.70"
@@ -6055,10 +6073,21 @@ def _scenario_founder_os_ux() -> ScenarioOutcome:
                 "/api/v1/founder/assist",
                 json={"question": "Will 15% off on a ₹2,999 jacket cause a GST trap?"},
             )
-            r_rcm = client.post(
-                "/api/v1/founder/assist",
-                json={"question": "Check my $39 Shopify USD bill"},
+            offline_quote = FxRateQuote(
+                rate=Decimal("85.00"),
+                requested_date=date(2026, 12, 23),
+                effective_date=date(2026, 12, 23),
+                source_label="Offline fallback placeholder",
+                is_live_reference=False,
             )
+            with patch(
+                "src.api.routers.founder.lookup_usd_inr_rate",
+                return_value=offline_quote,
+            ):
+                r_rcm = client.post(
+                    "/api/v1/founder/assist",
+                    json={"question": "Check my $39 Shopify USD bill"},
+                )
         finally:
             set_workspace_store(None)
 
@@ -7866,7 +7895,7 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
                         return_value=mock_client,
                     ),
                 ):
-                    # 1. Hinglish founder intent routed -> grounded exact SQLite response.
+                    # 1. Hinglish founder intent routed -> deterministic GST-to-pay answer.
                     before = calls["http"]
                     r_gst = api.post(
                         "/api/v1/founder/assist",
@@ -7874,9 +7903,9 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
                     )
                     gst_ok = (
                         r_gst.status_code == 200
-                        and r_gst.json().get("mode") == "deterministic_grounded"
-                        and "Safe Input Tax Credit" in r_gst.json().get("reply", "")
-                        and "Monthly GST breakdown" in r_gst.json().get("reply", "")
+                        and r_gst.json().get("mode") == "deterministic_gst_to_pay"
+                        and "GST on your sales: Rs 435.48"
+                        in r_gst.json().get("reply", "")
                         and calls["http"] - before == 1
                     )
 
@@ -7896,7 +7925,7 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
                         and calls["http"] - before == 1
                     )
 
-                    # 3. Chat endpoint uses one Decisions call, zero duplicates.
+                    # 3. Chat endpoint uses deterministic GST answer with zero Decisions calls.
                     before = calls["http"]
                     r_chat = api.post(
                         "/api/v1/chat/ask",
@@ -7905,15 +7934,21 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
                     chat_body = r_chat.json()
                     chat_ok = (
                         r_chat.status_code == 200
-                        and "Safe Input Tax Credit"
+                        and chat_body.get("assistant_message", {}).get("mode")
+                        == "deterministic_gst_to_pay"
+                        and "GST on your sales: Rs 435.48"
                         in chat_body.get("assistant_message", {}).get("content", "")
-                        and calls["http"] - before == 1
+                        and calls["http"] - before == 0
                     )
 
                     # 4. Browser safety guard blocks subtle SMS OTP request + action.
                     r_start = api.post(
                         "/api/v1/browser/sessions/start",
-                        json={"portal_type": "udyam_msme", "live_browser": False},
+                        json={
+                            "portal_type": "udyam_msme",
+                            "brand_name": "Test Brand",
+                            "live_browser": False,
+                        },
                     )
                     sessions = store.list_browser_sessions(limit=1)
                     sid = sessions[0].session_id if sessions else ""
@@ -8116,6 +8151,8 @@ def _scenario_d6_intent_safety_gstr2b() -> ScenarioOutcome:
     )
 
 
+# The scenarios hold books of December 2026, so they run on a day of that month.
+@today_is(date(2026, 12, 20))
 def run_feature_acceptance(
     gateway: AIGateway | None = None,
     write_report: bool = True,

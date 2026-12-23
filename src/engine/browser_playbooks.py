@@ -1,8 +1,8 @@
-"""Deterministic Guided Browser Co-Pilot ("Browser Use") playbook engine.
+"""Deterministic guided website playbook engine.
 
 Pure symbolic Python + Decimal (zero playwright, zero httpx, zero src.ai, zero floats).
-Validates D2C pre-flight traps BEFORE opening any government portal and enforces
-hard Human Gates for every CAPTCHA, OTP, Aadhaar biometric/OTP, Class 3 DSC, or fee payment.
+Validates D2C paperwork before opening a government website and keeps every CAPTCHA,
+OTP, Aadhaar check, DSC signature and payment in the founder's own hands.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import re
 from decimal import Decimal
 from urllib.parse import urlparse
 
-from src.engine.gst import validate_gstin
+from src.engine.gst import get_gst_state_display, validate_gstin
 from src.engine.launch_toolkit import (
     check_trademark_precheck,
     evaluate_reg01_preflight,
@@ -29,6 +29,9 @@ from src.schema import (
     BrowserStepAdvanceRequest,
     BrowserStepKind,
     BrowserStepStatus,
+    BusinessActivityModel,
+    EntityType,
+    PremisesType,
     ReconciliationException,
     Reg01PreFlightRequest,
     SafeEndState,
@@ -40,6 +43,22 @@ from src.schema import (
 
 ZERO = Decimal("0.00")
 PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+RETURN_PERIOD_RE = re.compile(r"^(0[1-9]|1[0-2])(20[0-9]{2})$")
+
+MONTH_NAMES: dict[int, str] = {
+    1: "January",
+    2: "February",
+    3: "March",
+    4: "April",
+    5: "May",
+    6: "June",
+    7: "July",
+    8: "August",
+    9: "September",
+    10: "October",
+    11: "November",
+    12: "December",
+}
 
 ALLOWED_PORTAL_HOSTS = frozenset(
     {
@@ -52,24 +71,12 @@ ALLOWED_PORTAL_HOSTS = frozenset(
     }
 )
 
-STATE_NAMES: dict[str, str] = {
-    "MH": "Maharashtra",
-    "KA": "Karnataka",
-    "DL": "Delhi",
-    "GJ": "Gujarat",
-    "TN": "Tamil Nadu",
-    "UP": "Uttar Pradesh",
-    "HR": "Haryana",
-    "WB": "West Bengal",
-    "RJ": "Rajasthan",
-    "TS": "Telangana",
-}
-
 ENTITY_PORTAL_LABELS: dict[str, str] = {
     "private_limited": "Private Limited Company",
     "llp": "Limited Liability Partnership",
     "opc": "One Person Company",
     "proprietorship": "Proprietary",
+    "partnership": "Partnership Firm",
 }
 
 
@@ -117,86 +124,90 @@ def validate_public_web_url(url: str) -> str:
 
 
 def list_portal_playbooks() -> list[BrowserPlaybookSummary]:
-    """Return metadata for the 4 Indian D2C government portals supported by Lemon Browser Co-Pilot."""
+    """Return metadata for the government and public websites supported by Lemon's guide."""
     return [
         BrowserPlaybookSummary(
             portal_type=BrowserPortalType.UDYAM_MSME,
-            title="Free Udyam MSME Registration",
+            title="Free Udyam registration",
             portal_host="udyamregistration.gov.in",
-            portal_url="https://udyamregistration.gov.in/Government-India/Ministry-MSME-registration.htm",
+            portal_url="https://udyamregistration.gov.in/",
             estimated_agency_savings_inr=Decimal("3000.00"),
-            govt_fee_note="Official Government Fee: Rs 0.00 (Always 100% Free)",
+            govt_fee_note="Government fee: ₹0. Registration is free.",
             hard_human_gates=(
-                "Aadhaar Number & Aadhaar OTP (Entrepreneur enters directly)",
-                "Final Verification CAPTCHA & PAN OTP Submit",
+                "Your Aadhaar number and the OTP sent to your phone",
+                "The picture code and last OTP before you submit",
             ),
             plain_english_summary=(
-                "Avoids the Trader NIC 45/46/47 trap (which loses Sec 43B(h) payment protection & 50% TM fee subsidy), "
-                "picks your 5-digit manufacturing NIC code, and pre-fills PAN/entity/business details."
+                "Checks what your business makes and picks the right business code (NIC) for it, "
+                "then helps you copy your PAN and business details into the free Udyam form."
             ),
         ),
         BrowserPlaybookSummary(
             portal_type=BrowserPortalType.GST_REG01,
-            title="GST Registration (Form REG-01)",
+            title="GST registration",
             portal_host="reg.gst.gov.in",
             portal_url="https://reg.gst.gov.in/registration/",
             estimated_agency_savings_inr=Decimal("4000.00"),
-            govt_fee_note="Official Government Fee: Rs 0.00 (Free on gst.gov.in)",
+            govt_fee_note="Government fee: ₹0. It is free on gst.gov.in.",
             hard_human_gates=(
-                "Part A CAPTCHA + Mobile OTP + Email OTP (Generates 15-Day TRN)",
-                "Aadhaar Authentication / GSK Biometric & Director Class 3 DSC or EVC Sign",
+                "The picture code and the mobile and e-mail OTPs (you get a 15-day TRN)",
+                "Aadhaar authentication and signing with your digital signature or EVC",
             ),
             plain_english_summary=(
-                "Runs CBIC Instruction 03/2025 document checks BEFORE opening the portal (blocks REG-03 name-mismatch "
-                "rejections), then walks Part A & Part B with clean copy/pre-fill fields."
+                "Checks your papers before you start so the GST form is less likely to be sent back, "
+                "then walks you through Part A and Part B with your details ready to copy."
             ),
         ),
         BrowserPlaybookSummary(
             portal_type=BrowserPortalType.TRADEMARK_SEARCH,
-            title="Trademark Public Search & TM-A Prep",
+            title="Trademark search",
             portal_host="tmrsearch.ipindia.gov.in",
-            portal_url="https://tmrsearch.ipindia.gov.in/tmrpublicsearch/frmmain.aspx",
+            portal_url="https://tmrsearch.ipindia.gov.in/tmrpublicsearch/",
             estimated_agency_savings_inr=Decimal("3500.00"),
-            govt_fee_note="Govt Fee: Rs 4,500/class (with Udyam/DPIIT/Indiv) vs Rs 9,000/class otherwise",
+            govt_fee_note=(
+                "Government fee: ₹4,500 per class for individuals, startups and small businesses "
+                "with a Udyam certificate, and ₹9,000 per class for others."
+            ),
             hard_human_gates=(
-                "Public Search CAPTCHA Verification",
-                "IP India Class 3 DSC USB Token Hardware Signer & Official Fee Payment",
+                "Logging in with an OTP to your e-mail or phone",
+                "A digital signature and the government fee when you file",
             ),
             plain_english_summary=(
-                "Suggests the right Nice Classes (e.g. Class 25 Apparel + Class 35 Online D2C), checks phonetic lookalikes, "
-                "pre-fills IP India search, and tells your CA/attorney exact Form TM-A details."
+                "Suggests the right trademark classes for what you sell, helps you run a phonetic "
+                "search for similar names, and tells you what to give your trademark lawyer or CA to file."
             ),
         ),
         BrowserPlaybookSummary(
             portal_type=BrowserPortalType.GST_GSTR2B_DOWNLOAD,
-            title="GST Portal GSTR-2B JSON Download",
+            title="Download your GST credit file",
             portal_host="services.gst.gov.in",
             portal_url="https://services.gst.gov.in/services/login",
             estimated_agency_savings_inr=Decimal("1500.00"),
-            govt_fee_note="Official Portal Service: Rs 0.00",
+            govt_fee_note="Government fee: ₹0.",
             hard_human_gates=(
-                "GST Portal Username, Password & Login CAPTCHA",
-                "Upload Downloaded GSTR-2B JSON File into Lemon (F05)",
+                "Your GST website user name, password and picture code",
+                "Adding the downloaded JSON file in Lemon under Money & Tax, Monthly Filing",
             ),
             plain_english_summary=(
-                "Walks your founder straight to the monthly GSTR-2B JSON download screen so Lemon (F05) can catch missing "
-                "vendor credits and draft WhatsApp follow-up nudges."
+                "Tells you which month and financial year to choose so you download the right GSTR-2B "
+                "JSON file, then shows you where to add it in Lemon so you can see which suppliers have "
+                "not reported their bills."
             ),
         ),
         BrowserPlaybookSummary(
             portal_type=BrowserPortalType.CUSTOM_WEBSITE,
-            title="Any Website / Custom URL Co-Pilot",
-            portal_host="Any Public HTTPS Website",
+            title="Another website",
+            portal_host="Any public HTTPS website",
             portal_url="https://www.startupindia.gov.in",
             estimated_agency_savings_inr=ZERO,
-            govt_fee_note="Works on Shopify, Shiprocket, Meta Ads, Razorpay, FSSAI, Startup India, MCA & vendor portals",
+            govt_fee_note="Works on any public HTTPS website, like your store, bank, courier or a government site.",
             hard_human_gates=(
-                "Site Login / Password / 2FA OTP",
-                "Any CAPTCHA, Verification Check, or Final Payment / Submit",
+                "Logging in, passwords and 2FA OTPs",
+                "Any picture code, final check, submit or payment",
             ),
             plain_english_summary=(
-                "Open and browse any public https:// website you ask — Lemon reads the page, tracks your goal, "
-                "helps copy or fill safe business details, and pauses cleanly for logins, OTPs, CAPTCHAs, or payments."
+                "Opens any public HTTPS website you ask, helps you copy your business details into "
+                "forms, and pauses so you can log in, type OTPs and picture codes, or pay yourself."
             ),
         ),
     ]
@@ -233,12 +244,12 @@ def _make_blocked_session(
             BrowserPlaybookStep(
                 step_index=0,
                 step_id="preflight",
-                title="Pre-Flight Safety Check (Blocked Before Portal)",
+                title="Blocked before the website",
                 kind=BrowserStepKind.PREFLIGHT_CHECK,
                 status=BrowserStepStatus.BLOCKED,
                 portal_url=portal_url,
                 plain_english_instruction=summary,
-                dead_end_tip="Fix the highlighted document/ID issue first, then start this Browser Co-Pilot again.",
+                dead_end_tip="Fix this first, then start the guide again.",
             ),
         ),
         exceptions=tuple(exceptions),
@@ -266,7 +277,7 @@ def _finalize_initial_steps(
                 step.model_copy(
                     update={
                         "status": BrowserStepStatus.COMPLETED,
-                        "audit_note": "Pre-flight safety checks passed.",
+                        "audit_note": "Checked.",
                     }
                 )
             )
@@ -303,12 +314,32 @@ def _finalize_initial_steps(
         preflight_warnings=tuple(warnings),
         steps=tuple(updated_steps),
         exceptions=(),
-        plain_english_summary=(
-            f"Pre-flight passed for {title}. Step 2 is ready: {first_active.title}."
-        ),
+        plain_english_summary=f"{title}: step 1 of {len(updated_steps) - 1}.",
         created_at=now_iso,
         updated_at=now_iso,
     )
+
+
+def _gstr2b_period_details(period: str) -> tuple[str, str, str, str, str]:
+    """Return month name, month-year, next-month label, financial year and quarter."""
+    month = int(period[:2])
+    year = int(period[2:])
+    month_name = MONTH_NAMES[month]
+    month_year = f"{month_name} {year}"
+    next_month = month % 12 + 1
+    next_year = year + (1 if month == 12 else 0)
+    next_month_year = f"{MONTH_NAMES[next_month]} {next_year}"
+    start_year = year if month >= 4 else year - 1
+    financial_year = f"{start_year}-{str(start_year + 1)[2:]}"
+    if 4 <= month <= 6:
+        quarter = "Apr-Jun"
+    elif 7 <= month <= 9:
+        quarter = "Jul-Sep"
+    elif 10 <= month <= 12:
+        quarter = "Oct-Dec"
+    else:
+        quarter = "Jan-Mar"
+    return month_name, month_year, next_month_year, financial_year, quarter
 
 
 def build_portal_session_plan(
@@ -317,17 +348,29 @@ def build_portal_session_plan(
     session_id: str,
     now_iso: str,
 ) -> BrowserSessionState:
-    """Run deterministic pre-flight checks and return a step-by-step gov.in portal playbook."""
-    state_code = normalize_state_code(req.state_code) or "MH"
-    state_name = STATE_NAMES.get(state_code, state_code)
-    pan_clean = req.pan.strip().upper()
+    """Run deterministic checks and return a step-by-step website guide."""
+    state_display = get_gst_state_display(req.state_code)
+    if state_display and state_display != req.state_code.strip().upper():
+        state_name = state_display.rsplit(" (", 1)[0]
+        state_code = normalize_state_code(state_name)
+    else:
+        state_code = ""
+        state_name = ""
     brand_clean = req.brand_name.strip()
-    legal_clean = req.legal_name_pan.strip() or brand_clean
-    entity_label = ENTITY_PORTAL_LABELS.get(req.entity_type.value, "Private Limited Company")
+    legal_clean = req.legal_name_pan.strip()
+    gstin_clean = req.brand_gstin.strip().upper()
+    pan_clean = req.pan.strip().upper()
+    if not pan_clean and gstin_clean:
+        gstin_check = validate_gstin(gstin_clean)
+        if gstin_check.valid:
+            pan_clean = gstin_clean[2:12]
+    entity_label = ENTITY_PORTAL_LABELS.get(
+        req.entity_type.value, "Private Limited Company"
+    )
 
     if req.portal_type == BrowserPortalType.UDYAM_MSME:
-        portal_url = "https://udyamregistration.gov.in/Government-India/Ministry-MSME-registration.htm"
-        title = "Free Udyam MSME Registration"
+        portal_url = "https://udyamregistration.gov.in/"
+        title = "Free Udyam registration"
         savings = Decimal("3000.00")
 
         if pan_clean and not PAN_RE.match(pan_clean):
@@ -337,7 +380,9 @@ def build_portal_session_plan(
                 title=title,
                 portal_url=portal_url,
                 savings=savings,
-                warnings=[f"Invalid PAN '{req.pan}' — Udyam requires an exact 10-character PAN."],
+                warnings=[
+                    f"Invalid PAN '{req.pan}' — a PAN has 10 characters in AAAAA9999A format."
+                ],
                 exceptions=[
                     ReconciliationException(
                         source="browser_playbooks",
@@ -345,65 +390,103 @@ def build_portal_session_plan(
                         severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                         bucket=TriageBucket.A,
                         amount_diff=ZERO,
-                        narration=f"Blocked before opening Udyam portal: PAN '{req.pan}' must match AAAAA9999A.",
+                        narration=(
+                            f"Blocked before opening Udyam: PAN '{req.pan}' must match AAAAA9999A."
+                        ),
                     )
                 ],
-                summary=f"Blocked before opening Udyam portal: fix PAN '{req.pan}' first (expected 10 characters like AABCL1234C).",
+                summary=(
+                    f"Fix this first: PAN '{req.pan}' must be 10 characters like ABCDE1234F."
+                ),
                 now_iso=now_iso,
             )
 
-        udyam_res = evaluate_udyam_advisor(
-            UdyamAdvisorRequest(
-                entity_type=req.entity_type,
-                category_key=req.category.strip().lower() or "apparel",
-                activity_model=req.activity_model,
+        category_key = req.category.strip().lower()
+        nic_code = ""
+        nic_desc = ""
+        warnings: list[str] = []
+        if category_key and req.activity_model is not None:
+            udyam_res = evaluate_udyam_advisor(
+                UdyamAdvisorRequest(
+                    entity_type=req.entity_type,
+                    category_key=category_key,
+                    activity_model=req.activity_model,
+                )
             )
+            if (
+                udyam_res.safe_end_state != SafeEndState.HARD_INTEGRITY_BLOCK
+                and udyam_res.recommended_primary_nic is not None
+            ):
+                primary_nic = udyam_res.recommended_primary_nic
+                nic_code = primary_nic.nic_5digit
+                nic_desc = primary_nic.title
+                warnings = [e.narration for e in udyam_res.exceptions]
+
+        before_start = (
+            "Registration is free. You need your Aadhaar number, your PAN and a phone "
+            "that receives the Aadhaar OTP."
         )
-        warnings = [*udyam_res.warnings, *(e.narration for e in udyam_res.exceptions)]
-        primary_nic = udyam_res.recommended_primary_nic
-        nic_code = primary_nic.nic_5digit if primary_nic is not None else "14101"
-        nic_desc = primary_nic.title if primary_nic is not None else "Manufacture of D2C Apparel"
+        if nic_code:
+            before_start = (
+                f"{before_start} Your business code (NIC) is {nic_code}: {nic_desc}."
+            )
+
+        if req.activity_model == BusinessActivityModel.PURE_RESELLING_TRADING:
+            nic_tip = "You resell other brands, so choose Trading as the main activity."
+        elif req.activity_model in (
+            BusinessActivityModel.IN_HOUSE_MANUFACTURING,
+            BusinessActivityModel.CONTRACT_JOB_WORK_OWN_DESIGN,
+        ):
+            nic_tip = (
+                "You make your own brand, so choose Manufacturing as the main activity, "
+                "also when a job worker stitches or packs for you."
+            )
+        else:
+            nic_tip = (
+                "Choose Manufacturing if you make your own brand, also through a job worker. "
+                "Choose Trading if you only resell other brands."
+            )
 
         steps = [
             BrowserPlaybookStep(
                 step_index=0,
                 step_id="udyam_preflight",
-                title="Udyam MSME & NIC 2008 Pre-Flight Check",
+                title="Before you start",
                 kind=BrowserStepKind.PREFLIGHT_CHECK,
                 portal_url=portal_url,
-                plain_english_instruction=(
-                    f"Verified {brand_clean} as {udyam_res.msme_tier.value.title()} Enterprise. "
-                    f"Best Primary NIC Code: {nic_code} ({nic_desc}). Official govt fee: Rs 0.00."
-                ),
-                dead_end_tip="Never pick Retail Trade (NIC 47) as your Primary NIC if you manufacture or contract-manufacture your own brand.",
+                plain_english_instruction=before_start,
+                dead_end_tip="Never pay anyone for a Udyam registration.",
             ),
             BrowserPlaybookStep(
                 step_index=1,
                 step_id="udyam_aadhaar_gate",
-                title="Human Gate 1: Enter Aadhaar & Confirm Aadhaar OTP",
+                title="Confirm your Aadhaar number",
                 kind=BrowserStepKind.HUMAN_GATE,
                 portal_url=portal_url,
-                human_gate_reason=(
-                    "udyamregistration.gov.in requires the founder/authorized director's Aadhaar Number, Name as per Aadhaar, "
-                    "and live UIDAI SMS OTP before unlocking the PAN & NIC form."
-                ),
+                human_gate_reason="Only you can do this step. Lemon never sees your Aadhaar number or the OTP.",
                 plain_english_instruction=(
-                    "In the open Udyam page, enter your 12-digit Aadhaar Number & Aadhaar Name, click 'Validate & Generate OTP', "
-                    "type the SMS OTP, then click 'I Completed This Human Gate — Continue'."
+                    "Open the website and choose New Registration. Type your Aadhaar number "
+                    "and your name as printed on it, ask for the OTP and type it in."
                 ),
-                dead_end_tip="Make sure your mobile number is linked to Aadhaar; Pvt Ltd / LLP also use the authorized signatory's Aadhaar + company PAN.",
+                dead_end_tip=(
+                    "Use the owner's Aadhaar. The phone must be linked to it."
+                    if req.entity_type == EntityType.PROPRIETORSHIP
+                    else "Use the Aadhaar of the managing partner. The phone must be linked to it."
+                    if req.entity_type == EntityType.PARTNERSHIP
+                    else "Use the Aadhaar of the person who signs for the company. "
+                    "The company's GST number is needed too."
+                ),
             ),
             BrowserPlaybookStep(
                 step_index=2,
                 step_id="udyam_pan_prefill",
-                title="Step 3: Entity Type & PAN Details (Pre-Fill Ready)",
+                title="Business type and PAN",
                 kind=BrowserStepKind.AUTO_PREFILL,
                 portal_url=portal_url,
                 plain_english_instruction=(
-                    f"Click 'Apply Pre-Fill & Next Step' so Lemon fills Entity Type ({entity_label}) and PAN ({pan_clean or 'AABCL1234C'}). "
-                    "Then click 'PAN Validate' on the portal."
+                    "Copy these details into the form, then press the button that checks your PAN."
                 ),
-                dead_end_tip="Use the exact legal name printed on your PAN card; spaces or 'Pvt Ltd' vs 'Private Limited' mismatches cause PAN verification failure.",
+                dead_end_tip="Type the name exactly as it is printed on the PAN card.",
                 fields_to_fill=(
                     BrowserPrefillField(
                         field_key="organisation_type",
@@ -414,8 +497,12 @@ def build_portal_session_plan(
                     BrowserPrefillField(
                         field_key="pan_number",
                         label="PAN Number",
-                        value=pan_clean or "AABCL1234C",
-                        selector_hints=("input[name*='Pan']", "input[id*='txtPan']", "input[placeholder*='PAN']"),
+                        value=pan_clean,
+                        selector_hints=(
+                            "input[name*='Pan']",
+                            "input[id*='txtPan']",
+                            "input[placeholder*='PAN']",
+                        ),
                     ),
                     BrowserPrefillField(
                         field_key="legal_name",
@@ -428,20 +515,23 @@ def build_portal_session_plan(
             BrowserPlaybookStep(
                 step_index=3,
                 step_id="udyam_nic_prefill",
-                title=f"Step 4: Business Details & Primary NIC {nic_code} (Pre-Fill Ready)",
+                title="Business details",
                 kind=BrowserStepKind.AUTO_PREFILL,
                 portal_url=portal_url,
                 plain_english_instruction=(
-                    f"Lemon prepares your Enterprise Name ({brand_clean}), State ({state_name}), Email, Mobile, and Primary NIC Code {nic_code} ({nic_desc})."
+                    "Copy these details into the form and answer the other questions there: "
+                    "address, bank account and how many people work for you."
                 ),
-                dead_end_tip="On Udyam Point 18 (NIC Activity), choose Manufacturing (major activity) and select 5-digit NIC "
-                f"{nic_code} so you qualify for 45-day Sec 43B(h) buyer payments & 50% Trademark fee discount.",
+                dead_end_tip=nic_tip,
                 fields_to_fill=(
                     BrowserPrefillField(
                         field_key="enterprise_name",
                         label="Name of Enterprise",
                         value=brand_clean,
-                        selector_hints=("input[name*='Enterprise']", "input[id*='EnterpriseName']"),
+                        selector_hints=(
+                            "input[name*='Enterprise']",
+                            "input[id*='EnterpriseName']",
+                        ),
                     ),
                     BrowserPrefillField(
                         field_key="email_address",
@@ -458,7 +548,7 @@ def build_portal_session_plan(
                     BrowserPrefillField(
                         field_key="primary_nic_code",
                         label="Primary 5-Digit NIC Code",
-                        value=f"{nic_code} — {nic_desc}",
+                        value=f"{nic_code} — {nic_desc}" if nic_code else "",
                         selector_hints=("input[id*='txtNic']",),
                     ),
                 ),
@@ -466,18 +556,18 @@ def build_portal_session_plan(
             BrowserPlaybookStep(
                 step_index=4,
                 step_id="udyam_final_gate",
-                title="Human Gate 2: Final CAPTCHA, OTP & Save Free Udyam Certificate",
+                title="Check and submit",
                 kind=BrowserStepKind.HUMAN_GATE,
                 portal_url=portal_url,
-                human_gate_reason=(
-                    "Final submission on udyamregistration.gov.in requires solving a CAPTCHA and confirming a final Mobile OTP. "
-                    "Never pay any unofficial third-party site — Udyam fee is Rs 0.00."
-                ),
+                human_gate_reason="Only you can do this step. Registration is free.",
                 plain_english_instruction=(
-                    "Review all filled rows on the Udyam screen, solve the CAPTCHA + final OTP yourself, download your free Udyam Registration Certificate PDF, "
-                    "and click 'I Completed This Human Gate — Continue'."
+                    "Read everything once more, type the picture code and the last OTP, and "
+                    "submit. Save the certificate as a PDF."
                 ),
-                dead_end_tip="Certificate generation takes 5–30 minutes after OTP; copy your UDYAM-XX-00-0000000 number into Lemon F07/F10.",
+                dead_end_tip=(
+                    "Keep the Udyam number. You need it for the lower trademark fee and when "
+                    "a customer pays late."
+                ),
             ),
         ]
         return _finalize_initial_steps(
@@ -493,61 +583,101 @@ def build_portal_session_plan(
 
     if req.portal_type == BrowserPortalType.GST_REG01:
         portal_url = "https://reg.gst.gov.in/registration/"
-        title = "GST Registration (Form REG-01)"
+        title = "GST registration"
         savings = Decimal("4000.00")
-
-        reg_res = evaluate_reg01_preflight(
-            Reg01PreFlightRequest(
-                entity_type=req.entity_type,
-                brand_state=state_code,
-                premises_type=req.premises_type,
-                pan_number=pan_clean or "AABCL1234C",
-                has_premises_agreement_or_noc=req.has_noc_from_owner,
-                has_owner_utility_or_tax_bill=True,
-                owner_name_matches_utility_bill=req.owner_name_matches_electricity_bill,
-            )
-        )
-        warnings = list(reg_res.warnings)
-        if reg_res.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
-            block_reasons = "; ".join(e.narration for e in reg_res.exceptions) or reg_res.plain_english_summary
+        if not state_code:
+            summary = "Choose your state in Setup first."
             return _make_blocked_session(
                 session_id=session_id,
                 req=req,
                 title=title,
                 portal_url=portal_url,
                 savings=savings,
-                warnings=warnings,
-                exceptions=list(reg_res.exceptions),
-                summary=(
-                    f"Blocked before opening gst.gov.in REG-01 to prevent guaranteed REG-03 rejection: {block_reasons}"
-                ),
+                warnings=[summary],
+                exceptions=[
+                    ReconciliationException(
+                        source="browser_playbooks",
+                        code="MISSING_STATE",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=ZERO,
+                        narration=summary,
+                    )
+                ],
+                summary=summary,
                 now_iso=now_iso,
+            )
+
+        premises_for_check = (
+            req.premises_type if req.premises_type is not None else PremisesType.RENTED
+        )
+        noc_ok = True if req.has_noc_from_owner is None else req.has_noc_from_owner
+        owner_bill_ok = (
+            True
+            if req.owner_name_matches_electricity_bill is None
+            else req.owner_name_matches_electricity_bill
+        )
+        reg_res = evaluate_reg01_preflight(
+            Reg01PreFlightRequest(
+                entity_type=req.entity_type,
+                brand_state=state_code,
+                premises_type=premises_for_check,
+                pan_number=pan_clean,
+                has_premises_agreement_or_noc=noc_ok,
+                has_owner_utility_or_tax_bill=True,
+                owner_name_matches_utility_bill=owner_bill_ok,
+            )
+        )
+        if reg_res.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
+            narrations = "; ".join(e.narration for e in reg_res.exceptions)
+            return _make_blocked_session(
+                session_id=session_id,
+                req=req,
+                title=title,
+                portal_url=portal_url,
+                savings=savings,
+                warnings=[],
+                exceptions=list(reg_res.exceptions),
+                summary=f"Fix this first: {narrations}",
+                now_iso=now_iso,
+            )
+
+        if req.entity_type == EntityType.PROPRIETORSHIP:
+            papers_instruction = (
+                "PAN and Aadhaar of the owner, a photo, a bank statement or cancelled cheque "
+                "(you can add it later), and proof of your business address."
+            )
+        else:
+            papers_instruction = (
+                "PAN and Aadhaar of all directors or partners, photos, the company or partnership "
+                "papers, a bank statement or cancelled cheque (you can add it later), and proof "
+                "of your business address."
             )
 
         steps = [
             BrowserPlaybookStep(
                 step_index=0,
                 step_id="reg01_preflight",
-                title="CBIC Instruction 03/2025 Document Pre-Flight",
+                title="Have these papers ready",
                 kind=BrowserStepKind.PREFLIGHT_CHECK,
                 portal_url=portal_url,
-                plain_english_instruction=(
-                    f"All CBIC 03/2025 address & identity checks passed for {brand_clean} ({state_name}). "
-                    "Notice: Utility bill name matches owner & Rent Agreement/NOC is confirmed."
+                plain_english_instruction=papers_instruction,
+                dead_end_tip=(
+                    "For a rented place you need the rent agreement or a consent letter, plus the "
+                    "owner's electricity bill or property tax receipt. The owner's name must be "
+                    "the same on both."
                 ),
-                dead_end_tip="Do not upload blurry scans — keep PDF size <= 100 KB / 1 MB as prompted on gst.gov.in.",
             ),
             BrowserPlaybookStep(
                 step_index=1,
                 step_id="reg01_part_a_prefill",
-                title="Step 2: GST REG-01 Part A Fields (Pre-Fill Ready)",
+                title="Your basic details (Part A)",
                 kind=BrowserStepKind.AUTO_PREFILL,
                 portal_url=portal_url,
                 plain_english_instruction=(
-                    f"Lemon prepares Taxpayer ('Taxpayer'), State ({state_name}), District ({req.district}), "
-                    f"Legal PAN Name ({legal_clean}), PAN ({pan_clean or 'AABCL1234C'}), Email, and Mobile."
+                    "Open the website, choose New Registration, and copy these details into the form."
                 ),
-                dead_end_tip="Select 'New Registration' radio button on reg.gst.gov.in first if the form isn't expanded yet.",
+                dead_end_tip="The name must be exactly as on the PAN card.",
                 fields_to_fill=(
                     BrowserPrefillField(
                         field_key="state",
@@ -558,7 +688,7 @@ def build_portal_session_plan(
                     BrowserPrefillField(
                         field_key="district",
                         label="District",
-                        value=req.district.strip() or "Mumbai",
+                        value=req.district.strip(),
                         selector_hints=("select[name='dtcd']", "#appln_dtcd"),
                     ),
                     BrowserPrefillField(
@@ -570,7 +700,7 @@ def build_portal_session_plan(
                     BrowserPrefillField(
                         field_key="pan_number",
                         label="Permanent Account Number (PAN)",
-                        value=pan_clean or "AABCL1234C",
+                        value=pan_clean,
                         selector_hints=("input[name='pan']", "#pan"),
                     ),
                     BrowserPrefillField(
@@ -590,30 +720,28 @@ def build_portal_session_plan(
             BrowserPlaybookStep(
                 step_index=2,
                 step_id="reg01_part_a_otp_gate",
-                title="Human Gate 1: Part A CAPTCHA + Mobile & Email OTP (Get 15-Day TRN)",
+                title="Confirm both OTPs",
                 kind=BrowserStepKind.HUMAN_GATE,
                 portal_url=portal_url,
-                human_gate_reason=(
-                    "reg.gst.gov.in requires solving a CAPTCHA to send two separate OTPs (Mobile OTP + Email OTP) "
-                    "to issue your 15-digit Temporary Reference Number (TRN)."
-                ),
+                human_gate_reason="Only you can do this step.",
                 plain_english_instruction=(
-                    "Type the CAPTCHA on gst.gov.in, enter both the Mobile OTP and Email OTP, write down your 15-digit TRN, "
-                    "log into Part B using the TRN + CAPTCHA, then click 'I Completed This Human Gate — Continue'."
+                    "Type the picture code, then the OTP from your phone and the one from your "
+                    "e-mail. Write down the number you get (TRN) and log in with it to continue."
                 ),
-                dead_end_tip="TRN expires after 15 days — save it immediately in Lemon.",
+                dead_end_tip="The TRN works for 15 days.",
             ),
             BrowserPlaybookStep(
                 step_index=3,
                 step_id="reg01_part_b_pack",
-                title="Step 4: Part B Trade Name, HSN/SAC & Principal Place Pack",
+                title="Business details (Part B)",
                 kind=BrowserStepKind.AUTO_PREFILL,
                 portal_url=portal_url,
                 plain_english_instruction=(
-                    f"Use these exact verified details in Part B: Trade Name '{brand_clean}', Constitution '{entity_label}', "
-                    "Reason 'Voluntary / Interstate D2C', and top 5 HSN codes from Lemon F03."
+                    "Copy these details into the form. As the reason, choose Inter-State supply "
+                    "if you ship to other states. You find the tax codes of your products in "
+                    "Money & Tax, Helpers."
                 ),
-                dead_end_tip="Never pick 'Retail' without HSN 6109/6204/3304 if selling apparel/skincare; match geo-tagged signboard photo if requested.",
+                dead_end_tip="Add every place where you keep stock.",
                 fields_to_fill=(
                     BrowserPrefillField(
                         field_key="trade_name",
@@ -629,25 +757,29 @@ def build_portal_session_plan(
                     BrowserPrefillField(
                         field_key="nature_of_possession",
                         label="Nature of Possession of Premises",
-                        value=req.premises_type.value.replace("_", " ").title(),
+                        value=(
+                            req.premises_type.value.replace("_", " ").title()
+                            if req.premises_type is not None
+                            else ""
+                        ),
                     ),
                 ),
             ),
             BrowserPlaybookStep(
                 step_index=4,
                 step_id="reg01_final_sign_gate",
-                title="Human Gate 2: Upload Docs, Aadhaar Auth / Biometric & DSC/EVC Sign",
+                title="Upload the papers and sign",
                 kind=BrowserStepKind.HUMAN_GATE,
                 portal_url=portal_url,
-                human_gate_reason=(
-                    "Final GST REG-01 requires uploading your Electricity Bill + Rent Agreement/NOC, Aadhaar link authentication "
-                    "(or GST Suvidha Kendra biometric visit if flagged), and Director Class 3 DSC or EVC OTP signature."
-                ),
+                human_gate_reason="Only you can do this step.",
                 plain_english_instruction=(
-                    "Upload your clean PDF documents, choose 'Aadhaar Authentication' for faster 3-to-7 day approval, "
-                    "sign via DSC/EVC yourself, save the ARN receipt, and click 'I Completed This Human Gate — Continue'."
+                    "Upload the papers as clear PDF or JPEG files, choose Aadhaar "
+                    "authentication, sign and submit. Save the number you get (ARN)."
                 ),
-                dead_end_tip="Complete the Aadhaar authentication link sent to the Promoter/Primary Authorised Signatory's email within 15 days — otherwise ARN is rejected automatically!",
+                dead_end_tip=(
+                    "Open the Aadhaar link you get by e-mail or SMS straight away. "
+                    "The application waits for it."
+                ),
             ),
         ]
         return _finalize_initial_steps(
@@ -656,104 +788,123 @@ def build_portal_session_plan(
             title=title,
             portal_url=portal_url,
             savings=savings,
-            warnings=warnings,
+            warnings=[],
             steps=steps,
             now_iso=now_iso,
         )
 
     if req.portal_type == BrowserPortalType.TRADEMARK_SEARCH:
-        portal_url = "https://tmrsearch.ipindia.gov.in/tmrpublicsearch/frmmain.aspx"
-        title = "Trademark Public Search & TM-A Prep"
+        portal_url = "https://tmrsearch.ipindia.gov.in/tmrpublicsearch/"
+        title = "Trademark search"
         savings = Decimal("3500.00")
 
         short_wordmark = brand_clean.split(" Pvt")[0].split(" Private")[0].strip()
-        tm_res = check_trademark_precheck(
-            TrademarkPreCheckRequest(
-                brand_name=short_wordmark or brand_clean,
-                category_keys=[req.category.strip().lower() or "apparel"],
-                entity_type=req.entity_type,
-                has_udyam_or_dpiit=req.udyam_registered,
+        search_term = short_wordmark or brand_clean
+        category_key = req.category.strip().lower()
+        tm_res = None
+        if category_key and search_term:
+            candidate = check_trademark_precheck(
+                TrademarkPreCheckRequest(
+                    brand_name=search_term,
+                    category_keys=[category_key],
+                    entity_type=req.entity_type,
+                    has_udyam_or_dpiit=req.udyam_registered,
+                )
             )
-        )
-        warnings = list(tm_res.warnings)
-        primary_class = (
-            str(tm_res.suggested_classes[0].class_number)
-            if tm_res.suggested_classes
-            else "25"
-        )
-        class_list = ", ".join(
-            f"Class {c.class_number} ({c.title})" for c in tm_res.suggested_classes[:3]
+            if (
+                candidate.safe_end_state != SafeEndState.HARD_INTEGRITY_BLOCK
+                and candidate.suggested_classes
+            ):
+                tm_res = candidate
+
+        if tm_res is not None:
+            class_list = ", ".join(
+                f"Class {c.class_number} ({c.title})"
+                for c in tm_res.suggested_classes[:3]
+            )
+            classes_text = f"For what you sell: {class_list}."
+            primary_class = str(tm_res.suggested_classes[0].class_number)
+        else:
+            classes_text = "Clothing is class 25, cosmetics class 3, food classes 29 and 30."
+            primary_class = ""
+        fee_text = (
+            "The government fee is ₹4,500 per class for individuals, startups and small "
+            "businesses with a Udyam certificate, and ₹9,000 for others."
         )
 
         steps = [
             BrowserPlaybookStep(
                 step_index=0,
                 step_id="tm_preflight",
-                title="Nice Class, Fee Subsidy & Generic Risk Pre-Flight",
+                title="Which classes fit your brand",
                 kind=BrowserStepKind.PREFLIGHT_CHECK,
                 portal_url=portal_url,
-                plain_english_instruction=(
-                    f"Recommended for '{short_wordmark}': {class_list}. "
-                    f"Official Govt Fee per class: Rs {tm_res.govt_fee_per_class_inr} "
-                    f"({'50% Udyam/Startup discount unlocked!' if req.udyam_registered else 'Register free Udyam first to cut fee from Rs 9,000 to Rs 4,500!'})."
-                ),
-                dead_end_tip="Always check Phonetic Search (not just Wordmark Contains) to catch Section 11 lookalike rejections before paying Rs 4,500.",
+                plain_english_instruction=f"{classes_text} {fee_text}",
+                dead_end_tip="Class 35 covers online shops. Many brands file in it as well.",
             ),
             BrowserPlaybookStep(
                 step_index=1,
                 step_id="tm_search_prefill",
-                title=f"Step 2: IP India Public Search — '{short_wordmark}' in Class {primary_class}",
+                title="Search for similar names",
                 kind=BrowserStepKind.AUTO_PREFILL,
                 portal_url=portal_url,
                 plain_english_instruction=(
-                    f"Lemon prepares Wordmark '{short_wordmark}' and Nice Class {primary_class} on tmrsearch.ipindia.gov.in."
+                    "Open the search page and log in with an OTP to your e-mail or phone. "
+                    "Then choose the Phonetic search and copy these details."
                 ),
-                dead_end_tip="Run searches for both your brand class (e.g. Class 25) AND Class 35 (Online Retail / D2C Store).",
+                dead_end_tip="Search a second time in class 35.",
                 fields_to_fill=(
                     BrowserPrefillField(
                         field_key="tm_wordmark",
                         label="Wordmark Search Term",
-                        value=short_wordmark,
-                        selector_hints=("#ContentPlaceHolder1_TBWordmark", "input[name*='TBWordmark']"),
+                        value=search_term,
+                        selector_hints=(
+                            "#ContentPlaceHolder1_TBWordmark",
+                            "input[name*='TBWordmark']",
+                        ),
                     ),
                     BrowserPrefillField(
                         field_key="tm_class",
                         label="Nice Class Number",
                         value=primary_class,
-                        selector_hints=("#ContentPlaceHolder1_TBClass", "input[name*='TBClass']"),
+                        selector_hints=(
+                            "#ContentPlaceHolder1_TBClass",
+                            "input[name*='TBClass']",
+                        ),
                     ),
                 ),
             ),
             BrowserPlaybookStep(
                 step_index=2,
                 step_id="tm_search_captcha_gate",
-                title="Human Gate 1: Solve IP India Search CAPTCHA & Inspect Conflicts",
+                title="Look at the results",
                 kind=BrowserStepKind.HUMAN_GATE,
                 portal_url=portal_url,
-                human_gate_reason=(
-                    "tmrsearch.ipindia.gov.in requires solving an image CAPTCHA on every search query."
-                ),
+                human_gate_reason="Only you can do this step.",
                 plain_english_instruction=(
-                    "Type the math/text CAPTCHA shown on the IP India search page, click Search, check for Registered or "
-                    "Objected marks with similar spelling/sound, then click 'I Completed This Human Gate — Continue'."
+                    "Press Search. Look for names that look or sound like yours."
                 ),
-                dead_end_tip="Look for 'Registered' or 'Opposed' status in the results — you can safely ignore 'Abandoned' or 'Refused' old applications.",
+                dead_end_tip=(
+                    "Take Registered, Objected and Opposed names seriously, and show them to a "
+                    "trademark lawyer."
+                ),
             ),
             BrowserPlaybookStep(
                 step_index=3,
                 step_id="tm_dsc_fee_gate",
-                title="Human Gate 2: Form TM-A Class 3 DSC Signer & Fee Payment",
+                title="File the application",
                 kind=BrowserStepKind.HUMAN_GATE,
                 portal_url="https://ipindiaonline.gov.in/trademarkefiling/user/frmLoginNew.aspx",
                 human_gate_reason=(
-                    "Actual Trademark filing on ipindiaonline.gov.in requires a physical Class 3 DSC USB hardware token "
-                    "+ local Java/browser signer component and direct Govt fee payment."
+                    "Only you can do this step. Filing needs a digital signature and the government fee."
                 ),
                 plain_english_instruction=(
-                    "Hand your clean Search screenshot + Udyam certificate (for the 50% Rs 4,500 rebate) to your IP attorney/CA "
-                    "or sign directly with your Class 3 DSC token, then mark completed."
+                    "Give the search result and your Udyam certificate, if you have one, to your "
+                    "trademark lawyer or CA. You can also file it yourself with your own digital signature."
                 ),
-                dead_end_tip="Attach a User Affidavit if claiming prior brand use date; otherwise file as 'Proposed to be Used' cleanly.",
+                dead_end_tip=(
+                    "If you already sell under this name, keep a first invoice as proof."
+                ),
             ),
         ]
         return _finalize_initial_steps(
@@ -762,15 +913,14 @@ def build_portal_session_plan(
             title=title,
             portal_url=portal_url,
             savings=savings,
-            warnings=warnings,
+            warnings=[],
             steps=steps,
             now_iso=now_iso,
         )
 
     if req.portal_type == BrowserPortalType.CUSTOM_WEBSITE:
-        title = "Custom Website Co-Pilot"
         savings = ZERO
-        goal = req.custom_goal.strip() or "Browse website and assist with your D2C business task"
+        title = "Another website"
         try:
             portal_url = validate_public_web_url(req.custom_url)
         except ValueError as exc:
@@ -796,90 +946,95 @@ def build_portal_session_plan(
             )
 
         target_host = urlparse(portal_url).hostname or portal_url
-        title = f"Website Co-Pilot: {target_host}"
+        title = target_host
+        goal = req.custom_goal.strip()
+        open_instruction = "Copy your details from here when a form asks for them."
+        if goal:
+            open_instruction = f"{open_instruction} What you want to do: {goal}."
+        candidate_fields = (
+            BrowserPrefillField(
+                field_key="brand_name",
+                label="Brand / Trade Name",
+                value=brand_clean,
+                selector_hints=(
+                    "input[name*='company']",
+                    "input[name*='business']",
+                    "input[name*='brand']",
+                ),
+            ),
+            BrowserPrefillField(
+                field_key="pan_number",
+                label="PAN Number",
+                value=pan_clean,
+                selector_hints=("input[name*='pan']",),
+            ),
+            BrowserPrefillField(
+                field_key="gstin_number",
+                label="Brand GSTIN",
+                value=gstin_clean,
+                selector_hints=("input[name*='gst']",),
+            ),
+            BrowserPrefillField(
+                field_key="email_address",
+                label="Email Address",
+                value=req.email.strip(),
+                selector_hints=("input[type='email']",),
+            ),
+            BrowserPrefillField(
+                field_key="mobile_number",
+                label="Mobile Number",
+                value=req.mobile.strip(),
+                selector_hints=("input[name*='mobile']", "input[type='tel']"),
+            ),
+        )
         steps = [
             BrowserPlaybookStep(
                 step_index=0,
                 step_id="custom_preflight",
-                title="Public HTTPS Safety & Brand Data Check",
+                title="Check the address",
                 kind=BrowserStepKind.PREFLIGHT_CHECK,
                 portal_url=portal_url,
                 plain_english_instruction=(
-                    f"Verified public HTTPS site '{portal_url}'. Goal: {goal}."
+                    f"The guide opens {target_host}. Go on only if this is the right address."
                 ),
-                dead_end_tip="Use 'Go to URL' or 'Read Current Page' anytime while browsing to ask Lemon what the current screen needs.",
+                dead_end_tip="Government websites end in .gov.in.",
             ),
             BrowserPlaybookStep(
                 step_index=1,
                 step_id="custom_browse_assist",
-                title=f"Step 2: Browse {target_host} & Use Brand Details",
+                title="Open the website",
                 kind=BrowserStepKind.AUTO_PREFILL,
                 portal_url=portal_url,
-                plain_english_instruction=(
-                    f"Lemon opens '{portal_url}' for your task ({goal}) and keeps your verified Brand Name, PAN, GSTIN, Email, and Mobile ready to copy or fill safely."
-                ),
-                dead_end_tip="Click 'Read Current Page' after navigating so Lemon's Q&A Co-Pilot sees the latest page text.",
-                fields_to_fill=(
-                    BrowserPrefillField(
-                        field_key="brand_name",
-                        label="Brand / Trade Name",
-                        value=brand_clean,
-                        selector_hints=("input[name*='company']", "input[name*='business']", "input[name*='brand']"),
-                    ),
-                    BrowserPrefillField(
-                        field_key="pan_number",
-                        label="PAN Number",
-                        value=pan_clean or "AABCL1234C",
-                        selector_hints=("input[name*='pan']",),
-                    ),
-                    BrowserPrefillField(
-                        field_key="gstin_number",
-                        label="Brand GSTIN",
-                        value=req.brand_gstin.strip().upper(),
-                        selector_hints=("input[name*='gst']",),
-                    ),
-                    BrowserPrefillField(
-                        field_key="email_address",
-                        label="Email Address",
-                        value=req.email.strip(),
-                        selector_hints=("input[type='email']",),
-                    ),
-                    BrowserPrefillField(
-                        field_key="mobile_number",
-                        label="Mobile Number",
-                        value=req.mobile.strip(),
-                        selector_hints=("input[name*='mobile']", "input[type='tel']"),
-                    ),
-                ),
+                plain_english_instruction=open_instruction,
+                dead_end_tip="Ask below if a page is unclear.",
+                fields_to_fill=tuple(f for f in candidate_fields if f.value.strip()),
             ),
             BrowserPlaybookStep(
                 step_index=2,
                 step_id="custom_auth_gate",
-                title="Human Gate 1: Site Login, 2FA OTP or CAPTCHA (If Prompted)",
+                title="Log in yourself",
                 kind=BrowserStepKind.HUMAN_GATE,
                 portal_url=portal_url,
                 human_gate_reason=(
-                    f"{target_host} may ask for account Sign-In, Password, 2FA OTP, or a CAPTCHA. "
-                    "Lemon never stores passwords or bypasses security checks."
+                    "Only you can do this step. Lemon never stores your passwords."
                 ),
                 plain_english_instruction=(
-                    "Sign in or solve any CAPTCHA/OTP yourself in the open browser window (or confirm right away if this public page needs no login)."
+                    "Log in if the website asks for it, and type any OTP or picture code yourself."
                 ),
-                dead_end_tip="Once logged in, you can click 'Read Current Page' or browse links from this co-pilot.",
+                dead_end_tip="Skip this if the page needs no login.",
             ),
             BrowserPlaybookStep(
                 step_index=3,
                 step_id="custom_finish_gate",
-                title="Human Gate 2: Final Review, Document Download or Payment",
+                title="Finish",
                 kind=BrowserStepKind.HUMAN_GATE,
                 portal_url=portal_url,
-                human_gate_reason=(
-                    "Final form submission, invoice downloads, or payments are always completed directly by you."
-                ),
+                human_gate_reason="Only you can do this step.",
                 plain_english_instruction=(
-                    "Review your task results on the page, save any PDF/CSV/JSON files, and click 'I Completed This Human Gate — Continue'."
+                    "Check everything, then submit or pay yourself. Save any bills you download "
+                    "and add them to Lemon."
                 ),
-                dead_end_tip="Downloaded purchase bills or GSTR-2B JSON files can be dropped straight into Lemon F04 or F05.",
+                dead_end_tip="Bills go into Money & Tax or straight into Ask Lemon.",
             ),
         ]
         built = _finalize_initial_steps(
@@ -892,20 +1047,35 @@ def build_portal_session_plan(
             steps=steps,
             now_iso=now_iso,
         )
-        return built.model_copy(
-            update={
-                "custom_goal": goal,
-                "plain_english_summary": (
-                    f"Ready on {target_host} ({goal}). Step 2 keeps your verified Brand/GSTIN/PAN details ready while you browse."
-                ),
-            }
+        return built.model_copy(update={"custom_goal": goal})
+
+    # Default: GST_GSTR2B_DOWNLOAD
+    portal_url = "https://services.gst.gov.in/services/login"
+    title = "Download your GST credit file"
+    savings = Decimal("1500.00")
+    if not gstin_clean:
+        summary = "Add your GST number in Setup first."
+        return _make_blocked_session(
+            session_id=session_id,
+            req=req,
+            title=title,
+            portal_url=portal_url,
+            savings=savings,
+            warnings=[summary],
+            exceptions=[
+                ReconciliationException(
+                    source="browser_playbooks",
+                    code="MISSING_GSTIN",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration=summary,
+                )
+            ],
+            summary=summary,
+            now_iso=now_iso,
         )
 
-    # Default / 4th portal: GST_GSTR2B_DOWNLOAD
-    portal_url = "https://services.gst.gov.in/services/login"
-    title = "GST Portal GSTR-2B JSON Download"
-    savings = Decimal("1500.00")
-    gstin_clean = req.brand_gstin.strip().upper()
     g_res = validate_gstin(gstin_clean)
     if not g_res.valid:
         return _make_blocked_session(
@@ -914,7 +1084,7 @@ def build_portal_session_plan(
             title=title,
             portal_url=portal_url,
             savings=savings,
-            warnings=[f"Invalid Brand GSTIN '{req.brand_gstin}': {g_res.error}"],
+            warnings=[f"Invalid GST number '{req.brand_gstin}': {g_res.error}"],
             exceptions=[
                 ReconciliationException(
                     source="browser_playbooks",
@@ -922,80 +1092,118 @@ def build_portal_session_plan(
                     severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                     bucket=TriageBucket.A,
                     amount_diff=ZERO,
-                    narration=f"Blocked before opening GST Portal: GSTIN '{req.brand_gstin}' failed checksum ({g_res.error}).",
+                    narration=(
+                        f"The GST website was not opened, because the GST number "
+                        f"{req.brand_gstin} is not right. {g_res.error}"
+                    ),
                 )
             ],
-            summary=f"Blocked before opening GST Portal: fix Brand GSTIN '{req.brand_gstin}' first ({g_res.error}).",
+            summary=f"Fix your GST number first: {g_res.error}",
             now_iso=now_iso,
         )
 
     period_clean = req.return_period.strip() or default_return_period()
+    if not RETURN_PERIOD_RE.match(period_clean):
+        summary = (
+            f"Fix the return period '{req.return_period}' first: use month and year like 022027."
+        )
+        return _make_blocked_session(
+            session_id=session_id,
+            req=req,
+            title=title,
+            portal_url=portal_url,
+            savings=savings,
+            warnings=[f"Invalid return period '{req.return_period}'."],
+            exceptions=[
+                ReconciliationException(
+                    source="browser_playbooks",
+                    code="INVALID_RETURN_PERIOD",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.A,
+                    amount_diff=ZERO,
+                    narration=(
+                        f"Blocked before opening the GST website: return period "
+                        f"'{req.return_period}' is not in MMYYYY format."
+                    ),
+                )
+            ],
+            summary=summary,
+            now_iso=now_iso,
+        )
+
+    month_name, month_year, next_month_year, financial_year, quarter = (
+        _gstr2b_period_details(period_clean)
+    )
     steps = [
         BrowserPlaybookStep(
             step_index=0,
             step_id="g2b_preflight",
-            title="GSTIN Checksum & Return Period Check",
+            title="Check the month",
             kind=BrowserStepKind.PREFLIGHT_CHECK,
             portal_url=portal_url,
             plain_english_instruction=(
-                f"Verified active GSTIN {gstin_clean} ({state_name}) for return period {period_clean}."
+                f"GST number {gstin_clean}, month {month_year}. The government makes this file "
+                f"on the 14th of the next month, so it is there from 14 {next_month_year}."
             ),
-            dead_end_tip="GSTR-2B is generated by GSTN on the 14th of next month — wait until the 14th for full B2B supplier invoices.",
+            dead_end_tip="Choose another month in Lemon first if you need a different file.",
         ),
         BrowserPlaybookStep(
             step_index=1,
             step_id="g2b_login_gate",
-            title="Human Gate 1: GST Portal Login (Username, Password & CAPTCHA)",
+            title="Log in to the GST website",
             kind=BrowserStepKind.HUMAN_GATE,
             portal_url=portal_url,
             human_gate_reason=(
-                "services.gst.gov.in requires the brand's private GST Username, Password, and live CAPTCHA. "
-                "Lemon never stores or types portal passwords."
+                "Only you can do this step. Lemon never asks for your GST password."
             ),
             plain_english_instruction=(
-                "Sign into services.gst.gov.in yourself using your GST Username, Password, and CAPTCHA, "
-                "then click 'I Completed This Human Gate — Continue'."
+                "Open the website and log in with your user name, password and the picture code."
             ),
-            dead_end_tip="Always click 'Returns Dashboard' right after login — do not use outdated bookmarks.",
+            dead_end_tip=(
+                "If a pop-up asks to update your profile, you can choose Remind me later."
+            ),
         ),
         BrowserPlaybookStep(
             step_index=2,
             step_id="g2b_nav_prep",
-            title="Step 3: Open Returns Dashboard -> Select Period & Download JSON",
+            title="Download the file",
             kind=BrowserStepKind.AUTO_PREFILL,
             portal_url="https://services.gst.gov.in/services/auth/returns",
             plain_english_instruction=(
-                f"Select Financial Year 2026-27, Quarter Oct-Dec, Return Period December ({period_clean}), "
-                "click SEARCH -> Under 'Auto-drafted ITC Statement GSTR-2B' click DOWNLOAD -> 'GENERATE JSON FILE TO DOWNLOAD'."
+                f"Open Returns Dashboard. Choose financial year {financial_year}, quarter "
+                f"{quarter}, period {month_name}, and press Search. On the GSTR-2B tile press "
+                "Download, then the button that generates the JSON file."
             ),
-            dead_end_tip="Always download JSON (not Excel/PDF) — Lemon's F05 ITC Leak Detector reads official GSTN GSTR-2B JSON directly.",
+            dead_end_tip="Take the JSON file, not the Excel or PDF file.",
             fields_to_fill=(
                 BrowserPrefillField(
                     field_key="gstin_reference",
-                    label="Verified GSTIN",
+                    label="GST number",
                     value=gstin_clean,
                 ),
                 BrowserPrefillField(
                     field_key="return_period",
-                    label="Target Return Period",
-                    value=period_clean,
+                    label="Period",
+                    value=month_year,
                 ),
             ),
         ),
         BrowserPlaybookStep(
             step_index=3,
             step_id="g2b_upload_gate",
-            title="Human Gate 2: Upload GSTR-2B JSON into Lemon F05",
+            title="Give the file to Lemon",
             kind=BrowserStepKind.HUMAN_GATE,
             portal_url="https://services.gst.gov.in/services/auth/returns",
             human_gate_reason=(
-                "Upload the downloaded GSTR-2B JSON file into Lemon's GSTR-2B Credit Check (F05) tab."
+                "Lemon cannot take the file from the website by itself."
             ),
             plain_english_instruction=(
-                "Save the downloaded .json file from your browser Downloads folder, upload it in Lemon's 'GSTR-2B Credit Check (F05)' screen "
-                "to spot missing supplier filings & generate WhatsApp nudges, then mark completed."
+                "In Lemon open Money & Tax, Monthly Filing, and add the downloaded file in the "
+                "GST credit step."
             ),
-            dead_end_tip="Click 'IMS Dashboard' in Services -> Returns -> Invoice Management System if any supplier credit is pending acceptance.",
+            dead_end_tip=(
+                "Lemon then shows which suppliers have not reported their bills."
+            ),
         ),
     ]
     return _finalize_initial_steps(
@@ -1018,7 +1226,7 @@ def advance_portal_session(
     prefill_note: str = "",
     now_iso: str,
 ) -> BrowserSessionState:
-    """Advance one step in the Guided Browser Co-Pilot, enforcing Human Gates and blocking bypasses."""
+    """Advance one step in the website guide and block automated bypass attempts."""
     if req.auto_bypass_human_gate:
         return state.model_copy(
             update={
@@ -1032,14 +1240,14 @@ def advance_portal_session(
                         bucket=TriageBucket.A,
                         amount_diff=ZERO,
                         narration=(
-                            "Blocked: Lemon never solves, clicks through, or bypasses CAPTCHAs, OTPs, "
-                            "Aadhaar verification, DSC tokens, or portal payments."
+                            "Blocked: Lemon never solves, clicks through, or bypasses picture "
+                            "codes, OTPs, Aadhaar checks, DSC tokens, or payments."
                         ),
                     ),
                 ),
                 "plain_english_summary": (
-                    "Safety block triggered: automated CAPTCHA, OTP, Aadhaar, or DSC bypass is strictly forbidden. "
-                    "Complete the human check directly in the portal and confirm."
+                    "Lemon never solves picture codes, OTPs or Aadhaar checks. "
+                    "Please do this step on the website yourself."
                 ),
                 "updated_at": now_iso,
             }
@@ -1049,9 +1257,7 @@ def advance_portal_session(
         return state.model_copy(
             update={
                 "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK,
-                "plain_english_summary": (
-                    "This browser session is blocked or closed. Fix any pre-flight issue and start a new session."
-                ),
+                "plain_english_summary": "This guide is closed. Start it again.",
                 "updated_at": now_iso,
             }
         )
@@ -1078,7 +1284,7 @@ def advance_portal_session(
                 "waiting_for_human_gate": True,
                 "active_human_gate_reason": current.human_gate_reason,
                 "plain_english_summary": (
-                    f"Paused at {current.title}: finish this step yourself in the portal, then confirm to continue."
+                    'Finish this step on the website, then press "I completed this step".'
                 ),
                 "updated_at": now_iso,
             }
@@ -1092,7 +1298,7 @@ def advance_portal_session(
     )
     note_parts = [p for p in (prefill_note.strip(), req.founder_note.strip()) if p]
     audit_note = " | ".join(note_parts) if note_parts else (
-        "Confirmed directly by founder." if current.kind == BrowserStepKind.HUMAN_GATE else "Step completed."
+        "Done by founder." if current.kind == BrowserStepKind.HUMAN_GATE else "Step completed."
     )
 
     steps[idx] = current.model_copy(
@@ -1113,10 +1319,7 @@ def advance_portal_session(
                 "waiting_for_human_gate": False,
                 "active_human_gate_reason": "",
                 "steps": tuple(steps),
-                "plain_english_summary": (
-                    f"Completed all {len(steps)} steps for {state.portal_title}! "
-                    f"Estimated agency fee saved: Rs {state.estimated_agency_savings_inr}."
-                ),
+                "plain_english_summary": f"All done: {state.portal_title}.",
                 "updated_at": now_iso,
             }
         )
@@ -1140,7 +1343,7 @@ def advance_portal_session(
             "active_human_gate_reason": next_step.human_gate_reason if is_next_gate else "",
             "steps": tuple(steps),
             "plain_english_summary": (
-                f"Moved to Step {next_idx + 1} of {len(steps)}: {next_step.title}."
+                f"{state.portal_title}: step {next_idx} of {len(steps) - 1}."
             ),
             "updated_at": now_iso,
         }

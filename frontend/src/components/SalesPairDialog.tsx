@@ -1,12 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
+import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
-import {HStack, VStack} from '@astryxdesign/core/Stack';
+import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
-import {useToast} from '@astryxdesign/core/Toast';
 import {apiPost} from '../lib/api';
+import {formatInr, formatMonth, plainText} from '../lib/constants';
 import type {BrandProfile, WorkspaceSalesSaveResponse} from '../lib/types';
+import {AppDialog} from './AppDialog';
 
 export interface SalesPairSeed {
   slot: 'shopify' | 'shiprocket' | 'razorpay';
@@ -22,31 +23,6 @@ interface SalesPairDialogProps {
   onCompleted: (summaryText: string) => void;
 }
 
-const MONTH_LABELS = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-];
-
-function formatReturnPeriod(period: string): string {
-  const match = /^(\d{2})(\d{4})$/.exec(period.trim());
-  if (!match) {
-    return period;
-  }
-  const monthIndex = Number.parseInt(match[1], 10) - 1;
-  const month = MONTH_LABELS[monthIndex];
-  return month ? `${month} ${match[2]}` : period;
-}
-
 export function SalesPairDialog({
   isOpen,
   initialSeed,
@@ -54,7 +30,6 @@ export function SalesPairDialog({
   onClose,
   onCompleted,
 }: SalesPairDialogProps) {
-  const showToast = useToast();
   const [shopifyCsv, setShopifyCsv] = useState('');
   const [shopifyName, setShopifyName] = useState('');
   const [shiprocketCsv, setShiprocketCsv] = useState('');
@@ -62,6 +37,8 @@ export function SalesPairDialog({
   const [razorpayCsv, setRazorpayCsv] = useState('');
   const [razorpayName, setRazorpayName] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [canReplaceOldMonth, setCanReplaceOldMonth] = useState(false);
 
   const shopifyRef = useRef<HTMLInputElement | null>(null);
   const shiprocketRef = useRef<HTMLInputElement | null>(null);
@@ -71,6 +48,8 @@ export function SalesPairDialog({
     if (!initialSeed) {
       return;
     }
+    setError('');
+    setCanReplaceOldMonth(false);
     if (initialSeed.slot === 'shopify') {
       setShopifyCsv(initialSeed.csvText);
       setShopifyName(initialSeed.filename);
@@ -88,6 +67,8 @@ export function SalesPairDialog({
       return;
     }
     const text = await file.text();
+    setError('');
+    setCanReplaceOldMonth(false);
     if (slot === 'shopify') {
       setShopifyCsv(text);
       setShopifyName(file.name);
@@ -100,153 +81,156 @@ export function SalesPairDialog({
     }
   }
 
-  async function handleRun() {
+  async function handleRun(replaceOldMonths = false) {
     if (!shopifyCsv.trim()) {
-      showToast({
-        body: 'Please attach your Shopify Orders CSV first.',
-        type: 'error',
-        uniqueID: 'sales-missing-shopify',
-      });
+      setError('Please attach your Shopify Orders CSV first.');
       return;
     }
     setIsSaving(true);
+    setError('');
+    setCanReplaceOldMonth(false);
     const res = await apiPost<WorkspaceSalesSaveResponse>('/api/v1/workspace/sales/save', {
       seller_state: profile.brand_state,
       shopify_csv: shopifyCsv,
       shiprocket_csv: shiprocketCsv,
       razorpay_csv: razorpayCsv,
+      ...(replaceOldMonths ? {replace_old_months: true} : {}),
     });
     setIsSaving(false);
-    if (res.error && !res.data.summary) {
-      const details = [
-        res.data.error_code ? `[${res.data.error_code}]` : '',
+    const s = res.data.summary;
+    if (!s && (!res.ok || res.error || res.safeEndState === 'hard_integrity_block')) {
+      const where = [
         res.data.row ? `Row ${res.data.row}` : '',
-        res.data.column ? `Column ${res.data.column}` : '',
+        res.data.column ? `column ${res.data.column}` : '',
       ]
         .filter(Boolean)
-        .join(' ');
-      showToast({
-        body: details ? `${res.error} ${details}` : res.error,
-        type: 'error',
-        uniqueID: 'sales-run-err',
-      });
+        .join(', ');
+      const reason = plainText(res.error) || 'Lemon could not save these sales.';
+      setError(where ? `${reason} ${where.charAt(0).toUpperCase()}${where.slice(1)}.` : reason);
+      setCanReplaceOldMonth(res.data.error_code === 'OLD_MONTH_WOULD_BE_REPLACED');
       return;
     }
-    const s = res.data.summary;
     const affected =
       res.data.affected_periods && res.data.affected_periods.length > 0
         ? res.data.affected_periods
         : res.data.return_period
           ? [res.data.return_period]
           : [];
-    const periodsText = affected.map(formatReturnPeriod).join(' & ');
-    const mergedCounts = Object.values(res.data.orders_merged_by_period || {}).reduce(
+    const periodsText = affected.map(formatMonth).filter(Boolean).join(' & ');
+    const savedCount = Object.values(res.data.orders_merged_by_period || {}).reduce(
       (total, count) => total + (Number.isFinite(count) ? count : 0),
       0,
     );
-    const periodNote = periodsText
-      ? `Saved orders into ${periodsText} — merged by order number${mergedCounts > 0 ? ` (${mergedCounts} order${mergedCounts === 1 ? '' : 's'} total)` : ''}. `
-      : '';
-    const fallback = `Checked sales (₹${s?.net_gst_sales_total ?? '0.00'}) and bank payouts (₹${s?.bank_received_total ?? '0.00'}).`;
-    const msg = `${periodNote}${s?.plain_english_summary || fallback}`;
-    onCompleted(msg);
+    const orders =
+      savedCount > 0 ? `${savedCount} order${savedCount === 1 ? '' : 's'}` : 'your orders';
+    const savedNote = periodsText ? `Saved ${orders} in ${periodsText}. ` : '';
+    const fallback = `Checked sales (${formatInr(s?.net_gst_sales_total)}) and bank payouts (${formatInr(s?.bank_received_total)}).`;
+    onCompleted(`${savedNote}${plainText(s?.plain_english_summary) || fallback}`);
     onClose();
   }
 
+  const fileRows = [
+    {
+      kind: 'shopify' as const,
+      title: '1. Shopify orders',
+      hint: 'Needed',
+      fileName: shopifyName,
+      isReady: Boolean(shopifyCsv),
+      inputRef: shopifyRef,
+    },
+    {
+      kind: 'shiprocket' as const,
+      title: '2. Shiprocket COD and returns',
+      hint: 'Optional',
+      fileName: shiprocketName,
+      isReady: Boolean(shiprocketCsv),
+      inputRef: shiprocketRef,
+    },
+    {
+      kind: 'razorpay' as const,
+      title: '3. Razorpay payouts',
+      hint: 'Optional',
+      fileName: razorpayName,
+      isReady: Boolean(razorpayCsv),
+      inputRef: razorpayRef,
+    },
+  ];
+
   return (
-    <Dialog isOpen={isOpen} onOpenChange={(open) => !open && onClose()} width={520} padding={5}>
-      <VStack gap={4}>
-        <DialogHeader
-          title="Match this month's sales & payouts"
-          onOpenChange={(open) => !open && onClose()}
-        />
-        <Text color="secondary">
-          Add your Shopify orders export and (optionally) your shipping and payment gateway CSVs.
-          Lemon splits orders by order month and merges repeat uploads by order number.
-        </Text>
+    <AppDialog
+      title="Match this month's sales & payouts"
+      isOpen={isOpen}
+      onClose={onClose}
+      width={520}>
+      <Text color="secondary">
+        Add your Shopify orders export and (optionally) your shipping and payment gateway CSVs.
+        Lemon splits orders by order month and merges repeat uploads by order number.
+      </Text>
 
-        <VStack gap={3}>
-          <HStack hAlign="between" vAlign="center" gap={3}>
-            <HStack gap={2} vAlign="center">
-              <StatusDot
-                variant={shopifyCsv ? 'success' : 'neutral'}
-                label={shopifyCsv ? 'Ready' : 'Needed'}
+      <VStack gap={3}>
+        {fileRows.map((row) => (
+          <HStack key={row.kind} vAlign="center" gap={3}>
+            <StackItem size="fill">
+              <HStack gap={2} vAlign="center">
+                <StatusDot
+                  variant={row.isReady ? 'success' : 'neutral'}
+                  label={row.isReady ? 'Ready' : row.hint}
+                />
+                <VStack gap={0}>
+                  <Text weight="medium">{row.title}</Text>
+                  <Text type="supporting" color="secondary">
+                    {row.fileName || row.hint}
+                  </Text>
+                </VStack>
+              </HStack>
+            </StackItem>
+            <StackItem>
+              <Button
+                label={row.isReady ? 'Change' : 'Choose CSV'}
+                variant={row.kind === 'shopify' && !row.isReady ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => row.inputRef.current?.click()}
               />
-              <Text weight="medium">1. Shopify Orders CSV</Text>
-            </HStack>
-            <Button
-              label={shopifyName || 'Choose CSV'}
-              variant={shopifyCsv ? 'secondary' : 'primary'}
-              size="sm"
-              onClick={() => shopifyRef.current?.click()}
+            </StackItem>
+            <input
+              ref={row.inputRef}
+              type="file"
+              accept=".csv,text/csv"
+              hidden
+              onChange={(e) => void handleFilePick(row.kind, e.target.files?.[0])}
             />
           </HStack>
-
-          <HStack hAlign="between" vAlign="center" gap={3}>
-            <HStack gap={2} vAlign="center">
-              <StatusDot
-                variant={shiprocketCsv ? 'success' : 'neutral'}
-                label={shiprocketCsv ? 'Ready' : 'Optional'}
-              />
-              <Text weight="medium">2. Shiprocket COD / Returns CSV</Text>
-            </HStack>
-            <Button
-              label={shiprocketName || 'Optional'}
-              variant="secondary"
-              size="sm"
-              onClick={() => shiprocketRef.current?.click()}
-            />
-          </HStack>
-
-          <HStack hAlign="between" vAlign="center" gap={3}>
-            <HStack gap={2} vAlign="center">
-              <StatusDot
-                variant={razorpayCsv ? 'success' : 'neutral'}
-                label={razorpayCsv ? 'Ready' : 'Optional'}
-              />
-              <Text weight="medium">3. Razorpay Payouts CSV</Text>
-            </HStack>
-            <Button
-              label={razorpayName || 'Optional'}
-              variant="secondary"
-              size="sm"
-              onClick={() => razorpayRef.current?.click()}
-            />
-          </HStack>
-        </VStack>
-
-        <input
-          ref={shopifyRef}
-          type="file"
-          accept=".csv,text/csv"
-          hidden
-          onChange={(e) => void handleFilePick('shopify', e.target.files?.[0])}
-        />
-        <input
-          ref={shiprocketRef}
-          type="file"
-          accept=".csv,text/csv"
-          hidden
-          onChange={(e) => void handleFilePick('shiprocket', e.target.files?.[0])}
-        />
-        <input
-          ref={razorpayRef}
-          type="file"
-          accept=".csv,text/csv"
-          hidden
-          onChange={(e) => void handleFilePick('razorpay', e.target.files?.[0])}
-        />
-
-        <HStack hAlign="end" gap={2}>
-          <Button label="Cancel" variant="ghost" onClick={onClose} />
-          <Button
-            label="Check my month's sales"
-            variant="primary"
-            isLoading={isSaving}
-            onClick={() => void handleRun()}
-          />
-        </HStack>
+        ))}
       </VStack>
-    </Dialog>
+
+      {error && (
+        <Banner
+          status={canReplaceOldMonth ? 'warning' : 'error'}
+          collapsible={false}
+          title={error}
+          endContent={
+            canReplaceOldMonth ? (
+              <Button
+                label="Replace the old month"
+                variant="secondary"
+                size="sm"
+                isLoading={isSaving}
+                onClick={() => void handleRun(true)}
+              />
+            ) : undefined
+          }
+        />
+      )}
+
+      <HStack hAlign="end" gap={2}>
+        <Button label="Cancel" variant="ghost" onClick={onClose} />
+        <Button
+          label="Check my month's sales"
+          variant="primary"
+          isLoading={isSaving}
+          onClick={() => void handleRun()}
+        />
+      </HStack>
+    </AppDialog>
   );
 }

@@ -100,8 +100,8 @@ def _fmt_vec(vec: dict[str, Decimal]) -> dict[str, str]:
 def compute_table_3_2_inter_sup(
     outward_lines: list[GSPOutwardSupplyLine],
     seller_state_prefix: str,
-) -> dict[str, list[dict[str, str]]]:
-    """Aggregate Table 3.2 inter-state supplies to unregistered persons by POS."""
+) -> dict[str, Any]:
+    """Aggregate positive Table 3.2 inter-state supplies and report negative states left out."""
     seller = seller_state_prefix.strip()
     buckets: dict[str, dict[str, Decimal]] = {}
 
@@ -111,7 +111,7 @@ def compute_table_3_2_inter_sup(
         recipient = line.recipient_gstin.strip().upper()
         if recipient:
             continue
-        if pos == seller or pos not in GST_STATE_PREFIX_MAP:
+        if pos not in GST_STATE_PREFIX_MAP:
             continue
 
         if kind == "b2c":
@@ -134,18 +134,35 @@ def compute_table_3_2_inter_sup(
         rec["iamt"] = _q(rec["iamt"] + sign * iamt)
 
     details: list[dict[str, str]] = []
+    negative_txval = ZERO
+    negative_iamt = ZERO
     for pos in sorted(buckets):
         vals = buckets[pos]
-        if vals["txval"] == ZERO and vals["iamt"] == ZERO:
-            continue
-        details.append(
-            {
-                "pos": pos,
-                "txval": _fmt(vals["txval"]),
-                "iamt": _fmt(vals["iamt"]),
-            }
+        include = (
+            pos != seller
+            and vals["txval"] > ZERO
+            and vals["iamt"] >= ZERO
         )
-    return {"unreg_details": details, "comp_details": [], "uin_details": []}
+        if include:
+            details.append(
+                {
+                    "pos": pos,
+                    "txval": _fmt(vals["txval"]),
+                    "iamt": _fmt(vals["iamt"]),
+                }
+            )
+            continue
+        if vals["txval"] < ZERO:
+            negative_txval = _q(negative_txval - vals["txval"])
+        if vals["iamt"] < ZERO:
+            negative_iamt = _q(negative_iamt - vals["iamt"])
+    return {
+        "unreg_details": details,
+        "comp_details": [],
+        "uin_details": [],
+        "negative_txval": _fmt(negative_txval),
+        "negative_iamt": _fmt(negative_iamt),
+    }
 
 
 def build_gstn_gstr3b_payload(
@@ -432,7 +449,11 @@ def _check_amounts(
     return result
 
 
-def validate_gstn_gstr3b_payload(payload: dict[str, Any]) -> list[str]:
+def validate_gstn_gstr3b_payload(
+    payload: dict[str, Any],
+    inter_sup_negative_txval: Decimal = ZERO,
+    inter_sup_negative_iamt: Decimal = ZERO,
+) -> list[str]:
     """Return a list of statutory schema errors for a GSTN GSTR-3B payload (empty = valid)."""
     errors: list[str] = []
     if not isinstance(payload, dict):
@@ -465,6 +486,7 @@ def validate_gstn_gstr3b_payload(payload: dict[str, Any]) -> list[str]:
                 ("txval", "iamt", "camt", "samt", "csamt"),
                 "sup_details.osup_det",
                 errors,
+                allow_negative=True,
             )
             osup_txval = osup_det.get("txval", ZERO)
             osup_iamt = osup_det.get("iamt", ZERO)
@@ -474,10 +496,15 @@ def validate_gstn_gstr3b_payload(payload: dict[str, Any]) -> list[str]:
                 ("txval", "iamt", "csamt"),
                 "sup_details.osup_zero",
                 errors,
+                allow_negative=True,
             )
         if "osup_nil_exmp" in sup_details:
             _check_amounts(
-                sup_details.get("osup_nil_exmp"), ("txval",), "sup_details.osup_nil_exmp", errors
+                sup_details.get("osup_nil_exmp"),
+                ("txval",),
+                "sup_details.osup_nil_exmp",
+                errors,
+                allow_negative=True,
             )
         if "isup_rev" in sup_details:
             _check_amounts(
@@ -527,13 +554,15 @@ def validate_gstn_gstr3b_payload(payload: dict[str, Any]) -> list[str]:
                         if i_d < ZERO:
                             errors.append(f"{where}.iamt cannot be negative.")
                         inter_total_iamt = _q(inter_total_iamt + i_d)
-        if _q(inter_total_txval) > _q(osup_txval):
+        comparable_txval = _q(osup_txval + _q(inter_sup_negative_txval))
+        comparable_iamt = _q(osup_iamt + _q(inter_sup_negative_iamt))
+        if _q(inter_total_txval) > comparable_txval:
             errors.append(
-                f"inter_sup total txval {inter_total_txval} exceeds sup_details.osup_det.txval {osup_txval}."
+                f"inter_sup total txval {inter_total_txval} exceeds sup_details.osup_det.txval {comparable_txval}."
             )
-        if _q(inter_total_iamt) > _q(osup_iamt):
+        if _q(inter_total_iamt) > comparable_iamt:
             errors.append(
-                f"inter_sup total iamt {inter_total_iamt} exceeds sup_details.osup_det.iamt {osup_iamt}."
+                f"inter_sup total iamt {inter_total_iamt} exceeds sup_details.osup_det.iamt {comparable_iamt}."
             )
 
     itc_elg = payload.get("itc_elg")

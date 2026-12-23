@@ -5,6 +5,8 @@ Pure deterministic stdlib sqlite3 persistence: zero AI imports and exact Decimal
 
 from __future__ import annotations
 
+import logging
+import json
 import os
 import sqlite3
 import threading
@@ -15,11 +17,42 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
 
 from src.db.migrations import DEFAULT_COMPANY_ID, run_migrations
 from src.engine.gst import _q
 from src.paths import get_user_data_dir
 from src.schemas import BrandProfile, CompanyRecord, EntityType, PurchaseBillDraft
+
+logger = logging.getLogger("lemon.db")
+
+
+def _restrict_database_permissions(db_path: Path) -> None:
+    """Best-effort private file/folder permissions for the local books database."""
+    candidates = [
+        db_path,
+        Path(f"{db_path}-wal"),
+        Path(f"{db_path}-shm"),
+    ]
+    for candidate in candidates:
+        try:
+            if candidate.exists():
+                os.chmod(candidate, 0o600)
+        except OSError as exc:
+            logger.debug("chmod 0600 not supported: %s", type(exc).__name__)
+    try:
+        if not os.getenv("LEMON_DB_PATH", "").strip():
+            data_dir = get_user_data_dir()
+            try:
+                same_folder = db_path.parent.resolve() == data_dir.resolve()
+            except OSError:
+                same_folder = db_path.parent == data_dir
+            if same_folder and data_dir.exists():
+                os.chmod(data_dir, 0o700)
+    except OSError as exc:
+        logger.debug("chmod 0700 not supported: %s", type(exc).__name__)
 
 
 ZERO = Decimal("0.00")
@@ -45,6 +78,40 @@ def _now_iso() -> str:
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+class SavedDataUnreadableError(ValueError):
+    """A saved entry cannot be read. A total without it would look complete and be wrong."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(
+            f"One saved {what} cannot be read. Lemon stopped, because a total without it would "
+            "be wrong. Restore your last backup in Setup."
+        )
+
+
+_SavedModel = TypeVar("_SavedModel", bound=BaseModel)
+
+
+def read_saved(model: type[_SavedModel], raw: object, what: str) -> _SavedModel:
+    """Read one saved entry, or stop with a plain message."""
+    try:
+        if isinstance(raw, str):
+            return model.model_validate_json(raw)
+        return model.model_validate(raw)
+    except ValueError as exc:
+        raise SavedDataUnreadableError(what) from exc
+
+
+def read_saved_list(raw: str, what: str) -> list[Any]:
+    """Read one saved JSON list, or stop with a plain message."""
+    try:
+        items = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SavedDataUnreadableError(what) from exc
+    if not isinstance(items, list):
+        raise SavedDataUnreadableError(what)
+    return items
 
 
 def _new_uuid_id(prefix: str) -> str:
@@ -75,8 +142,10 @@ class DatabaseCore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        _restrict_database_permissions(self.db_path)
         self._write_lock = threading.RLock()
         self.schema_version, self.last_migration_snapshot = run_migrations(self.db_path)
+        _restrict_database_permissions(self.db_path)
 
 
 
@@ -87,8 +156,10 @@ class DatabaseCore:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=15000")
+            _restrict_database_permissions(self.db_path)
             yield conn
         finally:
+            _restrict_database_permissions(self.db_path)
             conn.close()
 
 
@@ -103,6 +174,7 @@ class DatabaseCore:
                 conn.execute("PRAGMA foreign_keys=ON")
                 conn.execute("PRAGMA busy_timeout=15000")
                 conn.execute("BEGIN IMMEDIATE")
+                _restrict_database_permissions(self.db_path)
                 yield conn
                 if conn.in_transaction:
                     conn.execute("COMMIT")
@@ -111,6 +183,7 @@ class DatabaseCore:
                     conn.execute("ROLLBACK")
                 raise
             finally:
+                _restrict_database_permissions(self.db_path)
                 conn.close()
 
 
@@ -421,8 +494,11 @@ class DatabaseCore:
             UNION
             SELECT return_period FROM gstr2b_recon_runs
             WHERE company_id = ? AND return_period != ''
+            UNION
+            SELECT return_period FROM marketplace_sales_runs
+            WHERE company_id = ? AND return_period != ''
             """,
-            (company_id, company_id, company_id),
+            (company_id, company_id, company_id, company_id),
         ).fetchall()
         periods: list[str] = []
         for r in rows:

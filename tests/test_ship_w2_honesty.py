@@ -16,6 +16,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.ai.bill_extractor import GEMINI_BILL_SYSTEM_PROMPT, extract_purchase_bill
 from src.ai.fx_rates import FxRateQuote
 from src.ai.gateway import AIGateway
@@ -204,6 +205,9 @@ def _clean_sales_csvs() -> tuple[str, str, str]:
     return shopify, ship, rzp
 
 
+setUpModule = hold_december_2026
+
+
 class TestW2Honesty(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -328,12 +332,19 @@ class TestW2Honesty(unittest.TestCase):
         self.assertEqual(body["result"]["safe_end_state"], "needs_review")
         self.assertEqual(body["orders_total_count"], 5)
         self.assertLess(body["orders_included_count"], body["orders_total_count"])
-        self.assertEqual(body["orders_included_count"], 2)
+        self.assertEqual(body["orders_included_count"], 3)
         reasons_blob = "\n".join(body["orders_excluded_reasons"])
-        for oid in ("#1002", "#1003", "#1004"):
+        for oid in ("#1002", "#1003"):
             self.assertIn(oid, reasons_blob)
+        self.assertNotIn("#1004", reasons_blob)
         filing_codes = {e["code"] for e in body["exceptions"]}
-        self.assertTrue(summary_codes.issubset(filing_codes))
+        from src.engine.reconcile_sales import affects_gst_return
+        gst_summary_codes = {c for c in summary_codes if affects_gst_return(c)}
+        self.assertTrue(gst_summary_codes.issubset(filing_codes))
+        self.assertNotIn("PARTIAL_COD_SPLIT_UNKNOWN", filing_codes)
+        self.assertNotIn("ORDER_MISSING_SHIPMENT", filing_codes)
+        self.assertNotIn("PREPAID_UNSETTLED", filing_codes)
+        self.assertTrue(body["money_notes"])
 
         inbox = self.client.get("/api/v1/founder/inbox", headers=self.headers).json()
         sales_items = [
@@ -371,7 +382,7 @@ class TestW2Honesty(unittest.TestCase):
         self.assertEqual(body["safe_end_state"], "needs_review")
         self.assertNotIn("Verified Cleanly", body["plain_english_summary"])
         self.assertIn(
-            "No sales uploaded for this month yet. Upload your sales CSVs, or confirm if this is a Nil return.",
+            "No sales have been uploaded for November 2026 yet. Upload your sales files, or confirm that this is a Nil return.",
             body["plain_english_summary"],
         )
         self.assertEqual(body["orders_total_count"], 0)
@@ -409,7 +420,10 @@ class TestW2Honesty(unittest.TestCase):
             json={"as_of_date": "2027-01-05"},
         )
         self.assertEqual(r_zero.status_code, 422, r_zero.text)
-        self.assertIn("No sales uploaded for this month yet", r_zero.json()["plain_english_summary"])
+        self.assertIn(
+            "No sales have been uploaded for November 2026 yet",
+            r_zero.json()["plain_english_summary"],
+        )
 
     def test_one_bad_bill_does_not_block_filing_tally_or_ca_audit_pack(self) -> None:
         shopify, ship, rzp = _clean_sales_csvs()
@@ -473,8 +487,12 @@ class TestW2Honesty(unittest.TestCase):
         self.assertNotIn("Verified Cleanly", body["plain_english_summary"])
         self.assertTrue(body["excluded_bill_notes"])
         note_blob = "\n".join(body["excluded_bill_notes"])
-        self.assertIn("BAD-BILL-1", note_blob)
-        self.assertIn("BILL_ARITHMETIC_MISMATCH", note_blob)
+        self.assertIn("Broken Vendor Pvt Ltd", note_blob)
+        self.assertIn("BAD/1", note_blob)
+        self.assertIn("Rs 1,200.00", note_blob)
+        self.assertIn("Open To-Do to finish it.", note_blob)
+        self.assertNotIn("BILL_ARITHMETIC_MISMATCH", note_blob)
+        self.assertNotIn("BAD-BILL-1", note_blob)
         self.assertNotIn("GOOD-BILL-1", note_blob)
         self.assertIn("BILL_EXCLUDED_FROM_FILING", {e["code"] for e in body["exceptions"]})
 
@@ -506,7 +524,8 @@ class TestW2Honesty(unittest.TestCase):
         self.assertEqual(pack_body["safe_end_state"], "needs_review")
         self.assertIs(pack_body["filing_ready"], False)
         self.assertTrue(pack_body["warnings"])
-        self.assertIn("BAD-BILL-1", "\n".join(pack_body["warnings"]))
+        self.assertIn("Broken Vendor Pvt Ltd", "\n".join(pack_body["warnings"]))
+        self.assertIn("BAD/1", "\n".join(pack_body["warnings"]))
 
         r_zip = self.client.get(
             "/api/v1/export/ca-audit-pack/122026",
@@ -716,7 +735,7 @@ class TestW2Honesty(unittest.TestCase):
                 },
             )
         self.assertIn(r_upload.status_code, (200, 422), r_upload.text)
-        mocked_fx.assert_called_once_with(date(2026, 12, 9))
+        mocked_fx.assert_called_once_with(date(2026, 12, 9), currency="USD")
         saved = self.store.get_saved_drafts()
         self.assertEqual(len(saved), 1)
         self.assertEqual(saved[0].fx_rate, Decimal("92.50"))
@@ -793,7 +812,7 @@ class TestW2Honesty(unittest.TestCase):
             "orders_included_count",
             "orders_excluded_reasons",
             "excluded_bill_notes",
-            "orders included in this return",
+            "orders are in this return",
             "safe_end_state === 'auto_verified'",
         ):
             self.assertIn(token, filing_source, token)

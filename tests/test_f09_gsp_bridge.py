@@ -73,7 +73,10 @@ class F09GSPBridgeTests(unittest.TestCase):
         self.assertEqual(res.ims_summary.table_4d1_ineligible_itc, Decimal("210.00"))
         self.assertEqual(res.ims_summary.held_pending_itc, Decimal("3600.00"))
         # The founder is told to resolve IMS-05 before GSTR-3B
-        self.assertIn("Resolve 1 unrecognized IMS bill", res.plain_english_summary)
+        self.assertIn(
+            "1 bill(s) in your GST credit file are not in your books yet",
+            res.plain_english_summary,
+        )
 
         # Reject IMS-05 -> 2B ITC becomes 4000 + 3330 - 500 = 6830.00 (+ 596.70 RCM = 7426.70)
         fixed = _sample_req_dict()

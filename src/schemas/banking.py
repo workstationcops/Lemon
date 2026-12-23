@@ -51,6 +51,7 @@ class BankMatchStatus(str, Enum):
     MATCHED_COD_REMITTANCE = "matched_cod_remittance"
     MATCHED_VENDOR_BILL = "matched_vendor_bill"
     MATCHED_TAX_CHALLAN = "matched_tax_challan"
+    MATCHED_MARKETPLACE_PAYOUT = "matched_marketplace_payout"
     BANK_CHARGES_WITH_GST = "bank_charges_with_gst"
     BANK_CHARGES_UNVERIFIED_ITC = "bank_charges_unverified_itc"
     CLASSIFIED_OWNER_DRAWINGS = "classified_owner_drawings"
@@ -115,13 +116,18 @@ class ExpectedBankFlow(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     flow_id: str = Field(..., min_length=1, max_length=64)
-    flow_kind: str = "razorpay_payout"  # razorpay_payout | cod_remittance | vendor_bill | tax_challan
+    # razorpay_payout | cod_remittance | marketplace_payout | vendor_bill | tax_challan
+    flow_kind: str = "razorpay_payout"
     direction: str = "credit"  # credit | debit
     utr: str = ""
     reference: str = ""
     party_name: str = ""
     expected_amount: Decimal = Field(..., ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
     expected_date: date | None = None
+    # Words a bank prints for the payer, used when the reference numbers do not help.
+    party_keywords: tuple[str, ...] = Field(default=(), max_length=10)
+    # False when the money may rightly be outside this statement (bills, payouts at its edges).
+    must_appear: bool = True
 
 
 class BankSuspenseResolution(BaseModel):

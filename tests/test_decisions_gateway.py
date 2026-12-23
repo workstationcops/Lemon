@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import httpx
 
+from src import secrets as secret_store
 from src.ai.decisions import (
     ALLOWED_DECISIONS_MIMES,
     DEFAULT_BUDGET_INR,
@@ -1327,7 +1328,7 @@ class TestCacheBudgetAndLedger(unittest.TestCase):
                         "USD_TO_INR_RATE=85.00",
                         f"LEMON_DECISIONS_BUDGET_INR={DEFAULT_BUDGET_INR}",
                         "AI_MODEL_DECISIONS=gemini-decision-2",
-                        "LEMON_AI_CONSENT_VERSION=2026-12",
+                        f"LEMON_AI_CONSENT_VERSION={secret_store.AI_CONSENT_VERSION}",
                     ]
                 ),
                 encoding="utf-8",

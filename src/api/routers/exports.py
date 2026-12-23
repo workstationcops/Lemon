@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -12,8 +13,9 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse, Response
 
 
+from src.db.migrations import normalize_return_period
 from src.db.store import WorkspaceStore
-from src.engine.gstr2b import reconcile_gstr2b
+from src.engine.gstr2b import month_year_label, reconcile_gstr2b
 from src.engine.purchase_bills import (
     reconcile_purchase_bill_batch,
 )
@@ -31,6 +33,7 @@ from src.export.ca_pack import (
     export_tally_prime_xml,
     export_zoho_books_bills_csv,
 )
+from src.export.month_books import MonthBooksError, month_sales_vouchers
 from src.ingest.gstr2b_json import (
     MAX_GSTR2B_BYTES,
     load_sample_gstr2b_json,
@@ -40,6 +43,7 @@ from src.schema import (
     CAAuditPackRequest,
     CAPackExportRequest,
     CAPackFormat,
+    GSTR2BReconResult,
     default_return_period,
     default_today_ist,
     PurchaseBillDraft,
@@ -47,6 +51,7 @@ from src.schema import (
     SafeEndState,
     TriageBucket,
     UnifiedFilingPrepareRequest,
+    Voucher,
 )
 
 
@@ -57,9 +62,129 @@ from src.api.deps import (
 )
 
 from src.api.routers.bills import _bill_upload_error
-from src.api.routers.filing import _compile_period_filing_context
+from src.api.routers.filing import (
+    _compile_period_filing_context,
+    _marketplace_sales,
+    _sentence,
+)
 
 router = APIRouter()
+
+
+def _gstr_artifact(
+    export_format: CAPackFormat,
+    recon: GSTR2BReconResult,
+    *,
+    brand_gstin: str,
+    period: str,
+    excluded_bill_notes: list[str],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Turn one GSTR-2B check into the CSV or the GSTR-3B summary download."""
+    if recon.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
+        reason = (
+            recon.exceptions[0].narration
+            if recon.exceptions
+            else "GSTR-2B reconciliation hit a hard integrity block."
+        )
+        return None, f"Cannot export GSTR-2B/3B pack: {reason}"
+
+    state = (SafeEndState.NEEDS_REVIEW if excluded_bill_notes else recon.safe_end_state).value
+    if export_format == CAPackFormat.GSTR2B_CSV:
+        return {
+            "export_format": export_format.value,
+            "filename": f"lemon_gstr2b_recon_{period}.csv",
+            "mime_type": "text/csv",
+            "vouchers_exported": len(recon.items),
+            "balanced": True,
+            "content": export_gstr2b_recon_csv(recon),
+            "excluded_bill_notes": excluded_bill_notes,
+            "warnings": excluded_bill_notes,
+            "safe_end_state": state,
+        }, None
+
+    summary_obj = export_gstr3b_ca_summary_json(
+        recon,
+        brand_gstin=brand_gstin,
+        return_period=period,
+    )
+    if excluded_bill_notes:
+        summary_obj["excluded_bill_notes"] = list(excluded_bill_notes)
+        summary_obj["warnings"] = list(
+            dict.fromkeys([*summary_obj.get("warnings", []), *excluded_bill_notes])
+        )
+        summary_obj["safe_end_state"] = SafeEndState.NEEDS_REVIEW.value
+    return {
+        "export_format": export_format.value,
+        "filename": f"lemon_gstr3b_ca_summary_{period}.json",
+        "mime_type": "application/json",
+        "vouchers_exported": len(recon.items),
+        "balanced": True,
+        "content": json.dumps(summary_obj, indent=2),
+        "summary": summary_obj,
+        "excluded_bill_notes": excluded_bill_notes,
+        "warnings": excluded_bill_notes,
+        "safe_end_state": state,
+    }, None
+
+
+def _saved_month_gstr_artifact(
+    store: WorkspaceStore,
+    export_format: CAPackFormat,
+    *,
+    brand_gstin: str,
+    period: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Use the chosen month's own GSTR-2B check, the one the return and the CA pack use."""
+    try:
+        ctx = _compile_period_filing_context(store, period, UnifiedFilingPrepareRequest())
+    except ValueError as exc:
+        return None, str(exc)
+    credit_file = f"Your GST credit file (GSTR-2B) for {month_year_label(period)}"
+    if ctx["gstr2b_replay_failed"]:
+        return None, f"{credit_file} could not be read again. Upload it once more."
+    recon = ctx["replayed_gstr2b_recon"]
+    if recon is None:
+        return None, f"{credit_file} is not uploaded yet. Upload it first."
+    return _gstr_artifact(
+        export_format,
+        recon,
+        brand_gstin=brand_gstin,
+        period=period,
+        excluded_bill_notes=list(ctx["excluded_bill_notes"]),
+    )
+
+
+def _saved_month_sales(store: WorkspaceStore, period: str, company_id: str) -> list[Voucher]:
+    """The month's sales for Tally, the same entries as in the CA pack."""
+    run = store.get_latest_sales_summary(return_period=period, company_id=company_id)
+    credit_notes, _ = store.list_credit_notes_for_month(period, company_id=company_id)
+    return month_sales_vouchers(
+        period,
+        sales_summary=run[0] if run is not None else None,
+        credit_notes=credit_notes,
+        marketplace_sales=_marketplace_sales(store, period, company_id),
+    )
+
+
+def _nothing_to_export_message(
+    period: str, left_out: list[tuple[PurchaseBillDraft, str]]
+) -> str:
+    """Say why a month has no bill for Tally or Zoho. ``left_out`` is (bill, reason)."""
+    month = month_year_label(period)
+    dated = [item for item in left_out if item[0].invoice_date is not None]
+    if not left_out:
+        return f"No bills are saved for {month}."
+    draft, reason = (dated or left_out)[0]
+    start = (
+        f"No bill for {month} can be exported yet."
+        if dated
+        else f"No bills are saved for {month}. One saved bill has no date."
+    )
+    return (
+        f"{start} {draft.vendor_name.strip() or 'Unknown supplier'}, "
+        f"invoice {draft.invoice_no.strip() or 'without a number'}: "
+        f"{_sentence(reason)} Open To-Do to finish it."
+    )
 
 
 def _generate_ca_pack_artifact(
@@ -73,33 +198,38 @@ def _generate_ca_pack_artifact(
     gstr2b_json: str,
     booking_date: date | None,
     allow_sample_fallback: bool = True,
+    saved_books: bool = False,
+    company_id: str = "default",
+    sales_vouchers: Sequence[Voucher] = (),
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Build exact CA export payload or return a fail-closed error message."""
     if bills is None:
         active_bills = _build_approved_sample_drafts() if allow_sample_fallback else []
     else:
         active_bills = bills
-    booking_dt = booking_date or default_today_ist()
     fallback_period = default_return_period()
     safe_period = (
         "".join(ch for ch in (return_period or fallback_period) if ch.isalnum())
         or fallback_period
     )
     candidate_bills = active_bills
-    if export_format == CAPackFormat.TALLY_XML:
+    if export_format == CAPackFormat.TALLY_XML or (
+        saved_books and export_format == CAPackFormat.ZOHO_CSV
+    ):
+        # A bill without a date stays, so that it is named as left out.
         candidate_bills = [
             bill
             for bill in active_bills
-            if bill.invoice_date is not None
-            and f"{bill.invoice_date.month:02d}{bill.invoice_date.year:04d}"
-            == safe_period
+            if bill.invoice_date is None
+            or default_return_period(bill.invoice_date) == safe_period
         ]
     initial_batch = reconcile_purchase_bill_batch(
         candidate_bills,
         brand_state=brand_state,
         brand_gstin=brand_gstin,
-        booking_date=booking_dt,
+        booking_date=booking_date,
     )
+    left_out: list[tuple[PurchaseBillDraft, str]] = []
     clean_drafts: list[PurchaseBillDraft] = []
     excluded_bill_notes: list[str] = []
     for draft, bill_result in zip(candidate_bills, initial_batch.bills, strict=True):
@@ -127,6 +257,14 @@ def _generate_ca_pack_artifact(
                 bill_result.plain_english_summary.strip()
                 or "waiting for founder approval"
             )
+        left_out.append(
+            (
+                draft,
+                reason_exc.narration
+                if reason_exc is not None
+                else "It still needs your OK.",
+            )
+        )
         excluded_bill_notes.append(
             f"Bill {bill_result.bill_id or draft.bill_id} "
             f"({bill_result.vendor_name or draft.vendor_name or 'Supplier'}, "
@@ -137,7 +275,7 @@ def _generate_ca_pack_artifact(
         clean_drafts,
         brand_state=brand_state,
         brand_gstin=brand_gstin,
-        booking_date=booking_dt,
+        booking_date=booking_date,
     )
     if batch.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
         reason = (
@@ -147,10 +285,20 @@ def _generate_ca_pack_artifact(
         )
         return None, f"Cannot export CA pack while hard-blocked bills exist: {reason}"
 
+    if (
+        saved_books
+        and not clean_drafts
+        and not sales_vouchers
+        and export_format in {CAPackFormat.TALLY_XML, CAPackFormat.ZOHO_CSV}
+    ):
+        return None, _nothing_to_export_message(safe_period, left_out)
+
     if export_format == CAPackFormat.TALLY_XML:
+        vouchers = [*sales_vouchers, *batch.vouchers]
         xml_text = export_tally_prime_xml(
-            list(batch.vouchers),
+            vouchers,
             company_name=company_name,
+            company_id=company_id,
             return_period=safe_period,
             bill_results=list(batch.bills),
             brand_gstin=brand_gstin,
@@ -159,7 +307,7 @@ def _generate_ca_pack_artifact(
             "export_format": export_format.value,
             "filename": f"lemon_tally_vouchers_{safe_period}.xml",
             "mime_type": "application/xml",
-            "vouchers_exported": len(batch.vouchers),
+            "vouchers_exported": len(vouchers),
             "balanced": True,
             "content": xml_text,
             "excluded_bill_notes": excluded_bill_notes,
@@ -203,58 +351,13 @@ def _generate_ca_pack_artifact(
         brand_gstin=brand_gstin,
         booking_date=booking_date or default_today_ist(),
     )
-    if recon.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
-        reason = (
-            recon.exceptions[0].narration
-            if recon.exceptions
-            else "GSTR-2B reconciliation hit a hard integrity block."
-        )
-        return None, f"Cannot export GSTR-2B/3B pack: {reason}"
-
-    if export_format == CAPackFormat.GSTR2B_CSV:
-        return {
-            "export_format": export_format.value,
-            "filename": f"lemon_gstr2b_recon_{safe_period}.csv",
-            "mime_type": "text/csv",
-            "vouchers_exported": len(recon.items),
-            "balanced": True,
-            "content": export_gstr2b_recon_csv(recon),
-            "excluded_bill_notes": excluded_bill_notes,
-            "warnings": excluded_bill_notes,
-            "safe_end_state": (
-                SafeEndState.NEEDS_REVIEW.value
-                if excluded_bill_notes
-                else SafeEndState.AUTO_VERIFIED.value
-            ),
-        }, None
-
-    summary_obj = export_gstr3b_ca_summary_json(
+    return _gstr_artifact(
+        export_format,
         recon,
         brand_gstin=brand_gstin,
-        return_period=safe_period,
+        period=safe_period,
+        excluded_bill_notes=excluded_bill_notes,
     )
-    if excluded_bill_notes:
-        summary_obj["excluded_bill_notes"] = list(excluded_bill_notes)
-        summary_obj["warnings"] = list(
-            dict.fromkeys([*summary_obj.get("warnings", []), *excluded_bill_notes])
-        )
-        summary_obj["safe_end_state"] = SafeEndState.NEEDS_REVIEW.value
-    return {
-        "export_format": export_format.value,
-        "filename": f"lemon_gstr3b_ca_summary_{safe_period}.json",
-        "mime_type": "application/json",
-        "vouchers_exported": len(recon.items),
-        "balanced": True,
-        "content": json.dumps(summary_obj, indent=2),
-        "summary": summary_obj,
-        "excluded_bill_notes": excluded_bill_notes,
-        "warnings": excluded_bill_notes,
-        "safe_end_state": (
-            SafeEndState.NEEDS_REVIEW.value
-            if excluded_bill_notes
-            else SafeEndState.AUTO_VERIFIED.value
-        ),
-    }, None
 
 
 @router.post("/api/v1/export/ca-pack")
@@ -263,10 +366,22 @@ def export_ca_pack_endpoint(payload: CAPackExportRequest) -> JSONResponse:
     if len(payload.gstr2b_json.encode("utf-8", errors="replace")) > MAX_GSTR2B_BYTES:
         return _bill_upload_error("GSTR-2B JSON exceeds 10 MB maximum limit.")
     if payload.use_workspace_books:
+        try:
+            period = normalize_return_period(payload.return_period)
+        except ValueError:
+            period = ""
+        if not period:
+            return _bill_upload_error("Choose a month first.")
         store = get_workspace_store()
         ws = store.get_workspace_state()
         real_bills = [b.draft for b in (*ws.verified_bills, *ws.pending_bills)]
-        if not real_bills:
+        sales_vouchers: list[Voucher] = []
+        if payload.export_format == CAPackFormat.TALLY_XML:
+            try:
+                sales_vouchers = _saved_month_sales(store, period, ws.active_company_id)
+            except MonthBooksError as exc:
+                return _bill_upload_error(exc.message)
+        if not real_bills and not sales_vouchers:
             return _bill_upload_error(
                 "No bills saved in your workspace yet. Add and verify at least one purchase bill before exporting files for your CA."
             )
@@ -282,20 +397,30 @@ def export_ca_pack_endpoint(payload: CAPackExportRequest) -> JSONResponse:
             and not brand_gstin
         ):
             return _bill_upload_error(
-                "Add your 15-digit GSTIN in Setup → Business Details before exporting GST portal files."
+                "Add your GST number in Setup, Your Business, first."
             )
-        real_2b = payload.gstr2b_json.strip() or (store.get_latest_gstr2b_json() or "")
-        artifact, err = _generate_ca_pack_artifact(
-            export_format=payload.export_format,
-            company_name=company_name,
-            brand_state=brand_state,
-            brand_gstin=brand_gstin,
-            return_period=payload.return_period,
-            bills=real_bills,
-            gstr2b_json=real_2b,
-            booking_date=payload.booking_date,
-            allow_sample_fallback=False,
-        )
+        if (
+            payload.export_format in {CAPackFormat.GSTR2B_CSV, CAPackFormat.GSTR3B_JSON}
+            and not payload.gstr2b_json.strip()
+        ):
+            artifact, err = _saved_month_gstr_artifact(
+                store, payload.export_format, brand_gstin=brand_gstin, period=period
+            )
+        else:
+            artifact, err = _generate_ca_pack_artifact(
+                export_format=payload.export_format,
+                company_name=company_name,
+                brand_state=brand_state,
+                brand_gstin=brand_gstin,
+                return_period=period,
+                bills=real_bills,
+                gstr2b_json=payload.gstr2b_json,
+                booking_date=payload.booking_date,
+                allow_sample_fallback=False,
+                saved_books=True,
+                company_id=ws.active_company_id,
+                sales_vouchers=sales_vouchers,
+            )
     else:
         artifact, err = _generate_ca_pack_artifact(
             export_format=payload.export_format,
@@ -514,6 +639,8 @@ def _execute_ca_audit_pack_export(
             final_state=resolved_audit_state,
             require_auto_verified=req.require_auto_verified,
             practitioner_name=req.practitioner_name,
+            period_credit_notes=ctx["period_credit_notes"],
+            marketplace_sales=ctx["marketplace_sales"],
         )
     except CAAuditPackError as exc:
         return _audit_pack_blocked_response(exc.code, exc.message)

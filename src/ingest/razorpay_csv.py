@@ -11,6 +11,7 @@ from io import StringIO
 from typing import Any
 
 from src.ingest.sales_files import (
+    AmountTooLargeError,
     SalesFileError,
     canonical_lookup,
     canonicalize_row,
@@ -106,9 +107,10 @@ def _row_number(
     try:
         return parse_decimal(value, default)
     except ValueError as exc:
+        problem = "is too large" if isinstance(exc, AmountTooLargeError) else "is not a number"
         raise SalesFileError(
             f"Row {row_number} of the {RAZORPAY_FILE_LABEL}: '{value}' in the column "
-            f"'{key}' is not a number. Fix it or export the file again.",
+            f"'{key}' {problem}. Fix it or export the file again.",
             code="BAD_VALUE",
             row=row_number,
             column=key,

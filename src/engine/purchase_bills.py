@@ -32,6 +32,7 @@ from src.engine.reverse_charge import (
     reverse_charge_tax,
 )
 from src.ingest.shopify_csv import normalize_state_code
+from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES
 from src.schema import (
     ExpenseCategory,
     MAX_SAFE_MONEY,
@@ -251,7 +252,7 @@ def _classify_bill(
     # Authoritative HSN / SAC codes win over free-text keywords (e.g. 481910 cartons)
     if hsn.startswith(("998365", "998361")):
         return ExpenseCategory.META_ADS_SERVICE, False
-    if hsn.startswith(("996812", "996511", "9968")):
+    if hsn.startswith(("9965", "9967", "9968")):
         return ExpenseCategory.LOGISTICS_SERVICE, False
     if hsn.startswith(("997159", "997158", "9971")):
         return ExpenseCategory.PAYMENT_GATEWAY_SERVICE, False
@@ -259,6 +260,10 @@ def _classify_bill(
         return ExpenseCategory.PACKAGING_GOODS, False
     if hsn.startswith(GOODS_HSN_PREFIXES):
         return ExpenseCategory.INVENTORY_GOODS, False
+
+    # A courier's bill stays a courier's bill, even when it names the food in the parcel.
+    if LOGISTICS_RE.search(draft.vendor_name) and not BLOCKED_KEYWORD_RE.search(draft.vendor_name):
+        return ExpenseCategory.LOGISTICS_SERVICE, False
 
     # Sec 17(5) hospitality/personal keyword block beats weak hints/keywords
     if BLOCKED_KEYWORD_RE.search(haystack):
@@ -428,8 +433,8 @@ def verify_and_book_purchase_bill(
                     bucket=TriageBucket.C,
                     amount_diff=draft.total_amount,
                     narration=(
-                        f"Vendor GSTIN '{norm_vendor_gstin}' failed the official 15-digit Mod-36 "
-                        f"checksum ({gstin_res.error}). Correct the typo before claiming credit."
+                        f"The supplier's GST number {norm_vendor_gstin} is not right. "
+                        f"{gstin_res.error} Correct it, so that you can claim the credit."
                     ),
                     bill_id=bill_id,
                 )
@@ -443,8 +448,8 @@ def verify_and_book_purchase_bill(
                     bucket=TriageBucket.C,
                     amount_diff=draft.total_amount,
                     narration=(
-                        f"Vendor GSTIN {norm_vendor_gstin} is your brand's own GSTIN! "
-                        "You cannot claim ITC on a bill issued to yourself."
+                        f"The supplier's GST number on this bill is your own ({norm_vendor_gstin}). "
+                        "Enter the supplier's number. A bill you wrote yourself gives no credit."
                     ),
                     bill_id=bill_id,
                 )
@@ -461,7 +466,11 @@ def verify_and_book_purchase_bill(
     printed_sgst = sgst
     printed_igst = igst
     total_amount = _q(draft.total_amount)
-    usd_amount = _q(draft.usd_amount)
+    currency = (draft.currency or "INR").strip().upper() or "INR"
+    usd_amount = _q(draft.usd_amount) if currency != "INR" else ZERO
+    unsupported_currency = (
+        currency != "INR" and currency not in SUPPORTED_FOREIGN_CURRENCIES
+    )
     fx_rate = _q(draft.fx_rate)
     round_off = _q(draft.round_off)
     other_charges = _q(draft.other_charges)
@@ -489,7 +498,10 @@ def verify_and_book_purchase_bill(
     rcm_tax_total = ZERO
     printed_reverse_charge = draft.reverse_charge_printed
 
-    if not sec_17_5_blocked:
+    if unsupported_currency:
+        foreign_rcm = True
+        rcm_kind = ReverseChargeKind.IMPORT_OF_SERVICES
+    elif not sec_17_5_blocked:
         if draft.rcm_choice is not None:
             if draft.rcm_choice == ReverseChargeKind.NONE:
                 rcm_kind = ReverseChargeKind.NONE
@@ -502,12 +514,11 @@ def verify_and_book_purchase_bill(
             foreign_haystack = " ".join(
                 [draft.vendor_name, draft.description, draft.filename]
             )
-            currency = (draft.currency or "INR").strip().upper()
             foreign_path = (not vendor_gstin_valid) and (
-                currency == "USD"
-                or usd_amount > ZERO
+                currency != "INR"
                 or bool(FOREIGN_SAAS_VENDOR_RE.search(foreign_haystack))
                 or draft.category_hint == ExpenseCategory.FOREIGN_SAAS_RCM
+                or draft.founder_category == ExpenseCategory.FOREIGN_SAAS_RCM
             )
             if foreign_path:
                 foreign_rcm = True
@@ -652,7 +663,7 @@ def verify_and_book_purchase_bill(
                 severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                 bucket=TriageBucket.C,
                 amount_diff=ZERO,
-                narration=f"Bill '{bill_id}' has zero total amount and cannot be booked.",
+                narration="Lemon could not find the total on this bill. Type it in.",
                 bill_id=bill_id,
             )
             return ZERO
@@ -701,161 +712,202 @@ def verify_and_book_purchase_bill(
         )
         return ZERO
 
+    converted_inr = ZERO
+    foreign_rate_missing = False
     if foreign_rcm:
         is_rcm = True
         category = ExpenseCategory.FOREIGN_SAAS_RCM
         rcm_rate_pct = Decimal("18.00")
-        if cgst > ZERO or sgst > ZERO:
+        if unsupported_currency:
             _add_ex(
                 exceptions,
-                code="RCM_DOMESTIC_TAX_HEAD_INVALID",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                code="UNSUPPORTED_CURRENCY",
+                severity=SafeEndState.NEEDS_REVIEW,
                 bucket=TriageBucket.C,
-                amount_diff=cgst + sgst,
-                narration="Foreign SaaS Reverse Charge bills cannot carry domestic CGST/SGST.",
+                amount_diff=usd_amount,
+                narration=(
+                    f"This bill is in {currency}. Lemon cannot convert it. "
+                    "Type the rupee amount you paid."
+                ),
                 bill_id=bill_id,
             )
-        if usd_amount > ZERO:
-            if fx_rate <= ZERO:
+        else:
+            if cgst > ZERO or sgst > ZERO:
                 _add_ex(
                     exceptions,
-                    code="INVALID_FX_RATE",
+                    code="RCM_DOMESTIC_TAX_HEAD_INVALID",
                     severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                    bucket=TriageBucket.A,
-                    amount_diff=usd_amount,
-                    narration="Foreign USD bill needs a positive USD-to-INR exchange rate.",
+                    bucket=TriageBucket.C,
+                    amount_diff=cgst + sgst,
+                    narration="Foreign SaaS Reverse Charge bills cannot carry domestic CGST/SGST.",
                     bill_id=bill_id,
                 )
-            else:
-                expected_inr = _q(usd_amount * fx_rate)
-                if not _is_safe_decimal(expected_inr, MAX_SAFE_MONEY):
+            if usd_amount > ZERO:
+                if fx_rate <= ZERO:
+                    foreign_rate_missing = True
                     _add_ex(
                         exceptions,
-                        code="NEGATIVE_OR_INVALID_AMOUNT",
-                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                        bucket=TriageBucket.A,
-                        amount_diff=ZERO,
-                        narration="USD x FX rate exceeds supported maximum Rupee amount.",
+                        code="FX_RATE_NEEDED",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=usd_amount,
+                        narration=(
+                            f"Type the invoice date first. Lemon then looks up the {currency} rate."
+                            if draft.invoice_date is None
+                            else (
+                                f"Lemon could not look up the {currency} rate. "
+                                "Type the rupee rate from your card statement."
+                            )
+                        ),
                         bill_id=bill_id,
                     )
-                elif expected_inr <= ZERO:
+                else:
+                    expected_inr = _q(usd_amount * fx_rate)
+                    if not _is_safe_decimal(expected_inr, MAX_SAFE_MONEY):
+                        _add_ex(
+                            exceptions,
+                            code="NEGATIVE_OR_INVALID_AMOUNT",
+                            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                            bucket=TriageBucket.A,
+                            amount_diff=ZERO,
+                            narration=(
+                                f"{currency} {usd_amount} x Rs {fx_rate} exceeds supported "
+                                "maximum Rupee amount."
+                            ),
+                            bill_id=bill_id,
+                        )
+                    elif expected_inr <= ZERO:
+                        _add_ex(
+                            exceptions,
+                            code="ZERO_OR_NEGATIVE_TOTAL",
+                            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                            bucket=TriageBucket.C,
+                            amount_diff=ZERO,
+                            narration=(
+                                f"Foreign {currency} bill converts to Rs 0.00 and cannot be booked."
+                            ),
+                            bill_id=bill_id,
+                        )
+                    else:
+                        converted_inr = expected_inr
+                        if (
+                            taxable_value > ZERO
+                            and abs(taxable_value - expected_inr) > ROUNDING_TOLERANCE
+                        ):
+                            _add_ex(
+                                exceptions,
+                                code="BILL_ARITHMETIC_MISMATCH",
+                                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                                bucket=TriageBucket.C,
+                                amount_diff=abs(taxable_value - expected_inr),
+                                narration=(
+                                    f"{currency} {usd_amount} x Rs {fx_rate} = Rs {expected_inr}, "
+                                    f"which does not match stated INR taxable value Rs {taxable_value}."
+                                ),
+                                bill_id=bill_id,
+                            )
+                        if (
+                            total_amount > ZERO
+                            and abs(total_amount - expected_inr) > ROUNDING_TOLERANCE
+                        ):
+                            _add_ex(
+                                exceptions,
+                                code="BILL_ARITHMETIC_MISMATCH",
+                                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                                bucket=TriageBucket.C,
+                                amount_diff=abs(total_amount - expected_inr),
+                                narration=(
+                                    f"{currency} {usd_amount} x Rs {fx_rate} = Rs {expected_inr}, "
+                                    f"which does not match stated total Rs {total_amount}."
+                                ),
+                                bill_id=bill_id,
+                            )
+                        taxable_value = expected_inr
+                        if total_amount == ZERO:
+                            total_amount = expected_inr
+                        rcm_igst_payable = compute_rcm_igst(usd_amount, fx_rate)
+                        igst = rcm_igst_payable
+            else:
+                if taxable_value <= ZERO and total_amount > ZERO:
+                    taxable_value = total_amount
+                if taxable_value <= ZERO:
                     _add_ex(
                         exceptions,
                         code="ZERO_OR_NEGATIVE_TOTAL",
                         severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                         bucket=TriageBucket.C,
                         amount_diff=ZERO,
-                        narration="Foreign USD bill converts to Rs 0.00 and cannot be booked.",
+                        narration="Foreign SaaS RCM bill total must be greater than Rs 0.00.",
                         bill_id=bill_id,
                     )
                 else:
-                    if (
-                        taxable_value > ZERO
-                        and abs(taxable_value - expected_inr) > ROUNDING_TOLERANCE
-                    ):
+                    expected_rcm_igst = _q(taxable_value * RATE_18)
+                    if igst > ZERO and abs(igst - expected_rcm_igst) > ROUNDING_TOLERANCE:
                         _add_ex(
                             exceptions,
                             code="BILL_ARITHMETIC_MISMATCH",
                             severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                             bucket=TriageBucket.C,
-                            amount_diff=abs(taxable_value - expected_inr),
+                            amount_diff=abs(igst - expected_rcm_igst),
                             narration=(
-                                f"USD {usd_amount} x Rs {fx_rate} = Rs {expected_inr}, which does not "
-                                f"match stated INR taxable value Rs {taxable_value}."
+                                f"18% Reverse Charge IGST on Rs {taxable_value} must be "
+                                f"Rs {expected_rcm_igst}, not stated IGST Rs {igst}."
                             ),
                             bill_id=bill_id,
                         )
-                    if (
-                        total_amount > ZERO
-                        and abs(total_amount - expected_inr) > ROUNDING_TOLERANCE
-                    ):
-                        _add_ex(
-                            exceptions,
-                            code="BILL_ARITHMETIC_MISMATCH",
-                            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                            bucket=TriageBucket.C,
-                            amount_diff=abs(total_amount - expected_inr),
-                            narration=(
-                                f"USD {usd_amount} x Rs {fx_rate} = Rs {expected_inr}, which does not "
-                                f"match stated total Rs {total_amount}."
-                            ),
-                            bill_id=bill_id,
+                    if total_amount > ZERO:
+                        matches_vendor_net = (
+                            abs(total_amount - taxable_value) <= ROUNDING_TOLERANCE
                         )
-                    taxable_value = expected_inr
-                    if total_amount == ZERO:
-                        total_amount = expected_inr
-                    rcm_igst_payable = compute_rcm_igst(usd_amount, fx_rate)
+                        matches_gross = (
+                            igst > ZERO
+                            and abs(total_amount - (taxable_value + igst))
+                            <= ROUNDING_TOLERANCE
+                        )
+                        if not (matches_vendor_net or matches_gross):
+                            _add_ex(
+                                exceptions,
+                                code="BILL_ARITHMETIC_MISMATCH",
+                                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                                bucket=TriageBucket.C,
+                                amount_diff=abs(total_amount - taxable_value),
+                                narration=(
+                                    f"Foreign {currency} bill total Rs {total_amount} does not match "
+                                    f"taxable value Rs {taxable_value}."
+                                ),
+                                bill_id=bill_id,
+                            )
+                    rcm_igst_payable = expected_rcm_igst
                     igst = rcm_igst_payable
-        else:
-            if taxable_value <= ZERO and total_amount > ZERO:
-                taxable_value = total_amount
-            if taxable_value <= ZERO:
+                    if total_amount == ZERO:
+                        total_amount = taxable_value
+            rcm_tax_total = _q(rcm_igst_payable)
+            eligible_services_itc = rcm_igst_payable
+            if not draft.founder_approved and not foreign_rate_missing:
+                if usd_amount > ZERO:
+                    amount_note = (
+                        f"{currency} {usd_amount} at Rs {fx_rate} = Rs {converted_inr}"
+                    )
+                    required_narration = (
+                        f"This bill is from outside India ({amount_note}). You pay "
+                        f"Rs {rcm_igst_payable} GST on it yourself and claim the same amount back. "
+                        "Confirm the exchange rate."
+                    )
+                else:
+                    required_narration = (
+                        f"This bill is from outside India (Rs {taxable_value}). You pay "
+                        f"Rs {rcm_igst_payable} GST on it yourself and claim the same amount back. "
+                        "Confirm that this is right."
+                    )
                 _add_ex(
                     exceptions,
-                    code="ZERO_OR_NEGATIVE_TOTAL",
-                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    code="FOREIGN_SAAS_RCM_REQUIRED",
+                    severity=SafeEndState.NEEDS_REVIEW,
                     bucket=TriageBucket.C,
-                    amount_diff=ZERO,
-                    narration="Foreign SaaS RCM bill total must be greater than Rs 0.00.",
+                    amount_diff=rcm_igst_payable,
+                    narration=required_narration,
                     bill_id=bill_id,
                 )
-            else:
-                expected_rcm_igst = _q(taxable_value * RATE_18)
-                if igst > ZERO and abs(igst - expected_rcm_igst) > ROUNDING_TOLERANCE:
-                    _add_ex(
-                        exceptions,
-                        code="BILL_ARITHMETIC_MISMATCH",
-                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                        bucket=TriageBucket.C,
-                        amount_diff=abs(igst - expected_rcm_igst),
-                        narration=(
-                            f"18% Reverse Charge IGST on Rs {taxable_value} must be "
-                            f"Rs {expected_rcm_igst}, not stated IGST Rs {igst}."
-                        ),
-                        bill_id=bill_id,
-                    )
-                if total_amount > ZERO:
-                    matches_vendor_net = (
-                        abs(total_amount - taxable_value) <= ROUNDING_TOLERANCE
-                    )
-                    matches_gross = (
-                        igst > ZERO
-                        and abs(total_amount - (taxable_value + igst)) <= ROUNDING_TOLERANCE
-                    )
-                    if not (matches_vendor_net or matches_gross):
-                        _add_ex(
-                            exceptions,
-                            code="BILL_ARITHMETIC_MISMATCH",
-                            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                            bucket=TriageBucket.C,
-                            amount_diff=abs(total_amount - taxable_value),
-                            narration=(
-                                f"Foreign SaaS bill total Rs {total_amount} does not match "
-                                f"taxable value Rs {taxable_value}."
-                            ),
-                            bill_id=bill_id,
-                        )
-                rcm_igst_payable = expected_rcm_igst
-                igst = rcm_igst_payable
-                if total_amount == ZERO:
-                    total_amount = taxable_value
-        rcm_tax_total = _q(rcm_igst_payable)
-        eligible_services_itc = rcm_igst_payable
-        if not draft.founder_approved:
-            _add_ex(
-                exceptions,
-                code="FOREIGN_SAAS_RCM_REQUIRED",
-                severity=SafeEndState.NEEDS_REVIEW,
-                bucket=TriageBucket.C,
-                amount_diff=rcm_igst_payable,
-                narration=(
-                    f"Foreign USD bill ({draft.vendor_name or 'Foreign SaaS'}): confirm FX rate "
-                    f"Rs {fx_rate}/USD so Lemon can pay Rs {rcm_igst_payable} 18% Reverse Charge IGST "
-                    "in Table 3.1(d) and claim Rs "
-                    f"{rcm_igst_payable} back in Table 4(A)(3)."
-                ),
-                bill_id=bill_id,
-            )
     elif domestic_rcm_applied:
         rounding_diff = _check_domestic_amounts()
         eligible_services_itc = rcm_tax_total
@@ -910,10 +962,10 @@ def verify_and_book_purchase_bill(
             itc_block_reason = "sec_17_5"
         elif not draft.claim_credit:
             itc_block_reason = "founder_choice"
-        elif other_state_cgst:
-            itc_block_reason = "other_state"
         elif draft.buyer_gstin_on_bill is False and itc_tax > ZERO:
             itc_block_reason = "buyer_gstin_missing"
+        elif other_state_cgst:
+            itc_block_reason = "other_state"
         elif time_barred:
             itc_block_reason = "time_barred"
         else:
@@ -931,9 +983,10 @@ def verify_and_book_purchase_bill(
                             bucket=TriageBucket.C,
                             amount_diff=itc_tax,
                             narration=(
-                                f"Food/hospitality/personal expense ({draft.vendor_name or bill_id}): "
-                                f"Rs {itc_tax} GST is BLOCKED under Section 17(5). Lemon will book the "
-                                "expense cleanly without falsely claiming this GST credit — approve to confirm."
+                                f"This looks like food, drinks or personal use ({draft.vendor_name or bill_id}). "
+                                "The law does not allow GST credit on that (Section 17(5)), so Lemon does "
+                                f"not claim its Rs {itc_tax} GST. If it was stock or another business "
+                                "cost, choose the expense category first. Otherwise approve it."
                             ),
                             bill_id=bill_id,
                         )
@@ -945,8 +998,8 @@ def verify_and_book_purchase_bill(
                             bucket=TriageBucket.C,
                             amount_diff=ZERO,
                             narration=(
-                                f"Food/hospitality bill ({draft.vendor_name or bill_id}) flagged under Section 17(5). "
-                                "Approve to record as a zero-ITC business expense."
+                                f"This looks like food, drinks or personal use ({draft.vendor_name or bill_id}). "
+                                "There is no GST credit on it (Section 17(5)). Approve it to save it as an expense."
                             ),
                             bill_id=bill_id,
                         )
@@ -1051,10 +1104,7 @@ def verify_and_book_purchase_bill(
             severity=SafeEndState.NEEDS_REVIEW,
             bucket=TriageBucket.C,
             amount_diff=tax_total,
-            narration=(
-                f"Invoice number '{norm_invoice_no or 'MISSING'}' is smudged or missing. "
-                "Fix the exact invoice number so GSTR-2B matching works cleanly."
-            ),
+            narration="The invoice number is missing or hard to read. Type it exactly as printed on the bill.",
             bill_id=bill_id,
         )
 
@@ -1069,8 +1119,14 @@ def verify_and_book_purchase_bill(
             bill_id=bill_id,
         )
 
-    if draft.confidence < CONFIDENCE_AUTO_APPROVE_THRESHOLD and not draft.founder_approved:
-        conf_pct = _q(draft.confidence * HUNDRED)
+    has_missing_date_rate_pair = any(
+        exception.code == "FX_RATE_NEEDED" for exception in exceptions
+    ) and any(exception.code == "MISSING_INVOICE_DATE" for exception in exceptions)
+    if (
+        draft.confidence < CONFIDENCE_AUTO_APPROVE_THRESHOLD
+        and not draft.founder_approved
+        and not has_missing_date_rate_pair
+    ):
         _add_ex(
             exceptions,
             code="LOW_EXTRACTION_CONFIDENCE",
@@ -1078,8 +1134,8 @@ def verify_and_book_purchase_bill(
             bucket=TriageBucket.C,
             amount_diff=total_amount,
             narration=(
-                f"Scan confidence is {conf_pct}% (below Lemon's 90% auto-book threshold). "
-                "Verify the numbers against the original photo and click Approve."
+                "Lemon is not sure it read this bill correctly. Compare the amounts "
+                "with the bill, then approve it."
             ),
             bill_id=bill_id,
         )
@@ -1098,25 +1154,43 @@ def verify_and_book_purchase_bill(
             bucket=TriageBucket.C,
             amount_diff=ZERO,
             narration=(
-                "No vendor GSTIN on this bill (Rs 0.00 GST credit). Approve to book as an "
-                "unregistered vendor expense."
+                "This supplier has no GST number, so there is no GST credit. "
+                "Approve it to save it as an expense. For rent, a lawyer, a truck transporter, "
+                "security or a sponsorship, first choose it under 'Who pays the GST?', "
+                "because you must pay that GST yourself."
             ),
             bill_id=bill_id,
         )
 
     if draft.tax_classifier_needs_review and not draft.founder_approved:
-        _add_ex(
-            exceptions,
-            code="TAX_CLASSIFICATION_NEEDS_REVIEW",
-            severity=SafeEndState.NEEDS_REVIEW,
-            bucket=TriageBucket.C,
-            amount_diff=tax_total,
-            narration=(
-                draft.tax_classifier_reason
-                or "Expense category or tax treatment needs CA/founder confirmation before claiming ITC."
-            ),
-            bill_id=bill_id,
+        existing_codes = {exception.code for exception in exceptions}
+        company_name_reason = draft.tax_classifier_reason.strip().startswith(
+            "Your company's name"
         )
+        already_asked = bool(
+            existing_codes
+            & {
+                "FOREIGN_SAAS_RCM_REQUIRED",
+                "FX_RATE_NEEDED",
+                "UNSUPPORTED_CURRENCY",
+            }
+        ) or (
+            "SEC_17_5_BLOCKED_CREDIT" in existing_codes
+            and "injection" not in draft.tax_classifier_reason.lower()
+        )
+        if company_name_reason or not already_asked:
+            _add_ex(
+                exceptions,
+                code="TAX_CLASSIFICATION_NEEDS_REVIEW",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=tax_total,
+                narration=(
+                    draft.tax_classifier_reason
+                    or "Expense category or tax treatment needs CA/founder confirmation before claiming ITC."
+                ),
+                bill_id=bill_id,
+            )
 
     # Effective GST slab sanity check on non-RCM taxed bills
     if not is_rcm and taxable_value > ZERO and tax_total > ZERO and not draft.founder_approved:
@@ -1136,18 +1210,25 @@ def verify_and_book_purchase_bill(
                 bill_id=bill_id,
             )
 
-    # Step 7: Sec 194C advisory on Meta India / Domestic Agencies / Freight
+    # Step 7: when TDS starts on ad bills from an Indian company (Section 393, earlier 194C)
     tds_194c_advisory = ""
     if category == ExpenseCategory.META_ADS_SERVICE and not is_rcm:
+        tds_section = (
+            "Section 393 (earlier Section 194C)"
+            if draft.invoice_date is not None and draft.invoice_date >= date(2026, 4, 1)
+            else "Section 194C"
+        )
         if taxable_value > TDS_194C_SINGLE_THRESHOLD:
             tds_194c_advisory = (
-                f"Domestic Meta/Ad invoice (Rs {taxable_value} > Rs 30,000): check Sec 194C 2% TDS "
-                "(1% if individual/HUF) on taxable value before GST — NO Reverse Charge GST."
+                "This ad bill is above Rs 30,000 before GST, so you may have to keep back 2% TDS "
+                "from what you pay (1% if the supplier is an individual or a HUF). "
+                f"See {tds_section}."
             )
         else:
             tds_194c_advisory = (
-                "Domestic Meta India forward-charge GST (NOT Reverse Charge). "
-                "Track FY cumulative ad spend: once > Rs 1,00,000, deduct 2% Sec 194C TDS."
+                "No TDS on this bill alone. Once your ad bills from this supplier pass "
+                "Rs 1,00,000 in a financial year, you may have to keep back 2% TDS. "
+                f"See {tds_section}."
             )
 
     # Step 8: Resolve safe end-state & book to strict Dr == Cr Ledger ONLY if AUTO_VERIFIED

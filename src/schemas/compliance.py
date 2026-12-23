@@ -67,6 +67,9 @@ class WorkspaceComplianceSignals(BaseModel):
     has_foreign_saas_bills: bool = False
     verified_rcm_igst_payable: Decimal = Field(default=Decimal("0.00"))
     pending_rcm_igst_payable: Decimal = Field(default=Decimal("0.00"))
+    has_reverse_charge_bills: bool = False
+    verified_reverse_charge_gst: Decimal = Field(default=Decimal("0.00"))
+    pending_reverse_charge_gst: Decimal = Field(default=Decimal("0.00"))
     has_meta_india_bills: bool = False
     meta_india_bill_total: Decimal = Field(default=Decimal("0.00"))
     has_sec_17_5_bills: bool = False
@@ -133,6 +136,7 @@ class ComplianceDeadlineItem(BaseModel):
     penalty_or_interest_note: str
     auth_note: str = ""
     plain_english_action: str
+    return_period: str = ""  # month of a monthly or quarterly GST return, MMYYYY
 
 
 class ComplianceCalendarResult(BaseModel):

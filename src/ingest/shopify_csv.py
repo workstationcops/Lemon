@@ -12,13 +12,21 @@ from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.ingest.sales_files import (
+    AmountTooLargeError,
     SalesFileError,
     canonical_lookup,
     canonicalize_row,
     first_present_with_key,
     read_csv_rows,
+    too_large_text,
 )
-from src.schema import PaymentMode, ShopifyOrder, ShopifyOrderLine, ShopifyTaxLine
+from src.schema import (
+    MAX_SAFE_MONEY,
+    PaymentMode,
+    ShopifyOrder,
+    ShopifyOrderLine,
+    ShopifyTaxLine,
+)
 
 ZERO = Decimal("0.00")
 SHOPIFY_FILE_LABEL = "Shopify orders file"
@@ -314,6 +322,8 @@ def parse_decimal(raw: str | None, default: Decimal = ZERO) -> Decimal:
         raise ValueError(f"Invalid Decimal monetary value: {raw!r}") from exc
     if not value.is_finite():
         raise ValueError(f"Non-finite Decimal monetary value is forbidden: {raw!r}")
+    if value.copy_abs() >= MAX_SAFE_MONEY:
+        raise AmountTooLargeError(raw.strip())
     return value
 
 
@@ -467,9 +477,10 @@ def _row_number(
     try:
         return parse_decimal(value, default)
     except ValueError as exc:
+        problem = "is too large" if isinstance(exc, AmountTooLargeError) else "is not a number"
         raise SalesFileError(
             f"Row {row_number} of the {SHOPIFY_FILE_LABEL}: '{value}' in the column "
-            f"'{key}' is not a number. Fix it or export the file again.",
+            f"'{key}' {problem}. Fix it or export the file again.",
             code="BAD_VALUE",
             row=row_number,
             column=key,
@@ -483,7 +494,7 @@ def _extract_tax_rate_pct(name: str) -> Decimal | None:
     rate = Decimal(matches[-1])
     if _CGST_SGST_UTGST_PATTERN.search(name):
         rate = rate * Decimal("2")
-    return rate
+    return rate if rate <= Decimal("100") else None
 
 
 def _extract_payment_references(
@@ -550,7 +561,19 @@ def _orders_from_rows(
         )
         line_price = _row_number(raw, ("Lineitem price",), row_number, ZERO)
         line_discount = _row_number(raw, ("Lineitem discount",), row_number, ZERO)
+        if (line_qty * line_price).copy_abs() >= MAX_SAFE_MONEY:
+            price_text = str(raw.get("Lineitem price") or "").strip()
+            raise SalesFileError(
+                f"Row {row_number} of the {SHOPIFY_FILE_LABEL}: quantity times "
+                + too_large_text(price_text, "Lineitem price"),
+                code="BAD_VALUE",
+                row=row_number,
+                column="Lineitem price",
+            )
         line_hsn = str(raw.get("HSN") or raw.get("Lineitem hsn") or "").strip()
+        line_taxable = {"true": True, "false": False}.get(
+            str(raw.get("Lineitem taxable") or "").strip().lower()
+        )
 
         line_obj = (
             ShopifyOrderLine(
@@ -560,6 +583,7 @@ def _orders_from_rows(
                 unit_price=line_price,
                 line_discount=line_discount,
                 hsn_code=line_hsn,
+                taxable=line_taxable,
             )
             if (line_name or line_sku)
             else None

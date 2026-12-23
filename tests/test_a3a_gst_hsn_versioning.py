@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import app, set_workspace_store
 from src.db.migrations import LATEST_SCHEMA_VERSION, get_schema_version
 from src.db.store import WorkspaceStore
@@ -77,6 +78,9 @@ def _contains_float(value: object) -> bool:
     if isinstance(value, list):
         return any(_contains_float(v) for v in value)
     return False
+
+
+setUpModule = hold_december_2026
 
 
 class TestA3aStateNormalizationAndCGSTInvariant(unittest.TestCase):

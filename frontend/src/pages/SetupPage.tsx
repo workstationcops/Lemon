@@ -41,15 +41,20 @@ import {
   resetWorkspace,
   restoreAutoBackup,
   restoreWorkspaceBackup,
-  triggerTextDownload,
 } from '../lib/api';
+import {downloadCaFile, TALLY_IMPORT_HINT, type CaFileFormat} from '../lib/caFiles';
 import {
   ENTITY_TYPE_OPTIONS,
   INDIAN_STATES,
+  monthOptions,
   TURNOVER_PRESETS,
+  formatMoment,
+  formatMonth,
   getCurrentReturnPeriod,
+  getLastFinancialYear,
   isCorporateEntity,
 } from '../lib/constants';
+import {SETUP_ANCHOR_KEY} from '../lib/types';
 import type {
   AutoBackupRecord,
   BrandProfile,
@@ -132,6 +137,7 @@ export function SetupPage({
   const showToast = useToast();
   const isNarrow = useMediaQuery('(max-width: 767px)');
   const [mobileShowContent, setMobileShowContent] = useState(false);
+  const [anchorId] = useState(() => window.sessionStorage.getItem(SETUP_ANCHOR_KEY));
   const derivedAuditPeriod = activeReturnPeriod || getCurrentReturnPeriod();
   const auditPeriodTouchedRef = useRef(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
@@ -210,6 +216,26 @@ export function SetupPage({
   useEffect(() => {
     void refreshAutoBackups();
   }, [workspace.active_company_id]);
+
+  // A To-Do card can ask for one section. It loads lazily, so wait until it is there.
+  useEffect(() => {
+    if (!anchorId) {
+      return undefined;
+    }
+    window.sessionStorage.removeItem(SETUP_ANCHOR_KEY);
+    onChangeSection('connections');
+    setMobileShowContent(true);
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      const target = document.getElementById(anchorId);
+      tries += 1;
+      if (target || tries >= 30) {
+        window.clearInterval(timer);
+        target?.scrollIntoView({block: 'start'});
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [anchorId]);
 
   async function refreshAutoBackups() {
     setIsAutoBackupsLoading(true);
@@ -295,51 +321,18 @@ export function SetupPage({
     await onMutated();
   }
 
-  async function downloadCAPack(format: 'tally_xml' | 'zoho_csv' | 'gstr2b_csv' | 'gstr3b_json') {
-    const isSample = workspace.is_sample_company;
-    const activeGstin = profile.brand_gstin.trim();
-    if (!isSample && !activeGstin && (format === 'gstr2b_csv' || format === 'gstr3b_json')) {
-      showToast({
-        body: 'Add your 15-digit GSTIN in Your Business first before exporting GST portal files.',
-        type: 'error',
-        uniqueID: 'setup-ca-gstin-err',
-      });
-      return;
-    }
+  async function downloadCAPack(format: CaFileFormat) {
     setIsBusy(true);
-    const res = await apiPost<{filename?: string; content?: string; mime_type?: string; error?: string}>(
-      '/api/v1/export/ca-pack',
-      {
-        export_format: format,
-        use_workspace_books: true,
-        company_name: profile.brand_name,
-        brand_state: profile.brand_state,
-        brand_gstin: activeGstin,
-        return_period: activeReturnPeriod || getCurrentReturnPeriod(),
-      },
-    );
+    const result = await downloadCaFile(format, activeReturnPeriod);
     setIsBusy(false);
-    if (!res.ok || !res.data.content) {
-      showToast({
-        body: res.error || 'Add and verify your bills first before exporting.',
-        type: 'error',
-        uniqueID: 'setup-ca-err',
-      });
-      return;
-    }
-    triggerTextDownload(
-      res.data.filename || `lemon_${format}.txt`,
-      res.data.content,
-      res.data.mime_type || 'text/plain',
-    );
-    showToast({body: `Downloaded ${res.data.filename}.`, type: 'info', uniqueID: 'setup-ca-ok'});
+    showToast({...result, uniqueID: 'setup-ca-file'});
   }
 
   async function downloadCompleteAuditPack() {
     const cleanPeriod = auditPeriod.trim();
     if (!/^(0[1-9]|1[0-2])\d{4}$/.test(cleanPeriod)) {
       showToast({
-        body: `Enter a valid return period in MMYYYY format (for example ${getCurrentReturnPeriod()}).`,
+        body: `Type the month as 2 digits and the year, for example ${getCurrentReturnPeriod()}.`,
         type: 'error',
         uniqueID: 'setup-audit-period-err',
       });
@@ -373,7 +366,7 @@ export function SetupPage({
     }>('/api/v1/roc/ca-handoff', {
       brand_name: profile.brand_name,
       entity_type: profile.entity_type,
-      fy_label: 'FY 2025-26',
+      fy_label: getLastFinancialYear(),
       practitioner_name: caName.trim() || 'Your CA / CS',
       practitioner_role: caRole,
       engagement_scope: 'Monthly GST, Books Review & Annual Filings',
@@ -600,6 +593,7 @@ export function SetupPage({
             <Selector
               label="Home state"
               options={INDIAN_STATES}
+              hasSearch
               value={brandState}
               onChange={(v) => v && setBrandState(v)}
             />
@@ -667,14 +661,15 @@ export function SetupPage({
             <VStack gap={1}>
               <Heading level={2}>Connected Accounts</Heading>
               <Text color="secondary">
-                Pull bills from Gmail, check Shopify tax categories, or upload bank statements.
+                Bring in bills from your email, check your Shopify products, and upload bank and
+                marketplace files.
               </Text>
             </VStack>
 
             <GmailConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
             <ShopifyConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
             <BankingConnectSection profile={profile} isSampleMode={workspace.seeded} onUpdated={onMutated} />
-            <MarketplacesConnectSection profile={profile} />
+            <MarketplacesConnectSection profile={profile} onUpdated={onMutated} />
             <AISection />
           </VStack>
         </Suspense>
@@ -696,21 +691,23 @@ export function SetupPage({
             <Heading level={4}>Complete CA Audit Pack (.zip)</Heading>
             <Text color="secondary">
               One SHA-256-verified ZIP for your CA or CS with GSTR-1 &amp; GSTR-3B offline JSONs,
-              GSTR-2B reconciliation, Sales/RTO/COD/Razorpay &amp; Purchase registers, TDS 26Q
-              working CSV, Tally Prime XML, balanced Trial Balance, stored original bills, and
+              the GSTR-2B check, sales, returns, payout and purchase registers, TDS statements
+              (Form 140 and Form 144), Tally Prime XML, balanced Trial Balance, stored original bills, and
               the SHA-256 MANIFEST.txt.
             </Text>
             <HStack gap={2} wrap="wrap" vAlign="end">
-              <TextInput
-                label="Return period (MMYYYY)"
-                placeholder={'e.g. ' + getCurrentReturnPeriod()}
+              <Selector
+                label="Month"
+                options={monthOptions([
+                  ...(workspace.available_return_periods ?? []),
+                  auditPeriod,
+                ])}
                 value={auditPeriod}
-                onChange={(val) => {
-                  auditPeriodTouchedRef.current = true;
-                  setAuditPeriod(val);
-                  const cleaned = val.trim();
-                  if (/^(0[1-9]|1[0-2])\d{4}$/.test(cleaned)) {
-                    onChangeReturnPeriod(cleaned);
+                onChange={(period) => {
+                  if (period) {
+                    auditPeriodTouchedRef.current = true;
+                    setAuditPeriod(period);
+                    onChangeReturnPeriod(period);
                   }
                 }}
               />
@@ -729,7 +726,7 @@ export function SetupPage({
                   title={`Downloaded ${auditPackResult.filename}`}
                   description={`${auditPackResult.filesCount} files included · ${
                     auditPackResult.filingReady ? 'Filing ready' : 'Review items noted in MANIFEST'
-                  } · ${auditPackResult.safeEndState}`}
+                  }`}
                 />
                 <CADetailsDisclosure
                   details={`Filename: ${auditPackResult.filename} | Files: ${auditPackResult.filesCount} | Filing ready: ${auditPackResult.filingReady ? 'Yes' : 'No'} | SHA-256: ${auditPackResult.sha256}`}
@@ -741,7 +738,7 @@ export function SetupPage({
           <Divider />
 
           <VStack gap={2}>
-            <Heading level={4}>Monthly accounting files</Heading>
+            <Heading level={4}>Accounting files for {formatMonth(activeReturnPeriod)}</Heading>
             <HStack gap={2} wrap="wrap">
               <Button
                 label="Tally Prime XML"
@@ -772,6 +769,9 @@ export function SetupPage({
                 onClick={() => void downloadCAPack('gstr3b_json')}
               />
             </HStack>
+            <Text type="supporting" color="secondary">
+              {TALLY_IMPORT_HINT}
+            </Text>
           </VStack>
 
           <Divider />
@@ -857,7 +857,8 @@ export function SetupPage({
             {'Save a verified offline backup copy of all companies, bills, sales, and audit history — add a password to encrypt it — or restore from an earlier backup.'}
           </Text>
           <TextInput
-            label="Backup password (optional — encrypts the downloaded file)"
+            label="Backup password"
+            description="Locks the downloaded file. You need the same password to restore it."
             type="password"
             isOptional
             placeholder="Leave blank for a normal backup, or set a password"
@@ -865,9 +866,10 @@ export function SetupPage({
             onChange={setBackupPassword}
           />
           <TextInput
-            label="Expected SHA-256 checksum (optional)"
+            label="Check code of the backup file"
+            description="Shown under the details after a download. Lemon uses it to make sure the file was not changed."
             isOptional
-            placeholder="Paste SHA-256 to verify before restoring"
+            placeholder="Paste the code (SHA-256)"
             value={restoreChecksum}
             onChange={setRestoreChecksum}
           />
@@ -1001,7 +1003,7 @@ export function SetupPage({
                 <ListItem
                   key={backup.name}
                   label={backup.reason}
-                  description={`${new Date(backup.created_at).toLocaleString()} · ${formatBackupBytes(
+                  description={`${formatMoment(backup.created_at)} · ${formatBackupBytes(
                     backup.size_bytes,
                   )}`}
                   endContent={
@@ -1100,9 +1102,7 @@ export function SetupPage({
           title="Restore this automatic backup?"
           description={
             pendingAutoRestore
-              ? `This replaces your current local books with the automatic backup from ${new Date(
-                  pendingAutoRestore.created_at,
-                ).toLocaleString()} (${pendingAutoRestore.reason}). An automatic backup of your current books is saved first.`
+              ? `This replaces your current local books with the automatic backup from ${formatMoment(pendingAutoRestore.created_at)} (${pendingAutoRestore.reason}). An automatic backup of your current books is saved first.`
               : ''
           }
           actionLabel="Restore automatic backup"
@@ -1169,7 +1169,7 @@ export function SetupPage({
           <LayoutPanel width={260} hasDivider padding={4}>
             <VStack gap={4}>
               <Heading level={2}>Setup</Heading>
-              <List density="spacious" edge="flush">
+              <List density="spacious" edge="outset">
                 {NAV_SECTIONS.map((sec) => (
                   <ListItem
                     key={sec.id}
@@ -1191,7 +1191,7 @@ export function SetupPage({
               {showMobileList ? (
                 <VStack gap={4} width="100%">
                   <Heading level={1}>Setup</Heading>
-                  <List density="spacious" hasDividers edge="flush">
+                  <List density="spacious" hasDividers edge="outset">
                     {NAV_SECTIONS.map((sec) => (
                       <ListItem
                         key={sec.id}

@@ -5,11 +5,11 @@ import {Card} from '@astryxdesign/core/Card';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Selector} from '@astryxdesign/core/Selector';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
-import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
+import {StatusText} from '../../components/StatusText';
 import {CADetailsDisclosure} from '../../components/CADetailsDisclosure';
 import {apiDelete, apiGet, apiPost} from '../../lib/api';
 import {formatInr} from '../../lib/constants';
@@ -41,12 +41,23 @@ const WINDOW_OPTIONS = [
 ];
 
 const IMAP_SERVER_OPTIONS = [
-  {value: 'imap.gmail.com', label: 'Gmail (imap.gmail.com)'},
-  {value: 'imap.zoho.in', label: 'Zoho Mail India (imap.zoho.in)'},
-  {value: 'imap.zoho.com', label: 'Zoho Mail Global (imap.zoho.com)'},
-  {value: 'outlook.office365.com', label: 'Outlook / Microsoft 365 (outlook.office365.com)'},
-  {value: 'imap.fastmail.com', label: 'Fastmail (imap.fastmail.com)'},
+  {value: 'imap.gmail.com', label: 'Gmail'},
+  {value: 'imap.zoho.in', label: 'Zoho Mail (India)'},
+  {value: 'imap.zoho.com', label: 'Zoho Mail (Global)'},
+  {value: 'outlook.office365.com', label: 'Outlook / Microsoft 365'},
+  {value: 'imap.fastmail.com', label: 'Fastmail'},
 ];
+
+/** Server messages can carry mail protocol words or setting names; the page must not. */
+function plainOr(text: string | undefined, fallback: string): string {
+  const isTechnical =
+    /\b(imaps?|tls|body\.peek)\b|port 993/i.test(text || '') ||
+    /\b[A-Z]{2,}_[A-Z0-9_]+\b/.test(text || '');
+  return text && !isTechnical ? text : fallback;
+}
+
+const GST_NUMBER_HINT =
+  'Your GST number is not saved in Setup, under Your Business. Until then Lemon matches bills by company name.';
 
 interface GmailConnectSectionProps {
   profile: BrandProfile;
@@ -66,7 +77,8 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   const [searchKeyword, setSearchKeyword] = useState('');
   const [syncSummary, setSyncSummary] = useState('');
   const [syncedItems, setSyncedItems] = useState<GmailSyncItemPreview[]>([]);
-  const [connectError, setConnectError] = useState('');
+  const [composioError, setComposioError] = useState<FeedbackState | null>(null);
+  const [technicalNotes, setTechnicalNotes] = useState('');
   const [isBusy, setIsBusy] = useState(false);
 
   const [imapHost, setImapHost] = useState('imap.gmail.com');
@@ -143,7 +155,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
 
   async function connectGmail() {
     setIsBusy(true);
-    setConnectError('');
+    setComposioError(null);
     const res = await apiPost<{redirect_url?: string; plain_english_message?: string}>(
       '/api/v1/gmail/connect',
       {
@@ -160,11 +172,17 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
         uniqueID: 'gmail-oauth',
       });
     } else {
-      const msg =
-        res.data.plain_english_message ||
-        res.error ||
-        'Could not create a Gmail sign-in link right now.';
-      setConnectError(msg);
+      const raw = res.data.plain_english_message || res.error;
+      const msg = plainOr(
+        raw,
+        'Could not open Google sign-in. Check the one-time setup and try again.',
+      );
+      setTechnicalNotes(raw || '');
+      setComposioError({
+        status: 'error',
+        title: 'Could not open Gmail sign-in',
+        description: msg,
+      });
       showToast({
         body: msg,
         type: 'error',
@@ -180,16 +198,27 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
       `/api/v1/gmail/accounts/${encodeURIComponent(accountId)}`,
     );
     setIsBusy(false);
-    showToast({
-      body: res.data.plain_english_message || 'Disconnected Gmail inbox.',
-      type: 'info',
-      uniqueID: `gmail-del-${accountId}`,
-    });
+    if (res.ok) {
+      setComposioError(null);
+      showToast({
+        body: plainOr(res.data.plain_english_message, 'Disconnected Gmail inbox.'),
+        type: 'info',
+        uniqueID: `gmail-del-${accountId}`,
+      });
+    } else {
+      setComposioError({
+        status: 'error',
+        title: 'Could not disconnect this inbox',
+        description: plainOr(res.data.plain_english_message || res.error, 'Try again.'),
+      });
+    }
     await refreshStatus();
   }
 
   async function runSync(demoMode: boolean) {
     setIsBusy(true);
+    setComposioError(null);
+    setSyncSummary('');
     const res = await apiPost<{
       plain_english_summary?: string;
       items?: GmailSyncItemPreview[];
@@ -204,8 +233,19 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
       brand_gstin: profile.brand_gstin,
     });
     setIsBusy(false);
-    setSyncSummary(res.data.plain_english_summary || 'Gmail sync completed.');
-    setSyncedItems(Array.isArray(res.data.items) ? res.data.items : []);
+    const items = Array.isArray(res.data.items) ? res.data.items : [];
+    const raw = res.data.plain_english_summary || res.error;
+    setTechnicalNotes(raw || '');
+    setSyncedItems(items);
+    if (res.safeEndState === 'hard_integrity_block' || (!res.ok && items.length === 0)) {
+      setComposioError({
+        status: 'error',
+        title: 'Could not fetch bills',
+        description: plainOr(raw, 'Check that your inbox is still connected and try again.'),
+      });
+    } else {
+      setSyncSummary(plainOr(raw, 'Finished looking for bills.'));
+    }
     await refreshStatus();
     await onSynced();
   }
@@ -231,13 +271,17 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
     );
     setIsBusy(false);
     const connected = res.ok && Boolean(res.data.connected);
-    const message =
-      res.data.plain_english_message ||
-      res.error ||
-      'Could not test the direct local IMAP connection right now.';
+    const raw = res.data.plain_english_message || res.error;
+    const message = plainOr(
+      raw,
+      connected
+        ? 'Lemon can read this inbox.'
+        : 'Could not connect. Check the email address and app password, then try again.',
+    );
+    setTechnicalNotes(raw || '');
     setImapFeedback({
       status: connected ? 'success' : 'error',
-      title: connected ? 'Local IMAP connected' : 'Local IMAP test needs attention',
+      title: connected ? 'Email connected' : 'Could not connect',
       description: message,
     });
     showToast({
@@ -251,6 +295,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   async function runImapSync() {
     setIsBusy(true);
     setImapFeedback(null);
+    setSyncSummary('');
     const hasTypedCreds = Boolean(imapEmail.trim() || imapPassword.trim());
     const res = await apiPost<{
       plain_english_summary?: string;
@@ -273,16 +318,25 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
         : {}),
     });
     setIsBusy(false);
-    const summary =
-      res.data.plain_english_summary ||
-      res.error ||
-      'Direct local IMAP bill fetch finished.';
-    setSyncSummary(summary);
-    setSyncedItems(Array.isArray(res.data.items) ? res.data.items : []);
+    const items = Array.isArray(res.data.items) ? res.data.items : [];
+    const raw = res.data.plain_english_summary || res.error;
+    const isFailed =
+      res.safeEndState === 'hard_integrity_block' || (!res.ok && items.length === 0);
+    setTechnicalNotes(raw || '');
+    setSyncedItems(items);
     setImapFeedback({
-      status: res.ok ? 'success' : 'warning',
-      title: res.ok ? 'Local IMAP fetch finished' : 'Local IMAP fetch needs your review',
-      description: summary,
+      status: isFailed ? 'error' : res.ok ? 'success' : 'warning',
+      title: isFailed
+        ? 'Could not fetch bills'
+        : res.ok
+          ? 'Finished looking for bills'
+          : 'Some bills need your review',
+      description: plainOr(
+        raw,
+        isFailed
+          ? 'Check the email address and app password, then try again.'
+          : 'Check To-Do for anything that needs you.',
+      ),
     });
     if (res.ok) {
       setImapPassword('');
@@ -301,7 +355,14 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   );
   const composioConnected = composioConfigured && composioAccounts.length > 0;
 
-  const imapSetupGuide = (imapStatus?.setup_steps ?? [])
+  const imapDetails = [
+    imapStatus?.plain_english_status ?? '',
+    ...(imapStatus?.setup_steps ?? []).map((step, idx) => `${idx + 1}. ${step}`),
+    'The connection is read-only and encrypted (TLS, port 993).',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const composioSetupDetails = (status?.setup_steps ?? [])
     .map((step, idx) => `${idx + 1}. ${step}`)
     .join(' ');
 
@@ -310,12 +371,12 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
       <VStack gap={3}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
           <VStack gap={0.5}>
-            <Heading level={4}>Gmail Bills Auto-Import</Heading>
+            <Heading level={4}>Bills from your email</Heading>
             <Text type="supporting" color="secondary">
-              Pull PDF and image bills straight from your inbox and block duplicates automatically.
+              Lemon brings PDF and photo bills from your inbox and skips the ones you already have.
             </Text>
           </VStack>
-          <StatusDot
+          <StatusText
             variant={status?.connected ? 'success' : 'neutral'}
             label={
               status?.connected
@@ -331,8 +392,8 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
           hasDivider
           value={activeTab}
           onChange={(v) => setActiveTab(v as EmailSetupTab)}>
-          <Tab value="imap" label="Direct Local IMAP (Private)" />
-          <Tab value="composio" label="1-Click Google (Composio)" />
+          <Tab value="imap" label="App password (private)" />
+          <Tab value="composio" label="Google sign-in (via Composio)" />
         </TabList>
 
         {activeTab === 'imap' && (
@@ -340,13 +401,13 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
             <Banner
               status="info"
               collapsible={false}
-              title="Private direct connection from this computer"
-              description="Connects straight from this computer over TLS (port 993) in read-only mode — never deletes or marks your emails read — with zero third-party cloud proxy. Your App Password is never saved to SQLite or browser storage."
+              title="Straight from this computer to your inbox"
+              description="Lemon only reads your emails and never deletes or marks them as read. No outside service is involved. The app password you type here is not saved."
             />
 
-            {imapStatus?.plain_english_status && (
+            {imapStatus?.configured && (
               <Text type="supporting" color="secondary">
-                {imapStatus.plain_english_status}
+                Email set up on this computer: {imapStatus.email_address}
               </Text>
             )}
 
@@ -363,8 +424,8 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
               <Banner
                 status="info"
                 collapsible={false}
-                title="Add your GSTIN for strict B2B matching"
-                description="Your company GSTIN isn't saved in Setup → Your Business yet. Lemon is matching by company name right now — add your 15-digit GSTIN so only bills carrying your exact GSTIN are imported."
+                title="Add your GST number"
+                description={GST_NUMBER_HINT}
               />
             )}
 
@@ -378,7 +439,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
               <TextInput
                 type="email"
                 label="Email address"
-                isOptional
+                isOptional={Boolean(imapStatus?.configured)}
                 placeholder="accounts@yourbrand.in"
                 value={imapEmail}
                 onChange={setImapEmail}
@@ -387,8 +448,9 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
               <TextInput
                 type="password"
                 autoComplete="off"
-                label="16-character App Password"
-                isOptional
+                label="App password"
+                description="16 characters, made in your email account's security settings."
+                isOptional={Boolean(imapStatus?.configured)}
                 placeholder="xxxx xxxx xxxx xxxx"
                 value={imapPassword}
                 onChange={setImapPassword}
@@ -427,18 +489,21 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
               />
             </HStack>
 
-            {imapSetupGuide && <CADetailsDisclosure details={imapSetupGuide} />}
           </VStack>
         )}
 
         {activeTab === 'composio' && (
           <VStack gap={3}>
-            {connectError && (
+            <Text type="supporting" color="secondary">
+              Composio is an outside service. It can read the emails Lemon asks for.
+            </Text>
+
+            {composioError && (
               <Banner
-                status="error"
+                status={composioError.status}
                 collapsible={false}
-                title="Could not open Gmail sign-in"
-                description={connectError}
+                title={composioError.title}
+                description={composioError.description}
               />
             )}
 
@@ -447,7 +512,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
                 {composioAccounts.map((acc) => (
                   <ListItem
                     key={acc.connected_account_id}
-                    label={acc.email_address || acc.alias || acc.connected_account_id}
+                    label={acc.email_address || acc.alias || 'Gmail inbox'}
                     description={acc.email_address && acc.alias ? acc.alias : 'Connected Gmail inbox'}
                     endContent={
                       <Button
@@ -463,29 +528,20 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
             )}
 
             {status && !composioConfigured && (
-              <VStack gap={2}>
-                <Banner
-                  status="info"
-                  collapsible={false}
-                  title="One-time setup needed to connect real Gmail"
-                  description="Save a free COMPOSIO_API_KEY securely in Setup secrets (or run `lemon secrets set COMPOSIO_API_KEY` on this computer) and restart Lemon — then 1-click Google sign-in will pull invoice PDFs automatically. Until then, you can drop bill PDFs or photos right into Ask Lemon or Money & Tax."
-                />
-                {status.setup_steps && status.setup_steps.length > 0 && (
-                  <List density="compact" hasDividers>
-                    {status.setup_steps.map((step, idx) => (
-                      <ListItem key={idx} label={`Step ${idx + 1}`} description={step} />
-                    ))}
-                  </List>
-                )}
-              </VStack>
+              <Banner
+                status="info"
+                collapsible={false}
+                title="One-time setup needed to connect real Gmail"
+                description="Google sign-in is not set up on this computer yet. The steps are under Details for your CA below. Until then, drop bill PDFs or photos into Ask Lemon or Money & Tax."
+              />
             )}
 
             {composioConnected && !profile.brand_gstin.trim() && (
               <Banner
                 status="info"
                 collapsible={false}
-                title="Add your GSTIN for strict B2B matching"
-                description="Your company GSTIN isn't saved in Setup → Your Business yet. Lemon is matching by company name right now — add your 15-digit GSTIN so only bills carrying your exact GSTIN are imported."
+                title="Add your GST number"
+                description={GST_NUMBER_HINT}
               />
             )}
 
@@ -572,7 +628,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
                     <Text weight="medium">{formatInr(item.total_amount)}</Text>
                   ) : (
                     <Text type="supporting" color="secondary">
-                      {item.status === 'skipped_duplicate' ? 'Already saved' : 'Skipped'}
+                      {item.status === 'skipped_duplicate' ? 'Already saved' : 'Left out'}
                     </Text>
                   )
                 }
@@ -581,9 +637,18 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
           </List>
         )}
 
-        {status?.plain_english_status && (
-          <CADetailsDisclosure details={status.plain_english_status} />
-        )}
+        <CADetailsDisclosure
+          details={[
+            activeTab === 'imap'
+              ? imapDetails
+              : status && !composioConfigured
+                ? composioSetupDetails
+                : (status?.plain_english_status ?? ''),
+            technicalNotes,
+          ]
+            .filter(Boolean)
+            .join(' ')}
+        />
       </VStack>
     </Card>
   );

@@ -229,7 +229,8 @@ class TestA5bMonthlyFilingUI(unittest.TestCase):
         self.assertEqual(isup_rev["iamt"], "596.70")
 
         itc_avl = {row["ty"]: row for row in gstr3b["itc_elg"]["itc_avl"]}
-        self.assertEqual(itc_avl["ISRC"]["iamt"], "596.70")
+        self.assertEqual(itc_avl["IMPS"]["iamt"], "596.70")
+        self.assertEqual(itc_avl["ISRC"]["iamt"], "0.00")
         self.assertEqual(
             body["opening_credit_ledger"],
             {"igst": "1000.00", "cgst": "200.00", "sgst": "200.00"},
@@ -335,7 +336,9 @@ class TestA5bMonthlyFilingUI(unittest.TestCase):
         self.assertIn("prepareMonthlyFiling", tab_source)
         self.assertIn("getOpeningCreditLedger", tab_source)
         self.assertIn("saveOpeningCreditLedger", tab_source)
-        self.assertIn("hasImsOverrides", tab_source)
+        # One saved choice per bill; the screen never sends its own list of bills.
+        self.assertIn("saveCreditChoice", tab_source)
+        self.assertNotIn("ims_records", tab_source)
 
         anti_patterns = [
             "outward_lines: []",

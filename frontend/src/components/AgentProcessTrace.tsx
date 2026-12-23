@@ -5,6 +5,7 @@ import {Spinner} from '@astryxdesign/core/Spinner';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
+import {readableSentence} from '../lib/constants';
 import type {AgentTraceStep} from '../lib/types';
 
 interface AgentProcessTraceProps {
@@ -41,7 +42,7 @@ export function AgentProcessTrace({steps = [], isStreaming}: AgentProcessTracePr
             )
           }
           label={step.title}
-          description={step.detail || undefined}
+          description={readableSentence(step.detail || '') || undefined}
         />
       ))}
     </List>

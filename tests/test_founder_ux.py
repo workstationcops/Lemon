@@ -41,7 +41,9 @@ class TestFounderUX(unittest.TestCase):
                     json={"question": "When is my GSTR-3B due this month?"},
                 )
                 self.assertEqual(concrete.status_code, 200)
-                self.assertIn("20th", concrete.json()["reply"])
+                self.assertRegex(
+                    concrete.json()["reply"], r"^GSTR-3B for \w+ \d{4} is due on 20 \w+ \d{4}\."
+                )
                 self.assertNotEqual(concrete.json()["mode"], "decisions_clarify")
 
                 vague = client.post(

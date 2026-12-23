@@ -1,5 +1,6 @@
 import {StrictMode, useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
+import {InternationalizationProvider} from '@astryxdesign/core/i18n';
 import {LayerProvider} from '@astryxdesign/core/Layer';
 import {Theme} from '@astryxdesign/core/theme';
 import {defaultThemeSlug, themes} from '../astryx-themes';
@@ -35,17 +36,20 @@ function Root() {
   }
 
   return (
-    <Theme theme={themes[defaultThemeSlug]} mode={colorMode}>
-      <LayerProvider>
-        <AppErrorBoundary>
-          {isClosed ? (
-            <ClosedScreen />
-          ) : (
-            <App colorMode={colorMode} onChangeColorMode={handleChangeColorMode} />
-          )}
-        </AppErrorBoundary>
-      </LayerProvider>
-    </Theme>
+    // Indian dates: 03/12/2026 is 3 December, not 12 March.
+    <InternationalizationProvider locale="en-IN">
+      <Theme theme={themes[defaultThemeSlug]} mode={colorMode}>
+        <LayerProvider>
+          <AppErrorBoundary>
+            {isClosed ? (
+              <ClosedScreen />
+            ) : (
+              <App colorMode={colorMode} onChangeColorMode={handleChangeColorMode} />
+            )}
+          </AppErrorBoundary>
+        </LayerProvider>
+      </Theme>
+    </InternationalizationProvider>
   );
 }
 

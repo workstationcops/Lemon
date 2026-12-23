@@ -23,7 +23,7 @@ from src import secrets as secret_store
 from src.ai import local_client
 from src.api.security import CSRF_HEADER_NAME
 from src.db.store import resolve_default_db_path
-from src.paths import get_user_data_dir, is_frozen
+from src.paths import cli_name, get_user_data_dir
 from src.version import __version__
 
 logger = logging.getLogger("lemon.cli")
@@ -46,10 +46,6 @@ class AlreadyRunningError(Exception):
         self.port = port
 
 
-def _prog() -> str:
-    return "lemon-cli.exe" if is_frozen() else "lemon"
-
-
 def validate_bind_host(host: str) -> str:
     """Restrict Lemon server binding strictly to local loopback addresses."""
     cleaned = (host or "").strip()
@@ -64,7 +60,7 @@ def validate_bind_host(host: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser for the local Lemon launcher."""
     parser = argparse.ArgumentParser(
-        prog=_prog(),
+        prog=cli_name(),
         description="Start Lemon D2C Tax & Books OS locally on 127.0.0.1.",
         epilog=f"Other commands: {', '.join(sorted(SUBCOMMANDS))}.",
     )
@@ -99,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _build_secrets_parser() -> argparse.ArgumentParser:
     """Build the `lemon secrets` subcommand parser (never prints raw values)."""
     parser = argparse.ArgumentParser(
-        prog=f"{_prog()} secrets",
+        prog=f"{cli_name()} secrets",
         description="Manage Lemon API keys and secrets securely on this computer.",
     )
     subparsers = parser.add_subparsers(dest="secrets_command")
@@ -207,7 +203,7 @@ def _run_secrets_cli(argv: Sequence[str]) -> int:
         )
         if result.key == "GEMINI_API_KEY" and not secret_store.read_ai_state().enabled:
             print(
-                "AI is still off. To switch it on, run: lemon ai on "
+                f"AI is still off. To switch it on, run: {cli_name()} ai on "
                 "(or open Setup in Lemon)."
             )
         return 0
@@ -250,7 +246,7 @@ def _run_secrets_cli(argv: Sequence[str]) -> int:
 def _build_ai_parser() -> argparse.ArgumentParser:
     """Build the `lemon ai` subcommand parser."""
     parser = argparse.ArgumentParser(
-        prog=f"{_prog()} ai",
+        prog=f"{cli_name()} ai",
         description="Switch Lemon's AI reading on or off and set its monthly budget.",
     )
     subparsers = parser.add_subparsers(dest="ai_command")
@@ -302,7 +298,7 @@ def _run_ai_cli(argv: Sequence[str]) -> int:
         else:
             if not secret_store.read_ai_state().key_saved:
                 print(
-                    "Save your Gemini key first: lemon secrets set GEMINI_API_KEY",
+                    f"Save your Gemini key first: {cli_name()} secrets set GEMINI_API_KEY",
                     file=sys.stderr,
                 )
                 return 2

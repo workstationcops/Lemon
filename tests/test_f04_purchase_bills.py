@@ -15,6 +15,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.ai.bill_extractor import extract_bill_fields_from_text, extract_purchase_bill
 from src.ai.gateway import AIGateway
 from src.api.main import app
@@ -73,6 +74,9 @@ def _build_minimal_pdf(lines: list[str]) -> bytes:
         ).encode("ascii")
     )
     return bytes(out)
+
+
+setUpModule = hold_december_2026
 
 
 class TestF04PurchaseBills(unittest.TestCase):
@@ -504,7 +508,8 @@ class TestF04PurchaseBills(unittest.TestCase):
             "/api/v1/bills/extract",
             json={
                 "raw_text": (
-                    "Vendor: OpenAI\nInvoice No: OAI-1\nInvoice Date: 2026-12-10\nTotal: $20.00\n"
+                    "Vendor: OpenAI\nInvoice No: OAI-1\nInvoice Date: 2026-12-10\n"
+                    "FX Rate: 85.00\nTotal: $20.00\n"
                 )
             },
         )
@@ -650,7 +655,7 @@ class TestF04PurchaseBills(unittest.TestCase):
                 "brand_state": "MH",
                 "raw_text": (
                     "Vendor: OpenAI\nInvoice No: OAI-PROMO-2\nInvoice Date: 2026-12-12\n"
-                    "Description: ChatGPT Plus ($10 promo applied)\nTotal: $20.00\n"
+                    "Description: ChatGPT Plus ($10 promo applied)\nFX Rate: 85.00\nTotal: $20.00\n"
                 ),
             },
         )
@@ -735,7 +740,7 @@ class TestF04PurchaseBills(unittest.TestCase):
                 store.save_purchase_bill(draft, actor="test")
 
                 api = TestClient(app)
-                with patch("src.api.main.lookup_usd_inr_rate", return_value=fake_quote):
+                with patch("src.api.routers.bills.lookup_usd_inr_rate", return_value=fake_quote):
                     r_fx = api.get("/api/v1/fx/usd-inr", params={"as_of": "2026-11-15"})
                     self.assertEqual(r_fx.status_code, 200)
                     fx_body = r_fx.json()

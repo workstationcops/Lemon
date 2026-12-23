@@ -55,17 +55,15 @@ ALLOWED_IMAP_HOSTS = frozenset(
     }
 )
 DEFAULT_IMAP_SETUP_STEPS: tuple[str, ...] = (
-    "Turn on 2-Step Verification in your Google, Zoho, or Outlook account, then create a "
-    "16-character App Password (Google Account -> Security -> App passwords; "
-    "Zoho -> Security -> App Passwords; Outlook -> Security -> App passwords).",
-    "Enter your email address and that 16-character App Password right here in Setup "
-    "(or save them with `lemon secrets set LEMON_IMAP_EMAIL` and `lemon secrets set "
-    "LEMON_IMAP_APP_PASSWORD`) — Lemon connects directly from this computer over TLS "
-    "port 993 with no cloud proxy.",
-    "Click 'Test connection' then 'Fetch bills directly'. Lemon reads your inbox in "
-    "read-only mode so unread emails stay unread, and never saves your App Password to "
-    "SQLite or browser storage.",
+    "Turn on 2-Step Verification for your email account. Then make an app password in its "
+    "security settings (in Google: Security, then App passwords).",
+    "Open Setup, then Connected Accounts, and look for \"Bills from your email\". Type your email "
+    "address and the app password there. Lemon connects straight from this computer and does "
+    "not save the app password.",
+    "Press \"Test connection\", then \"Fetch bills directly\". Lemon only reads your inbox, so "
+    "unread emails stay unread.",
 )
+_SIGN_IN_ERROR_RE = re.compile(r"auth|log\s?in|credential|password", re.IGNORECASE)
 _IMAP_MONTHS = (
     "Jan",
     "Feb",
@@ -181,6 +179,19 @@ def _sanitize_imap_error(exc: Exception, *, secret: str = "") -> str:
             if variant:
                 detail = re.sub(re.escape(variant), "[redacted]", detail, flags=re.I)
     return " ".join(detail.split())[:200]
+
+
+def plain_mail_error(exc: Exception, *, secret: str = "") -> str:
+    """Why the inbox could not be read, in words a founder can act on."""
+    # A connection that breaks off names the command it broke in, such as LOGIN.
+    if isinstance(exc, (OSError, imaplib.IMAP4.abort)):
+        return "Lemon could not reach the mail server. Check your internet connection."
+    if isinstance(exc, imaplib.IMAP4.error) and _SIGN_IN_ERROR_RE.search(str(exc)):
+        return (
+            "The mail server did not accept the email address or the app password. Use the "
+            "16-character app password, not your normal password."
+        )
+    return f"The mail server answered with an error: {_sanitize_imap_error(exc, secret=secret)}"
 
 
 def _sanitize_attachment_filename(raw_filename: str) -> str:
@@ -341,16 +352,9 @@ class LocalIMAPClient:
         last_sync_at: str = "",
     ) -> IMAPStatusResponse:
         if self.is_configured:
-            plain = (
-                f"Direct local IMAP is configured for {self.email_address} on {self.host} "
-                f"({self.folder}, read-only TLS port {self.port})."
-            )
+            plain = f"{self.email_address} is set up on this computer. Lemon only reads it."
         else:
-            plain = (
-                "Enter your email address and 16-character App Password below to fetch "
-                "bills directly from your inbox over encrypted TLS port 993 without any "
-                "cloud proxy."
-            )
+            plain = "Type your email address and app password to bring in bills from your inbox."
         return IMAPStatusResponse(
             configured=self.is_configured,
             host=self.host,
@@ -373,10 +377,7 @@ class LocalIMAPClient:
                 port=self.port,
                 folder=self.folder,
                 email_address=self.email_address,
-                plain_english_message=(
-                    "Enter your email address and 16-character App Password in Setup -> "
-                    "Connections to connect directly over encrypted TLS."
-                ),
+                plain_english_message="Type your email address and app password first.",
             )
         conn: Any = None
         try:
@@ -394,12 +395,10 @@ class LocalIMAPClient:
                 email_address=self.email_address,
                 message_count=_parse_select_count(select_data),
                 plain_english_message=(
-                    f"Connected directly to {self.email_address} on {self.host}:{self.port} "
-                    f"({self.folder}) in read-only TLS mode."
+                    f"Connected to {self.email_address}. Lemon only reads this inbox."
                 ),
             )
         except Exception as exc:
-            safe_err = _sanitize_imap_error(exc, secret=self.app_password)
             return IMAPTestResponse(
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 connected=False,
@@ -407,9 +406,7 @@ class LocalIMAPClient:
                 port=self.port,
                 folder=self.folder,
                 email_address=self.email_address,
-                plain_english_message=(
-                    f"Could not connect to {self.host}: {safe_err}"
-                ),
+                plain_english_message=plain_mail_error(exc, secret=self.app_password),
             )
         finally:
             if conn is not None:
@@ -462,12 +459,12 @@ class LocalIMAPClient:
         since_str = _format_imap_since(safe_days)
         query_used = self.build_search_label(days_back=safe_days, custom_query=custom_query)
         cleaned_query = (custom_query or "").strip().lower()
-        acct_label = f"{self.email_address} (Local IMAP)"
+        acct_label = self.email_address
         attachments: list[FetchedGmailAttachment] = []
         skipped_unsupported: list[tuple[str, str, str, str, str, str]] = []
         emails_scanned = 0
 
-        _emit("check_inboxes", "running", "Opening local IMAP mailbox", self.host)
+        _emit("check_inboxes", "running", "Opening your inbox", self.email_address)
         conn: Any = None
         try:
             conn = self._open_connection()
@@ -478,14 +475,14 @@ class LocalIMAPClient:
             _emit(
                 "check_inboxes",
                 "done",
-                f"Connected directly to {self.email_address}",
-                f"{self.host}:{self.port} · read-only · {self.folder}",
+                f"Connected to {self.email_address}",
+                "Lemon only reads this inbox",
             )
             _emit(
                 "search_imap",
                 "running",
-                f"Scanning last {safe_days} days in {self.folder}",
-                f"IMAP SINCE {since_str}",
+                f"Looking through the last {safe_days} days",
+                f"Since {since_str}",
             )
             search_typ, search_data = conn.uid("SEARCH", None, "SINCE", since_str)
             if search_typ != "OK":
@@ -506,8 +503,8 @@ class LocalIMAPClient:
             _emit(
                 "search_imap",
                 "done",
-                f"Found {len(uids)} matching email(s)",
-                f"Checking newest {min(len(uids), min(max(safe_max * 4, 40), 100))}",
+                f"Emails found: {len(uids)}",
+                f"Checking the newest {min(len(uids), min(max(safe_max * 4, 40), 100))}",
             )
 
             candidate_limit = min(max(safe_max * 4, 40), 100)
@@ -530,8 +527,8 @@ class LocalIMAPClient:
                     _emit(
                         f"filter_{uid_str}",
                         "skipped",
-                        f"Filtered out non-GST statement: {subject[:80]}",
-                        "Skipped bank/credit card/loan statements automatically",
+                        f"Left out: {subject[:80]}",
+                        "Bank, card and loan statements are not bills",
                     )
                     continue
 
@@ -576,8 +573,8 @@ class LocalIMAPClient:
                         _emit(
                             f"dl_{msg_id}_{att_id}",
                             "skipped",
-                            f"Skipped {filename}",
-                            "Unsupported file type (only PDF/JPG/PNG/WEBP/TXT are scanned)",
+                            f"Left out {filename}",
+                            "Lemon reads PDF, photo and text files",
                         )
                         skipped_unsupported.append(
                             (msg_id, att_id, sender, subject, filename, acct_label)
@@ -587,8 +584,8 @@ class LocalIMAPClient:
                         _emit(
                             f"dl_{msg_id}_{att_id}",
                             "skipped",
-                            f"Skipped {filename}",
-                            "Empty file or over 10 MB limit",
+                            f"Left out {filename}",
+                            "The file is empty or larger than 10 MB",
                         )
                         skipped_unsupported.append(
                             (msg_id, att_id, sender, subject, filename, acct_label)
@@ -599,7 +596,7 @@ class LocalIMAPClient:
                         f"dl_{msg_id}_{att_id}",
                         "done",
                         f"Downloaded {filename}",
-                        f"{len(file_bytes):,} bytes ({mime_type})",
+                        f"From {sender}",
                     )
                     attachments.append(
                         FetchedGmailAttachment(

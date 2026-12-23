@@ -1185,14 +1185,19 @@ class TestB2CAAuditPack(unittest.TestCase):
         )
 
         pages_dir = ROOT / "frontend" / "src" / "pages"
-        for filename in ("SetupPage.tsx", "MonthlyFilingTab.tsx", "HelpersTab.tsx"):
+        for filename in ("SetupPage.tsx", "MonthlyFilingTab.tsx"):
             source = (pages_dir / filename).read_text(encoding="utf-8")
             self.assertIn("Download Complete CA Audit Pack (.zip)", source, filename)
             self.assertIn("ROC Deadline Tracker & CA Audit Data Room", source, filename)
         setup_source = (pages_dir / "SetupPage.tsx").read_text(encoding="utf-8")
-        helper_source = (pages_dir / "HelpersTab.tsx").read_text(encoding="utf-8")
+        features_dir = pages_dir.parent / "features" / "helpers"
+        helper_source = (pages_dir / "HelpersTab.tsx").read_text(encoding="utf-8") + (
+            features_dir / "DeadlinesHelper.tsx"
+        ).read_text(encoding="utf-8")
+        self.assertIn("Download Complete CA Audit Pack (.zip)", helper_source)
+        self.assertIn("Yearly deadlines and CA pack", helper_source)
         self.assertIn("does not file forms directly on the MCA portal", setup_source)
-        self.assertIn("does not perform live MCA V3 portal filing", helper_source)
+        self.assertIn("It does not file with the company register.", helper_source)
         self.assertNotRegex(
             setup_source + helper_source,
             r"(?i)(we|lemon)\s+(file|files|submit|submits)\s+forms\s+directly\s+on\s+mca",

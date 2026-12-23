@@ -2,7 +2,6 @@ import {useCallback, useEffect, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
-import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Divider} from '@astryxdesign/core/Divider';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
@@ -19,6 +18,9 @@ import {
   saveGeminiKey,
   updateAISettings,
 } from '../../lib/api';
+import {AppDialog} from '../../components/AppDialog';
+import {StatusText} from '../../components/StatusText';
+import {formatInr} from '../../lib/constants';
 import type {AIStatusResponse} from '../../lib/types';
 
 interface FeedbackState {
@@ -248,7 +250,7 @@ export function AISection() {
     }
     await applySettings(
       {monthly_budget_inr: raw},
-      `Monthly AI budget saved as Rs ${raw}.`,
+      `Monthly AI budget saved as ${formatInr(raw)}.`,
       'ai-budget-saved',
     );
   }
@@ -312,7 +314,7 @@ export function AISection() {
               check tax details. Everything still works by hand when AI is off.
             </Text>
           </VStack>
-          <StatusDot
+          <StatusText
             variant={status.paused ? 'warning' : status.enabled ? 'success' : 'neutral'}
             label={statusLabel}
           />
@@ -331,8 +333,16 @@ export function AISection() {
           <Banner
             status="info"
             collapsible={false}
-            title="AI is off: Lemon works fully by hand"
-            description="No bills, questions, or book summaries are sent to Google while AI is off."
+            title={
+              status.consent_outdated
+                ? 'AI is off until you agree again'
+                : 'AI is off: Lemon works fully by hand'
+            }
+            description={
+              status.consent_outdated
+                ? 'The list of what Lemon sends to Google has changed. Switch AI on below to read the new list.'
+                : 'No bills, questions, or book summaries are sent to Google while AI is off.'
+            }
           />
         )}
 
@@ -443,9 +453,9 @@ export function AISection() {
             </Text>
           </HStack>
           <Text type="supporting" color="secondary">
-            {status.month_label}: Rs {status.spent_this_month_inr} spent of Rs{' '}
-            {status.monthly_budget_inr} ({status.calls_this_month} AI calls). Rs{' '}
-            {status.remaining_inr} left this month.
+            {status.month_label}: {formatInr(status.spent_this_month_inr)} spent of{' '}
+            {formatInr(status.monthly_budget_inr)} ({status.calls_this_month} AI calls).{' '}
+            {formatInr(status.remaining_inr)} left this month.
           </Text>
           <ProgressBar
             label={`${status.month_label} AI spending`}
@@ -454,12 +464,12 @@ export function AISection() {
             hasValueLabel
             variant={status.paused ? 'warning' : 'accent'}
             formatValueLabel={() =>
-              `Rs ${status.spent_this_month_inr} of Rs ${status.monthly_budget_inr}`
+              `${formatInr(status.spent_this_month_inr)} of ${formatInr(status.monthly_budget_inr)}`
             }
           />
           <HStack gap={2} vAlign="end" wrap="wrap">
             <TextInput
-              label="Monthly budget (Rs)"
+              label="Monthly budget (₹)"
               placeholder="1000.00"
               value={budgetDraft}
               onChange={setBudgetDraft}
@@ -480,52 +490,42 @@ export function AISection() {
           )}
         </VStack>
 
-        <Dialog
+        <AppDialog
+          title="Before AI is switched on"
+          subtitle="Please read what Lemon sends to Google, and what it never sends."
           isOpen={consentOpen}
-          onOpenChange={(open) => {
-            if (!open && !isBusy) {
+          onClose={() => {
+            if (!isBusy) {
               setConsentOpen(false);
             }
           }}
           width={560}
-          padding={5}
           purpose="form">
-          <VStack gap={4}>
-            <DialogHeader
-              title="Before AI is switched on"
-              subtitle="Please read what Lemon sends to Google, and what it never sends."
-              onOpenChange={(open) => {
-                if (!open && !isBusy) {
-                  setConsentOpen(false);
-                }
-              }}
+          <List density="compact" hasDividers edge="flush">
+            {status.what_is_sent.map((sentence, index) => (
+              <ListItem
+                key={index}
+                label={<Text type="supporting">{sentence}</Text>}
+              />
+            ))}
+          </List>
+          <HStack gap={2} vAlign="center" wrap="wrap">
+            <Button
+              label="Agree & switch on"
+              variant="primary"
+              size="sm"
+              isLoading={isBusy}
+              onClick={() => void handleConfirmConsent()}
             />
-            <List density="compact" hasDividers edge="flush">
-              {status.what_is_sent.map((sentence, index) => (
-                <ListItem
-                  key={index}
-                  label={<Text type="supporting">{sentence}</Text>}
-                />
-              ))}
-            </List>
-            <HStack gap={2} vAlign="center" wrap="wrap">
-              <Button
-                label="Agree & switch on"
-                variant="primary"
-                size="sm"
-                isLoading={isBusy}
-                onClick={() => void handleConfirmConsent()}
-              />
-              <Button
-                label="Not now"
-                variant="secondary"
-                size="sm"
-                isDisabled={isBusy}
-                onClick={() => setConsentOpen(false)}
-              />
-            </HStack>
-          </VStack>
-        </Dialog>
+            <Button
+              label="Not now"
+              variant="secondary"
+              size="sm"
+              isDisabled={isBusy}
+              onClick={() => setConsentOpen(false)}
+            />
+          </HStack>
+        </AppDialog>
       </VStack>
     </Card>
   );

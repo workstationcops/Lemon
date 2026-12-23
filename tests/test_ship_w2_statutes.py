@@ -14,6 +14,7 @@ from pathlib import Path
 from defusedxml import ElementTree as ET
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import app, set_workspace_store
 from src.db.store import WorkspaceStore
 from src.engine.gsp_bridge import prepare_gsp_filing_bundle, recompute_ims_to_gstr2b
@@ -91,6 +92,9 @@ def _bill(
         "confidence": "0.98",
         "founder_approved": True,
     }
+
+
+setUpModule = hold_december_2026
 
 
 class TestW2TallyPrimeExport(unittest.TestCase):
@@ -321,10 +325,13 @@ class TestW2LateSupplierGSTR2B(unittest.TestCase):
         self.assertEqual(item.status.value, "matched")
         self.assertEqual(item.safe_claimable_itc, Decimal("5000.00"))
         joined_notes = " ".join(item.notes) + " " + item.action_required
-        self.assertIn("Oct 2026", joined_notes)
+        self.assertIn("October 2026", joined_notes)
         self.assertIn("LF/55", joined_notes)
-        self.assertIn("confirm to claim", joined_notes.lower())
+        self.assertIn("confirm that you have not claimed it before", joined_notes.lower())
         self.assertIn("5,000.00", joined_notes)
+        self.assertIn(
+            "LATE_SUPPLIER_CREDIT_CONFIRM", {e.code for e in recon.exceptions}
+        )
 
         r_save_2b = self.client.post(
             "/api/v1/workspace/gstr2b/save",
@@ -334,29 +341,36 @@ class TestW2LateSupplierGSTR2B(unittest.TestCase):
                 "gstr2b_json": self._gstr2b_doc(),
             },
         )
-        self.assertEqual(r_save_2b.status_code, 200, r_save_2b.text)
+        self.assertEqual(r_save_2b.status_code, 422, r_save_2b.text)
         recon_body = r_save_2b.json()["recon"]
         self.assertEqual(recon_body["safe_claimable_itc_table_4a5"], "5000.00")
         self.assertEqual(recon_body["only_in_2b_count"], 0)
+        self.assertIn(
+            "LATE_SUPPLIER_CREDIT_CONFIRM",
+            {e["code"] for e in recon_body["exceptions"]},
+        )
         state = self.client.get("/api/v1/workspace/state").json()
         snapshot = state["latest_gstr2b_recon"]
         self.assertEqual(snapshot["safe_claimable_itc_table_4a5"], "5000.00")
+        self.assertEqual(len(snapshot["late_bills"]), 1)
 
         r_prep = self.client.post(
             "/api/v1/filing/prepare/122026",
             json={"as_of_date": "2027-01-05", "nil_return_confirmed": True},
         )
+        self.assertEqual(r_prep.status_code, 422, r_prep.text)
         body = r_prep.json()
         codes = {e["code"] for e in body.get("exceptions", [])}
         self.assertNotIn("INVOICE_ONLY_IN_GSTR2B", codes)
         self.assertNotIn("ITC_MISSING_IN_GSTR2B", codes)
+        self.assertIn("LATE_SUPPLIER_CREDIT_CONFIRM", codes)
         gstr3b = body["gstr3b_payload"]
         oth = next(
             row for row in gstr3b["itc_elg"]["itc_avl"] if row["ty"] == "OTH"
         )
         self.assertEqual(oth["camt"], "2500.00")
         self.assertEqual(oth["samt"], "2500.00")
-        self.assertEqual(body["safe_end_state"], "auto_verified")
+        self.assertEqual(body["safe_end_state"], "needs_review")
 
 
 class TestW2TDS393AndForm140(unittest.TestCase):
@@ -411,7 +425,7 @@ class TestW2TDS393AndForm140(unittest.TestCase):
             )
         )
         self.assertEqual(post_195.statutory_act, "Income-tax Act, 2025")
-        self.assertEqual(post_195.applicable_form, "Form 140")
+        self.assertEqual(post_195.applicable_form, "Form 144")
         self.assertEqual(post_195.legacy_form_ref, "Form 27Q")
         self.assertIn("Section 393 (formerly 195)", post_195.applicable_section_label)
 
@@ -849,7 +863,7 @@ class TestW2HonestGSTINFormatLabel(unittest.TestCase):
         res = validate_gstin("27AABCL1234C1Z9")
         self.assertFalse(res.valid)
         note = res.verification_note
-        self.assertIn("checksum failed", note.lower())
+        self.assertIn("One of its letters or digits is wrong", note)
         self.assertNotIn("format looks right", note.lower())
 
 

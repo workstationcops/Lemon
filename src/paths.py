@@ -16,6 +16,11 @@ def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"))
 
 
+def cli_name() -> str:
+    """The program a founder types in a terminal to run one of Lemon's commands."""
+    return "lemon-cli.exe" if is_frozen() else "lemon"
+
+
 def get_resource_root() -> Path:
     """Return the directory holding bundled read-only resources (UI, datasets)."""
     if is_frozen():

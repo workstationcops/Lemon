@@ -500,10 +500,10 @@ class TestShipSalesFiles(unittest.TestCase):
             )
             for i in range(1, 5001)
         ]
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         index = OrderReferenceIndex(orders)
         matches = [index.match(settlement) for settlement in settlements]
-        elapsed = time.perf_counter() - t0
+        elapsed = time.process_time() - t0
         self.assertLess(elapsed, 2.0)
         for i, match in enumerate(matches, start=1):
             self.assertEqual(match.order_key, str(i))

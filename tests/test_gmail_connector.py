@@ -12,9 +12,13 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.ai.gmail_connector import ComposioGmailClient
 from src.api.main import app, set_gmail_client, set_workspace_store
 from src.db.store import WorkspaceStore
+
+
+setUpModule = hold_december_2026
 
 
 class TestComposioGmailConnector(unittest.TestCase):
@@ -353,7 +357,7 @@ class TestComposioGmailConnector(unittest.TestCase):
                 self.assertEqual(data["cross_inbox_duplicate_count"], 1)
                 self.assertEqual(data["items"][0]["account_label"], "accounts@lemonapparel.in")
                 self.assertEqual(data["items"][1]["account_label"], "founder@lemonapparel.in")
-                self.assertIn("Cross-inbox duplicate", data["items"][1]["plain_english_note"])
+                self.assertIn("is already saved", data["items"][1]["plain_english_note"])
 
                 # Path-traversal / invalid ID blocked cleanly on disconnect
                 bad_disc = api.delete("/api/v1/gmail/accounts/bad;id")

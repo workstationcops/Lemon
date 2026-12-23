@@ -6,6 +6,7 @@ import queue
 import re
 import threading
 from collections.abc import Callable
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -14,17 +15,39 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 
 from src.ai.founder_chat import (
+    EMPTY_BOOKS_REPLY_START,
     DEFAULT_SUGGESTIONS,
-    STATUTORY_DEADLINE_GUIDE,
+    _advisory_answer,
     answer_founder_question,
-    is_deadline_question,
+    format_inr,
 )
+from src.ai.answer_parts import day_label, gst_split_lines, month_label
+from src.ai.books_answers import CANNOT_SEE_PAYMENT, PAID_RE, return_status_lines
+from src.ai.fx_rates import lookup_usd_inr_rate
+from src.ai.gateway import AIGateway
 from src.ai.intent_decisions import (
     DEFAULT_CLARIFYING_QUESTION,
     is_vague_founder_prompt,
     route_founder_intent,
 )
-from src.engine.founder_inbox import build_founder_inbox
+from src.ai.plain_answers import EVERY_THREE_MONTHS, due_answer, small_talk
+from src.ai.question_topics import (
+    asked_return_period,
+    asks_gst_to_pay,
+    asks_whether_filed,
+    as_one_person,
+    suppliers_in,
+    without_months,
+    is_deadline_question,
+)
+from src.api.chat_facts import (
+    collect_chat_facts,
+    due_date,
+    founder_inbox_for,
+    month_to_file,
+)
+from src.db.base import SavedDataUnreadableError
+from src.db.store import WorkspaceStore
 from src.engine.gst import (
     compute_apparel_gst,
     compute_d2c_gst,
@@ -36,6 +59,7 @@ from src.engine.hsn_words import ask_which_product, match_hsn_products, rate_lab
 from src.schema import (
     ChatAskRequest,
     ChatAskResponse,
+    ChatMonthFacts,
     FounderAssistRequest,
     FounderAssistResponse,
     GmailSyncRequest,
@@ -43,11 +67,9 @@ from src.schema import (
     MultiSlabItemInput,
     SafeEndState,
     WorkspaceStateResponse,
+    default_today_ist,
 )
 
-# Known synthetic ship-audit placeholder that must fail closed in chat replies rather than
-# being described as a real supplier registered in a state.
-_PLACEHOLDER_GSTINS = frozenset({"27AABCF1234C1ZA"})
 _NON_PRODUCT_ADVISORY_RE = re.compile(
     r"\b(rent|landlord|lease|warehouse|income\s+tax|itr|gstin|suspend\w*|composition|"
     r"lawyer|advocate|legal|reverse\s+charge|rcm|tds)\b|"
@@ -60,7 +82,6 @@ _NON_PRODUCT_ADVISORY_RE = re.compile(
 
 from src.api.deps import (
     get_workspace_store,
-    get_imap_client,
 )
 
 from src.api.routers.bills import (
@@ -72,6 +93,149 @@ from src.api.routers.bills import (
 router = APIRouter()
 
 
+def _lookup_usd_inr_rate(as_of: Any) -> Any:
+    """Small patchable seam for today's USD-to-INR lookup."""
+    return lookup_usd_inr_rate(as_of)
+
+
+_PAY_FOR_ME_RE = re.compile(
+    r"^\s*(?:please\s+|can\s+you\s+(?:please\s+)?)?pay\s+(?:my\s+|the\s+)?gst\b|\bgst\b.*\bfor\s+me\b"
+)
+
+
+def is_gst_payable_question(question: str) -> bool:
+    """True only for questions asking how much GST the founder must pay."""
+    return asks_gst_to_pay(question) and _advisory_answer(question) is None
+
+
+def _gst_to_pay_ca_details(period: str, card_data: dict[str, str]) -> str:
+    return (
+        f"GSTR-3B {period} rows: Table 3.1(a) GST on sales "
+        f"Rs {card_data.get('gst_on_sales', '0.00')}; "
+        f"Table 4(A)(5) GST credit from bills used "
+        f"Rs {card_data.get('gst_credit_from_bills', '0.00')}; "
+        f"Table 3.1(d) reverse-charge GST paid in cash "
+        f"Rs {card_data.get('rcm_cash_payable', '0.00')} "
+        "(claimed back in Table 4(A)(2) for imported services or Table 4(A)(3) "
+        "for domestic reverse charge); "
+        f"Net cash payable Rs {card_data.get('total_cash_payable', '0.00')}; "
+        "GSTR-3B is normally due on the 20th of the next month."
+    )
+
+
+def _gst_to_pay_facts(
+    store: WorkspaceStore, question: str, *, today: date
+) -> ChatMonthFacts | None:
+    """The month's facts when the question asks how much GST to pay, else None."""
+    if not is_gst_payable_question(question):
+        return None
+    return collect_chat_facts(store, question, today=today, gst_to_pay=True)
+
+
+def gst_to_pay_answer(
+    facts: ChatMonthFacts, question: str = ""
+) -> tuple[str, dict[str, str]]:
+    """The GST to pay of the facts' month, from the compiled GSTR-3B cash utilization."""
+    period = facts.period
+    label = month_label(period)
+    figures = facts.return_figures
+    if facts.return_error:
+        return (
+            f"I couldn't work out the GST for {label} yet because {facts.return_error} "
+            "Open Money & Tax to check.",
+            {"return_period": period},
+        )
+    if figures is None or not figures.has_sales:
+        return (
+            f"No sales are saved for {label} yet, so I can't tell you the GST for that "
+            "month. Upload your Shopify file first.",
+            {"return_period": period},
+        )
+    lines = [facts.month_note] if facts.month_note else []
+    asked = as_one_person(question)
+    if PAID_RE.search(asked):
+        lines.insert(0, CANNOT_SEE_PAYMENT)
+    elif _PAY_FOR_ME_RE.search(asked):
+        lines.insert(0, "Lemon cannot pay it for you. You pay it on the GST portal.")
+    lines += [
+        f"For {label} you need to pay {format_inr(figures.gst_to_pay)} GST.",
+        f"- GST on your sales: {format_inr(figures.gst_on_sales)}",
+        f"- Less GST credit from your bills: {format_inr(figures.credit_used)}",
+    ]
+    if figures.self_paid_gst > Decimal("0.00"):
+        lines.append(
+            "- GST you pay yourself on foreign or unregistered suppliers: "
+            f"{format_inr(figures.self_paid_gst)}. You claim it back in the same return."
+        )
+    lines += gst_split_lines(figures, question)
+    lines.append("GSTR-3B is normally due on the 20th of the next month.")
+    excluded_orders = max(0, figures.orders_total - figures.orders_included)
+    if excluded_orders > 0:
+        are = "is" if excluded_orders == 1 else "are"
+        lines.append(
+            f"This can still change: {excluded_orders} of {figures.orders_total} orders {are} "
+            "not in it yet. Open Money & Tax to check."
+        )
+    elif figures.state != SafeEndState.AUTO_VERIFIED:
+        lines.append(
+            "This can still change, because something still needs a check. "
+            "Open Money & Tax to see it."
+        )
+    card_data: dict[str, str] = {
+        "return_period": period,
+        "total_cash_payable": str(figures.gst_to_pay),
+        "gst_on_sales": str(figures.gst_on_sales),
+        "gst_credit_from_bills": str(figures.credit_used),
+        "rcm_cash_payable": str(figures.self_paid_gst),
+        "orders_total_count": str(figures.orders_total),
+        "orders_included_count": str(figures.orders_included),
+    }
+    return "\n".join(lines), card_data
+
+
+def _filing_steps(facts: ChatMonthFacts) -> str:
+    """Where the month's return stands, then the four steps with that month's dates."""
+    steps = [
+        "Clear what To-Do lists.",
+        "Check your supplier bills against your GST credit file (GSTR-2B).",
+    ]
+    for form, words in (
+        ("gstr1", "File GSTR-1"),
+        ("gstr3b", "Pay your GST and file GSTR-3B"),
+    ):
+        due = due_date(form, facts.period)
+        passed = " That date has passed." if due < facts.today else ""
+        steps.append(f"{words} by {day_label(due)}.{passed}")
+    return "\n".join(
+        [
+            *return_status_lines(facts),
+            f"To close {month_label(facts.period)}:",
+            *[f"{number}. {step}" for number, step in enumerate(steps, start=1)],
+            EVERY_THREE_MONTHS,
+        ]
+    )
+
+
+def _chat_workspace(store: WorkspaceStore) -> WorkspaceStateResponse:
+    """The saved books, with the open supplier reminders of every month like on To-Do."""
+    ws = store.get_workspace_state()
+    newest = ws.latest_gstr2b_recon
+    if newest is None:
+        return ws
+    checks = store.list_gstr2b_months(company_id=ws.active_company_id)
+    all_months = newest.model_copy(
+        update={
+            "whatsapp_nudges": tuple(
+                nudge for check in checks for nudge in check.whatsapp_nudges
+            ),
+            "at_risk_itc_missing_or_mismatch": sum(
+                (check.at_risk_itc_missing_or_mismatch for check in checks), Decimal("0.00")
+            ),
+        }
+    )
+    return ws.model_copy(update={"latest_gstr2b_recon": all_months})
+
+
 @router.post("/api/v1/chat/ask")
 def ask_founder_chat_endpoint(payload: ChatAskRequest) -> JSONResponse:
     """Answer a plain-English founder question grounded in saved SQLite numbers and persist chat."""
@@ -79,23 +243,38 @@ def ask_founder_chat_endpoint(payload: ChatAskRequest) -> JSONResponse:
     if not clean_question:
         return _bill_upload_error("Please enter a plain-English question first.")
     store = get_workspace_store()
-    ws = store.get_workspace_state()
-    sales_gst_payable, prepaid_settled_net_total = _latest_sales_tax_context(store, ws)
-    reply = answer_founder_question(
-        ws,
-        clean_question,
-        sales_gst_payable=sales_gst_payable,
-        prepaid_settled_net_total=prepaid_settled_net_total,
-    )
-    user_msg, asst_msg = store.append_chat_exchange(
-        clean_question,
-        reply.content,
-        mode=reply.mode,
-        citations=reply.citations,
-        ai_cost_inr=reply.ai_cost_inr,
-    )
+    ws = _chat_workspace(store)
+    today = default_today_ist()
+    pay_facts = _gst_to_pay_facts(store, clean_question, today=today)
+    if pay_facts is not None:
+        pay_reply_text, _pay_card_data = gst_to_pay_answer(pay_facts, clean_question)
+        user_msg, asst_msg = store.append_chat_exchange(
+            clean_question, pay_reply_text, mode="deterministic_gst_to_pay"
+        )
+        state = pay_facts.state
+    else:
+        route = route_founder_intent(clean_question)
+        reply = answer_founder_question(
+            ws,
+            clean_question,
+            precomputed_route=route,
+            facts=collect_chat_facts(
+                store,
+                clean_question,
+                today=today,
+                routed_intent=route.intent if route.accepted else None,
+            ),
+        )
+        user_msg, asst_msg = store.append_chat_exchange(
+            clean_question,
+            reply.content,
+            mode=reply.mode,
+            citations=reply.citations,
+            ai_cost_inr=reply.ai_cost_inr,
+        )
+        state = reply.safe_end_state or ws.safe_end_state
     resp_model = ChatAskResponse(
-        safe_end_state=ws.safe_end_state,
+        safe_end_state=state,
         user_message=user_msg,
         assistant_message=asst_msg,
         pending_approval_count=ws.pending_approval_count,
@@ -108,16 +287,22 @@ def ask_founder_chat_endpoint(payload: ChatAskRequest) -> JSONResponse:
 def get_founder_inbox_endpoint(
     company_id: str | None = None,
     return_period: str | None = None,
+    selected_month: str | None = None,
 ) -> JSONResponse:
-    """Return prioritized, jargon-free To-Do items & monthly snapshot from SQLite workspace."""
+    """Return the To-Do list and the snapshot in plain words.
+
+    Without ``return_period`` it covers every month with open problems, and always the month
+    that is selected on screen. With it, only that month.
+    """
     try:
-        ws = get_workspace_store().get_workspace_state(
+        inbox = founder_inbox_for(
+            get_workspace_store(),
             company_id=company_id,
             return_period=return_period,
+            selected_month=selected_month,
         )
     except ValueError as exc:
         return _bill_upload_error(str(exc))
-    inbox = build_founder_inbox(ws)
     return JSONResponse(status_code=200, content=inbox.model_dump(mode="json"))
 
 
@@ -272,54 +457,6 @@ def _extract_gmail_search_keyword(clean_q: str) -> str:
     return " ".join(tokens[:4])[:80]
 
 
-def _latest_sales_tax_context(
-    store: Any, ws: WorkspaceStateResponse
-) -> tuple[Decimal | None, Decimal | None]:
-    """Derive exact sales GST payable and Razorpay prepaid net from saved sales lines."""
-    sales = ws.latest_sales_recon
-    if sales is None:
-        return None, None
-    period = sales.return_period or ws.active_return_period
-    if not period:
-        period = f"{sales.recon_date.month:02d}{sales.recon_date.year:04d}"
-    getter = getattr(store, "get_latest_sales_summary", None)
-    if not callable(getter):
-        return None, None
-    try:
-        latest = getter(return_period=period)
-    except Exception:
-        return None, None
-    if latest is None:
-        return None, None
-    summary, _recon_date, _run_id = latest
-    if summary.net_gst_sales_total != sales.net_gst_sales_total:
-        return None, None
-    zero = Decimal("0.00")
-    outward_tax = sum(
-        (line.cgst + line.sgst + line.igst for line in summary.outward_lines), zero
-    )
-    credit_tax = sum(
-        (note.cgst + note.sgst + note.igst for note in summary.credit_notes), zero
-    )
-    line_tax = (outward_tax - credit_tax).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
-    )
-    ledger_tax = sum(
-        (
-            posting.cr - posting.dr
-            for posting in summary.trial_balance
-            if posting.account in {"Output_CGST", "Output_SGST", "Output_IGST"}
-        ),
-        zero,
-    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    if summary.trial_balance and ledger_tax != line_tax:
-        return None, None
-    prepaid = summary.prepaid_settled_net_total.quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
-    )
-    return line_tax, prepaid
-
-
 def _asks_to_file_gst_return(q_lower: str) -> bool:
     if re.search(r"\b(income\s+tax|itr)\b", q_lower):
         return False
@@ -369,18 +506,39 @@ def _execute_founder_assist(
 
     clean_q = payload.question.strip()
     store = get_workspace_store()
-    ws = store.get_workspace_state()
+    ws = _chat_workspace(store)
     q_lower = clean_q.lower()
     _emit_step("understand", "done", "Understood your request", clean_q[:100])
 
+    talk = small_talk(clean_q, ai_is_off=AIGateway().offline_mode)
+    if talk is not None:
+        store.append_chat_exchange(clean_q, talk, mode="deterministic_small_talk")
+        return FounderAssistResponse(
+            safe_end_state=SafeEndState.AUTO_VERIFIED,
+            reply=talk,
+            mode="deterministic_small_talk",
+            suggested_followups=DEFAULT_SUGGESTIONS[:3],
+            pending_approval_count=ws.pending_approval_count,
+        )
+
     route = route_founder_intent(clean_q)
+    advisory_text = _advisory_answer(clean_q)
+    suppliers = tuple(
+        bill.result.vendor_name for bill in (*ws.pending_bills, *ws.verified_bills)
+    )
     should_clarify = (
         route.used_decisions
         and route.needs_clarification
         and route.reason == "clarify_selected"
-        and is_vague_founder_prompt(clean_q)
+        and is_vague_founder_prompt(clean_q, suppliers)
+        and advisory_text is None
     )
-    if not should_clarify and not route.accepted and is_vague_founder_prompt(clean_q):
+    if (
+        not should_clarify
+        and not route.accepted
+        and is_vague_founder_prompt(clean_q, suppliers)
+        and advisory_text is None
+    ):
         should_clarify = True
     if should_clarify:
         clarify_text = route.clarifying_question or DEFAULT_CLARIFYING_QUESTION
@@ -410,15 +568,16 @@ def _execute_founder_assist(
         _emit_step(
             "deadlines",
             "done",
-            "Checked statutory GST/TDS due dates",
-            "GSTR-1 11th · GSTR-3B 20th · QRMP 22nd/24th · TDS 7th",
+            "Checked GST and TDS due dates",
+            "GSTR-1 11th · GSTR-3B 20th · TDS 7th",
         )
-        store.append_chat_exchange(
-            clean_q, STATUTORY_DEADLINE_GUIDE, mode="deterministic_deadlines"
-        )
+        today = default_today_ist()
+        dated = collect_chat_facts(store, clean_q, today=today)
+        due_text = due_answer(clean_q, dated.due_dates, today)
+        store.append_chat_exchange(clean_q, due_text, mode="deterministic_deadlines")
         return FounderAssistResponse(
             safe_end_state=SafeEndState.AUTO_VERIFIED,
-            reply=STATUTORY_DEADLINE_GUIDE,
+            reply=due_text,
             mode="deterministic_deadlines",
             card_type="",
             card_data={},
@@ -443,10 +602,9 @@ def _execute_founder_assist(
         )
     ):
         gstin_val = gstin_match.group(0)
-        _emit_step("gstin", "running", f"Checking GSTIN {gstin_val}", "Running Mod-36 checksum & state code validation")
+        _emit_step("gstin", "running", f"Checking GST number {gstin_val}", "")
         g_res = validate_gstin(gstin_val)
-        is_placeholder = gstin_val in _PLACEHOLDER_GSTINS
-        format_ok = bool(g_res.valid) and not is_placeholder
+        format_ok = bool(g_res.valid)
         if format_ok:
             state_label = g_res.state_name or g_res.state_code or "state checked"
             _emit_step("gstin", "done", f"Checked GSTIN format {gstin_val}", state_label)
@@ -455,14 +613,11 @@ def _execute_founder_assist(
                 "to confirm it is active before claiming input tax credit."
             )
         else:
-            if is_placeholder:
-                fail_reason = "checksum fails for this placeholder GSTIN"
-            else:
-                fail_reason = g_res.error or "checksum or structure validation failed"
-            _emit_step("gstin", "warning", f"GSTIN check failed {gstin_val}", fail_reason)
+            fail_reason = g_res.error or "One of its letters or digits is wrong."
+            _emit_step("gstin", "warning", f"{gstin_val} is not right", fail_reason)
             reply_txt = (
-                f"{gstin_val} is NOT a valid GSTIN ({fail_reason}). Ask your supplier to "
-                "double-check the 15-character GST number before booking any bill."
+                f"{gstin_val} is not a valid GST number. {fail_reason} Ask your supplier for the "
+                "right number before you book the bill."
             )
         store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_gstin_check")
         card_data = g_res.model_dump(mode="json")
@@ -492,15 +647,36 @@ def _execute_founder_assist(
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
         fx_rate = Decimal("85.00")
+        fx_is_live = False
+        try:
+            quote = _lookup_usd_inr_rate(default_today_ist())
+            if bool(getattr(quote, "is_live_reference", False)):
+                quoted_rate = Decimal(str(getattr(quote, "rate", quote))).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                if quoted_rate.is_finite() and quoted_rate > Decimal("0.00"):
+                    fx_rate = quoted_rate
+                    fx_is_live = True
+        except Exception:
+            fx_rate = Decimal("85.00")
+            fx_is_live = False
         if usd_val > Decimal("0.00") and usd_val <= Decimal("1000000.00"):
             _emit_step("rcm", "running", f"Computing 18% Reverse Charge on ${usd_val}", "Using exact Decimal rupee arithmetic")
             rcm_tax = compute_rcm_igst(usd_val, fx_rate)
             inr_val = (usd_val * fx_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             _emit_step("rcm", "done", "Computed RCM tax pass-through", f"₹{rcm_tax} payable & claimable back (net ₹0)")
+            if fx_is_live:
+                rate_phrase = f"at today's rate of {format_inr(fx_rate)}"
+            else:
+                rate_phrase = (
+                    f"at an example rate of {format_inr(fx_rate)}, because today's "
+                    "rate could not be looked up"
+                )
             reply_txt = (
-                f"On a ${usd_val} foreign software bill (about ₹{inr_val} at ₹{fx_rate}/USD), "
-                f"you pay ₹{rcm_tax} GST and claim the exact same ₹{rcm_tax} right back — "
-                "so your net extra tax cost is ₹0."
+                f"A ${usd_val} foreign software bill is about {format_inr(inr_val)} "
+                f"{rate_phrase}. You pay {format_inr(rcm_tax)} GST on it yourself and "
+                "claim the same amount back, so it costs you nothing extra. On a real "
+                "bill Lemon uses the rate of the bill's date."
             )
             store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_rcm_check")
             return FounderAssistResponse(
@@ -511,12 +687,13 @@ def _execute_founder_assist(
                 card_data={
                     "usd_amount": str(usd_val),
                     "fx_rate": str(fx_rate),
+                    "fx_is_live": fx_is_live,
                     "inr_value": str(inr_val),
                     "rcm_igst_18": str(rcm_tax),
                 },
                 ca_details=(
                     f"18% Reverse Charge IGST under Sec 5(3) IGST Act: report ₹{rcm_tax} in "
-                    f"GSTR-3B Table 3.1(d) and claim ₹{rcm_tax} ITC in Table 4(A)(3)."
+                    f"GSTR-3B Table 3.1(d) and claim ₹{rcm_tax} ITC in Table 4(A)(2)."
                 ),
                 suggested_followups=(
                     "Can I claim GST on our team lunch bill?",
@@ -526,6 +703,14 @@ def _execute_founder_assist(
             )
 
     # 3. Price / Discount / Coupon Cliff check
+    product_words = without_months(clean_q)
+    asks_tax_product_fallback = bool(
+        routed_intent in {None, "product_gst_rate_hsn", "gst_credit_and_payable"}
+        and re.search(r"\b(?:gst|tax)\b", q_lower)
+        and not _NON_PRODUCT_ADVISORY_RE.search(q_lower)
+        and not suppliers_in(clean_q, suppliers)
+        and match_hsn_products(product_words, search_hsn_catalog())[0]
+    )
     has_price_keyword = bool(
         re.search(
             r"\b(discount\w*|coupon\w*|cliff|dead\s+zone|mrp|price\w*|jacket\w*|"
@@ -538,14 +723,18 @@ def _execute_founder_assist(
         None,
         "product_gst_rate_hsn",
         "gst_credit_and_payable",
-    } and (routed_intent == "product_gst_rate_hsn" or has_price_keyword)
+    } and (
+        routed_intent == "product_gst_rate_hsn"
+        or has_price_keyword
+        or asks_tax_product_fallback
+    )
     if has_price_intent:
         extracted = _extract_price_and_discount(clean_q)
         if extracted is not None:
             mrp, disc_amt, disc_pct = extracted
             buyer_state = ws.brand_profile.brand_state if "same state" in q_lower else "KA"
             matched_entries, product_prompt = match_hsn_products(
-                clean_q, search_hsn_catalog()
+                product_words, search_hsn_catalog()
             )
             if product_prompt:
                 store.append_chat_exchange(
@@ -736,18 +925,18 @@ def _execute_founder_assist(
     # 4. Product HSN / Tax Rate lookup
     if (routed_intent == "product_gst_rate_hsn" and not _NON_PRODUCT_ADVISORY_RE.search(q_lower)) or (
         routed_intent in {None, "gst_credit_and_payable"}
-        and _looks_like_product_rate_question(q_lower)
+        and (_looks_like_product_rate_question(product_words) or asks_tax_product_fallback)
     ):
         kw = re.sub(
             r"\b(what|is|the|hsn|code|gst|tax|rate|slab|for|on|of|a|an|in|india|"
             r"pe|ka|ki|ke|mein|me|hai|hota|kya|aur|product)\b",
             " ",
-            q_lower,
+            product_words,
         )
         kw = re.sub(r"\b[0-9]+(?:\.[0-9]+)?\b", " ", kw)
         kw_clean = " ".join(kw.split()).strip(" ?!.")
         _emit_step("hsn", "running", f"Looking up GST 2.0 HSN rate for '{kw_clean}'", "")
-        matches, question_prompt = match_hsn_products(clean_q, search_hsn_catalog())
+        matches, question_prompt = match_hsn_products(product_words, search_hsn_catalog())
         if not matches and not question_prompt and kw_clean:
             fallback = search_hsn_catalog(kw_clean)[:5]
             if fallback:
@@ -879,7 +1068,10 @@ def _execute_founder_assist(
         routed_intent is None
         and any(
             k in q_lower
-            for k in ("send to ca", "send clean files", "tally", "zoho", "ca pack", "export for ca")
+            for k in (
+                "send to ca", "send clean files", "tally", "zoho", "ca pack", "export for ca",
+                "give my books to", "books to my ca",
+            )
         )
     ):
         has_books = ws.total_bills > 0
@@ -891,7 +1083,7 @@ def _execute_founder_assist(
         )
         reply_txt = (
             "Your accounting files are ready to send to your CA with zero manual cleanup. "
-            "Pick a format below to download right away."
+            "Pick a format below, or open Setup, then My CA / CS, to download."
             if has_books
             else "You haven't added any bills yet. Drop a purchase bill PDF/photo or upload your sales files first, and I'll prepare clean Tally, Zoho, and GST files for your CA."
         )
@@ -962,30 +1154,32 @@ def _execute_founder_assist(
             "delay",
         )
     )
-    if routed_intent == "monthly_gst_filing" or (
-        routed_intent is None
-        and _asks_to_file_gst_return(q_lower)
-        and not has_vendor_filing_question
+    if not asks_whether_filed(clean_q) and (
+        routed_intent == "monthly_gst_filing"
+        or (
+            routed_intent is None
+            and _asks_to_file_gst_return(q_lower)
+            and not has_vendor_filing_question
+        )
     ):
         _emit_step(
             "filing",
             "done",
             "Prepared Monthly Filing workflow",
-            "GSTR-1 by 11th · GSTR-3B by 20th (QRMP 22nd/24th)",
+            "GSTR-1 by 11th · GSTR-3B by 20th",
         )
-        reply_txt = (
-            "Let's close your month in calm steps with real dates:\n"
-            "- 1. Reconcile sales, RTO credit notes, bank payouts and COD cash in Money & Tax.\n"
-            "- 2. Review pending supplier bills and match GSTR-2B credit before claiming ITC.\n"
-            "- 3. File GSTR-1 by the 11th of the following month (monthly), or by the 13th after "
-            "the quarter under QRMP.\n"
-            "- 4. File GSTR-3B by the 20th of the following month (or the 22nd/24th after the "
-            "quarter under QRMP) and pay any tax due.\n"
-            "TDS deposit is due by the 7th of the next month (March TDS by 30th April)."
+        today = default_today_ist()
+        # A month the founder names, else the month to file; the sample keeps its own month.
+        filing_period = asked_return_period(clean_q, today=today, default="")
+        if not filing_period and not ws.seeded:
+            filing_period = month_to_file(today)
+        filing_facts = collect_chat_facts(
+            store, clean_q, today=today, period=filing_period
         )
+        reply_txt = _filing_steps(filing_facts)
         store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_shortcut")
         return FounderAssistResponse(
-            safe_end_state=SafeEndState.AUTO_VERIFIED,
+            safe_end_state=filing_facts.state,
             reply=reply_txt,
             mode="deterministic_shortcut",
             card_type="filing_wizard",
@@ -1077,9 +1271,9 @@ def _execute_founder_assist(
                 "gmail_conn",
                 "done",
                 (
-                    f"Connected to {g_status.email_address} via direct local IMAP"
+                    f"Connected to {g_status.email_address}"
                     if g_status.provider == "imap"
-                    else f"Connected to {g_status.connected_accounts_count} Gmail inbox(es)"
+                    else "Connected to your Gmail"
                 ),
                 f"Window: last {days_back} days" + (f" · Filter: {search_kw}" if search_kw else ""),
             )
@@ -1094,7 +1288,7 @@ def _execute_founder_assist(
                 ),
                 on_progress=on_progress,
             )
-            ws = store.get_workspace_state()
+            ws = _chat_workspace(store)
             if sync_res.imported_count == 0 and days_back < 90:
                 followups: tuple[str, ...] = (
                     "Fetch invoices from my Gmail from last 90 days",
@@ -1171,16 +1365,17 @@ def _execute_founder_assist(
             "Connected" if g_status.connected else "Sign-in or Setup needed",
         )
         if g_status.connected:
+            inboxes = g_status.connected_accounts_count
             reply_txt = (
                 (
-                    f"Your inbox ({g_status.email_address}) is connected via direct local IMAP "
-                    "over TLS port 993 in read-only mode. You can pull bills right here in chat "
-                    "or review the connection in Setup."
+                    f"Your inbox ({g_status.email_address}) is connected. Lemon only reads it. "
+                    "You can bring in bills right here in chat."
                 )
                 if g_status.provider == "imap"
                 else (
-                    f"Your Gmail inbox is connected ({g_status.connected_accounts_count} account(s)). "
-                    "You can pull bills right here in chat or manage connected inboxes in Setup."
+                    ("Your Gmail inbox is connected. " if inboxes == 1
+                     else f"{inboxes} Gmail inboxes are connected. ")
+                    + "You can pull bills right here in chat or manage connected inboxes in Setup."
                 )
             )
             g_data: dict[str, Any] = {
@@ -1190,30 +1385,19 @@ def _execute_founder_assist(
             }
         elif g_status.configured:
             reply_txt = (
-                "Your Gmail connector is ready! Sign in with Google (read-only) in Setup so Lemon can "
-                "automatically fetch invoice attachments — or switch to Direct Local IMAP with an "
-                "App Password if you prefer no cloud proxy."
+                "Google sign-in is ready. Open Setup, then Connected Accounts, to sign in. Lemon "
+                "only reads your emails."
             )
             g_data = {"configured": True, "connected": False}
         else:
             reply_txt = (
-                "Automatically fetching email bills works two ways in Setup: (1) Direct Local IMAP "
-                "— connect straight from this computer over TLS port 993 in read-only mode (never "
-                "deletes or marks emails read) with a 16-character App Password and no cloud proxy, "
-                "or (2) 1-Click Google via Composio — save a free COMPOSIO_API_KEY securely in "
-                "Setup secrets (or run 'lemon secrets set COMPOSIO_API_KEY' on this computer) and "
-                "sign in with Google. Until then, you can drop any bill PDF, photo, or CSV directly "
-                "into this chat."
+                "Lemon can bring PDF and photo bills from your email. Open Setup, then Connected "
+                'Accounts, and look for "Bills from your email". You can use an app password, which '
+                "connects straight from this computer, or Google sign-in. Lemon only reads your "
+                "emails and never deletes them. Until then, drop any bill here."
             )
-            imap_status = get_imap_client().get_status()
-            g_data = {
-                "configured": False,
-                "connected": False,
-                "setup_steps": [
-                    *list(imap_status.setup_steps),
-                    *list(g_status.setup_steps),
-                ],
-            }
+            # Setup shows the steps; the technical ones are not for the chat.
+            g_data = {"configured": False, "connected": False, "setup_steps": []}
         store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_gmail_status")
         return FounderAssistResponse(
             safe_end_state=SafeEndState.AUTO_VERIFIED if g_status.connected else SafeEndState.NEEDS_REVIEW,
@@ -1222,14 +1406,35 @@ def _execute_founder_assist(
             card_type="gmail_connect",
             card_data=g_data,
             ca_details=(
-                "Direct read-only TLS IMAP sync (port 993; never deletes or marks emails read; no cloud proxy)."
-                if g_status.provider == "imap"
-                else (
-                    "Read-only Composio Gmail allowlist (GMAIL_FETCH_EMAILS, GMAIL_GET_ATTACHMENT, GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID only)."
-                    if g_status.configured
-                    else "Choose Direct Local IMAP (App Password, no cloud proxy) or 1-Click Composio Gmail (read-only allowlist)."
-                )
+                "Lemon only reads your emails: it never deletes them or marks them as read."
             ),
+            pending_approval_count=ws.pending_approval_count,
+        )
+
+    # 5c. "How much GST do I owe?" answers the real compiled amount to pay.
+    today = default_today_ist()
+    pay_facts = _gst_to_pay_facts(store, clean_q, today=today)
+    if pay_facts is not None:
+        pay_reply_text, pay_card_data = gst_to_pay_answer(pay_facts, clean_q)
+        _emit_step(
+            "gst_to_pay",
+            "done",
+            "Checked your GST to pay",
+            f"Period {pay_card_data.get('return_period', '')}",
+        )
+        store.append_chat_exchange(
+            clean_q, pay_reply_text, mode="deterministic_gst_to_pay"
+        )
+        return FounderAssistResponse(
+            safe_end_state=pay_facts.state,
+            reply=pay_reply_text,
+            mode="deterministic_gst_to_pay",
+            card_type="",
+            card_data=pay_card_data,
+            ca_details=_gst_to_pay_ca_details(
+                pay_card_data.get("return_period", ""), pay_card_data
+            ),
+            suggested_followups=DEFAULT_SUGGESTIONS,
             pending_approval_count=ws.pending_approval_count,
         )
 
@@ -1240,28 +1445,26 @@ def _execute_founder_assist(
         f"Checking {ws.brand_profile.brand_name} workspace",
         f"{ws.total_bills} saved bill(s) · {ws.pending_approval_count} awaiting review",
     )
-    sales_gst_payable, prepaid_settled_net_total = _latest_sales_tax_context(store, ws)
     reply = answer_founder_question(
         ws,
         clean_q,
         precomputed_route=route,
-        sales_gst_payable=sales_gst_payable,
-        prepaid_settled_net_total=prepaid_settled_net_total,
+        facts=collect_chat_facts(
+            store,
+            clean_q,
+            today=today,
+            routed_intent=route.intent if route.accepted else None,
+        ),
     )
     _emit_step(
         "ws_read",
         "done",
         "Grounded answer ready",
-        f"Verified against {ws.brand_profile.brand_name} SQLite books",
+        f"Verified against {ws.brand_profile.brand_name} saved books",
     )
     reply_content = reply.content
     empty_real_workspace = False
-    if "Load Sample Brand Workspace" in reply_content and not ws.seeded:
-        reply_content = (
-            f"Your workspace for {ws.brand_profile.brand_name} doesn't have any saved bills or "
-            "sales files yet — so I won't guess any totals. Drop a purchase bill PDF/photo or sales "
-            "CSV right here, or open Setup to connect Gmail."
-        )
+    if reply_content.startswith(EMPTY_BOOKS_REPLY_START) and not ws.seeded:
         empty_real_workspace = True
     store.append_chat_exchange(
         clean_q,
@@ -1277,7 +1480,7 @@ def _execute_founder_assist(
         )
     )
     return FounderAssistResponse(
-        safe_end_state=ws.safe_end_state,
+        safe_end_state=reply.safe_end_state or ws.safe_end_state,
         reply=reply_content,
         mode=reply.mode,
         citations=reply.citations,
@@ -1333,6 +1536,8 @@ def founder_assist_stream_endpoint(payload: FounderAssistRequest):
         try:
             res = _execute_founder_assist(payload, on_progress=_emit)
             event_queue.put({"type": "result", "data": res.model_dump(mode="json")})
+        except SavedDataUnreadableError as exc:
+            event_queue.put({"type": "error", "error": str(exc)})
         except Exception as exc:
             event_queue.put(
                 {

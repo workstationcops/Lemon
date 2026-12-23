@@ -13,6 +13,7 @@ from src.schemas.common import MAX_SAFE_MONEY, SafeEndState
 from src.schemas.gst import Posting, ReconciliationException, Voucher
 
 __all__ = [
+    "SUPPORTED_FOREIGN_CURRENCIES",
     "PurchaseBillSource",
     "ExpenseCategory",
     "ReverseChargeKind",
@@ -23,6 +24,8 @@ __all__ = [
     "PurchaseBillResult",
     "PurchaseBillBatchResult",
 ]
+
+SUPPORTED_FOREIGN_CURRENCIES = ("USD", "EUR", "GBP", "AUD", "CAD", "SGD", "AED")
 
 
 class PurchaseBillSource(str, Enum):
@@ -104,6 +107,7 @@ class PurchaseBillDraft(BaseModel):
     tax_classifier_needs_review: bool = False
     tax_classifier_reason: str = ""
     ai_note: str = ""  # plain words when AI reading could not run for this bill
+    credit_choice: dict[str, str] = Field(default_factory=dict)
 
 
 class PurchaseBillExtractRequest(BaseModel):

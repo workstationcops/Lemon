@@ -178,8 +178,11 @@ export interface WorkspaceSalesSnapshot {
   recon_date: string;
   seller_state: string;
   safe_end_state: SafeEndState;
+  /** About the orders of the file, whenever they came back. */
   net_gst_sales_total: string;
   rto_credit_notes_total: string;
+  /** The month's orders less what came back in the month. Only set for one month's page. */
+  sales_after_returns_total?: string | null;
   cod_pending_total: string;
   weight_discrepancy_total: string;
   bank_received_total: string;
@@ -213,8 +216,29 @@ export interface UnifiedFilingPreparePayload {
   opening_itc_cgst?: string;
   opening_itc_sgst?: string;
   persist_opening_itc?: boolean;
-  ims_records?: Array<Record<string, unknown>>;
   nil_return_confirmed?: boolean;
+}
+
+export type CreditChoice = '' | 'claim' | 'hold' | 'reject' | 'already_claimed';
+
+export interface CreditChoiceBill {
+  bill_id: string;
+  vendor_name?: string;
+  invoice_no?: string;
+  invoice_date?: string;
+  gst?: string;
+  choice?: CreditChoice;
+  in_gst_file?: boolean;
+  is_late?: boolean;
+  blocked?: boolean;
+  needs_fix?: boolean;
+}
+
+export interface CreditChoicesResponse {
+  return_period?: string;
+  has_gst_file?: boolean;
+  bills?: CreditChoiceBill[];
+  error?: string;
 }
 
 export interface FilingSchemaValidation {
@@ -273,6 +297,7 @@ export interface Gstr3bUtilizationSummary {
   opening_itc_cgst?: string;
   opening_itc_sgst?: string;
   table_4a1_import_goods_itc?: string;
+  table_4a2_import_services_itc?: string;
   table_4a4_isd_itc?: string;
 }
 
@@ -290,6 +315,9 @@ export interface UnifiedFilingPrepareResponse {
   orders_included_count?: number;
   orders_excluded_reasons?: string[];
   excluded_bill_notes?: string[];
+  open_points?: string[];
+  portal_steps?: string[];
+  money_notes?: string[];
   nil_return_confirmed?: boolean;
   is_nil_return?: boolean;
   outward_lines_count?: number;
@@ -437,6 +465,7 @@ export interface WorkspaceGSTR2BSnapshot {
   recipient_gstin: string;
   safe_end_state: SafeEndState;
   safe_claimable_itc_table_4a5: string;
+  rcm_itc_table_4a2?: string;
   rcm_itc_table_4a3: string;
   at_risk_itc_missing_or_mismatch: string;
   ineligible_itc_table_4d1: string;
@@ -573,6 +602,7 @@ export interface AIStatusResponse {
   key_preview: string;
   enabled: boolean;
   consent_given: boolean;
+  consent_outdated: boolean;
   consent_at: string;
   model_label: string;
   monthly_budget_inr: string;
@@ -652,6 +682,106 @@ export interface HsnOverrideSaveResponse {
   error?: string;
 }
 
+/** sessionStorage key: To-Do asks Setup to scroll to the element with this id. */
+export const SETUP_ANCHOR_KEY = 'lemon.setup-anchor';
+
+export type OrderFixKind =
+  | 'buyer_state'
+  | 'buyer_gstin'
+  | 'export_choice'
+  | 'zero_gst'
+  | 'gst_too_low'
+  | 'gst_too_high'
+  | 'refund_item';
+
+export type ExportChoice = 'with_tax' | 'without_tax';
+
+export interface SalesOrderItemOption {
+  product_key: string;
+  title?: string;
+  amount?: string;
+  /** GST rate the customer was charged; null when Lemon cannot tell. */
+  charged_rate_pct?: string | null;
+  /** GST rate Lemon knows for the product; null when it has no tax code yet. */
+  known_rate_pct?: string | null;
+}
+
+export interface SalesOrderRecord {
+  order_id: string;
+  order_date?: string;
+  customer?: string;
+  buyer_state?: string;
+  shipping_country?: string;
+  buyer_gstin?: string;
+  total?: string;
+  taxes?: string;
+  items?: string;
+  item_options?: SalesOrderItemOption[];
+  refunded_amount?: string;
+}
+
+export interface SalesOrdersResponse {
+  orders?: SalesOrderRecord[];
+  error?: string;
+}
+
+export interface SalesOrderFix {
+  order_id: string;
+  buyer_state?: string;
+  buyer_gstin?: string;
+  no_buyer_gstin?: boolean;
+  export_choice?: ExportChoice;
+  zero_gst_confirmed?: boolean;
+  gst_in_price?: boolean;
+  charged_gst_confirmed?: boolean;
+  refund_item?: string;
+}
+
+export interface SalesSaveResult {
+  status?: string;
+  saved_count?: number;
+  affected_periods?: string[];
+  error?: string;
+}
+
+export interface SalesProduct {
+  product_key: string;
+  sku?: string;
+  title?: string;
+  orders_count?: number;
+  sales_value?: string;
+  hsn_code?: string;
+  hsn_source?: 'founder' | 'shopify' | 'lemon_guess' | 'missing';
+  gst_rate_pct?: string | null;
+  needs_code?: boolean;
+  min_digits?: number;
+}
+
+export interface SalesProductsResponse {
+  products?: SalesProduct[];
+  needs_code_count?: number;
+  min_digits?: number;
+  error?: string;
+}
+
+export interface SalesProductUpdate {
+  product_key: string;
+  sku: string;
+  title: string;
+  hsn_code: string;
+  gst_rate_pct?: string;
+}
+
+export interface FxQuoteResponse {
+  rate: string;
+  requested_date: string;
+  effective_date: string;
+  source_label: string;
+  is_live_reference: boolean;
+  legal_basis: string;
+  error?: string;
+}
+
 export interface MarketplaceExceptionItem {
   source?: string;
   code?: string;
@@ -677,6 +807,33 @@ export interface MarketplaceImportResponse {
   exceptions?: MarketplaceExceptionItem[];
   plain_english_summary?: string;
   error?: string;
+  affected_periods?: string[];
+  invoices_total?: number;
+  invoices_included?: number;
+  gst_problems?: Array<{code?: string; narration?: string}>;
+  payout_notes?: string[];
+}
+
+export interface MarketplaceRunRecord {
+  run_id: string;
+  return_period: string;
+  channel: string;
+  summary?: {invoices_total?: number; invoices_included?: number};
+  created_at?: string;
+}
+
+export interface MarketplaceRunsResponse {
+  count?: number;
+  runs?: MarketplaceRunRecord[];
+  error?: string;
+}
+
+/** Everything Lemon knows about one selected month. */
+export interface MonthOverview {
+  period: string;
+  inbox: FounderInboxResponse;
+  workspace: WorkspaceStateResponse;
+  marketplaces: MarketplaceRunRecord[];
 }
 
 export interface MarketplaceImportPayload {
@@ -684,6 +841,33 @@ export interface MarketplaceImportPayload {
   tax_report_csv: string;
   settlement_csv?: string;
   brand_name?: string;
+}
+
+export interface BankSavedLine {
+  txn_id: string;
+  txn_date: string;
+  narration: string;
+  debit: string;
+  credit: string;
+  status: string;
+  plain_english_note?: string;
+}
+
+export interface BankMissingPayout {
+  flow_id: string;
+  flow_kind: string;
+  party_name: string;
+  expected_amount: string;
+  expected_date?: string | null;
+}
+
+/** A saved bank check as listed: only the lines that need a look are kept. */
+export interface BankSavedResult {
+  plain_english_summary?: string;
+  unmatched_suspense_count?: number;
+  lines?: BankSavedLine[];
+  missing_flows?: BankMissingPayout[];
+  suspense_suggestions?: {txn_id: string; bucket: string}[];
 }
 
 export interface BankReconRunRecord {
@@ -697,6 +881,7 @@ export interface BankReconRunRecord {
   rows_processed?: number;
   matched_count?: number;
   created_at?: string;
+  result?: BankSavedResult | null;
 }
 
 export interface BankReconRunsResponse {

@@ -57,6 +57,10 @@ PRE_GST2_DEAD_ZONE_LOW = Decimal("1050.01")
 PRE_GST2_DEAD_ZONE_HIGH = Decimal("1120.00")
 GST_INCEPTION_DATE = date(2017, 7, 1)
 GST_2_0_EFFECTIVE_DATE = date(2025, 9, 22)
+B2CL_INVOICE_THRESHOLD_INR = Decimal("100000.00")
+GST_RATE_SLABS_PCT: frozenset[Decimal] = frozenset(
+    Decimal(x) for x in ("0", "0.25", "1.5", "3", "5", "12", "18", "28", "40")
+)
 THRESHOLD_RATE_RULES = frozenset(
     {"value_threshold_2500", "value_threshold_1000", "value_threshold"}
 )
@@ -147,6 +151,56 @@ def _q(amount: Decimal) -> Decimal:
         return amount.quantize(PAISE, rounding=ROUND_HALF_UP)
     except InvalidOperation as exc:
         raise ValueError(f"Monetary value out of supported precision range: {amount}") from exc
+
+
+def format_inr(amount: Decimal, *, always_paise: bool = False) -> str:
+    """Indian rupee text: ₹1,23,456.50; paise are left out when zero unless asked for."""
+    whole, paise = f"{abs(_q(amount)):.2f}".split(".")
+    head, tail = whole[:-3], whole[-3:]
+    groups: list[str] = []
+    while head:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    text = ",".join([*groups, tail]) + ("" if paise == "00" and not always_paise else f".{paise}")
+    return f"{'-' if amount < ZERO else ''}₹{text}"
+
+
+def format_pct(rate: Decimal) -> str:
+    """A rate as text (0.05 -> '5%', 0.025 -> '2.5%') without integer truncation."""
+    text = format((rate * HUNDRED).normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
+def _coupon_cliff_hint(
+    unit_paid: Decimal,
+    low_rate: Decimal,
+    high_rate: Decimal,
+    over_tax: Decimal,
+    quantity: Decimal = ONE,
+) -> str:
+    pieces = "" if quantity == ONE else f" on {format(quantity.normalize(), 'f')} pieces"
+    return (
+        "With this discount the price before GST falls to "
+        f"{format_inr(_q(unit_paid / (ONE + low_rate)))}, so GST is {format_pct(low_rate)}, "
+        f"not {format_pct(high_rate)}. If Shopify still charges {format_pct(high_rate)}, "
+        f"you collect {format_inr(over_tax)} too much{pieces}."
+    )
+
+
+def _dead_zone_hint(
+    unit_paid: Decimal,
+    low_rate: Decimal,
+    high_rate: Decimal,
+    max_low_inclusive: Decimal,
+    dead_zone_high: Decimal,
+) -> str:
+    return (
+        f"At {format_inr(unit_paid)} a piece neither GST rate fits cleanly. Charge "
+        f"{format_inr(max_low_inclusive)} or less ({format_pct(low_rate)} GST), or "
+        f"{format_inr(dead_zone_high + PAISE)} or more ({format_pct(high_rate)} GST)."
+    )
 
 
 def _normalize_gst_state(raw_state: str) -> str:
@@ -374,7 +428,7 @@ def gstin_format_verification_note(
         return (
             f"GSTIN format looks right ({place}) — verify active status on gst.gov.in"
         )
-    detail = error or "format / checksum check failed"
+    detail = error or "One of its letters or digits is wrong."
     return f"GSTIN format is not valid: {detail}"
 
 
@@ -382,7 +436,7 @@ def validate_gstin(gstin: str) -> GSTINValidationResult:
     """Validate GSTIN structure + Mod-36 checksum only (never claims portal-active status)."""
     code = gstin.strip().upper()
     if len(code) != 15:
-        error = f"GSTIN must be exactly 15 characters (got {len(code)})."
+        error = f"A GST number has 15 characters, this one has {len(code)}."
         return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
@@ -391,7 +445,10 @@ def validate_gstin(gstin: str) -> GSTINValidationResult:
             verification_note=gstin_format_verification_note(valid=False, error=error),
         )
     if not GSTIN_STRUCT_RE.match(code):
-        error = "GSTIN structure is invalid (expected 2-digit state + 10-char PAN + entity + Z + checksum)."
+        error = (
+            "This does not look like a GST number. It starts with 2 digits for the state, then "
+            "comes the PAN with 10 characters."
+        )
         return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
@@ -401,7 +458,7 @@ def validate_gstin(gstin: str) -> GSTINValidationResult:
         )
     state_prefix = code[:2]
     if state_prefix not in GST_STATE_PREFIX_MAP:
-        error = f"Unknown GST state prefix '{state_prefix}' in GSTIN."
+        error = f"No state has the number {state_prefix}, the first two digits of this GST number."
         return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
@@ -411,10 +468,7 @@ def validate_gstin(gstin: str) -> GSTINValidationResult:
         )
     expected_check = compute_gstin_checksum_char(code[:14])
     if code[14] != expected_check:
-        error = (
-            f"GSTIN checksum failed (last character is '{code[14]}', expected '{expected_check}'). "
-            "Check for a typo in the customer or vendor GST number."
-        )
+        error = "One of its letters or digits is wrong. Compare it with the bill or the certificate."
         return _HonestGSTINValidationResult(
             gstin=code,
             valid=False,
@@ -530,10 +584,9 @@ def compute_apparel_gst(
             total_tax=total_tax,
             triage_bucket=TriageBucket.C,
             warnings=(
-                f"MRP Dead Zone (Rs {dead_zone_low} - Rs {dead_zone_high}): inclusive price cannot cleanly "
-                f"satisfy both 5% (<= Rs {threshold_pretax} pre-tax) and "
-                f"{int(high_rate * HUNDRED)}% (> Rs {threshold_pretax} pre-tax) thresholds. "
-                f"Recommend repricing to Rs {max_low_inclusive} or >= Rs {dead_zone_high + PAISE}.",
+                _dead_zone_hint(
+                    paid_amount, low_rate, high_rate, max_low_inclusive, dead_zone_high
+                ),
             ),
             metadata={**meta_base, "dead_zone": True},
         )
@@ -563,11 +616,7 @@ def compute_apparel_gst(
             total_tax=total_tax,
             over_tax_risk=over_tax_risk,
             triage_bucket=TriageBucket.C,
-            warnings=(
-                f"Coupon Cliff Alert: Discount drops pre-tax value to Rs {taxable_value} (5% slab), "
-                f"but static {int(high_rate * HUNDRED)}% Shopify collection yields Rs {shopify_tax} tax "
-                f"vs Rs {total_tax} legal tax (Rs {over_tax_risk} over-collection risk under CGST Sec 76).",
-            ),
+            warnings=(_coupon_cliff_hint(paid_amount, statutory_rate, high_rate, over_tax_risk),),
             metadata={
                 **meta_base,
                 "coupon_cliff": True,
@@ -657,11 +706,8 @@ def _resolve_item_rate(
     dead_zone_high = _q(entry.threshold_pretax * (ONE + entry.high_rate))
 
     if dead_zone_low <= unit_paid <= dead_zone_high:
-        msg = (
-            f"Per-unit price Rs {unit_paid} sits in the GST MRP Dead Zone "
-            f"(Rs {dead_zone_low} to Rs {dead_zone_high}). Reprice to Rs {max_low_inclusive} "
-            f"({int(entry.low_rate * HUNDRED)}% slab) or >= Rs {dead_zone_high + PAISE} "
-            f"({int(entry.high_rate * HUNDRED)}% slab)."
+        msg = _dead_zone_hint(
+            unit_paid, entry.low_rate, entry.high_rate, max_low_inclusive, dead_zone_high
         )
         warnings.append(msg)
         exceptions.append(
@@ -690,11 +736,8 @@ def _resolve_item_rate(
         unit_legal_tax = _q(unit_paid - _q(unit_paid / (ONE + statutory_rate)))
         unit_static_high_tax = _q(unit_paid - _q(unit_paid / (ONE + entry.high_rate)))
         over_tax_risk = max(ZERO, _q((unit_static_high_tax - unit_legal_tax) * quantity))
-        msg = (
-            f"Coupon Cliff Alert on HSN {entry.code}: Discount dropped per-unit price to "
-            f"Rs {unit_paid} ({int(statutory_rate * HUNDRED)}% GST), creating Rs {over_tax_risk} "
-            f"over-collection risk under CGST Sec 76 if Shopify collects static "
-            f"{int(entry.high_rate * HUNDRED)}%."
+        msg = _coupon_cliff_hint(
+            unit_paid, statutory_rate, entry.high_rate, over_tax_risk, quantity
         )
         warnings.append(msg)
         exceptions.append(
@@ -899,6 +942,7 @@ def compute_d2c_gst(
                         f"Item '{item.description}' has invalid quantity ({item.quantity}), "
                         f"MRP (Rs {item.mrp_inclusive}), or discount (Rs {item.discount_amount})."
                     ),
+                    metadata={"description": item.description},
                 )
             )
             continue
@@ -913,6 +957,7 @@ def compute_d2c_gst(
                     bucket=TriageBucket.A,
                     amount_diff=ZERO,
                     narration=f"Line total for '{item.description}' exceeds maximum supported value.",
+                    metadata={"description": item.description},
                 )
             )
             continue

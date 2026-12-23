@@ -119,6 +119,7 @@ def _tally_parent_group(account: str) -> str:
             "Output_CGST",
             "Output_SGST",
             "Output_IGST",
+            "Output_Cess",
             "RCM_GST_Payable",
             "Sales_Tax_Suspense",
         }
@@ -152,8 +153,16 @@ def _tally_parent_group(account: str) -> str:
     return "Indirect Expenses"
 
 
+def _is_billwise(account: str) -> bool:
+    """Suppliers and customers have bills. A clearing account has none."""
+    parent = _tally_parent_group(account)
+    return parent in {"Sundry Creditors", "Sundry Debtors"} and "Clearing_Asset" not in account
+
+
 def _tally_gst_duty_head(account: str, parent: str) -> str:
     low = account.lower()
+    if "cess" in low:
+        return "Cess"
     if "cgst" in low or "central" in low:
         return "Central Tax"
     if "sgst" in low or "state" in low:
@@ -241,7 +250,7 @@ def _choose_party_ledger(v: Voucher, resolved_vtype: str) -> str:
             "Debtor",
         ),
         "Purchase": ("Accounts_Payable", "Payable", "Vendor", "Creditor", "Bank_Account"),
-        "Payment": ("Payable", "Vendor", "Creditor", "Refund", "Bank_Account"),
+        "Payment": ("Payable", "Vendor", "Creditor", "Refund", "Clearing_Asset", "Bank_Account"),
         "Receipt": ("Clearing_Asset", "Receivable", "Debtor", "Customer", "Bank_Account"),
         "Journal": ("Payable", "Receivable", "Bank_Account", "Suspense"),
     }
@@ -331,7 +340,6 @@ class _TallyValidatedVoucher:
     voucher_number: str
     party_ledger: str
     matched_bill: PurchaseBillResult | None
-    gross_amount: Decimal
 
 
 def export_tally_prime_xml(
@@ -415,7 +423,6 @@ def export_tally_prime_xml(
                 voucher_number=voucher_number,
                 party_ledger=party_ledger,
                 matched_bill=matched_bill,
-                gross_amount=dr_sum,
             )
         )
 
@@ -451,16 +458,17 @@ def export_tally_prime_xml(
         "      <REQUESTDATA>",
     ]
 
-    # Emit deterministic LEDGER masters BEFORE voucher entries for clean idempotent imports.
+    # Structure as in https://help.tallysolutions.com/sample-xml/: ledgers before entries, both
+    # with ACTION="Create". "Alter" is only for an entry that is in Tally already.
     for account in sorted(ledger_names):
         parent = _tally_parent_group(account)
         safe_acc = _sanitize_xml_text(account)
         safe_parent = _sanitize_xml_text(parent)
-        billwise = "Yes" if parent in {"Sundry Creditors", "Sundry Debtors"} else "No"
+        billwise = "Yes" if _is_billwise(account) else "No"
         parts.extend(
             [
                 '        <TALLYMESSAGE xmlns:UDF="TallyUDF">',
-                f'          <LEDGER NAME="{safe_acc}" ACTION="Alter">',
+                f'          <LEDGER NAME="{safe_acc}" ACTION="Create">',
                 f"            <NAME.LIST><NAME>{safe_acc}</NAME></NAME.LIST>",
                 f"            <PARENT>{safe_parent}</PARENT>",
                 f"            <ISBILLWISEON>{billwise}</ISBILLWISEON>",
@@ -500,39 +508,21 @@ def export_tally_prime_xml(
         matched_bill = entry.matched_bill
         voucher_number = entry.voucher_number
         party_ledger = entry.party_ledger
-        gross_amount_str = format(entry.gross_amount, "f")
-        party_name = (
-            matched_bill.vendor_name.strip()
-            if matched_bill is not None and matched_bill.vendor_name.strip()
-            else party_ledger
-        )
-        lines_canonical = "|".join(
-            f"{line.account}:{line.dr}:{line.cr}" for line in v.lines
-        )
+        # The ID leaves out the amounts. With "Overwrite voucher when a voucher with same GUID
+        # exists" turned on, Tally then updates a corrected entry instead of adding a second one.
         base_key = (
             company_slug,
             norm_brand_gstin,
             resolved_vtype,
-            effective_date.isoformat(),
-            voucher_number,
-            party_name,
-            gross_amount_str,
-            lines_canonical,
+            *(
+                ("bill", matched_bill.bill_id.strip())
+                if matched_bill is not None
+                else (effective_date.isoformat(), voucher_number)
+            ),
         )
         occurrence_idx = occurrence_counters.get(base_key, 0) + 1
         occurrence_counters[base_key] = occurrence_idx
-        digest_input = "|".join(
-            [
-                company_slug,
-                norm_brand_gstin,
-                resolved_vtype,
-                effective_date.isoformat(),
-                voucher_number,
-                party_name,
-                gross_amount_str,
-                str(occurrence_idx),
-            ]
-        )
+        digest_input = "|".join([*base_key, str(occurrence_idx)])
         digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
         guid = f"lemon-{company_slug}-{digest[:24]}"
         safe_guid = _sanitize_xml_text(guid)
@@ -545,12 +535,17 @@ def export_tally_prime_xml(
         parts.extend(
             [
                 '        <TALLYMESSAGE xmlns:UDF="TallyUDF">',
-                f'          <VOUCHER REMOTEID="{safe_remote}" VCHTYPE="{safe_vtype}" ACTION="Alter">',
+                (
+                    f'          <VOUCHER REMOTEID="{safe_remote}" VCHTYPE="{safe_vtype}" '
+                    'ACTION="Create" OBJVIEW="Accounting Voucher View">'
+                ),
                 f"            <GUID>{safe_guid}</GUID>",
                 f"            <REMOTEID>{safe_remote}</REMOTEID>",
                 f"            <DATE>{tally_date}</DATE>",
                 f"            <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>",
                 f"            <VOUCHERTYPENAME>{safe_vtype}</VOUCHERTYPENAME>",
+                "            <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>",
+                "            <ISINVOICE>No</ISINVOICE>",
                 f"            <VOUCHERNUMBER>{safe_vnum}</VOUCHERNUMBER>",
                 f"            <PARTYLEDGERNAME>{safe_party}</PARTYLEDGERNAME>",
                 f"            <NARRATION>{safe_narration}</NARRATION>",
@@ -586,15 +581,27 @@ def export_tally_prime_xml(
             else:
                 deemed = "No"
                 amount_str = f"{line.cr}"
+            party = "Yes" if line.account == party_ledger else "No"
             parts.extend(
                 [
                     "            <ALLLEDGERENTRIES.LIST>",
                     f"              <LEDGERNAME>{safe_ledger}</LEDGERNAME>",
                     f"              <ISDEEMEDPOSITIVE>{deemed}</ISDEEMEDPOSITIVE>",
+                    f"              <ISPARTYLEDGER>{party}</ISPARTYLEDGER>",
                     f"              <AMOUNT>{amount_str}</AMOUNT>",
-                    "            </ALLLEDGERENTRIES.LIST>",
                 ]
             )
+            if _is_billwise(line.account):
+                parts.extend(
+                    [
+                        "              <BILLALLOCATIONS.LIST>",
+                        f"                <NAME>{safe_vnum}</NAME>",
+                        "                <BILLTYPE>New Ref</BILLTYPE>",
+                        f"                <AMOUNT>{amount_str}</AMOUNT>",
+                        "              </BILLALLOCATIONS.LIST>",
+                    ]
+                )
+            parts.append("            </ALLLEDGERENTRIES.LIST>")
         parts.extend(
             [
                 "          </VOUCHER>",
@@ -738,7 +745,10 @@ def export_gstr3b_ca_summary_json(
         "return_period": period,
         "safe_end_state": recon.safe_end_state.value,
         "gstr3b_tables": {
-            "table_3_1_d_inward_rcm_igst_liability": str(recon.rcm_itc_table_4a3),
+            "table_3_1_d_inward_rcm_igst_liability": str(
+                recon.rcm_itc_table_4a3 + recon.rcm_itc_table_4a2
+            ),
+            "table_4_a_2_import_of_services_itc": str(recon.rcm_itc_table_4a2),
             "table_4_a_3_inward_rcm_itc": str(recon.rcm_itc_table_4a3),
             "table_4_a_1_import_of_goods_itc": str(recon.import_goods_itc_table_4a1),
             "table_4_a_4_isd_itc": str(recon.isd_itc_table_4a4),

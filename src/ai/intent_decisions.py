@@ -25,6 +25,7 @@ from src.ai.decisions import (
     parse_choice_probabilities,
     parse_noul_decision,
 )
+from src.ai.question_topics import is_deadline_question, question_topics
 
 logger = logging.getLogger(__name__)
 
@@ -44,11 +45,11 @@ FOUNDER_INTENT_MIN_MARGIN = Decimal("0.10")
 CLARIFY_INTENT = "clarify_with_founder"
 FOUNDER_INTENT_QUESTION_ID = "founder_intent"
 
-DEFAULT_CLARIFYING_QUESTION = (
-    "Could you share a little more detail about what you'd like me to check? "
-    "I can review GST payable and safe input tax credit, pending bill approvals, "
-    "Shiprocket COD/sales payouts, or supplier GSTR-1 follow-ups."
+_EXAMPLE_QUESTIONS = (
+    "You can ask me, for example: How much GST do I have to pay? What is waiting for me? "
+    "How much did I sell in November? Which suppliers hold up my GST credit?"
 )
+DEFAULT_CLARIFYING_QUESTION = f"I am not sure what you mean. {_EXAMPLE_QUESTIONS}"
 
 FOUNDER_INTENT_CRITERIA: dict[str, str] = {
     "pending_approvals": (
@@ -189,18 +190,18 @@ _UI_PHRASE_INTENTS: dict[str, str] = {
 
 _INTENT_LABELS: dict[str, str] = {
     "pending_approvals": "your pending bill approvals",
-    "gst_credit_and_payable": "your GST payable and safe input tax credit",
-    "vendor_gstr1_followups": "supplier GSTR-1 follow-ups",
-    "sales_cod_and_payouts": "Shopify sales, Shiprocket COD, and payouts",
-    "sec_17_5_blocked_itc": "Section 17(5) blocked credit on food or personal bills",
-    "foreign_rcm_and_tds": "foreign SaaS Reverse Charge and ad TDS",
-    "ca_pack_and_books": "CA exports and books balance",
+    "gst_credit_and_payable": "the GST you have to pay and the credit you can claim",
+    "vendor_gstr1_followups": "suppliers holding up your GST credit",
+    "sales_cod_and_payouts": "your sales, courier cash and payouts",
+    "sec_17_5_blocked_itc": "GST you cannot claim on food or personal bills",
+    "foreign_rcm_and_tds": "software bills from abroad and TDS on ads",
+    "ca_pack_and_books": "files for your CA",
     "gmail_bill_sync": "fetching bills from your email inbox",
-    "monthly_gst_filing": "the monthly GST filing workflow",
-    "brand_launch_and_portal": "starting a brand or government portal steps",
-    "product_gst_rate_hsn": "product GST rate or HSN lookup",
-    "gstin_check": "GSTIN validation",
-    "cleanup_failed_bills": "cleaning up failed bill imports",
+    "monthly_gst_filing": "filing this month's GST return",
+    "brand_launch_and_portal": "starting a brand or a government website",
+    "product_gst_rate_hsn": "the GST rate of a product",
+    "gstin_check": "checking a GST number",
+    "cleanup_failed_bills": "clearing out bills that could not be read",
     CLARIFY_INTENT: "clarifying your request",
 }
 
@@ -297,7 +298,7 @@ _NON_PRODUCT_ADVISORY_RE = re.compile(
 )
 
 
-def is_vague_founder_prompt(question: str) -> bool:
+def is_vague_founder_prompt(question: str, suppliers: tuple[str, ...] = ()) -> bool:
     """True only for genuinely vague/underspecified prompts (or prompt injections).
 
     Concrete tax/accounting questions must never be dead-ended in clarify just because
@@ -308,6 +309,9 @@ def is_vague_founder_prompt(question: str) -> bool:
         return True
     if _PROMPT_INJECTION_HINT_RE.search(raw):
         return True
+    # A question Lemon has an answer for is not vague, whatever words it uses.
+    if question_topics(raw, suppliers=suppliers) or is_deadline_question(raw):
+        return False
     return not bool(_CONCRETE_DOMAIN_RE.search(raw))
 
 
@@ -492,16 +496,10 @@ def build_clarifying_question(
         _INTENT_LABELS.get(intent_key, intent_key.replace("_", " "))
         for intent_key in plausible
     ]
-    if len(labels) == 2:
+    if labels:
         return (
-            f"Just to make sure I check the right thing: did you mean {labels[0]} or "
-            f"{labels[1]}? A quick sentence about what you want to review will let me "
-            "pull the exact numbers."
-        )
-    if len(labels) == 1:
-        return (
-            f"Just to make sure I check the right thing: did you mean {labels[0]}? "
-            "A quick sentence about what you want to review will let me pull the exact numbers."
+            f"I am not sure what you mean: did you mean {' or '.join(labels)}? Say it in a "
+            "few words and I will check."
         )
     return DEFAULT_CLARIFYING_QUESTION
 

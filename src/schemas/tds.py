@@ -23,10 +23,39 @@ __all__ = [
     "Challan281Row",
     "TDSRegisterExportResult",
     "TDS_ACT_2025_EFFECTIVE_DATE",
+    "tds_form_name",
+    "tds_non_resident_form_text",
     "tds_statutory_regime_fields",
 ]
 
 TDS_ACT_2025_EFFECTIVE_DATE = date(2026, 4, 1)
+
+_TDS_FORM_2026_NAMES: dict[str, str] = {
+    "26Q": "Form 140 (earlier Form 26Q)",
+    "27Q": "Form 144 (earlier Form 27Q)",
+    "16A": "Form 131 (earlier Form 16A)",
+    "15CA": "Form 145 (earlier Form 15CA)",
+    "15CB": "Form 146 (earlier Form 15CB)",
+    "10F": "Form 41 (earlier Form 10F)",
+}
+
+
+def tds_form_name(old_form: str, on_date: date | None) -> str:
+    """Return the TDS form name for a date: new 2025 Act name or legacy Form name."""
+    raw = " ".join(str(old_form or "").strip().upper().split())
+    key = raw
+    if key.startswith("FORM"):
+        key = key[4:].strip(" _-")
+    key = key.replace(" ", "").replace("-", "").replace("_", "")
+    legacy_name = f"Form {key}" if key else ""
+    if on_date is not None and on_date >= TDS_ACT_2025_EFFECTIVE_DATE:
+        return _TDS_FORM_2026_NAMES.get(key, legacy_name)
+    return legacy_name
+
+
+def tds_non_resident_form_text(payment_date: date | None) -> str:
+    """Return the section 195 TDS return form label for a payment date."""
+    return tds_form_name("27Q", payment_date)
 
 
 def _legacy_section_for(section_value: str, section_code: str = "") -> str:
@@ -59,6 +88,7 @@ def tds_statutory_regime_fields(
         legacy_form_ref = "Form 26Q"
     else:
         legacy_form_ref = "Form 27Q" if legacy_section == "195" else "Form 26Q"
+    uses_form_144 = legacy_form_ref == "Form 27Q" or legacy_section == "195"
     if payment_date is not None and payment_date >= TDS_ACT_2025_EFFECTIVE_DATE:
         return {
             "statutory_act": "Income-tax Act, 2025",
@@ -67,7 +97,7 @@ def tds_statutory_regime_fields(
                 if legacy_section
                 else "Section 393"
             ),
-            "applicable_form": "Form 140",
+            "applicable_form": "Form 144" if uses_form_144 else "Form 140",
             "legacy_section_ref": legacy_section,
             "legacy_form_ref": legacy_form_ref,
         }
@@ -352,6 +382,7 @@ class TDSRegisterExportResult(BaseModel):
     entry_count: int = 0
     form_26q_entry_count: int = 0
     form_140_entry_count: int = 0
+    form_144_entry_count: int = 0
     sec_195_review_count: int = 0
     sec_206aa_count: int = 0
     total_taxable_inr: Decimal = Field(default=Decimal("0.00"))
@@ -364,5 +395,6 @@ class TDSRegisterExportResult(BaseModel):
     form_26q_csv: str = ""
     form_27q_review_csv: str = ""
     form_140_csv: str = ""
+    form_144_csv: str = ""
     vendor_fy_totals: tuple[TDSVendorFYSummary, ...] = ()
     warnings: tuple[str, ...] = ()

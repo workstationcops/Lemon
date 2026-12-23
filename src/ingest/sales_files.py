@@ -29,6 +29,18 @@ class SalesFileError(ValueError):
         self.column = column
 
 
+class AmountTooLargeError(ValueError):
+    """An amount or quantity no business has; the arithmetic cannot hold it either."""
+
+    def __init__(self, value: str) -> None:
+        super().__init__(f"Amount is too large: {value!r}")
+        self.value = value
+
+
+def too_large_text(value: str, column: str) -> str:
+    return f"'{value}' in the column '{column}' is too large. Fix it or export the file again."
+
+
 def _header_cells(line: str, delimiter: str) -> list[str]:
     try:
         return next(csv.reader([line], delimiter=delimiter))

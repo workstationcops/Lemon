@@ -22,7 +22,7 @@ import {
   INDIAN_STATES,
   TURNOVER_PRESETS,
 } from '../lib/constants';
-import {routeUploadedFile} from '../lib/fileRouter';
+import {describeUpload, routeUploadedFile} from '../lib/fileRouter';
 import type {BrandProfile, EntityType} from '../lib/types';
 
 interface WelcomeWizardProps {
@@ -162,47 +162,12 @@ export function WelcomeWizard({
         title: 'Pair this sales file to check it',
         description: `Attached ${outcome.filename}. Finish setup to match it in Money & Tax.`,
       });
-    } else if (outcome.kind === 'unsupported') {
-      setUploadedFeedback({
-        status: 'error',
-        title: 'Could not read file',
-        description: `${outcome.title} — ${outcome.message}`,
-      });
     } else {
-      const safeEndState =
-        outcome.kind === 'bill' && outcome.bill
-          ? outcome.bill.safe_end_state
-          : outcome.status === 'success'
-            ? 'auto_verified'
-            : outcome.status === 'warning'
-              ? 'needs_review'
-              : 'hard_integrity_block';
-      const combinedText = `${outcome.title} ${outcome.message}`;
-      const hasBillError =
-        safeEndState === 'hard_integrity_block' ||
-        safeEndState === 'needs_review' ||
-        outcome.status === 'error' ||
-        /bill math is broken|could not|failed|broken/i.test(combinedText);
-      const isWarning =
-        safeEndState === 'needs_review' ||
-        outcome.status === 'warning' ||
-        /needs attention|review|to-do/i.test(combinedText);
-      const status: 'success' | 'warning' | 'error' =
-        safeEndState === 'hard_integrity_block' || outcome.status === 'error'
-          ? 'error'
-          : hasBillError || isWarning
-            ? 'warning'
-            : 'success';
-      const title =
-        status === 'error'
-          ? 'Could not read file'
-          : status === 'warning'
-            ? 'Bill needs attention'
-            : outcome.title || 'File saved cleanly';
+      const notice = describeUpload(outcome);
       setUploadedFeedback({
-        status,
-        title,
-        description: `${outcome.title} — ${outcome.message}`,
+        status: notice.status,
+        title: notice.title,
+        description: notice.message,
       });
     }
   }
@@ -270,9 +235,7 @@ export function WelcomeWizard({
         </LayoutHeader>
       }
       content={
-        <LayoutContent padding={0}>
-          <HStack hAlign="center" width="100%">
-            <VStack maxWidth={640} width="100%">
+        <LayoutContent>
           {step === 0 && (
             <VStack gap={5} paddingBlock={5}>
               <FormLayout>
@@ -293,6 +256,7 @@ export function WelcomeWizard({
                   label="Which state are you based in?"
                   description="Used automatically to pick the right local vs interstate GST rules."
                   options={INDIAN_STATES}
+                  hasSearch
                   value={brandState}
                   onChange={(val) => val && setBrandState(val)}
                 />
@@ -370,7 +334,7 @@ export function WelcomeWizard({
                 <input
                   ref={fileRef}
                   type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.json"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
                   hidden
                   onChange={(e) => {
                     const file = e.target.files?.[0];
@@ -395,8 +359,6 @@ export function WelcomeWizard({
               </Text>
             </VStack>
           )}
-            </VStack>
-          </HStack>
         </LayoutContent>
       }
       footer={

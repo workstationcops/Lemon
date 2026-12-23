@@ -379,6 +379,21 @@ class SwitchTests(AICase):
         self.assertEqual(config["LEMON_AI_CONSENT_VERSION"], secret_store.AI_CONSENT_VERSION)
         self.assertFalse(self.gateway().offline_mode)
 
+    def test_an_agreement_to_an_older_list_is_asked_again(self) -> None:
+        secret_store.set_secret("GEMINI_API_KEY", KEY)
+        with patch.object(secret_store, "AI_CONSENT_VERSION", "an older list"):
+            secret_store.update_ai_settings(enabled=True, consent=True)
+            self.assertTrue(secret_store.read_ai_state().enabled)
+            self.assertFalse(guard.ai_status()["consent_outdated"])
+        state = secret_store.read_ai_state()
+        self.assertFalse(state.enabled)
+        self.assertTrue(state.consent_outdated)
+        self.assertTrue(guard.ai_status()["consent_outdated"])
+        self.assertTrue(self.gateway().offline_mode)
+        secret_store.update_ai_settings(enabled=True, consent=True)
+        self.assertTrue(secret_store.read_ai_state().enabled)
+        self.assertFalse(guard.ai_status()["consent_outdated"])
+
     def test_env_file_or_environment_alone_never_skips_consent(self) -> None:
         secret_store.set_secret("GEMINI_API_KEY", KEY)
         (self.tmp / ".env").write_text("LEMON_OFFLINE_MODE=0\n", encoding="utf-8")
@@ -445,7 +460,7 @@ class ApiTests(AICase):
                 "key_saved", "key_preview", "enabled", "consent_given", "consent_at",
                 "model_label", "monthly_budget_inr", "spent_this_month_inr",
                 "remaining_inr", "month_label", "calls_this_month", "paused",
-                "pause_reason", "managed_by_environment", "what_is_sent",
+                "pause_reason", "managed_by_environment", "what_is_sent", "consent_outdated",
             },
         )
         self.assertFalse(body["enabled"])
@@ -546,6 +561,11 @@ class CliTests(AICase):
         code, text = self.run_cli("ai", "on", "--yes")
         self.assertEqual(code, 2)
         self.assertIn("lemon secrets set GEMINI_API_KEY", text)
+
+    def test_the_windows_app_names_its_own_command(self) -> None:
+        with patch("src.paths.is_frozen", return_value=True):
+            _code, text = self.run_cli("ai", "on", "--yes")
+        self.assertIn("lemon-cli.exe secrets set GEMINI_API_KEY", text)
 
 
 class FounderMessageTests(AICase):

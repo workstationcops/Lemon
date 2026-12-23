@@ -12,6 +12,7 @@ from io import StringIO
 from src.paths import get_resource_root
 from typing import Any
 
+from src.ingest.sales_files import too_large_text
 from src.schema import BankStatementRow, MAX_SAFE_MONEY
 
 ROOT = get_resource_root()
@@ -270,6 +271,16 @@ def _parse_bank_date(raw: str) -> date | None:
     return None
 
 
+_TOO_LARGE = "TOO_LARGE"
+
+
+def _bad_cell(problem: str, raw: str, tag: str | None, header: list[str], index: int) -> str:
+    if tag == _TOO_LARGE:
+        # The row loop adds the full stop.
+        return too_large_text(raw, header[index].strip()).removesuffix(".")
+    return f"{problem} '{raw}'"
+
+
 def _parse_money_cell(raw: str) -> tuple[Decimal | None, str | None, bool, bool]:
     """Return (value, inline_dr_cr_tag, ok, explicit_negative)."""
     cleaned = (raw or "").replace("\u00a0", " ").strip()
@@ -308,21 +319,26 @@ def _parse_money_cell(raw: str) -> tuple[Decimal | None, str | None, bool, bool]
     elif compact.startswith("+"):
         compact = compact[1:]
 
+    try:  # Also catches forms such as 1e400, which are not accepted as numbers at all.
+        probe = Decimal(compact)
+    except InvalidOperation:
+        probe = ZERO
+    if probe.is_finite() and probe.copy_abs() >= MAX_SAFE_MONEY:
+        return None, _TOO_LARGE, False, False
+
     if not compact or not _MONEY_NUMBER_RE.fullmatch(compact):
         return None, None, False, False
     try:
         magnitude = Decimal(compact)
     except InvalidOperation:
         return None, None, False, False
-    if not magnitude.is_finite() or magnitude > MAX_SAFE_MONEY:
+    if not magnitude.is_finite():
         return None, None, False, False
 
     value = -magnitude if explicit_neg else magnitude
     if value == ZERO:
         value = ZERO
         explicit_neg = False
-    if not value.is_finite() or abs(value) > MAX_SAFE_MONEY:
-        return None, None, False, False
     return value, tag, True, explicit_neg
 
 
@@ -578,6 +594,37 @@ def _is_footer_row(row: list[str], narration: str, first_non_empty: str) -> bool
     return False
 
 
+def _balance_follows(previous: BankStatementRow, current: BankStatementRow) -> bool:
+    if previous.balance is None or current.balance is None:
+        return False
+    return previous.balance + current.credit - current.debit == current.balance
+
+
+def _count_following_balance_pairs(rows: Sequence[BankStatementRow]) -> int:
+    return sum(
+        1
+        for previous, current in zip(rows, rows[1:], strict=False)
+        if _balance_follows(previous, current)
+    )
+
+
+def order_bank_rows_oldest_first(
+    rows: Sequence[BankStatementRow],
+) -> list[BankStatementRow]:
+    """Order parsed statement rows oldest-first from balance continuity or dates."""
+    ordered = list(rows)
+    if len(ordered) < 2:
+        return ordered
+    forward_count = _count_following_balance_pairs(ordered)
+    reverse_count = _count_following_balance_pairs(list(reversed(ordered)))
+    if reverse_count > forward_count:
+        ordered.reverse()
+    elif forward_count == 0 and reverse_count == 0:
+        if ordered[0].txn_date > ordered[-1].txn_date:
+            ordered.reverse()
+    return ordered
+
+
 def parse_bank_statement_csv(csv_text: str) -> tuple[list[BankStatementRow], list[str]]:
     """Parse Top-6 Indian bank statements with preamble/footer auto-detection."""
     cleaned = (csv_text or "").lstrip("\ufeff").replace("\u00a0", " ").strip()
@@ -595,12 +642,14 @@ def parse_bank_statement_csv(csv_text: str) -> tuple[list[BankStatementRow], lis
     try:
         reader = csv.reader(StringIO(cleaned), delimiter=delimiter)
         header_info: dict[str, Any] | None = None
+        header_cells: list[str] = []
         for row_number, row in enumerate(reader):
             if row_number >= 60:
                 break
             info = _parse_header_row(row)
             if info is not None:
                 header_info = info
+                header_cells = row
                 break
         if header_info is None:
             return [], [no_header_error]
@@ -647,20 +696,30 @@ def parse_bank_statement_csv(csv_text: str) -> tuple[list[BankStatementRow], lis
                 credit_raw = _cell(row, credit_idx)
                 d_val, d_tag, d_ok, _ = _parse_money_cell(debit_raw)
                 if not d_ok or d_val is None or d_tag == "CR" or d_val < ZERO:
-                    row_errors.append(f"invalid Debit amount '{debit_raw}'")
+                    row_errors.append(
+                        _bad_cell(
+                            "invalid Debit amount", debit_raw, d_tag, header_cells, debit_idx
+                        )
+                    )
                 else:
                     debit_val = d_val
 
                 c_val, c_tag, c_ok, _ = _parse_money_cell(credit_raw)
                 if not c_ok or c_val is None or c_tag == "DR" or c_val < ZERO:
-                    row_errors.append(f"invalid Credit amount '{credit_raw}'")
+                    row_errors.append(
+                        _bad_cell(
+                            "invalid Credit amount", credit_raw, c_tag, header_cells, credit_idx
+                        )
+                    )
                 else:
                     credit_val = c_val
             elif amount_idx is not None:
                 amount_raw = _cell(row, amount_idx)
                 a_val, a_tag, a_ok, _ = _parse_money_cell(amount_raw)
                 if not a_ok or a_val is None:
-                    row_errors.append(f"invalid Amount '{amount_raw}'")
+                    row_errors.append(
+                        _bad_cell("invalid Amount", amount_raw, a_tag, header_cells, amount_idx)
+                    )
                 else:
                     ind_dir: str | None = None
                     ind_ok = True
@@ -704,7 +763,15 @@ def parse_bank_statement_csv(csv_text: str) -> tuple[list[BankStatementRow], lis
                 if balance_raw:
                     b_val, b_tag, b_ok, b_neg = _parse_money_cell(balance_raw)
                     if not b_ok or b_val is None:
-                        row_errors.append(f"invalid Balance amount '{balance_raw}'")
+                        row_errors.append(
+                            _bad_cell(
+                                "invalid Balance amount",
+                                balance_raw,
+                                b_tag,
+                                header_cells,
+                                balance_idx,
+                            )
+                        )
                     else:
                         ind_dir = None
                         if balance_drcr_idx is not None:
@@ -770,7 +837,7 @@ def parse_bank_statement_csv(csv_text: str) -> tuple[list[BankStatementRow], lis
 
     if not rows and not errors:
         errors.append("Bank statement CSV contained zero transaction rows.")
-    return rows, errors
+    return order_bank_rows_oldest_first(rows), errors
 
 
 def infer_opening_balance(rows: Sequence[BankStatementRow]) -> Decimal | None:

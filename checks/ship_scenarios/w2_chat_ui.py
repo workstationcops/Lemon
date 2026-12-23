@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from checks.scenario_types import ScenarioOutcome
 from src.ai.founder_chat import answer_founder_question
 from src.ai.gateway import AIGateway, AIGatewayResponse
+from src.ai.gmail_connector import GMAIL_SETUP_STEPS
 from src.ai.intent_decisions import FounderIntentRoute
 from src.api.main import app, set_workspace_store
 from src.db.store import WorkspaceStore
@@ -69,10 +70,10 @@ def _scenario_w2_grounded_chat_and_routing() -> ScenarioOutcome:
                     gst_body = ask("How much GST do I owe this month?").json()
                     gst_reply = str(gst_body.get("reply") or "")
                     gst_ok = (
-                        "435.48" in gst_reply
-                        and "9,144.90" in gst_reply
+                        gst_body.get("mode") == "deterministic_gst_to_pay"
+                        and "435.48" in gst_reply
+                        and "GST on your sales: Rs 435.48" in gst_reply
                         and "Net GST Sales Payable" not in gst_reply
-                        and "Total sales" in gst_reply
                     )
 
                     payouts = str(
@@ -112,10 +113,9 @@ def _scenario_w2_grounded_chat_and_routing() -> ScenarioOutcome:
                     due_reply = str(
                         ask("When is my GSTR-3B due this month?").json().get("reply") or ""
                     )
-                    due_ok = all(
-                        token in due_reply
-                        for token in ("20th", "11th", "22nd", "24th")
-                    )
+                    due_ok = bool(
+                        re.match(r"GSTR-3B for \w+ \d{4} (?:is|was) due on 20 \w+ \d{4}\.", due_reply)
+                    ) and all(token in due_reply for token in ("GSTR-1", "13th", "22nd or 24th"))
 
                     fake_gstin = str(
                         ask("Is 27AABCF1234C1ZA a valid GSTIN?").json().get("reply") or ""
@@ -124,12 +124,16 @@ def _scenario_w2_grounded_chat_and_routing() -> ScenarioOutcome:
                         ask("Is 27AABCL1234C1Z4 a valid GSTIN?").json().get("reply") or ""
                     )
                     gstin_ok = (
-                        "NOT a valid GSTIN" in fake_gstin
-                        and "checksum" in fake_gstin.lower()
+                        "GSTIN format looks right" in fake_gstin
+                        and "check gst.gov.in" in fake_gstin
+                        and "Maharashtra" in fake_gstin
+                        and "NOT a valid GSTIN" not in fake_gstin
                         and "registered in Maharashtra" not in fake_gstin
                         and "GSTIN format looks right" in valid_gstin
                         and "check gst.gov.in" in valid_gstin
                         and "registered in Maharashtra" not in valid_gstin
+                        and fake_gstin.replace("27AABCF1234C1ZA", "GSTIN")
+                        == valid_gstin.replace("27AABCL1234C1Z4", "GSTIN")
                     )
 
                     vendor_reply = str(
@@ -159,8 +163,10 @@ def _scenario_w2_grounded_chat_and_routing() -> ScenarioOutcome:
                     )
                     metrics = {
                         "gst_payable_quote": "435.48" in gst_reply,
-                        "total_sales_quote": "9,144.90" in gst_reply,
-                        "sales_never_labeled_payable": "Net GST Sales Payable" not in gst_reply,
+                        "gst_on_sales_quoted": "GST on your sales: Rs 435.48"
+                        in gst_reply,
+                        "sales_never_labeled_payable": "Net GST Sales Payable"
+                        not in gst_reply,
                         "payouts_reported": payouts_ok,
                         "concrete_questions_routed": concrete_ok,
                         "vague_still_clarifies": vague_ok,
@@ -183,10 +189,10 @@ def _scenario_w2_grounded_chat_and_routing() -> ScenarioOutcome:
         title,
         passed,
         (
-            "Seeded SQLite workspace: Ask Lemon quoted Rs 435.48 sales GST payable vs "
-            "Rs 9,144.90 total sales, reported Razorpay payouts, routed concrete tax "
+            "Seeded SQLite workspace: Ask Lemon quoted the Rs 435.48 GST payable on sales "
+            "with the amount to pay first, reported Razorpay payouts, routed concrete tax "
             "questions without dead-end clarify, kept vague prompts clarifying, gave "
-            "real due dates, honest GSTIN wording and zero F05 tab references."
+            "real due dates, honest format-only GSTIN wording and zero F05 tab references."
             if passed
             else "One or more W2 chat grounding/routing assertions failed."
         ),
@@ -258,6 +264,7 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
             encoding="utf-8"
         )
         app_source = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8")
+        router_source = (FRONTEND_SRC / "lib" / "fileRouter.ts").read_text(encoding="utf-8")
         chat_source = (FRONTEND_SRC / "pages" / "AskLemonPage.tsx").read_text(
             encoding="utf-8"
         )
@@ -267,7 +274,7 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
         gmail_ok = (
             "BODY.PEEK[]" not in gmail_source
             and ".env" not in gmail_source
-            and "lemon secrets set COMPOSIO_API_KEY" in gmail_source
+            and "secrets set COMPOSIO_API_KEY" in " ".join(GMAIL_SETUP_STEPS)
             and "never deletes or marks" in gmail_source
         )
         gstin_copy_ok = all(
@@ -285,14 +292,12 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
         upload_scroll_ok = (
             "scrollIntoView" in chat_source
             and "behavior: 'smooth'" in chat_source
-            and "hard_integrity_block" in chat_source
-            and "needs_review" in chat_source
-            and "Could not read file" in chat_source
-            and "Bill needs attention" in chat_source
             and "File checked" not in chat_source
             and "File checked" not in wizard_source
-            and "hard_integrity_block" in wizard_source
-            and "needs_review" in wizard_source
+            and "describeUpload(outcome)" in app_source
+            and "describeUpload(outcome)" in wizard_source
+            and "Could not read file" in router_source
+            and "Bill needs attention" in router_source
         )
         layout_ok = (
             "max: 3" in money_source
@@ -314,7 +319,6 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
             and "GSTIN format looks right" in bundle
             and "popstate" in bundle
             and "scrollIntoView" in bundle
-            and "lemon secrets set COMPOSIO_API_KEY" in bundle
         )
 
         passed = (

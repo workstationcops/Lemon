@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.ai.founder_chat import answer_founder_question, format_inr
 from src.ai.gateway import AIGateway, AIGatewayResponse
 from src.api.main import _build_initial_sample_drafts, app, set_workspace_store
@@ -52,6 +53,9 @@ def _seed_store(store: WorkspaceStore) -> None:
         gstr2b_json=load_sample_gstr2b_json(),
         booking_date=recon_dt,
     )
+
+
+setUpModule = hold_december_2026
 
 
 class TestF06SQLiteAndChat(unittest.TestCase):
@@ -98,7 +102,10 @@ class TestF06SQLiteAndChat(unittest.TestCase):
             self.assertEqual(after_state.pending_approval_count, 1)  # BILL-05 restaurant
             self.assertIsNotNone(after_state.latest_gstr2b_recon)
             self.assertEqual(
-                after_state.latest_gstr2b_recon.rcm_itc_table_4a3, Decimal("596.70")
+                after_state.latest_gstr2b_recon.rcm_itc_table_4a3, Decimal("0.00")
+            )
+            self.assertEqual(
+                after_state.latest_gstr2b_recon.rcm_itc_table_4a2, Decimal("596.70")
             )
             # Re-open a third time to prove durability
             store3 = WorkspaceStore(db_path)
@@ -166,7 +173,7 @@ class TestF06SQLiteAndChat(unittest.TestCase):
             empty_ws = store.get_workspace_state()
             off_gw = AIGateway(offline_mode=True)
             empty_reply = answer_founder_question(empty_ws, "How much credit can I claim?", gateway=off_gw)
-            self.assertIn("Load Sample Brand Workspace", empty_reply.content)
+            self.assertIn("no saved bills or sales", empty_reply.content)
 
             # Malicious SQL injection payload in bill_id / vendor_name must stay harmless text
             evil_draft = PurchaseBillDraft(
@@ -192,7 +199,7 @@ class TestF06SQLiteAndChat(unittest.TestCase):
             seeded_ws = store.get_workspace_state()
 
             r_approvals = answer_founder_question(seeded_ws, "What needs my approval right now?", gateway=off_gw)
-            self.assertIn("3 purchase bill(s)", r_approvals.content)
+            self.assertIn("3 bills are waiting", r_approvals.content)
 
             r_cod = answer_founder_question(seeded_ws, "How much COD cash is stuck with Shiprocket?", gateway=off_gw)
             self.assertIn("1,499.00", r_cod.content)

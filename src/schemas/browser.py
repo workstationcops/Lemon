@@ -107,22 +107,22 @@ class BrowserSessionStartRequest(BaseModel):
 
     portal_type: BrowserPortalType
     live_browser: bool = False
-    brand_name: str = Field(default="Lemon Apparel Studio Pvt. Ltd.", min_length=1, max_length=200)
-    legal_name_pan: str = Field(default="LEMON APPAREL STUDIO PRIVATE LIMITED", max_length=200)
-    pan: str = Field(default="AABCL1234C", max_length=16)
-    brand_gstin: str = Field(default="27AABCL1234C1Z4", max_length=20)
+    brand_name: str = Field(min_length=1, max_length=200)
+    legal_name_pan: str = Field(default="", max_length=200)
+    pan: str = Field(default="", max_length=16)
+    brand_gstin: str = Field(default="", max_length=20)
     entity_type: EntityType = EntityType.PRIVATE_LIMITED
-    state_code: str = Field(default="MH", max_length=64)
-    district: str = Field(default="Mumbai", max_length=80)
-    category: str = Field(default="apparel", max_length=40)
-    activity_model: BusinessActivityModel = BusinessActivityModel.CONTRACT_JOB_WORK_OWN_DESIGN
-    premises_type: PremisesType = PremisesType.RENTED
-    owner_name_matches_electricity_bill: bool = True
-    has_noc_from_owner: bool = True
-    email: str = Field(default="founder@lemonapparel.in", max_length=120)
-    mobile: str = Field(default="9820012345", max_length=20)
+    state_code: str = Field(default="", max_length=64)
+    district: str = Field(default="", max_length=80)
+    category: str = Field(default="", max_length=40)
+    activity_model: BusinessActivityModel | None = None
+    premises_type: PremisesType | None = None
+    owner_name_matches_electricity_bill: bool | None = None
+    has_noc_from_owner: bool | None = None
+    email: str = Field(default="", max_length=120)
+    mobile: str = Field(default="", max_length=20)
     return_period: str = Field(default_factory=default_return_period, max_length=12)
-    udyam_registered: bool = True
+    udyam_registered: bool = False
     custom_url: str = Field(default="", max_length=500)
     custom_goal: str = Field(default="", max_length=400)
 

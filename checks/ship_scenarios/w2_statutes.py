@@ -213,12 +213,14 @@ def scenario_w2_tally_and_late_2b() -> ScenarioOutcome:
                 )
                 late_ok = (
                     r_bill.status_code == 200
-                    and r_2b.status_code == 200
+                    and r_2b.status_code == 422
                     and recon_body.get("safe_claimable_itc_table_4a5") == "5000.00"
                     and recon_body.get("only_in_2b_count") == 0
                     and recon_body.get("matched_count") == 1
-                    and "Oct 2026" in item_notes
+                    and "October 2026" in item_notes
                     and "LF/55" in item_notes
+                    and "LATE_SUPPLIER_CREDIT_CONFIRM"
+                    in {e.get("code") for e in recon_body.get("exceptions", [])}
                     and oth.get("camt") == "2500.00"
                     and oth.get("samt") == "2500.00"
                     and "INVOICE_ONLY_IN_GSTR2B"

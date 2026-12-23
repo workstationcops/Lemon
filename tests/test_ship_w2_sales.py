@@ -461,7 +461,7 @@ class TestW2SalesMonthsAndMerging(_StoreCase):
             self.assertEqual(summary.total_orders, 1, period)
             self.assertEqual(summary.net_gst_sales_total, Decimal("1050.00"), period)
             self.assertEqual(len(summary.outward_lines), 1, period)
-            self.assertEqual(summary.outward_lines[0].invoice_number, f"INV-{expected_order[1:]}")
+            self.assertEqual(summary.outward_lines[0].invoice_number, expected_order[1:])
         self.assertIsNone(self.store.get_latest_sales_summary(return_period="102026"))
 
     def test_ui_shaped_november_upload_lands_in_november_not_today_month(self) -> None:
@@ -927,8 +927,8 @@ class TestW2SalesPerRateAndInvoiceRules(_StoreCase):
 
     def test_legal_invoice_number_sanitizer_rules(self) -> None:
         cases = {
-            "#1001": "INV-1001",
-            " #1001 ": "INV-1001",
+            "#1001": "1001",
+            " #1001 ": "1001",
             "INV/2026/001": "INV/2026/001",
             "inv 2026! 001": "INV-2026-001",
             "###": "INV",
@@ -957,7 +957,7 @@ class TestW2SalesPerRateAndInvoiceRules(_StoreCase):
         self.assertEqual(len(summary["outward_lines"]), 5)
         doc_nos = [line["doc_no"] for line in summary["outward_lines"]]
         invoice_numbers = [line["invoice_number"] for line in summary["outward_lines"]]
-        self.assertEqual(doc_nos, [f"INV-{1001 + i}" for i in range(5)])
+        self.assertEqual(doc_nos, [str(1001 + i) for i in range(5)])
         self.assertEqual(invoice_numbers, doc_nos)
         for doc in doc_nos:
             self.assertRegex(doc, REGEX_INVOICE)
@@ -972,8 +972,8 @@ class TestW2SalesPerRateAndInvoiceRules(_StoreCase):
         inv_docs = doc_det[1]["docs"]
         self.assertEqual(len(inv_docs), 1)
         row = inv_docs[0]
-        self.assertEqual(row["from"], "INV-1001")
-        self.assertEqual(row["to"], "INV-1005")
+        self.assertEqual(row["from"], "1001")
+        self.assertEqual(row["to"], "1005")
         self.assertEqual(row["totnum"], 5)
         self.assertEqual(row["cancel"], 0)
         self.assertEqual(row["net_issue"], 5)
@@ -1064,7 +1064,7 @@ class TestW2SalesPerRateAndInvoiceRules(_StoreCase):
         self.assertEqual(len(summary.credit_notes), 1)
         cn = summary.credit_notes[0]
         self.assertRegex(cn.credit_note_no, REGEX_INVOICE)
-        self.assertEqual(cn.invoice_number, "INV-1004")
+        self.assertEqual(cn.invoice_number, "1004")
         self.assertRegex(cn.invoice_number, REGEX_INVOICE)
 
 
@@ -1313,8 +1313,8 @@ class TestW2MigrationV8(unittest.TestCase):
 
             store = WorkspaceStore(db)
             self.assertEqual(store.schema_version, LATEST_SCHEMA_VERSION)
-            self.assertEqual(LATEST_SCHEMA_VERSION, 8)
-            self.assertEqual(get_schema_version(db), 8)
+            self.assertEqual(LATEST_SCHEMA_VERSION, 9)
+            self.assertEqual(get_schema_version(db), 9)
             self.assertIsNotNone(store.last_migration_snapshot)
             assert store.last_migration_snapshot is not None
             self.assertEqual(get_schema_version(store.last_migration_snapshot), 7)
@@ -1332,6 +1332,8 @@ class TestW2MigrationV8(unittest.TestCase):
                     "sales_settlements",
                     "bank_recon_runs",
                     "marketplace_sales_runs",
+                    "sales_order_fixes",
+                    "sales_credit_note_numbers",
                 ):
                     self.assertIn(table, tables)
                 preserved = conn.execute(
@@ -1341,7 +1343,7 @@ class TestW2MigrationV8(unittest.TestCase):
                 version_row = conn.execute(
                     "SELECT MAX(version) FROM schema_migrations"
                 ).fetchone()[0]
-                self.assertEqual(version_row, 8)
+                self.assertEqual(version_row, 9)
             finally:
                 conn.close()
 

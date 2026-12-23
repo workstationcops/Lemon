@@ -626,9 +626,11 @@ class TestA6TDSEngine(unittest.TestCase):
         self.assertIn("Section 195", joined)
         self.assertIn("DTAA", joined)
         self.assertIn("TRC", joined)
-        self.assertIn("Form 10F", joined)
+        self.assertIn("Form 41 (earlier Form 10F)", joined)
         self.assertIn("No-PE", joined)
-        self.assertIn("Form 15CA/15CB", joined)
+        self.assertIn("Form 145 (earlier Form 15CA)", joined)
+        self.assertIn("Form 146 (earlier Form 15CB)", joined)
+        self.assertIn("Form 144 (earlier Form 27Q)", joined)
         self.assertIn("Form 27Q", joined)
         self.assertIn("NOT yet on file", joined)
 

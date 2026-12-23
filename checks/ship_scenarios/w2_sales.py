@@ -532,7 +532,7 @@ def scenario_w2_sales_months_merges_and_rates() -> ScenarioOutcome:
                 and "5.00" in rate_values
                 and "18.00" in rate_values
                 and "11.50" not in rate_values
-                and sanitize_gst_invoice_number("#1001") == "INV-1001"
+                and sanitize_gst_invoice_number("#1001") == "1001"
             )
             state = str(b3.get("safe_end_state") or "hard_integrity_block")
             balanced = state == "auto_verified"

@@ -1,22 +1,78 @@
-import {useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
+import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {Divider} from '@astryxdesign/core/Divider';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
-import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
+import {StatusText} from '../../components/StatusText';
 import {CADetailsDisclosure} from '../../components/CADetailsDisclosure';
-import {importMarketplaceCsv} from '../../lib/api';
-import {formatInr, isCorporateEntity} from '../../lib/constants';
-import type {BrandProfile, SafeEndState} from '../../lib/types';
+import {
+  formatMonthList,
+  savedMessage,
+} from '../../components/ProductCodesForm';
+import {
+  deleteMarketplaceRun,
+  importMarketplaceCsv,
+  listMarketplaceRuns,
+} from '../../lib/api';
+import {formatMonth, isCorporateEntity, formatInr, plainText} from '../../lib/constants';
+import {channelLabel, latestRuns} from '../../lib/marketplaces';
+import type {
+  BrandProfile,
+  MarketplaceImportResponse,
+  MarketplaceRunRecord,
+  SafeEndState,
+} from '../../lib/types';
 
 interface MarketplacesConnectSectionProps {
   profile: BrandProfile;
+  onUpdated?: () => Promise<void>;
 }
 
-function statusLabel(state: SafeEndState | null): string {
+interface ImportOutcome {
+  error: string;
+  message: string;
+  problems: string[];
+  payoutNotes: string[];
+}
+
+function buildOutcome(
+  data: MarketplaceImportResponse,
+  channelName: string,
+  saved: boolean,
+  requestError: string,
+): ImportOutcome {
+  const problems = data.gst_problems
+    ? data.gst_problems.map((problem) => plainText(problem.narration || ''))
+    : [
+        ...(data.exceptions || []).map((item) => plainText(item.narration || '')),
+        ...(data.warnings || []).map(plainText),
+      ].slice(0, 6);
+  let message = '';
+  const total = data.invoices_total;
+  if (saved && typeof total === 'number') {
+    const periods = data.affected_periods || [];
+    const months = formatMonthList(periods);
+    const included = data.invoices_included ?? 0;
+    message = `${included} of ${total} ${total === 1 ? 'invoice is' : 'invoices are'} in your ${
+      months || 'GST'
+    } ${periods.length > 1 ? 'returns' : 'return'}.`;
+  } else if (saved) {
+    message = `Your ${channelName} file is saved.`;
+  }
+  const summary = plainText(data.plain_english_summary || '');
+  return {
+    error: saved ? '' : summary || requestError || 'Lemon could not use this file.',
+    message,
+    problems: problems.filter(Boolean),
+    payoutNotes: (data.payout_notes || []).map(plainText).filter(Boolean),
+  };
+}
+
+function statusLabel(state: SafeEndState | null, hasSavedMonths: boolean): string {
   if (state === 'auto_verified') {
     return 'Verified';
   }
@@ -26,7 +82,7 @@ function statusLabel(state: SafeEndState | null): string {
   if (state === 'hard_integrity_block') {
     return 'Blocked';
   }
-  return 'Ready';
+  return hasSavedMonths ? 'Files saved' : 'No file yet';
 }
 
 function statusVariant(
@@ -44,7 +100,10 @@ function statusVariant(
   return 'neutral';
 }
 
-export function MarketplacesConnectSection({profile}: MarketplacesConnectSectionProps) {
+export function MarketplacesConnectSection({
+  profile,
+  onUpdated,
+}: MarketplacesConnectSectionProps) {
   const showToast = useToast();
   const isCorp = isCorporateEntity(profile.entity_type);
   const [amazonMtrCsv, setAmazonMtrCsv] = useState('');
@@ -57,14 +116,57 @@ export function MarketplacesConnectSection({profile}: MarketplacesConnectSection
   const [flipkartSettlementName, setFlipkartSettlementName] = useState('');
   const [isBusy, setIsBusy] = useState<'amazon' | 'flipkart' | null>(null);
   const [resultState, setResultState] = useState<SafeEndState | null>(null);
-  const [summary, setSummary] = useState('');
+  const [outcome, setOutcome] = useState<ImportOutcome | null>(null);
   const [caDetails, setCaDetails] = useState('');
-  const [alerts, setAlerts] = useState<string[]>([]);
+  const [runs, setRuns] = useState<MarketplaceRunRecord[]>([]);
+  const [runsError, setRunsError] = useState('');
+  const [pendingRemove, setPendingRemove] = useState<MarketplaceRunRecord | null>(null);
+  const [isRemoving, setIsRemoving] = useState(false);
 
   const amazonMtrRef = useRef<HTMLInputElement | null>(null);
   const amazonSettlementRef = useRef<HTMLInputElement | null>(null);
   const flipkartSalesRef = useRef<HTMLInputElement | null>(null);
   const flipkartSettlementRef = useRef<HTMLInputElement | null>(null);
+
+  async function loadRuns() {
+    const res = await listMarketplaceRuns();
+    if (!res.ok) {
+      setRunsError(res.error || 'Could not load the saved months.');
+      return;
+    }
+    setRunsError('');
+    setRuns(latestRuns(res.data.runs || []));
+  }
+
+  useEffect(() => {
+    setOutcome(null);
+    setCaDetails('');
+    void loadRuns();
+  }, [profile.brand_id]);
+
+  async function removeRun() {
+    if (!pendingRemove) {
+      return;
+    }
+    setIsRemoving(true);
+    const res = await deleteMarketplaceRun(pendingRemove.channel, pendingRemove.return_period);
+    setPendingRemove(null);
+    if (!res.ok || res.safeEndState === 'hard_integrity_block') {
+      setRunsError(res.data.error || res.error || 'Could not remove that month.');
+      setIsRemoving(false);
+      return;
+    }
+    showToast({
+      body: savedMessage([pendingRemove.return_period]),
+      type: 'info',
+      uniqueID: 'marketplace-removed',
+    });
+    setOutcome(null);
+    setCaDetails('');
+    await loadRuns();
+    await onUpdated?.();
+    setIsRemoving(false);
+  }
 
   async function handleFile(
     slot: 'amazon_mtr' | 'amazon_settlement' | 'flipkart_sales' | 'flipkart_settlement',
@@ -95,8 +197,8 @@ export function MarketplacesConnectSection({profile}: MarketplacesConnectSection
     if (!taxReportCsv.trim()) {
       showToast({
         body: isAmazon
-          ? 'Choose your Amazon MTR tax report CSV first.'
-          : 'Choose your Flipkart sales CSV first.',
+          ? 'Choose your Amazon tax report first.'
+          : 'Choose your Flipkart sales report first.',
         type: 'error',
         uniqueID: 'marketplace-missing-csv',
       });
@@ -109,23 +211,14 @@ export function MarketplacesConnectSection({profile}: MarketplacesConnectSection
       settlement_csv: isAmazon ? amazonSettlementCsv : flipkartSettlementCsv,
       brand_name: profile.brand_name || 'My Brand',
     });
-    setIsBusy(null);
     const data = res.data;
-    const state = data.safe_end_state || res.safeEndState;
+    const reported = data.safe_end_state || res.safeEndState;
+    const saved =
+      reported !== 'hard_integrity_block' && (data.affected_periods ?? []).length > 0;
+    const state: SafeEndState = saved ? reported : 'hard_integrity_block';
     setResultState(state);
-    const exceptionNotes = (data.exceptions || [])
-      .map((item) =>
-        item.narration ? `${item.code ? `${item.code}: ` : ''}${item.narration}` : '',
-      )
-      .filter(Boolean);
-    const warningNotes = (data.warnings || []).filter(Boolean);
-    setAlerts([...exceptionNotes.slice(0, 4), ...warningNotes.slice(0, 2)]);
-    setSummary(
-      data.plain_english_summary ||
-        res.error ||
-        (state === 'auto_verified'
-          ? 'Marketplace CSV saved and reconciled.'
-          : 'Marketplace CSV imported — review the notes below.'),
+    setOutcome(
+      buildOutcome(data, isAmazon ? 'Amazon' : 'Flipkart', saved, res.error || data.error || ''),
     );
     const rec = data.reconciliation;
     const details = [
@@ -134,57 +227,65 @@ export function MarketplacesConnectSection({profile}: MarketplacesConnectSection
       rec ? `Net sales: ${formatInr(rec.net_sales_revenue_inr)}` : '',
       rec ? `Statutory TCS: ${formatInr(rec.total_statutory_tcs_inr)}` : '',
       rec ? `Books balanced: ${rec.books_balanced ? 'Yes' : 'No'}` : '',
+      data.plain_english_summary || '',
+      ...(data.warnings || []),
+      ...(data.exceptions || []).map((item) => `${item.code || ''} ${item.narration || ''}`),
     ]
       .filter(Boolean)
       .join(' | ');
     setCaDetails(details);
-    showToast({
-      body:
-        state === 'auto_verified'
-          ? 'Marketplace CSV saved to your workspace and verified.'
-          : state === 'hard_integrity_block'
-            ? 'Marketplace CSV blocked — see the notes below.'
-            : 'Marketplace CSV imported — review the notes below.',
-      type: state === 'hard_integrity_block' ? 'error' : 'info',
-      uniqueID: state === 'auto_verified' ? 'marketplace-ok' : 'marketplace-review',
-    });
+    if (saved) {
+      showToast({
+        body: `${isAmazon ? 'Amazon' : 'Flipkart'} file saved.`,
+        type: 'info',
+        uniqueID: 'marketplace-ok',
+      });
+      await loadRuns();
+      await onUpdated?.();
+    }
+    setIsBusy(null);
   }
 
   return (
-    <Card padding={4} variant="muted">
+    <Card id="marketplaces" padding={4} variant="muted">
       <VStack gap={3}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
           <VStack gap={0.5}>
-            <Heading level={4}>Marketplaces &amp; GST signing</Heading>
+            <Heading level={4}>Amazon and Flipkart</Heading>
             <Text type="supporting" color="secondary">
-              Upload Amazon MTR + settlement CSVs or Flipkart sales + settlement CSVs.
-              Lemon reconciles 0.5% marketplace TCS and saves the totals to your workspace.
+              Upload your sales files so these invoices go into your GST return.
             </Text>
           </VStack>
-          <StatusDot variant={statusVariant(resultState)} label={statusLabel(resultState)} />
+          <StatusText
+            variant={statusVariant(resultState ?? (runs.length > 0 ? 'auto_verified' : null))}
+            label={statusLabel(resultState, runs.length > 0)}
+          />
         </HStack>
 
         <VStack gap={2}>
-          <Text weight="medium">Amazon India (MTR + Settlement)</Text>
+          <Text weight="medium">Amazon India</Text>
+          <Text type="supporting" color="secondary">
+            Amazon: Reports &gt; Tax &gt; MTR (B2B and B2C)
+          </Text>
           <HStack gap={2} wrap="wrap" vAlign="center">
             <Button
-              label={amazonMtrName || 'Choose MTR CSV'}
-              variant={amazonMtrCsv ? 'secondary' : 'primary'}
+              label={amazonMtrName || 'Choose tax report'}
+              variant="secondary"
               size="sm"
               onClick={() => amazonMtrRef.current?.click()}
             />
             <Button
-              label={amazonSettlementName || 'Settlement TSV (optional)'}
+              label={amazonSettlementName || 'Payout file (optional)'}
               variant="secondary"
               size="sm"
               onClick={() => amazonSettlementRef.current?.click()}
             />
             <Button
-              label="Import Amazon CSVs"
+              label="Import Amazon files"
               variant="primary"
               size="sm"
               isLoading={isBusy === 'amazon'}
-              isDisabled={!amazonMtrCsv}
+              isDisabled={!amazonMtrCsv || isBusy !== null}
               onClick={() => void handleImport('amazon')}
             />
           </HStack>
@@ -193,30 +294,37 @@ export function MarketplacesConnectSection({profile}: MarketplacesConnectSection
         <Divider />
 
         <VStack gap={2}>
-          <Text weight="medium">Flipkart (Sales + Settlement)</Text>
+          <Text weight="medium">Flipkart</Text>
+          <Text type="supporting" color="secondary">
+            Flipkart: Reports &gt; Tax &gt; Sales report
+          </Text>
           <HStack gap={2} wrap="wrap" vAlign="center">
             <Button
-              label={flipkartSalesName || 'Choose Sales CSV'}
-              variant={flipkartSalesCsv ? 'secondary' : 'primary'}
+              label={flipkartSalesName || 'Choose sales report'}
+              variant="secondary"
               size="sm"
               onClick={() => flipkartSalesRef.current?.click()}
             />
             <Button
-              label={flipkartSettlementName || 'Settlement CSV (optional)'}
+              label={flipkartSettlementName || 'Payout file (optional)'}
               variant="secondary"
               size="sm"
               onClick={() => flipkartSettlementRef.current?.click()}
             />
             <Button
-              label="Import Flipkart CSVs"
+              label="Import Flipkart files"
               variant="primary"
               size="sm"
               isLoading={isBusy === 'flipkart'}
-              isDisabled={!flipkartSalesCsv}
+              isDisabled={!flipkartSalesCsv || isBusy !== null}
               onClick={() => void handleImport('flipkart')}
             />
           </HStack>
         </VStack>
+
+        <Text type="supporting" color="secondary">
+          The payout file is optional. It only checks the money you received.
+        </Text>
 
         <input
           ref={amazonMtrRef}
@@ -259,17 +367,102 @@ export function MarketplacesConnectSection({profile}: MarketplacesConnectSection
           }}
         />
 
-        {alerts.length > 0 && (
+        {outcome?.error && (
           <Banner
-            status="warning"
+            status="error"
             collapsible={false}
-            title="Review notes"
-            description={alerts.join(' · ')}
+            title="File not saved"
+            description={outcome.error}
           />
         )}
-
-        {summary && <Text type="supporting">{summary}</Text>}
+        {outcome?.message && <Text weight="medium">{outcome.message}</Text>}
+        {outcome && outcome.problems.length > 0 && (
+          <VStack gap={1}>
+            <Text weight="medium">Please check</Text>
+            {outcome.problems.map((problem, idx) => (
+              <Text key={idx} type="supporting">
+                {problem}
+              </Text>
+            ))}
+          </VStack>
+        )}
+        {outcome && outcome.payoutNotes.length > 0 && (
+          <VStack gap={1}>
+            <Text type="supporting" color="secondary" weight="medium">
+              About the payout. No effect on GST.
+            </Text>
+            {outcome.payoutNotes.map((note, idx) => (
+              <Text key={idx} type="supporting" color="secondary">
+                {note}
+              </Text>
+            ))}
+          </VStack>
+        )}
         {caDetails && <CADetailsDisclosure details={caDetails} />}
+
+        {(runs.length > 0 || runsError) && (
+          <VStack gap={2}>
+            <Divider />
+            <Text weight="medium">Saved months</Text>
+            {runsError && (
+              <Banner
+                status="error"
+                collapsible={false}
+                title="Saved months need a look"
+                description={runsError}
+              />
+            )}
+            {runs.map((run) => (
+              <HStack
+                key={run.run_id}
+                hAlign="between"
+                vAlign="center"
+                wrap="wrap"
+                gap={2}>
+                <Text hasTabularNumbers>
+                  {[
+                    channelLabel(run.channel),
+                    formatMonth(run.return_period),
+                    typeof run.summary?.invoices_total === 'number'
+                      ? `${run.summary.invoices_included ?? 0} of ${run.summary.invoices_total} invoices in the return`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+                <Button
+                  label="Remove"
+                  variant="ghost"
+                  size="sm"
+                  isDisabled={isRemoving}
+                  onClick={() => setPendingRemove(run)}
+                />
+              </HStack>
+            ))}
+          </VStack>
+        )}
+
+        <AlertDialog
+          isOpen={pendingRemove !== null}
+          onOpenChange={(open) => {
+            if (!open && !isRemoving) {
+              setPendingRemove(null);
+            }
+          }}
+          title="Remove this month?"
+          description={
+            pendingRemove
+              ? `This takes the ${channelLabel(pendingRemove.channel)} sales for ${formatMonth(
+                  pendingRemove.return_period,
+                )} out of your books and GST return. You can upload the files again.`
+              : ''
+          }
+          actionLabel="Remove"
+          cancelLabel="Keep"
+          actionVariant="destructive"
+          isActionLoading={isRemoving}
+          onAction={() => void removeRun()}
+        />
 
         <HStack>
           <CADetailsDisclosure

@@ -1731,10 +1731,28 @@ class TestMarketplaceImportCSVApi(unittest.TestCase):
                 "Bank Settlement Value (Settlement)": "104000.00",
             }
         ]
+        settlement_csv = _records_to_csv(
+            _FK_SETTLEMENT_HEADER,
+            [
+                {
+                    "NEFT ID": "NEFT-STALE",
+                    "Payment Date": "02-04-2026",
+                    "Order ID": "OD-STALE",
+                    "Order Item ID": "OD-STALE-1",
+                    "Order Item Value": "100000.00",
+                    "Marketplace Fee": "0",
+                    "Taxes on Marketplace Fee": "0",
+                    "TDS 194O": "0",
+                    "TCS": "1000.00",
+                    "Bank Settlement Value": "104000.00",
+                }
+            ],
+        )
         resp = self._post(
             {
                 "channel": "flipkart",
                 "tax_report_csv": _records_to_csv(_FK_SALES_HEADER, records),
+                "settlement_csv": settlement_csv,
                 "return_period": "042026",
                 "recon_date": "2026-04-30",
                 "registered_state_gstins": {"MH": "27AABCL1234C1Z4"},

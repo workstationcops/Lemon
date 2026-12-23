@@ -32,7 +32,7 @@ from src.db.sample_company import (
 logger = logging.getLogger("lemon.db")
 
 DEFAULT_COMPANY_ID = "default"
-LATEST_SCHEMA_VERSION = 8
+LATEST_SCHEMA_VERSION = 9
 
 _MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
 
@@ -996,6 +996,138 @@ def _migrate_v8_sales_orders_bank_and_marketplace_runs(conn: sqlite3.Connection)
     )
 
 
+def _migrate_v9_order_fixes_and_credit_note_numbers(conn: sqlite3.Connection) -> None:
+    """Persist durable order fixes and stable credit-note numbers/dates with v8 backfill."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sales_order_fixes (
+            company_id TEXT NOT NULL,
+            order_key TEXT NOT NULL,
+            buyer_state TEXT NOT NULL DEFAULT '',
+            buyer_gstin TEXT,
+            export_choice TEXT NOT NULL DEFAULT '',
+            zero_gst_confirmed INTEGER NOT NULL DEFAULT 0,
+            gst_in_price INTEGER NOT NULL DEFAULT 0,
+            charged_gst_confirmed INTEGER NOT NULL DEFAULT 0,
+            refund_item TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, order_key)
+        )
+        """
+    )
+    # A file that got this table before these columns existed.
+    for column in ("gst_in_price", "charged_gst_confirmed"):
+        _ensure_column(conn, "sales_order_fixes", column, "INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sales_credit_note_numbers (
+            company_id TEXT NOT NULL,
+            note_key TEXT NOT NULL,
+            credit_note_no TEXT NOT NULL,
+            note_date TEXT NOT NULL,
+            date_is_estimated INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, note_key),
+            UNIQUE (company_id, credit_note_no)
+        )
+        """
+    )
+
+    # An uploaded order, parcel or payment is looked up by its number in all other months.
+    # Without the month in it, SQLite does not use the index for that question.
+    for table, key in (
+        ("sales_orders", "order_key"),
+        ("sales_shipments", "order_key"),
+        ("sales_settlements", "entity_key"),
+    ):
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_{table}_number "
+            f"ON {table} (company_id, {key}, return_period)"
+        )
+
+    # Backfill the registry from the latest saved sales run of every company and month,
+    # so existing credit notes keep the number they already have. One bad row never
+    # fails the migration: malformed / clashing notes are skipped.
+    latest_by_company_month: dict[tuple[str, str], str] = {}
+    run_rows = conn.execute(
+        """
+        SELECT company_id, return_period, summary_json
+        FROM sales_recon_runs
+        ORDER BY rowid ASC
+        """
+    ).fetchall()
+    for row in run_rows:
+        company_id = str(row[0] or "").strip() or DEFAULT_COMPANY_ID
+        period = str(row[1] or "").strip()
+        if period:
+            latest_by_company_month[(company_id, period)] = str(row[2] or "")
+    now = _now_iso()
+    for (company_id, _period), raw_summary in latest_by_company_month.items():
+        try:
+            summary_obj = json.loads(raw_summary)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+        if not isinstance(summary_obj, dict):
+            continue
+        raw_notes = summary_obj.get("credit_notes")
+        if not isinstance(raw_notes, list):
+            continue
+        for raw_note in raw_notes:
+            if not isinstance(raw_note, dict):
+                continue
+            try:
+                note_no = str(raw_note.get("credit_note_no") or "").strip()
+                raw_date = str(raw_note.get("credit_note_date") or "").strip()
+                raw_order = str(raw_note.get("original_order_id") or "").strip()
+                reason = str(raw_note.get("reason") or "").strip()
+                if not note_no or not raw_date or not raw_order or not reason:
+                    continue
+                note_date = date.fromisoformat(raw_date[:10])
+                order_key = raw_order.strip().lstrip("#").strip().upper()
+                if not order_key:
+                    continue
+                reason_lower = reason.lower()
+                if "rto" in reason_lower:
+                    note_key = f"{order_key}|rto"
+                elif "refund" in reason_lower or "partial" in reason_lower:
+                    note_key = f"{order_key}|refund"
+                else:
+                    continue
+                estimated = 1 if bool(raw_note.get("date_is_estimated")) else 0
+                existing_key = conn.execute(
+                    "SELECT 1 FROM sales_credit_note_numbers "
+                    "WHERE company_id = ? AND note_key = ?",
+                    (company_id, note_key),
+                ).fetchone()
+                if existing_key is not None:
+                    continue
+                existing_no = conn.execute(
+                    "SELECT 1 FROM sales_credit_note_numbers "
+                    "WHERE company_id = ? AND credit_note_no = ?",
+                    (company_id, note_no),
+                ).fetchone()
+                if existing_no is not None:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO sales_credit_note_numbers (
+                        company_id, note_key, credit_note_no, note_date,
+                        date_is_estimated, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        company_id,
+                        note_key,
+                        note_no,
+                        note_date.isoformat(),
+                        estimated,
+                        now,
+                    ),
+                )
+            except (ValueError, TypeError, sqlite3.IntegrityError):
+                continue
+
+
 @dataclass(frozen=True)
 class MigrationSpec:
     version: int
@@ -1043,6 +1175,11 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version=8,
         name="sales_orders_bank_recon_and_marketplace_runs",
         apply=_migrate_v8_sales_orders_bank_and_marketplace_runs,
+    ),
+    MigrationSpec(
+        version=9,
+        name="sales_order_fixes_and_credit_note_numbers",
+        apply=_migrate_v9_order_fixes_and_credit_note_numbers,
     ),
 )
 

@@ -11,6 +11,7 @@ import sqlite3
 from src.db.base import _new_uuid_id, _now_iso
 from src.db.bills_repo import BillsRepository
 from src.db.base import DatabaseCore
+from src.db.gstr2b_check import refresh_gstr2b_check
 from src.db.migrations import DEFAULT_COMPANY_ID
 from src.db.sample_company import has_any_books, is_sample_company
 from src.db.workspace_repo import WorkspaceRepository
@@ -318,7 +319,7 @@ class CompanyRepository:
                 drafts = self._bills.reconcile_and_sync_bills(
                     conn, company_id=cid, profile=profile, now=now
                 )
-                self._bills.refresh_latest_gstr2b_if_present(
+                refresh_gstr2b_check(
                     conn, company_id=cid, profile=profile, drafts=drafts
                 )
             self._db._insert_audit(
@@ -384,7 +385,7 @@ class CompanyRepository:
             drafts = self._bills.reconcile_and_sync_bills(
                 conn, company_id=cid, profile=profile, now=now
             )
-            self._bills.refresh_latest_gstr2b_if_present(
+            refresh_gstr2b_check(
                 conn, company_id=cid, profile=profile, drafts=drafts
             )
             self._db._insert_audit(
@@ -519,7 +520,7 @@ class CompanyRepository:
         profile = self._db._read_brand_profile(conn, company_id=cid)
         self._db._set_sample_mode(conn, False, company_id=cid)
         drafts = self._bills.reconcile_and_sync_bills(conn, company_id=cid, profile=profile, now=now)
-        self._bills.refresh_latest_gstr2b_if_present(conn, company_id=cid, profile=profile, drafts=drafts)
+        refresh_gstr2b_check(conn, company_id=cid, profile=profile, drafts=drafts)
         self._db._insert_audit(
             conn,
             company_id=cid,

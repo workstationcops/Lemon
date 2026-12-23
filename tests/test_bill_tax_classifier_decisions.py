@@ -20,6 +20,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from checks.evals.suites.bill_tax_classifier_eval import (
     GOLDEN_CASES,
     run_offline_eval,
@@ -255,6 +256,9 @@ def _run_tax(
     kwargs.update(overrides)
     decision = classify_bill_tax_with_decisions(**kwargs)
     return decision, requests
+
+
+setUpModule = hold_december_2026
 
 
 class _GatewayTestCase(unittest.TestCase):

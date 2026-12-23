@@ -11,10 +11,25 @@ next free loopback port in `8001–8020`). Lemon only binds to loopback
 
 - Your local SQLite books live at `%LOCALAPPDATA%\Lemon\lemon.db` and stay on your PC.
 - **AI is off by default.** AI features stay off until you save your own Gemini key and
-  agree on the consent screen. You can use Lemon completely offline at ₹0.
-- When AI is switched on, Lemon sends the purchase bill file/text, your question, and a
-  summary of your books to Google (Gemini) to answer.
-- Gmail/IMAP and Shopify connections talk only to the accounts you connect.
+  agree on the consent screen. Without AI, Lemon works fully by hand at ₹0.
+- **When AI is on, this goes to Google (Gemini) under your own key:**
+  - bills you give Lemon (photos, PDFs and text, also ones from your email), with supplier
+    names, GSTINs and amounts, plus your business name and GSTIN;
+  - your questions, with a summary of your books: your business name and GSTIN, totals, supplier
+    names with their invoice numbers and amounts, and numbers of orders with a refund or an open
+    point, but no names or addresses of your customers;
+  - bank statement lines Lemon could not match, product names that need an HSN code, and
+    supplier invoices that nearly match your GST records;
+  - in the government website helper, your question and the visible text of the page.
+
+  On Google's free tier, Google may use what you send to improve its products. On the paid
+  tier it does not. Your passwords, logins and the books database itself are never sent.
+- **Exchange rates.** For a bill in a foreign currency, Lemon asks two public rate services
+  (`api.frankfurter.dev` and `cdn.jsdelivr.net`) for the rate of that day. They see the
+  currency and the date, nothing else about the bill.
+- **Email and Shopify.** The app-password connection and Shopify talk only to the accounts
+  you connect. "Google sign-in" goes through Composio, an outside service that can read the
+  emails Lemon asks for.
 
 ---
 
@@ -102,6 +117,11 @@ Lemon works offline at ₹0 by default. Optional online features such as Gemini-
 reading, direct Gmail/IMAP bill sync, or Shopify sync stay off until you add the matching
 key.
 
+**AI:** open **Setup -> Connected Accounts**, paste your Gemini key, read what is sent to
+Google and switch AI on. A saved key alone does not switch it on. You set a monthly budget
+there and see what you have spent. From a terminal: `lemon-cli.exe ai on`,
+`lemon-cli.exe ai budget`.
+
 Never keep live keys in a plaintext `.env` file or commit them to git. Store them safely:
 
 ```powershell
@@ -140,7 +160,9 @@ To take a safe backup:
 1. Open Lemon and go to **Setup -> Backup, Appearance & Sample**.
 2. Click **Download Backup (.zip)**. Lemon builds a verified ZIP with SHA-256 checksums for
    both the ZIP file and the database inside it.
-3. Keep the ZIP on an encrypted drive or encrypted cloud folder.
+3. Type a **Backup password** before you download to encrypt the file. Lemon does not store
+   the password: without it, nobody can open that backup, not even you. Without a password,
+   keep the ZIP on an encrypted drive or in an encrypted cloud folder.
 
 To restore on this PC or a new laptop:
 

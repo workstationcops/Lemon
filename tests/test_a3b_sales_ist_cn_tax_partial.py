@@ -604,7 +604,13 @@ class TestA3bSalesIstCnTaxPartial(unittest.TestCase):
         self.assertEqual(missing[0].severity, SafeEndState.NEEDS_REVIEW)
         self.assertEqual(missing[0].bucket, TriageBucket.C)
         self.assertEqual(missing[0].amount_diff, Decimal("50.00"))
-        self.assertIn("Sales_Tax_Suspense", missing[0].narration)
+        self.assertEqual(
+            missing[0].narration,
+            "Order #NOSTATE has no delivery state, so Lemon cannot tell which GST applies. "
+            "It is not in the return yet. Choose the state to add it.",
+        )
+        self.assertNotIn("Sales_Tax_Suspense", missing[0].narration)
+        self.assertNotIn("quarantined", missing[0].narration.lower())
         self._assert_balanced(summary)
 
         # Invalid non-blank state ('ZZ') must also be quarantined.
@@ -878,7 +884,7 @@ class TestA3bSalesIstCnTaxPartial(unittest.TestCase):
         self.assertEqual(cliff_ex[0].metadata["direction"], "over_collected")
         self.assertEqual(cliff_ex[0].metadata["expected_tax"], "121.39")
         self.assertEqual(cliff_ex[0].metadata["collected_tax"], "388.85")
-        self.assertIn("Sec 76", cliff_ex[0].narration)
+        self.assertIn("Sec 76", cliff_ex[0].metadata["legal_note"])
 
         # Already-net Lineitem price alongside Discount Amount must NOT double-subtract.
         net_line_csv = (

@@ -5,16 +5,24 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
+from src.ai.fx_rates import FxRateQuote
 from src.ai.gmail_connector import ComposioGmailClient
 from src.api.main import app, set_gmail_client, set_workspace_store
 from src.db.store import WorkspaceStore
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+setUpModule = hold_december_2026
 
 
 class TestFounderUXAPI(unittest.TestCase):
@@ -123,15 +131,29 @@ class TestFounderUXAPI(unittest.TestCase):
                 self.assertTrue(price_data["card_data"]["coupon_cliff"])
                 self.assertEqual(price_data["card_data"]["over_tax_risk"], "267.46")
 
-                # 2. Foreign USD SaaS Check
-                r_rcm = client.post(
-                    "/api/v1/founder/assist",
-                    json={"question": "Check my $39 Shopify USD bill"},
-                )
+                # 2. Foreign USD SaaS Check (offline example rate for deterministic test)
+                r_rcm = None
+                with patch(
+                    "src.api.routers.founder.lookup_usd_inr_rate",
+                    return_value=FxRateQuote(
+                        rate=Decimal("85.00"),
+                        requested_date=date(2026, 12, 23),
+                        effective_date=date(2026, 12, 23),
+                        source_label="Offline fallback placeholder",
+                        is_live_reference=False,
+                    ),
+                ):
+                    r_rcm = client.post(
+                        "/api/v1/founder/assist",
+                        json={"question": "Check my $39 Shopify USD bill"},
+                    )
                 self.assertEqual(r_rcm.status_code, 200)
                 rcm_data = r_rcm.json()
                 self.assertEqual(rcm_data["card_type"], "rcm_check")
                 self.assertEqual(rcm_data["card_data"]["rcm_igst_18"], "596.70")
+                self.assertEqual(rcm_data["card_data"]["fx_rate"], "85.00")
+                self.assertIs(rcm_data["card_data"]["fx_is_live"], False)
+                self.assertIn("example rate", rcm_data["reply"])
 
                 # 3. HSN Product Lookup by everyday name
                 r_hsn = client.post(

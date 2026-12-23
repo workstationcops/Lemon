@@ -19,9 +19,10 @@ import httpx
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from checks.fixed_day import hold_december_2026
 from src.ai.browser_copilot import BrowserCopilotRuntime, answer_portal_step_question
 from src.ai.decisions import DecisionsClient, evaluate_dual_gate
-from src.ai.founder_chat import answer_founder_question, format_inr
+from src.ai.founder_chat import answer_founder_question
 from src.ai.gateway import AIGateway
 from src.ai.gstr2b_decisions import (
     GSTR2B_NEAR_MATCH_ACCEPT_THRESHOLD,
@@ -153,6 +154,9 @@ def _state_handler(state: dict[str, dict[str, Any]], usage_tokens: int = 0):
         )
 
     return handler
+
+
+setUpModule = hold_december_2026
 
 
 class TestFounderIntentRouter(unittest.TestCase):
@@ -486,11 +490,11 @@ class TestFounderIntentRouter(unittest.TestCase):
                 offline_gw = AIGateway(offline_mode=True)
 
                 expectations = {
-                    "pending_approvals": "waiting for your quick approval",
+                    "pending_approvals": "waiting for your OK in To-Do",
                     "vendor_gstr1_followups": "GSTR-1",
                     "sec_17_5_blocked_itc": "Section 17(5)",
-                    "foreign_rcm_and_tds": "Reverse Charge",
-                    "gst_credit_and_payable": "Safe Input Tax Credit",
+                    "foreign_rcm_and_tds": "reverse charge",
+                    "gst_credit_and_payable": "GST credit",
                     "sales_cod_and_payouts": "Shiprocket",
                     "ca_pack_and_books": "balanced",
                 }
@@ -540,8 +544,10 @@ class TestFounderIntentRouter(unittest.TestCase):
                         probabilities=(),
                     ),
                 )
-                self.assertIn("Monthly GST breakdown", gst_reply.content)
-                self.assertIn("GST payable", gst_reply.content)
+                # A workspace alone has no GST return, so Lemon says it cannot state the
+                # amount to pay instead of putting sales beside it.
+                self.assertIn("cannot say the GST to pay", gst_reply.content)
+                self.assertIn("Rs 10,930.00", gst_reply.content)
                 self.assertNotIn("Net GST Sales Payable", gst_reply.content)
             finally:
                 set_workspace_store(None)
@@ -608,7 +614,6 @@ class TestFounderIntentApiIntegration(unittest.TestCase):
             try:
                 api = TestClient(app)
                 api.post("/api/v1/workspace/seed-sample")
-                ws = store.get_workspace_state()
                 handler, _calls = self._handler_for_api()
                 mock_client = _mock_client(tmp_path, handler, name="api_assist")
 
@@ -631,13 +636,11 @@ class TestFounderIntentApiIntegration(unittest.TestCase):
                 self.assertEqual(r_gst.status_code, 200)
                 gst_body = r_gst.json()
                 self.assertEqual(gst_calls, 1)
-                self.assertIn("Safe Input Tax Credit", gst_body["reply"])
-                self.assertIn("Monthly GST breakdown", gst_body["reply"])
+                self.assertEqual(gst_body["mode"], "deterministic_gst_to_pay")
+                self.assertIn("GST on your sales: Rs 435.48", gst_body["reply"])
+                self.assertEqual(gst_body["card_type"], "")
                 self.assertNotIn("filing_wizard", gst_body["card_type"])
-                self.assertIn(
-                    format_inr(ws.latest_gstr2b_recon.safe_claimable_itc_table_4a5),
-                    gst_body["reply"],
-                )
+                self.assertEqual(gst_body["card_data"]["return_period"], "122026")
 
                 with (
                     patch(
@@ -704,14 +707,14 @@ class TestFounderIntentApiIntegration(unittest.TestCase):
                     chat_calls = int(spy4.call_count)
                 self.assertEqual(r_chat.status_code, 200)
                 chat_body = r_chat.json()
-                self.assertEqual(chat_calls, 1)
-                self.assertIn(
-                    "Safe Input Tax Credit",
-                    chat_body["assistant_message"]["content"],
-                )
+                self.assertEqual(chat_calls, 0)
                 self.assertEqual(
                     chat_body["assistant_message"]["mode"],
-                    "deterministic_grounded",
+                    "deterministic_gst_to_pay",
+                )
+                self.assertIn(
+                    "GST on your sales: Rs 435.48",
+                    chat_body["assistant_message"]["content"],
                 )
             finally:
                 env_patch.stop()
@@ -967,7 +970,10 @@ class TestBrowserSafetyGuard(unittest.TestCase):
             from src.schema import BrowserPortalType, BrowserSessionStartRequest
 
             session = build_portal_session_plan(
-                BrowserSessionStartRequest(portal_type=BrowserPortalType.UDYAM_MSME),
+                BrowserSessionStartRequest(
+                    portal_type=BrowserPortalType.UDYAM_MSME,
+                    brand_name="Test Brand",
+                ),
                 session_id="BRW-D6-TEST",
                 now_iso="2026-12-18T00:00:00Z",
             )
@@ -1052,7 +1058,11 @@ class TestBrowserSafetyGuard(unittest.TestCase):
                 api = TestClient(app)
                 r_start = api.post(
                     "/api/v1/browser/sessions/start",
-                    json={"portal_type": "udyam_msme", "live_browser": False},
+                    json={
+                        "portal_type": "udyam_msme",
+                        "brand_name": "Test Brand",
+                        "live_browser": False,
+                    },
                 )
                 self.assertIn(r_start.status_code, (200, 422))
                 sessions = store.list_browser_sessions(limit=1)
@@ -1861,7 +1871,8 @@ class TestGSTR2BNearMatch(unittest.TestCase):
                 [git_bin, "diff", "--", "src/engine/gstr2b.py"],
                 cwd=ROOT,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=30,
             )
             self.assertEqual(proc.returncode, 0)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from defusedxml import ElementTree as ET
 from datetime import date
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import app, set_workspace_store
 from src.db.migrations import LATEST_SCHEMA_VERSION, get_schema_version
 from src.db.store import WorkspaceStore
@@ -174,7 +176,20 @@ def _gstr2b_json_for_domestic_bill() -> str:
     )
 
 
+setUpModule = hold_december_2026
+
+
 class TestA5aGSTR1Schema(unittest.TestCase):
+    def test_a_big_month_does_not_slow_the_return_down(self) -> None:
+        # Every invoice number was compared with all others: 16,000 invoices took 10.6 s of
+        # processor time, now 0.3 s.
+        lines = [_line(doc_no=f"INV-{number:05d}") for number in range(16000)]
+        start = time.process_time()
+        payload = build_gstn_gstr1_payload(gstin=BRAND_GSTIN, fp="122026", lines=lines)
+        self.assertLess(time.process_time() - start, 4)
+        invoices = payload["doc_issue"]["doc_det"][0]["docs"]
+        self.assertEqual(sum(row["totnum"] for row in invoices), 16000)
+
     def test_b2cl_b2cs_b2b_grouping_and_strict_tax_heads(self) -> None:
         lines = [
             # Inter-state B2C > Rs 1 lakh -> B2CL
@@ -411,7 +426,10 @@ class TestA5aGSTR1Schema(unittest.TestCase):
         multi = payload["b2cl"][0]["inv"][0]
         self.assertEqual(multi["inum"], "INV-MULTI-B2CL")
         self.assertEqual(multi["val"], "129800.00")
-        self.assertEqual(len(multi["itms"]), 2)
+        self.assertEqual(len(multi["itms"]), 1)
+        self.assertEqual(multi["itms"][0]["itm_det"]["rt"], "18")
+        self.assertEqual(multi["itms"][0]["itm_det"]["txval"], "110000.00")
+        self.assertEqual(multi["itms"][0]["itm_det"]["iamt"], "19800.00")
         self.assertEqual(len(payload["cdnur"]), 1)
         self.assertEqual(payload["cdnur"][0]["ntty"], "D")
         self.assertEqual(payload["cdnur"][0]["typ"], "B2CL")
@@ -938,7 +956,7 @@ class TestA5aTallyPrimeXML(unittest.TestCase):
             voucher = msg.find("VOUCHER")
             if ledger is not None:
                 self.assertFalse(seen_voucher, "LEDGER masters must appear before VOUCHER nodes.")
-                self.assertEqual(ledger.attrib.get("ACTION"), "Alter")
+                self.assertEqual(ledger.attrib.get("ACTION"), "Create")
                 name = ledger.attrib.get("NAME", "")
                 ledgers[name] = ledger
             if voucher is not None:
@@ -976,7 +994,7 @@ class TestA5aTallyPrimeXML(unittest.TestCase):
         expected_types = ["Sales", "Purchase", "Credit Note", "Receipt", "Payment", "Journal"]
         guids: list[str] = []
         for v_node, expected_type in zip(v_nodes, expected_types, strict=True):
-            self.assertEqual(v_node.attrib.get("ACTION"), "Alter")
+            self.assertEqual(v_node.attrib.get("ACTION"), "Create")
             self.assertEqual(v_node.findtext("VOUCHERTYPENAME"), expected_type)
             self.assertEqual(v_node.attrib.get("VCHTYPE"), expected_type)
             guid = v_node.findtext("GUID") or ""
@@ -1237,7 +1255,8 @@ class TestA5aUnifiedFilingCompilerAPI(unittest.TestCase):
         gstr3b = body["gstr3b_payload"]
         avl = {row["ty"]: row for row in gstr3b["itc_elg"]["itc_avl"]}
         self.assertEqual(avl["OTH"]["iamt"], "1000.00")
-        self.assertEqual(avl["ISRC"]["iamt"], "1530.00")
+        self.assertEqual(avl["IMPS"]["iamt"], "1530.00")
+        self.assertEqual(avl["ISRC"]["iamt"], "0.00")
         unreg = gstr3b["inter_sup"]["unreg_details"]
         self.assertEqual(len(unreg), 1)
         self.assertEqual(unreg[0]["pos"], "29")
@@ -1293,7 +1312,7 @@ class TestA5aUnifiedFilingCompilerAPI(unittest.TestCase):
             for grp in b_body["gstr1_payload"]["b2b"]
             for inv in grp["inv"]
         ]
-        self.assertTrue(all(doc.startswith("INV-9000") or doc == "" for doc in b_doc_nos))
+        self.assertTrue(all(doc.startswith("9000") or doc == "" for doc in b_doc_nos))
         self.assertFalse(any(doc.startswith("INV-200") for doc in b_doc_nos))
         self.assertTrue(b_body["schema_validation"]["gstr1_valid"])
         self.assertTrue(b_body["schema_validation"]["gstr3b_valid"])
@@ -1311,7 +1330,10 @@ class TestA5aUnifiedFilingCompilerAPI(unittest.TestCase):
         self.assertEqual(a_nov["outward_lines_count"], 0)
         self.assertEqual(a_nov["safe_end_state"], "needs_review")
         self.assertNotIn("Verified Cleanly", a_nov["plain_english_summary"])
-        self.assertIn("No sales uploaded for this month yet", a_nov["plain_english_summary"])
+        self.assertIn(
+            "No sales have been uploaded for November 2026 yet",
+            a_nov["plain_english_summary"],
+        )
         self.assertEqual(a_nov["orders_total_count"], 0)
         self.assertEqual(a_nov["orders_included_count"], 0)
 

@@ -540,14 +540,18 @@ def migrate_dotenv_secrets(
 # AI switch, consent and monthly budget: the one place that decides if AI is on
 # ---------------------------------------------------------------------------
 
-AI_CONSENT_VERSION = "2026-12"
+# Change it whenever the list below says more than before: then everyone is asked again.
+AI_CONSENT_VERSION = "2026-12-23"
 AI_DEFAULT_MONTHLY_BUDGET_INR = Decimal("1000")
 AI_MAX_MONTHLY_BUDGET_INR = Decimal("1000000")
 
 _WHAT_IS_SENT: tuple[str, ...] = (
     "Bills you give Lemon (photos, PDFs and text, including ones synced from email), with "
     "supplier names, GSTINs and amounts, plus your business name and GSTIN.",
-    "Questions you type, with a summary of your books such as bill, sales and GST totals.",
+    "Questions you type, with a summary of your books: your business name and GST number, totals "
+    "of sales, GST and bills, names of suppliers with their invoice numbers and amounts, and "
+    "numbers of orders with a refund or an open point. It has no names or addresses of your "
+    "customers.",
     "Unmatched bank statement lines, product names that need an HSN code, and supplier "
     "invoice details that nearly match your GST records.",
     "In the government website helper, your question and the visible text of the page.",
@@ -567,6 +571,8 @@ class AIState:
     consent_at: str
     switch_on: bool
     managed_by_environment: bool
+    # Switched on, but the founder agreed to an older list of what is sent.
+    consent_outdated: bool = False
 
     @property
     def key_saved(self) -> bool:
@@ -647,7 +653,8 @@ def read_ai_state(
                 break
 
     consent = dotenv if explicit_env_path else saved
-    consent_given = consent.get("LEMON_AI_CONSENT_VERSION", "") == AI_CONSENT_VERSION
+    agreed_version = consent.get("LEMON_AI_CONSENT_VERSION", "")
+    consent_given = agreed_version == AI_CONSENT_VERSION
     return AIState(
         enabled=switch and consent_given and bool(key),
         key=key,
@@ -655,6 +662,7 @@ def read_ai_state(
         consent_at=consent.get("LEMON_AI_CONSENT_AT", "") if consent_given else "",
         switch_on=switch,
         managed_by_environment=managed is not None,
+        consent_outdated=switch and bool(key) and bool(agreed_version) and not consent_given,
     )
 
 

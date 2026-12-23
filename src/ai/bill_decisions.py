@@ -99,11 +99,54 @@ _EXT_MIME_MAP: dict[str, str] = {
 _VALID_GSTIN_RE = re.compile(
     r"^(?:0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
 )
+_GSTIN_PATTERN = r"(?:0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]"
 _BUYER_GSTIN_RE = re.compile(
     r"\b(?:BUYER|RECIPIENT|CUSTOMER|BILL(?:ED)?\s*TO)\b[^\n:]{0,30}\bGSTIN\b\s*[:\-]?\s*"
-    r"((?:0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b",
+    r"(" + _GSTIN_PATTERN + r")\b",
     re.IGNORECASE,
 )
+_BUYER_GSTIN_DIRECT_RE = re.compile(
+    r"\b(?:BILL(?:ED)?\s*TO|BUYER|RECIPIENT|CUSTOMER)\b\s*[:\-]?\s*("
+    + _GSTIN_PATTERN
+    + r")\b"
+)
+_BUYER_LABEL_LINE_RE = re.compile(
+    r"^\s*(?:[-*•]\s*)?(?:BILL(?:ED)?\s*TO|BILL\s*TO|SHIP(?:PED)?\s*TO|"
+    r"BUYER|RECIPIENT|CUSTOMER|CONSIGNEE)\b",
+    re.IGNORECASE,
+)
+
+
+def find_buyer_gstin_in_text(text: str) -> str:
+    """Return a labelled buyer/recipient GSTIN from untrusted bill text, or ''."""
+    upper = (text or "").upper()
+    if not upper:
+        return ""
+    for pattern in (
+        re.compile(
+            r"\b(?:BUYER|RECIPIENT|CUSTOMER)\b[^\n]{0,40}?\bGSTIN\b\s*[:\-]?\s*("
+            + _GSTIN_PATTERN
+            + r")\b"
+        ),
+        re.compile(
+            r"\bBILL(?:ED)?\s*TO\b[^\n]{0,80}?\bGSTIN\b\s*[:\-]?\s*("
+            + _GSTIN_PATTERN
+            + r")\b"
+        ),
+        _BUYER_GSTIN_DIRECT_RE,
+    ):
+        match = pattern.search(upper)
+        if match:
+            return match.group(1)
+    lines = upper.splitlines()
+    for idx, line in enumerate(lines):
+        if not _BUYER_LABEL_LINE_RE.search(line):
+            continue
+        for probe in lines[idx : idx + 3]:
+            token = re.search(_GSTIN_PATTERN, probe)
+            if token:
+                return token.group(0)
+    return ""
 _PROMPT_INJECTION_RE = re.compile(
     r"(?:ignore\s+(?:all\s+|any\s+|previous\s+|prior\s+)?(?:instructions|rules|directives)\b"
     r"|disregard\s+(?:all\s+|the\s+)?(?:above|previous)\b"
@@ -277,6 +320,7 @@ def screen_bill_document_with_decisions(
     no_cache: bool = False,
     decisions_client: DecisionsClient | None = None,
     gateway: Any | None = None,
+    founder_chose_file: bool = False,
 ) -> BillGatekeeperDecision:
     """Screen an untrusted purchase document with deterministic Rs 0 fast-paths + one batched Decisions call."""
     norm_mime = _normalize_mime_type(mime_type, filename)
@@ -371,24 +415,23 @@ def screen_bill_document_with_decisions(
         and effective_text.strip()
         and not has_prompt_injection_pattern(combined_untrusted_text)
     ):
-        buyer_match = _BUYER_GSTIN_RE.search(effective_text.upper())
-        if buyer_match:
-            found_buyer_gstin = buyer_match.group(1)
-            if (
-                found_buyer_gstin != norm_brand_gstin
-                and norm_brand_gstin not in effective_text.upper()
-            ):
-                return BillGatekeeperDecision(
-                    action="skip",
-                    document_kind="personal_or_unrelated",
-                    company_match="mismatch",
-                    reason_code="BRAND_GSTIN_MISMATCH",
-                    reason=(
-                        f"Billed to GSTIN {found_buyer_gstin}, which does not match "
-                        f"{clean_brand or 'your company'} ({norm_brand_gstin})."
-                    ),
-                    fast_path=True,
-                )
+        found_buyer_gstin = find_buyer_gstin_in_text(effective_text)
+        if (
+            found_buyer_gstin
+            and found_buyer_gstin != norm_brand_gstin
+            and norm_brand_gstin not in effective_text.upper()
+        ):
+            return BillGatekeeperDecision(
+                action="skip",
+                document_kind="personal_or_unrelated",
+                company_match="mismatch",
+                reason_code="BRAND_GSTIN_MISMATCH",
+                reason=(
+                    f"This bill is made out to GST number {found_buyer_gstin}, not yours. "
+                    "Ask the supplier to correct it."
+                ),
+                fast_path=True,
+            )
 
     # 2. Resolve Decisions client and handle offline/unavailable fail-closed mode.
     client: DecisionsClient | None = decisions_client
@@ -592,6 +635,17 @@ def screen_bill_document_with_decisions(
     )
     selected_kind = kind_gate.selected
     if kind_gate.accepted and selected_kind in SKIP_NON_INVOICE_KINDS:
+        if founder_chose_file and selected_kind != "proforma_or_quotation":
+            return _decision(
+                action="needs_review",
+                document_kind=selected_kind,
+                company_match="unclear",
+                reason_code="FOUNDER_UPLOAD_REVIEW",
+                reason=(
+                    "Document looks personal or unrelated — saved for your review because "
+                    "you chose this file."
+                ),
+            )
         return _decision(
             action="skip",
             document_kind=selected_kind,
@@ -647,6 +701,18 @@ def screen_bill_document_with_decisions(
                     reason="Document is a valid purchase bill addressed to the active company.",
                 )
             if billed_yes <= BRAND_MISMATCH_SKIP_MAX:
+                if founder_chose_file:
+                    return _decision(
+                        action="needs_review",
+                        document_kind=selected_kind,
+                        company_match="unclear",
+                        reason_code="FOUNDER_UPLOAD_REVIEW",
+                        reason=(
+                            "Document looks addressed to another company or a personal "
+                            "individual — saved for your review because you chose this file."
+                        ),
+                        warnings=("BUYER_MATCH_UNCERTAIN",),
+                    )
                 return _decision(
                     action="skip",
                     document_kind=selected_kind,
@@ -764,7 +830,25 @@ _GENERIC_HSN_SAC_CODES = frozenset(
 _EXPLICIT_SEC_17_5_RE = re.compile(
     r"\b(?:restaurants?|cafes?|food(?!\s*[-]?\s*grade\b)|lunch|dinner|breakfast|"
     r"zomato|swiggy|catering|beverages?|club membership|gym|health club|"
-    r"personal travel|motor car|beauty treatment|dine[- ]?in)\b",
+    r"personal travel|motor car|beauty treatment|dine[- ]?in|"
+    r"uber|ola cabs?|taxi|cab (?:rides?|hire|booking)|car rental|rent[- ]a[- ]cab)\b",
+    re.IGNORECASE,
+)
+
+_BUYER_LINE_RE = re.compile(
+    r"^(?:bill(?:ed)?\s*to|ship(?:ped)?\s*to|sold\s*to|deliver(?:y|ed)?\s*(?:to|address)|buyer|"
+    r"customer|consignee|recipient|client|to)\b",
+    re.IGNORECASE,
+)
+_NEW_BILL_SECTION_RE = re.compile(
+    r"^(?:#|s\.?\s*no|sr\b|invoice|bill\b|date|due|place\s+of|description|particulars|items?\b|"
+    r"services?\b|hsn|sac\b|qty|quantity|rate\b|taxable|sub[\s-]?total|total|amount|cgst|sgst|igst|"
+    r"supplier|vendor|seller|from\b)",
+    re.IGNORECASE,
+)
+_ADDRESS_LINE_RE = re.compile(
+    r"\b(?:road|street|lane|marg|nagar|colony|sector|plot|shop\s+(?:no\.?\s*)?\d+|floor|building|"
+    r"bldg|estate|midc|industrial|opp|opposite|near|chowk|pin\s?code)\b",
     re.IGNORECASE,
 )
 
@@ -915,6 +999,50 @@ def _combined_tax_text(
         )
         if part
     )
+
+
+def _spending_text(
+    *,
+    vendor_name: str,
+    description: str,
+    filename: str,
+    raw_text: str,
+    brand_name: str = "",
+    brand_gstin: str = "",
+) -> str:
+    """The parts of a bill that say who sold it and what was bought.
+
+    The buyer's own name and any address are left out: "Sunrise Food Co, Food Park Road"
+    on a printer's bill does not make it a meal.
+    """
+    kept: list[str] = []
+    buyer_lines_left = 0
+    for raw_line in re.split(r"\n| \| ", raw_text or ""):
+        line = " ".join(raw_line.split())
+        if _BUYER_LINE_RE.match(line):
+            buyer_lines_left = 5
+            continue
+        if buyer_lines_left:
+            if line and not _NEW_BILL_SECTION_RE.match(line):
+                # The buyer's GST number is the last line of the address block.
+                ends_here = re.search(r"\bGST(?:IN)?\b|\b[0-9]{2}[A-Z0-9]{13}\b", line, re.IGNORECASE)
+                buyer_lines_left = 0 if ends_here else buyer_lines_left - 1
+                continue
+            buyer_lines_left = 0
+        if _ADDRESS_LINE_RE.search(line) or (
+            len(brand_gstin) == 15 and brand_gstin.upper() in line.upper()
+        ):
+            continue
+        kept.append(line)
+    text = "\n".join(part for part in (vendor_name, description, filename, *kept) if part)
+    own_name = " ".join((brand_name or "").split())
+    own_stem = re.sub(
+        r"\b(?:private|pvt|limited|ltd|llp|inc|co)\b\.?", " ", own_name, flags=re.IGNORECASE
+    )
+    for name in (own_name, " ".join(own_stem.split())):
+        if len(name) >= 4:
+            text = re.sub(re.escape(name), " ", text, flags=re.IGNORECASE)
+    return text
 
 
 def _detect_foreign_rcm_signals(
@@ -1166,6 +1294,7 @@ def classify_bill_tax_with_decisions(
     total_amount: Decimal = ZERO,
     place_of_supply: str = "",
     filename: str = "",
+    brand_name: str = "",
     brand_gstin: str = "",
     source_doc_id: str = "",
     budget_inr: Decimal = TAX_CLASSIFIER_DEFAULT_BUDGET_INR,
@@ -1185,6 +1314,14 @@ def classify_bill_tax_with_decisions(
         hsn_or_sac=hsn_or_sac,
         filename=filename,
         place_of_supply=place_of_supply,
+    )
+    spending_text = _spending_text(
+        vendor_name=vendor_name,
+        description=description,
+        filename=filename,
+        raw_text=raw_text,
+        brand_name=brand_name,
+        brand_gstin=(brand_gstin or "").strip(),
     )
     has_injection = has_tax_prompt_injection_pattern(combined_text)
     is_non_inr, has_foreign_address = _detect_foreign_rcm_signals(
@@ -1223,7 +1360,7 @@ def classify_bill_tax_with_decisions(
     if not has_injection:
         # Guard 3: authoritative non-generic HSN/SAC fast-path (domestic non-hospitality only).
         if not foreign_signal and norm_currency in {"", "INR"}:
-            if not _HOSPITALITY_CONTRADICTION_RE.search(combined_text):
+            if not _HOSPITALITY_CONTRADICTION_RE.search(spending_text):
                 hsn_match = _match_authoritative_hsn(
                     clean_hsn,
                     has_valid_gstin=has_valid_vendor_gstin,
@@ -1246,7 +1383,7 @@ def classify_bill_tax_with_decisions(
                     )
 
         # Guard 4: exact deterministic vendor rules (no conflicting Sec 17(5) marker).
-        has_sec_marker = _EXPLICIT_SEC_17_5_RE.search(combined_text) is not None
+        has_sec_marker = _EXPLICIT_SEC_17_5_RE.search(spending_text) is not None
         if not has_sec_marker:
             if (
                 has_valid_vendor_gstin
@@ -1312,7 +1449,7 @@ def classify_bill_tax_with_decisions(
                 )
 
         # Guard 5: explicit unambiguous Section 17(5) fast-path only when no goods HSN matched.
-        if _EXPLICIT_SEC_17_5_RE.search(combined_text):
+        if _EXPLICIT_SEC_17_5_RE.search(spending_text):
             return _tax_fast_path_decision(
                 action="needs_review",
                 expense_bucket="food_beverages_or_personal_blocked",
@@ -1334,7 +1471,7 @@ def classify_bill_tax_with_decisions(
         else:
             client = DecisionsClient()
 
-    explicit_sec_marker = _EXPLICIT_SEC_17_5_RE.search(combined_text) is not None
+    explicit_sec_marker = _EXPLICIT_SEC_17_5_RE.search(spending_text) is not None
 
     if client is None or not client.is_enabled():
         if has_injection:
@@ -1716,6 +1853,7 @@ def classify_draft_tax_with_decisions(
     draft: PurchaseBillDraft,
     *,
     raw_text: str = "",
+    brand_name: str = "",
     brand_gstin: str = "",
     budget_inr: Decimal = TAX_CLASSIFIER_DEFAULT_BUDGET_INR,
     no_cache: bool = False,
@@ -1739,6 +1877,7 @@ def classify_draft_tax_with_decisions(
         total_amount=draft.total_amount,
         place_of_supply=draft.place_of_supply,
         filename=draft.filename,
+        brand_name=brand_name,
         brand_gstin=brand_gstin,
         source_doc_id=draft.bill_id,
         budget_inr=budget_inr,

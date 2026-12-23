@@ -23,12 +23,14 @@ from src.paths import get_resource_root
 from typing import Any
 
 from src.engine.gst import (
+    FIVE_CRORE_INR,
     GST_STATE_PREFIX_MAP,
     _is_safe_decimal,
     _q,
     validate_gstin,
     validate_hsn_digits,
 )
+from src.engine.gstr2b import month_year_label
 from src.export.gstn_gstr1 import (
     build_gstn_gstr1_payload,
     infer_gst_rate_pct,
@@ -70,6 +72,7 @@ VALID_SUPPLY_KINDS = frozenset(
         "exp_wop",
         "exempt",
         "nil_rated",
+        "nil_rated_return",
         "non_gst",
     }
 )
@@ -548,7 +551,8 @@ def recompute_ims_to_gstr2b(request: IMSRecomputeRequest) -> IMSRecomputeResult:
             item_warn = ""
             if rec.action == IMSAction.ACCEPT and not rec.books_matched:
                 item_warn = (
-                    f"Accepted unmatched bill {rec.invoice_no} (Rs {inv_tax}): ensure bill is booked in F04/F06."
+                    f"Invoice {rec.invoice_no} (Rs {inv_tax} GST) is in your GST credit file "
+                    "but not among your bills. Add the bill first."
                 )
                 warnings.append(item_warn)
 
@@ -667,6 +671,7 @@ def compute_gstr3b_utilization(
     opening_itc_sgst: Decimal = ZERO,
     table_4a1_import_goods_itc: Decimal = ZERO,
     table_4a4_isd_itc: Decimal = ZERO,
+    table_4a2_import_services_itc: Decimal = ZERO,
 ) -> GSTR3BCashUtilization:
     """Apply Sec 49(5) + Rule 88A IGST-first offset & Sec 49(4) mandatory Cash RCM.
 
@@ -781,6 +786,7 @@ def compute_gstr3b_utilization(
         closing_itc_cgst=rem_c,
         closing_itc_sgst=rem_s,
         table_4a3_rcm_itc=_q(table_4a3_rcm_itc),
+        table_4a2_import_services_itc=_q(table_4a2_import_services_itc),
         table_4a5_eligible_itc=_q(table_4a5_eligible_itc),
         table_4b2_itc_reversal=total_4b2,
         table_4b1_sec_17_5_reversal=_q(table_4b1_sec_17_5_reversal),
@@ -798,6 +804,18 @@ def compute_gstr3b_utilization(
         sgst_itc_used_for_igst=sgst_for_i,
         sgst_itc_used_for_sgst=sgst_for_s,
     )
+
+
+def _outward_kinds_compatible(first: str, second: str) -> bool:
+    if first == second:
+        return True
+    pair = {first, second}
+    return pair in {
+        frozenset({"b2b", "nil_rated"}),
+        frozenset({"b2c", "nil_rated"}),
+        frozenset({"cdnr_credit_note", "nil_rated_return"}),
+        frozenset({"cdnur_credit_note", "nil_rated_return"}),
+    }
 
 
 def _validate_and_aggregate_supply_lines(
@@ -836,18 +854,50 @@ def _validate_and_aggregate_supply_lines(
     exceptions: list[ReconciliationException] = []
     validated_lines: list[GSPOutwardSupplyLine] = []
     prior_batch_docs = frozenset(seen_doc_nos)
-    batch_doc_meta: dict[str, tuple[str, str, str]] = {}
+    batch_doc_meta: dict[str, tuple[str, str]] = {}
+    batch_doc_kinds: dict[str, set[str]] = {}
     batch_doc_splittable: dict[str, bool] = {}
     batch_doc_line_keys: set[tuple[str, str, str]] = set()
     valid_slab_strs = frozenset(
         {"0", "0.1", "0.25", "1", "1.5", "3", "5", "6", "7.5", "12", "18", "28", "40"}
     )
+    hsn_failures: dict[str, dict[str, Any]] = {}
+    hsn_failure_order: list[str] = []
+
+    def _record_hsn_failure(raw_code: str, doc_no: str, *, is_b2b: bool) -> None:
+        code = raw_code.strip()
+        min_digits = 6 if aato_inr > FIVE_CRORE_INR else (4 if is_b2b else 4)
+        if code not in hsn_failures:
+            hsn_failures[code] = {
+                "docs": set(),
+                "min_digits": min_digits,
+            }
+            hsn_failure_order.append(code)
+        info = hsn_failures[code]
+        info["min_digits"] = max(int(info["min_digits"]), min_digits)
+        doc_key = doc_no.strip() or f"blank-{len(info['docs']) + 1}"
+        info["docs"].add(doc_key)
+
+    def _hsn_group_text(code: str, documents: int, min_digits: int) -> str:
+        singular = documents == 1
+        noun = "invoice" if singular else "invoices"
+        verb = "has" if singular else "have"
+        if not code:
+            opening = f"{documents} {noun} {verb} products without a tax code (HSN)."
+        elif code.isascii() and code.isdigit() and len(code) < min_digits:
+            opening = f"{documents} {noun} {verb} products with the short code {code}."
+        else:
+            opening = f"{documents} {noun} {verb} products with the wrong code {code}."
+        if min_digits >= 6:
+            rule = "Brands above Rs 5 crore must show 6 digits."
+        else:
+            rule = "Every invoice needs a valid HSN code."
+        return f"{opening} {rule} Add the codes in To-Do."
 
     for line in lines:
         kind = line.supply_kind.strip().lower()
         doc_key = line.doc_no.strip().upper()
         doc_meta = (
-            kind,
             line.recipient_gstin.strip().upper(),
             line.place_of_supply.strip(),
         )
@@ -885,6 +935,10 @@ def _validate_and_aggregate_supply_lines(
                     batch_doc_meta[doc_key] != doc_meta
                     or not batch_doc_splittable.get(doc_key, False)
                     or not line_splittable
+                    or any(
+                        not _outward_kinds_compatible(existing_kind, kind)
+                        for existing_kind in batch_doc_kinds.get(doc_key, set())
+                    )
                 )
             )
             or line_sig in batch_doc_line_keys
@@ -902,6 +956,7 @@ def _validate_and_aggregate_supply_lines(
             )
             continue
         batch_doc_meta.setdefault(doc_key, doc_meta)
+        batch_doc_kinds.setdefault(doc_key, set()).add(kind)
         batch_doc_splittable[doc_key] = (
             batch_doc_splittable.get(doc_key, True) and line_splittable
         )
@@ -948,8 +1003,19 @@ def _validate_and_aggregate_supply_lines(
             continue
 
         is_export_line = kind in {"exp_wp", "exp_wop"}
+        cdnur_typ = line.cdnur_typ.strip().upper()
+        export_note = (
+            kind
+            in {
+                "cdnur_credit_note",
+                "cdnur_debit_note",
+                "cdnr_credit_note",
+                "cdnr_debit_note",
+            }
+            and cdnur_typ in {"EXPWP", "EXPWOP"}
+        )
         pos = line.place_of_supply.strip()
-        if is_export_line and pos in {"", "96"}:
+        if (is_export_line or export_note) and pos in {"", "96"}:
             pos = "96"
         elif pos not in GST_STATE_PREFIX_MAP:
             exceptions.append(
@@ -973,7 +1039,7 @@ def _validate_and_aggregate_supply_lines(
         i = _q(line.igst)
         ce = _q(line.cess)
 
-        if kind in {"exempt", "nil_rated", "non_gst"}:
+        if kind in {"exempt", "nil_rated", "nil_rated_return", "non_gst"}:
             if c > ZERO or s > ZERO or i > ZERO or ce > ZERO:
                 exceptions.append(
                     ReconciliationException(
@@ -990,23 +1056,15 @@ def _validate_and_aggregate_supply_lines(
                 )
                 continue
             if not validate_hsn_digits(line.hsn_code, aato_inr, is_b2b=False):
-                exceptions.append(
-                    ReconciliationException(
-                        source=source_tag,
-                        code="TABLE12_OUTWARD_HSN_INVALID",
-                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                        bucket=TriageBucket.A,
-                        amount_diff=ZERO,
-                        narration=(
-                            f"Line {line.doc_no} HSN '{line.hsn_code}' violates May 2025 Table 12 "
-                            f"digit rules for AATO Rs {aato_inr}."
-                        ),
-                    )
-                )
+                _record_hsn_failure(line.hsn_code, line.doc_no, is_b2b=False)
                 continue
             if kind == "non_gst":
                 category_totals["nongst_txval"] = _q(
                     category_totals["nongst_txval"] + tx
+                )
+            elif kind == "nil_rated_return":
+                category_totals["nil_exempt_txval"] = _q(
+                    category_totals["nil_exempt_txval"] - tx
                 )
             else:
                 category_totals["nil_exempt_txval"] = _q(
@@ -1087,6 +1145,35 @@ def _validate_and_aggregate_supply_lines(
                     )
                 )
                 continue
+        elif export_note:
+            if c > ZERO or s > ZERO:
+                exceptions.append(
+                    ReconciliationException(
+                        source=source_tag,
+                        code="WRONG_PLACE_OF_SUPPLY_TAX_HEAD",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=_q(c + s),
+                        narration=(
+                            f"Line {line.doc_no}: export credit note cannot charge CGST/SGST."
+                        ),
+                    )
+                )
+                continue
+            if cdnur_typ == "EXPWOP" and i > ZERO:
+                exceptions.append(
+                    ReconciliationException(
+                        source=source_tag,
+                        code="EXPORT_WOP_IGST_FORBIDDEN",
+                        severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                        bucket=TriageBucket.A,
+                        amount_diff=i,
+                        narration=(
+                            f"Line {line.doc_no}: EXPWOP export note cannot charge IGST."
+                        ),
+                    )
+                )
+                continue
         elif seller_state_prefix in GST_STATE_PREFIX_MAP:
             is_intra = pos == seller_state_prefix
             if is_intra and i > ZERO:
@@ -1146,26 +1233,9 @@ def _validate_and_aggregate_supply_lines(
                 continue
 
         if not validate_hsn_digits(line.hsn_code, aato_inr, is_b2b=is_b2b):
-            exceptions.append(
-                ReconciliationException(
-                    source=source_tag,
-                    code="TABLE12_OUTWARD_HSN_INVALID",
-                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                    bucket=TriageBucket.A,
-                    amount_diff=ZERO,
-                    narration=(
-                        f"Line {line.doc_no} HSN '{line.hsn_code}' violates May 2025 Table 12 "
-                        f"digit rules for AATO Rs {aato_inr}."
-                    ),
-                )
-            )
+            _record_hsn_failure(line.hsn_code, line.doc_no, is_b2b=is_b2b)
             continue
 
-        cdnur_typ = line.cdnur_typ.strip().upper()
-        export_note = (
-            kind in {"cdnur_credit_note", "cdnur_debit_note", "cdnr_credit_note", "cdnr_debit_note"}
-            and cdnur_typ in {"EXPWP", "EXPWOP"}
-        )
         if is_export_line:
             category_totals["zero_txval"] = _q(category_totals["zero_txval"] + tx)
             category_totals["zero_igst"] = _q(category_totals["zero_igst"] + i)
@@ -1203,6 +1273,26 @@ def _validate_and_aggregate_supply_lines(
             else line
         )
         validated_lines.append(effective)
+
+    for hsn_code in hsn_failure_order:
+        info = hsn_failures[hsn_code]
+        documents = len(info["docs"])
+        min_digits = int(info["min_digits"])
+        exceptions.append(
+            ReconciliationException(
+                source=source_tag,
+                code="TABLE12_OUTWARD_HSN_INVALID",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=ZERO,
+                narration=_hsn_group_text(hsn_code, documents, min_digits),
+                metadata={
+                    "hsn_code": hsn_code,
+                    "documents": documents,
+                    "min_digits": min_digits,
+                },
+            )
+        )
 
     gstr1_payload = build_gstn_gstr1_payload(
         gstin=gstin,
@@ -1274,6 +1364,29 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
     req_rcm_s = max(ZERO, _q(request.rcm_sgst))
     req_rcm_tax_total = _q(req_rcm_i + req_rcm_c + req_rcm_s)
     raw_rcm_tx = _q(request.rcm_taxable_value)
+    raw_rcm_import_i = (
+        _q(request.rcm_import_services_igst)
+        if _is_safe_decimal(request.rcm_import_services_igst)
+        else ZERO
+    )
+    if (
+        not _is_safe_decimal(request.rcm_import_services_igst)
+        or raw_rcm_import_i < ZERO
+        or raw_rcm_import_i > req_rcm_i
+    ):
+        exceptions.append(
+            ReconciliationException(
+                source="gsp_bridge",
+                code="RCM_IMPORT_SERVICES_EXCEEDS_RCM_IGST",
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                bucket=TriageBucket.A,
+                amount_diff=abs(raw_rcm_import_i),
+                narration=(
+                    f"GST on imported services (Rs {raw_rcm_import_i}) cannot be more than "
+                    f"the reverse-charge IGST on the return (Rs {req_rcm_i})."
+                ),
+            )
+        )
     if (
         not _is_safe_decimal(request.rcm_taxable_value)
         or not _is_safe_decimal(request.rcm_igst)
@@ -1444,21 +1557,9 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
     net_out_s = _q(s_1 + s_1a)
     net_out_i = _q(i_1 + i_1a)
     net_out_cess = _q(cess_1 + cess_1a)
-    if net_out_c < ZERO or net_out_s < ZERO or net_out_i < ZERO:
-        msg = (
-            "Net GSTR-1/1A outward tax liability is negative (Credit Notes exceed outward sales). "
-            "Adjust excess Credit Notes carefully before filing."
-        )
-        exceptions.append(
-            ReconciliationException(
-                source="gsp_bridge",
-                code="NEGATIVE_NET_OUTWARD_LIABILITY",
-                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                bucket=TriageBucket.A,
-                amount_diff=ZERO,
-                narration=msg,
-            )
-        )
+    negative_liability_igst = max(ZERO, _q(-net_out_i))
+    negative_liability_cgst = max(ZERO, _q(-net_out_c))
+    negative_liability_sgst = max(ZERO, _q(-net_out_s))
 
     export_zero_txval = _q(
         cats_1["zero_txval"]
@@ -1487,6 +1588,8 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
     rcm_c = max(ZERO, _q(req_rcm_c + ims_res.ims_rcm_cgst))
     rcm_s = max(ZERO, _q(req_rcm_s + ims_res.ims_rcm_sgst))
     total_rcm_tax = _q(rcm_i + rcm_c + rcm_s)
+    import_services_igst = min(max(ZERO, raw_rcm_import_i), rcm_i)
+    domestic_rcm_igst = _q(rcm_i - import_services_igst)
 
     # Rule 67A strict Nil Return check: ZERO outward/exports/exempt/non-GST/RCM/ITC/4B/4D activity
     is_nil_return = (
@@ -1625,7 +1728,8 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         itc_igst=total_itc_i,
         itc_cgst=total_itc_c,
         itc_sgst=total_itc_s,
-        table_4a3_rcm_itc=total_rcm_tax,
+        table_4a3_rcm_itc=_q(total_rcm_tax - import_services_igst),
+        table_4a2_import_services_itc=import_services_igst,
         table_4a5_eligible_itc=_q(total_4a5_i + total_4a5_c + total_4a5_s),
         table_4b2_reversal=_q(total_4b2_i + total_4b2_c + total_4b2_s),
         table_4b2_igst_reversal=total_4b2_i,
@@ -1644,20 +1748,26 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
 
     combined_lines = list(validated_outward) + list(validated_late)
     inter_sup = compute_table_3_2_inter_sup(combined_lines, seller_prefix)
+    inter_sup_negative_txval = Decimal(
+        str(inter_sup.get("negative_txval", "0.00"))
+    )
+    inter_sup_negative_iamt = Decimal(
+        str(inter_sup.get("negative_iamt", "0.00"))
+    )
 
     gstr3b_payload = build_gstn_gstr3b_payload(
         gstin=gstin,
         ret_period=request.return_period.strip(),
         utilization=util,
-        osup_det_txval=max(ZERO, net_out_tx),
-        osup_det_igst=domestic_output_igst,
-        osup_det_cgst=util.output_cgst,
-        osup_det_sgst=util.output_sgst,
-        osup_det_cess=max(ZERO, net_out_cess),
-        osup_zero_txval=max(ZERO, export_zero_txval),
-        osup_zero_igst=max(ZERO, export_zero_igst),
-        osup_zero_cess=max(ZERO, export_zero_cess),
-        osup_nil_exmp_txval=max(ZERO, nil_exempt_txval),
+        osup_det_txval=net_out_tx,
+        osup_det_igst=net_out_i,
+        osup_det_cgst=net_out_c,
+        osup_det_sgst=net_out_s,
+        osup_det_cess=net_out_cess,
+        osup_zero_txval=export_zero_txval,
+        osup_zero_igst=export_zero_igst,
+        osup_zero_cess=export_zero_cess,
+        osup_nil_exmp_txval=nil_exempt_txval,
         isup_rev_txval=rcm_tx,
         isup_rev_igst=rcm_i,
         isup_rev_cgst=rcm_c,
@@ -1666,8 +1776,10 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         osup_nongst_txval=max(ZERO, nongst_txval),
         inter_sup=inter_sup,
         itc_4a1_impg=GSTR2BTaxHeads(igst=imp_i, cess=imp_cess),
-        itc_4a2_imps=GSTR2BTaxHeads(),
-        itc_4a3_isrc=GSTR2BTaxHeads(igst=rcm_i, cgst=rcm_c, sgst=rcm_s),
+        itc_4a2_imps=GSTR2BTaxHeads(igst=import_services_igst),
+        itc_4a3_isrc=GSTR2BTaxHeads(
+            igst=domestic_rcm_igst, cgst=rcm_c, sgst=rcm_s
+        ),
         itc_4a4_isd=GSTR2BTaxHeads(igst=isd_i, cgst=isd_c, sgst=isd_s),
         itc_4a5_oth=GSTR2BTaxHeads(
             igst=gross_4a5_i, cgst=gross_4a5_c, sgst=gross_4a5_s
@@ -1689,30 +1801,43 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         or gstr1a_required
         or unfiled_late_warning
     )
+    month_label = month_year_label(request.return_period.strip())
     if has_hard:
         state = SafeEndState.HARD_INTEGRITY_BLOCK
         summary = (
-            f"Filing check blocked: fix {sum(1 for e in exceptions if e.severity == SafeEndState.HARD_INTEGRITY_BLOCK)} "
+            f"Filing check blocked for {month_label}: fix "
+            f"{sum(1 for e in exceptions if e.severity == SafeEndState.HARD_INTEGRITY_BLOCK)} "
             "GST rule error(s) before these files can be used."
         )
     elif has_review:
         state = SafeEndState.NEEDS_REVIEW
         summary = (
-            f"GSTR-3B Net Cash To Pay: Rs {util.total_cash_payable} "
-            f"(includes Rs {util.cash_payable_rcm_igst} cash RCM). "
-            + (
-                f"Action Needed: Resolve {ims_res.no_action_risk_count} unrecognized IMS bill(s) before GSTR-3B!"
-                if ims_res.no_action_risk_count > 0
-                else "Review the highlighted items before you file."
-            )
+            f"Your {month_label} GST return needs your check before you file. "
+            f"Cash to pay: Rs {format(util.total_cash_payable, ',.2f')} "
+            f"(includes Rs {format(util.cash_payable_rcm_igst, ',.2f')} you pay yourself under reverse charge)."
         )
+        if ims_res.no_action_risk_count > 0:
+            summary += (
+                f" {ims_res.no_action_risk_count} bill(s) in your GST credit file are not in "
+                "your books yet. Check them before filing."
+            )
+        else:
+            summary += " Review the notes below before you file."
     else:
         state = SafeEndState.AUTO_VERIFIED
-        summary = (
-            f"GSTR-1/3B Verified Cleanly for {request.return_period}: "
-            f"Claimable ITC Rs {util.table_4a5_eligible_itc} + RCM ITC Rs {util.table_4a3_rcm_itc}; "
-            f"Total Cash To Pay Rs {util.total_cash_payable}."
+        credit_used = _q(
+            util.itc_used_on_igst + util.itc_used_on_cgst + util.itc_used_on_sgst
         )
+        summary = (
+            f"Your {month_label} return is ready. "
+            f"You pay Rs {format(util.total_cash_payable, ',.2f')}. "
+            f"Credit used: Rs {format(credit_used, ',.2f')}."
+        )
+        if util.cash_payable_rcm_igst > ZERO:
+            summary += (
+                " GST you pay yourself and claim back: "
+                f"Rs {format(util.cash_payable_rcm_igst, ',.2f')}."
+            )
 
     return GSPFilingPrepareResult(
         safe_end_state=state,
@@ -1735,4 +1860,9 @@ def prepare_gsp_filing_bundle(request: GSPFilingPrepareRequest) -> GSPFilingPrep
         warnings=tuple(warnings),
         exceptions=tuple(exceptions),
         plain_english_summary=summary,
+        negative_liability_igst=_q(negative_liability_igst),
+        negative_liability_cgst=_q(negative_liability_cgst),
+        negative_liability_sgst=_q(negative_liability_sgst),
+        inter_sup_negative_txval=_q(inter_sup_negative_txval),
+        inter_sup_negative_iamt=_q(inter_sup_negative_iamt),
     )

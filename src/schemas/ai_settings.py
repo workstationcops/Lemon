@@ -15,6 +15,7 @@ class AIStatusResponse(BaseModel):
     enabled: bool
     consent_given: bool
     consent_at: str
+    consent_outdated: bool = False
     model_label: str
     monthly_budget_inr: str
     spent_this_month_inr: str

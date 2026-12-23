@@ -286,15 +286,21 @@ def _scenario_w2_honest_filing_and_inbox() -> ScenarioOutcome:
             }
             filing_codes = {e.get("code") for e in body.get("exceptions", [])}
             reasons_blob = "\n".join(body.get("orders_excluded_reasons", []))
+            from src.engine.reconcile_sales import affects_gst_return
+
+            gst_summary_codes = {c for c in summary_codes if affects_gst_return(c)}
             passed = (
                 r_sales.status_code == 422
                 and r_prep.status_code == 422
                 and body.get("safe_end_state") == "needs_review"
                 and "Verified Cleanly" not in body.get("plain_english_summary", "")
                 and body.get("orders_total_count") == 5
-                and body.get("orders_included_count") == 2
-                and all(o in reasons_blob for o in ("#1002", "#1003", "#1004"))
-                and summary_codes.issubset(filing_codes)
+                and body.get("orders_included_count") == 3
+                and all(o in reasons_blob for o in ("#1002", "#1003"))
+                and "#1004" not in reasons_blob
+                and gst_summary_codes.issubset(filing_codes)
+                and "PARTIAL_COD_SPLIT_UNKNOWN" not in filing_codes
+                and bool(body.get("money_notes"))
                 and summary_codes.issubset(inbox_codes)
                 and any(
                     it.get("action_payload", {}).get("code") == "MISSING_BUYER_STATE"
@@ -322,8 +328,9 @@ def _scenario_w2_honest_filing_and_inbox() -> ScenarioOutcome:
                 },
                 alerts=tuple(body.get("orders_excluded_reasons", [])),
                 detail=(
-                    "2 of 5 orders included; missing state, USD order & partial-COD order explained in filing "
-                    "and every open sales exception appeared in To-Do with order IDs and non-zero risk."
+                    "3 of 5 orders included; missing state & USD order explained in filing, "
+                    "partial-COD sale booked as prepaid with its exception in To-Do, and every open "
+                    "sales exception appeared with order IDs and non-zero risk."
                     if passed
                     else f"Honest filing scenario failed: sales={r_sales.status_code} prep={r_prep.status_code}"
                 ),
@@ -422,7 +429,7 @@ def _scenario_w2_nil_and_bad_bill_exports() -> ScenarioOutcome:
             passed = (
                 r_empty.status_code == 422
                 and empty_body.get("safe_end_state") == "needs_review"
-                and "No sales uploaded for this month yet" in empty_body.get("plain_english_summary", "")
+                and "No sales have been uploaded for November 2026 yet" in empty_body.get("plain_english_summary", "")
                 and "Verified Cleanly" not in empty_body.get("plain_english_summary", "")
                 and r_nil.status_code == 200
                 and r_nil.json().get("safe_end_state") == "auto_verified"
@@ -430,15 +437,17 @@ def _scenario_w2_nil_and_bad_bill_exports() -> ScenarioOutcome:
                 and bad.status_code == 422
                 and prep.status_code == 422
                 and pbody.get("safe_end_state") == "needs_review"
-                and "W2-BAD" in "\n".join(pbody.get("excluded_bill_notes", []))
-                and "BILL_ARITHMETIC_MISMATCH" in "\n".join(pbody.get("excluded_bill_notes", []))
+                and "Broken Vendor Pvt Ltd" in "\n".join(pbody.get("excluded_bill_notes", []))
+                and "BAD/1" in "\n".join(pbody.get("excluded_bill_notes", []))
+                and "BILL_ARITHMETIC_MISMATCH" not in "\n".join(pbody.get("excluded_bill_notes", []))
+                and "W2-BAD" not in "\n".join(pbody.get("excluded_bill_notes", []))
                 and tally.status_code == 200
                 and "W2-BAD" in "\n".join(tbody.get("excluded_bill_notes", []))
                 and "Good Vendor Pvt Ltd" in tbody.get("content", "")
                 and "Broken Vendor Pvt Ltd" not in tbody.get("content", "")
                 and audit_pack.status_code == 200
                 and abody.get("safe_end_state") == "needs_review"
-                and "W2-BAD" in "\n".join(abody.get("warnings", []))
+                and "Broken Vendor Pvt Ltd" in "\n".join(abody.get("warnings", []))
             )
             return ScenarioOutcome(
                 feature_id="F13",
@@ -677,7 +686,7 @@ def _scenario_w2_bill_ai_fx_and_full_edit_ui() -> ScenarioOutcome:
                         "orders_included_count",
                         "orders_excluded_reasons",
                         "excluded_bill_notes",
-                        "orders included in this return",
+                        "orders are in this return",
                         "safe_end_state === 'auto_verified'",
                     )
                 )

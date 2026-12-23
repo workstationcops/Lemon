@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import app, set_workspace_store
 from src.db.base import _stored_draft
 from src.db.store import WorkspaceStore
@@ -85,6 +86,9 @@ def verify(
         booking_date=BOOKING_DATE,
         today=today,
     )
+
+
+setUpModule = hold_december_2026
 
 
 class TestShipBillsCore(unittest.TestCase):
@@ -561,6 +565,29 @@ class TestShipBillsCore(unittest.TestCase):
         self.assertTrue(blocked_sac.sec_17_5_blocked)
         self.assertEqual(blocked_sac.eligible_goods_itc, ZERO)
         self.assertEqual(blocked_sac.eligible_services_itc, ZERO)
+
+    def test_28_courier_bill_that_names_food_parcels_stays_a_courier_bill(self) -> None:
+        def category(vendor: str, *, hsn: str = "") -> tuple[ExpenseCategory, bool]:
+            result = verify_and_book_purchase_bill(
+                PurchaseBillDraft(
+                    bill_id="C-1",
+                    vendor_name=vendor,
+                    description="Courier charges for food parcels",
+                    hsn_or_sac=hsn,
+                    invoice_no="C/1",
+                    invoice_date=date(2026, 12, 5),
+                    taxable_value=Decimal("1000.00"),
+                    total_amount=Decimal("1000.00"),
+                )
+            )
+            return result.category, result.sec_17_5_blocked
+
+        self.assertEqual(category("Delhivery Limited"), (ExpenseCategory.LOGISTICS_SERVICE, False))
+        self.assertEqual(
+            category("Fast Movers", hsn="996511"), (ExpenseCategory.LOGISTICS_SERVICE, False)
+        )
+        self.assertEqual(category("Zomato Logistics"), (ExpenseCategory.BLOCKED_SEC_17_5, True))
+        self.assertEqual(category("Annapurna Caterers"), (ExpenseCategory.BLOCKED_SEC_17_5, True))
 
     def test_22_landlord_with_is_rcm_hint_stays_domestic_rent(self) -> None:
         res = verify(
@@ -1265,13 +1292,15 @@ class TestShipBillsApiAndInbox(unittest.TestCase):
 
         bev_item = items["bill-INBOX-BEV"]
         self.assertEqual(
-            bev_item["title"], "Save Kerala Beverages LLP as a normal expense"
+            bev_item["title"], "Is the Kerala Beverages LLP bill food or personal use?"
         )
+        self.assertEqual(bev_item["action_kind"], "acknowledge_blocked")
+        self.assertEqual(bev_item["action_label"], "Yes, save without GST credit")
         self.assertEqual(
             bev_item["action_payload"]["choices"],
             [
                 {
-                    "label": "Save as normal expense",
+                    "label": "Yes, save without GST credit",
                     "body": {"founder_approved": True},
                 },
                 {

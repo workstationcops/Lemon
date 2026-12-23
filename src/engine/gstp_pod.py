@@ -1,4 +1,4 @@
-"""Deterministic Salaried 2-GSTP Pod Workbench & Shopify Policy 1.2.1 Isolation Engine (F11).
+"""Deterministic Salaried 2-GSTP Pod Workbench & Shopify Policy 1.2.1 Isolation Engine.
 
 Pure symbolic Python + Decimal engine (zero AI/HTTP imports, zero floats):
 - Shopify Policy 1.2.1 billing isolation (Tier 1 App Store ONLY uses Shopify Billing API;
@@ -48,8 +48,8 @@ ALLOWED_POD_TASKS: dict[PodTaskType, tuple[str, str]] = {
         "Permitted inside Pod: tracks supplier 2B/IMS status & issues WhatsApp follow-ups before the 14th.",
     ),
     PodTaskType.TDS_194C_26Q_PREP: (
-        "Income Tax Sec 194C & Form 26Q Prep",
-        "Permitted inside Pod: computes monthly 2% Meta India TDS & prepares Form 26Q/16A working files.",
+        "Income Tax Sec 194C & Form 140 (earlier Form 26Q) Prep",
+        "Permitted inside Pod: computes monthly 2% Meta India TDS & prepares Form 140 (earlier Form 26Q)/Form 131 (earlier Form 16A) working files.",
     ),
     PodTaskType.REG01_DOC_PREFLIGHT_ASSIST: (
         "CGST Rule 83(8) & CBIC Inst. 03/2025",

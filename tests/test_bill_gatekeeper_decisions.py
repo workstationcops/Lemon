@@ -20,6 +20,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from checks.evals.suites.bill_gatekeeper_eval import (
     GOLDEN_CASES,
     run_offline_eval,
@@ -260,6 +261,9 @@ def _run_mocked(
         decisions_client=client,
     )
     return decision, requests
+
+
+setUpModule = hold_december_2026
 
 
 class _GatewayTestCase(unittest.TestCase):
@@ -1777,7 +1781,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                 item = body["items"][0]
                 self.assertEqual(item["safe_end_state"], "needs_review")
                 self.assertIn("PROMPT_INJECTION_SUSPECTED", item["warnings"])
-                self.assertIn("Prompt-injection suspected", item["plain_english_note"])
+                self.assertIn("please look at it yourself", item["plain_english_note"])
 
                 # Offline deterministic Gmail sync stays clean (no DECISIONS_UNAVAILABLE noise).
                 store.reset_workspace()

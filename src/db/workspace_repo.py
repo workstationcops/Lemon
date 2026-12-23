@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import zipfile
 
+from collections.abc import Sequence
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from io import BytesIO
@@ -18,8 +19,9 @@ from pathlib import Path
 from typing import Any
 
 from src.db.auto_backups import BackupFailedError, find_auto_backup
-from src.db.base import MAX_BACKUP_ZIP_BYTES, ZERO, _new_id, _new_uuid_id, _now_iso
+from src.db.base import MAX_BACKUP_ZIP_BYTES, ZERO, _new_id, _new_uuid_id, _now_iso, read_saved
 from src.db.base import DatabaseCore
+from src.db.gstr2b_check import bills_signature, gstr2b_snapshot, refresh_outdated_gstr2b_check
 from src.db.migrations import DEFAULT_COMPANY_ID, LATEST_SCHEMA_VERSION, create_db_snapshot, date_to_indian_fy, date_to_return_period, get_schema_version, normalize_return_period, run_migrations
 from src.db.sample_company import (
     SAMPLE_BRAND_NAME,
@@ -34,11 +36,13 @@ from src.db.sample_company import (
     is_sample_company,
     sample_brand_profile,
 )
+from src.db.sales_rows import store_sales_order, store_sales_settlement, store_sales_shipment
 from src.engine.gst import _q
 from src.engine.gstr2b import reconcile_gstr2b
 from src.engine.purchase_bills import reconcile_purchase_bill_batch
 from src.ingest.gstr2b_json import parse_gstr2b_json
-from src.schemas import AuditEventRecord, BrandProfile, ChatCitation, ChatMessageRecord, GSTR2BReconResult, PurchaseBillDraft, SafeEndState, SalesReconSummary, StoredPurchaseBill, WorkspaceGSTR2BSnapshot, WorkspaceSalesSnapshot, WorkspaceStateResponse, default_return_period, default_today_ist
+from src.ingest.shopify_csv import normalize_order_id
+from src.schemas import AuditEventRecord, BrandProfile, ChatCitation, ChatMessageRecord, PurchaseBillDraft, RazorpaySettlement, SafeEndState, SalesReconSummary, ShiprocketShipment, ShopifyOrder, StoredPurchaseBill, WorkspaceGSTR2BSnapshot, WorkspaceSalesSnapshot, WorkspaceStateResponse, default_return_period, default_today_ist
 
 
 class WorkspaceRepository:
@@ -122,7 +126,7 @@ class WorkspaceRepository:
                 (company_id,),
             ).fetchone()
         if s_row is not None:
-            summary = SalesReconSummary.model_validate_json(str(s_row["summary_json"]))
+            summary = read_saved(SalesReconSummary, str(s_row["summary_json"]), "sales month")
             sales_snap = WorkspaceSalesSnapshot(
                 run_id=str(s_row["run_id"]),
                 recon_date=date.fromisoformat(str(s_row["recon_date"])),
@@ -152,22 +156,7 @@ class WorkspaceRepository:
                 (company_id,),
             ).fetchone()
         if g_row is not None:
-            recon = GSTR2BReconResult.model_validate_json(str(g_row["recon_json"]))
-            g2b_snap = WorkspaceGSTR2BSnapshot(
-                run_id=str(g_row["run_id"]),
-                return_period=recon.return_period or str(g_row["return_period"]),
-                recipient_gstin=recon.recipient_gstin,
-                safe_end_state=recon.safe_end_state,
-                safe_claimable_itc_table_4a5=_q(recon.safe_claimable_itc_table_4a5),
-                rcm_itc_table_4a3=_q(recon.rcm_itc_table_4a3),
-                at_risk_itc_missing_or_mismatch=_q(recon.at_risk_itc_missing_or_mismatch),
-                ineligible_itc_table_4d1=_q(recon.ineligible_itc_table_4d1),
-                unbooked_only_in_2b_itc=_q(recon.unbooked_only_in_2b_itc),
-                whatsapp_nudges=recon.whatsapp_nudges,
-                plain_english_summary=recon.plain_english_summary,
-                created_at=str(g_row["created_at"]),
-                company_id=str(g_row["company_id"]),
-            )
+            g2b_snap = gstr2b_snapshot(g_row)
 
         chat_rows = conn.execute(
             """
@@ -265,6 +254,9 @@ class WorkspaceRepository:
         return_period: str | None = None,
     ) -> WorkspaceStateResponse:
         norm_period = normalize_return_period(return_period)
+        refresh_outdated_gstr2b_check(
+            self._db, company_id=company_id, return_period=norm_period
+        )
         with self._db._connect() as conn:
             cid = self._db._resolve_company_id(conn, company_id)
             return self.read_workspace_state_conn(
@@ -352,6 +344,8 @@ class WorkspaceRepository:
                 "DELETE FROM electronic_credit_ledger_opening WHERE company_id = ?",
                 "DELETE FROM tds_register_entries WHERE company_id = ?",
                 "DELETE FROM tds_vendor_fy_totals WHERE company_id = ?",
+                "DELETE FROM sales_order_fixes WHERE company_id = ?",
+                "DELETE FROM sales_credit_note_numbers WHERE company_id = ?",
             ):
                 conn.execute(sql, (cid,))
             self._db._set_sample_mode(conn, False, company_id=cid)
@@ -506,6 +500,9 @@ class WorkspaceRepository:
         booking_date: date,
         actor: str,
         now: str,
+        orders: Sequence[ShopifyOrder] = (),
+        shipments: Sequence[ShiprocketShipment] = (),
+        settlements: Sequence[RazorpaySettlement] = (),
     ) -> None:
         for sql in (
             "DELETE FROM purchase_bills WHERE company_id = ?",
@@ -521,6 +518,13 @@ class WorkspaceRepository:
             "DELETE FROM electronic_credit_ledger_opening WHERE company_id = ?",
             "DELETE FROM tds_register_entries WHERE company_id = ?",
             "DELETE FROM tds_vendor_fy_totals WHERE company_id = ?",
+            "DELETE FROM sales_order_fixes WHERE company_id = ?",
+            "DELETE FROM sales_credit_note_numbers WHERE company_id = ?",
+            "DELETE FROM sales_orders WHERE company_id = ?",
+            "DELETE FROM sales_shipments WHERE company_id = ?",
+            "DELETE FROM sales_settlements WHERE company_id = ?",
+            "DELETE FROM bank_recon_runs WHERE company_id = ?",
+            "DELETE FROM marketplace_sales_runs WHERE company_id = ?",
         ):
             conn.execute(sql, (cid,))
 
@@ -585,6 +589,15 @@ class WorkspaceRepository:
         bank_received = _q(bank_net)
         sales_run_id = _new_id("SAL")
         sales_period = date_to_return_period(sales_recon_date)
+        for order in orders:
+            key = normalize_order_id(order.order_id)
+            store_sales_order(conn, cid, sales_period, key, order, now)
+        for shipment in shipments:
+            key = normalize_order_id(shipment.order_id)
+            store_sales_shipment(conn, cid, sales_period, key, shipment, now)
+        for settlement in settlements:
+            key = settlement.entity_id.strip().upper()
+            store_sales_settlement(conn, cid, sales_period, key, settlement, now)
         conn.execute(
             """
             INSERT INTO sales_recon_runs (
@@ -617,6 +630,7 @@ class WorkspaceRepository:
             booking_date=booking_date,
             scope_to_return_period=True,
         )
+        recon = recon.model_copy(update={"bills_signature": bills_signature(conn, cid)})
         g2b_run_id = _new_id("G2B")
         conn.execute(
             """
@@ -651,7 +665,7 @@ class WorkspaceRepository:
                 source="GSTR-2B",
             ),
             ChatCitation(
-                label="Approval Queue",
+                label="Waiting in To-Do",
                 value=f"{batch.needs_review_count} waiting",
                 source="Bill Vault",
             ),
@@ -793,6 +807,9 @@ class WorkspaceRepository:
         sales_summary: SalesReconSummary,
         sales_recon_date: date,
         gstr2b_json: str,
+        orders: Sequence[ShopifyOrder] = (),
+        shipments: Sequence[ShiprocketShipment] = (),
+        settlements: Sequence[RazorpaySettlement] = (),
         booking_date: date | None = None,
         actor: str = "founder",
     ) -> WorkspaceStateResponse:
@@ -831,6 +848,9 @@ class WorkspaceRepository:
                 booking_date=effective_booking_date,
                 actor=actor,
                 now=now,
+                orders=orders,
+                shipments=shipments,
+                settlements=settlements,
             )
         return self.get_workspace_state(company_id=resolved_cid)
 
@@ -1050,6 +1070,13 @@ class WorkspaceRepository:
             ),
             "tds_register_entries": "SELECT COUNT(*) FROM tds_register_entries",
             "tds_vendor_fy_totals": "SELECT COUNT(*) FROM tds_vendor_fy_totals",
+            "sales_orders": "SELECT COUNT(*) FROM sales_orders",
+            "sales_shipments": "SELECT COUNT(*) FROM sales_shipments",
+            "sales_settlements": "SELECT COUNT(*) FROM sales_settlements",
+            "bank_recon_runs": "SELECT COUNT(*) FROM bank_recon_runs",
+            "marketplace_sales_runs": "SELECT COUNT(*) FROM marketplace_sales_runs",
+            "sales_order_fixes": "SELECT COUNT(*) FROM sales_order_fixes",
+            "sales_credit_note_numbers": "SELECT COUNT(*) FROM sales_credit_note_numbers",
         }
         counts: dict[str, int] = {}
         for table, sql in count_queries.items():

@@ -7,6 +7,7 @@ import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
+import {StatusText} from '../../components/StatusText';
 import {CADetailsDisclosure} from '../../components/CADetailsDisclosure';
 import {apiGet, apiPost} from '../../lib/api';
 import type {BrandProfile} from '../../lib/types';
@@ -152,7 +153,7 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
               discount traps. Lemon never changes your store without your click.
             </Text>
           </VStack>
-          <StatusDot
+          <StatusText
             variant={diffs.length > 0 ? 'warning' : 'neutral'}
             label={diffs.length > 0 ? `${diffs.length} updates` : 'Ready'}
           />

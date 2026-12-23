@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from checks.fixed_day import hold_december_2026
 from src.api.main import (
     app,
     clear_workspace_store_cache,
@@ -175,6 +176,9 @@ def _make_legacy_v0_db(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+setUpModule = hold_december_2026
 
 
 class TestA1SQLiteDurability(unittest.TestCase):
