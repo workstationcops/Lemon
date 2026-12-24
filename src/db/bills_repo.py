@@ -1400,7 +1400,10 @@ class BillsRepository:
         company_id: str | None = None,
         actor: str = "founder",
     ) -> tuple[int, WorkspaceStateResponse]:
-        """Remove unapproved failed/blocked/invalid Gmail or zero-value bill imports cleanly."""
+        """Remove unapproved imports without a readable amount, and the brand's own sales invoices.
+
+        A stopped bill that has an amount stays in To-Do: only the founder decides about it.
+        """
         now = _now_iso()
         removed_ids: list[str] = []
         resolved_cid = DEFAULT_COMPANY_ID
@@ -1443,10 +1446,6 @@ class BillsRepository:
                     (len(own_gstin) == 15 and draft.vendor_gstin.strip().upper() == own_gstin)
                     or (len(clean_brand) >= 4 and vname.lower().startswith(clean_brand))
                 )
-                is_blocked_gmail = (
-                    draft.source.value == "gmail_sync"
-                    and state == SafeEndState.HARD_INTEGRITY_BLOCK.value
-                )
                 if (
                     (tot <= ZERO and state == SafeEndState.HARD_INTEGRITY_BLOCK.value)
                     or (
@@ -1455,7 +1454,6 @@ class BillsRepository:
                         in {"gemini_error_fallback", "offline_vision_stub", "empty_input"}
                     )
                     or (tot <= ZERO and not vname)
-                    or is_blocked_gmail
                     or is_own_sales_gmail
                 ):
                     removed_ids.append(bid)

@@ -9,11 +9,11 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {ChatBubbleLeftRightIcon, ChevronRightIcon} from '@heroicons/react/24/outline';
+import {ChevronRightIcon} from '@heroicons/react/24/outline';
 import {LemonMark} from '../components/LemonMark';
 import {RouteLoader} from '../components/RouteLoader';
 import {getMonthlyDashboard} from '../lib/api';
-import {formatDay, formatInr, formatMonth, plainText} from '../lib/constants';
+import {formatDay, formatInr, monthOfDay, plainText} from '../lib/constants';
 import type {
   FounderInboxResponse,
   MonthlyCashMetricPoint,
@@ -32,30 +32,30 @@ interface HomePageProps {
   inbox: FounderInboxResponse;
   workspace: WorkspaceStateResponse;
   activeReturnPeriod: string;
-  isChatOpen: boolean;
   onOpenTodo: (itemId?: string) => void;
   /** The month's GST return, at one of its three steps. */
   onOpenFiling: (step: number) => void;
   onOpenMoney: () => void;
+  /** The bills Lemon booked by itself, with the reasons and Undo. */
+  onOpenBooked: () => void;
   onOpenConnections: () => void;
-  onOpenChat: () => void;
   onSelectCloseStep: (step: MonthlyCloseStep) => void;
   onAddFiles: () => void;
 }
 
-function dueSentence(dashboard: MonthlyDashboardResponse, month: string): string {
+function dueSentence(dashboard: MonthlyDashboardResponse): string {
   const day = formatDay(dashboard.gst_due_date);
   const left = dashboard.gst_days_left;
   if (!day || left === null || left === undefined) {
     return '';
   }
   if (left < 0) {
-    return `GST for ${month} was due on ${day}.`;
+    return `GST was due on ${day}.`;
   }
   if (left === 0) {
-    return `GST for ${month} is due today.`;
+    return 'GST is due today.';
   }
-  return `GST for ${month} is due on ${day}, in ${left} ${left === 1 ? 'day' : 'days'}.`;
+  return `GST is due on ${day}, in ${left} ${left === 1 ? 'day' : 'days'}.`;
 }
 
 function hasMoney(amount: string | undefined): amount is string {
@@ -93,12 +93,11 @@ export function HomePage({
   inbox,
   workspace,
   activeReturnPeriod,
-  isChatOpen,
   onOpenTodo,
   onOpenFiling,
   onOpenMoney,
+  onOpenBooked,
   onOpenConnections,
-  onOpenChat,
   onSelectCloseStep,
   onAddFiles,
 }: HomePageProps) {
@@ -123,11 +122,14 @@ export function HomePage({
     };
   }, [activeReturnPeriod, workspace]);
 
-  const month = formatMonth(activeReturnPeriod);
   const shown = dashboard?.active_return_period === activeReturnPeriod ? dashboard : null;
   const pending = inbox.snapshot.pending_count;
   const toCheck = inbox.items.filter((item) => item.category !== 'deadline');
   const nextItems = toCheck.slice(0, SHOWN_ITEMS);
+  const bookedByLemon = workspace.verified_bills.filter(
+    (bill) =>
+      bill.result.auto_booked_reason && monthOfDay(bill.result.invoice_date) === activeReturnPeriod,
+  ).length;
   const hasBooks =
     workspace.total_bills > 0 || (workspace.available_return_periods ?? []).length > 0;
 
@@ -184,14 +186,6 @@ export function HomePage({
       onClick={onAddFiles}
     />
   );
-  const askButton = !isChatOpen && (
-    <Button
-      label="Ask Lemon"
-      variant="ghost"
-      icon={<Icon icon={ChatBubbleLeftRightIcon} size="sm" />}
-      onClick={onOpenChat}
-    />
-  );
 
   return (
     <Layout
@@ -218,7 +212,6 @@ export function HomePage({
                       variant="secondary"
                       onClick={onOpenConnections}
                     />
-                    {askButton}
                   </HStack>
                 }
               />
@@ -233,14 +226,25 @@ export function HomePage({
                       : 'Nothing needs a check'}
                   </Heading>
                   <Text color="secondary">
-                    {(shown && dueSentence(shown, month)) || `Your books for ${month}.`}
+                    {(shown && dueSentence(shown)) || 'Your books for this month.'}
                   </Text>
                 </VStack>
-                <HStack gap={2} wrap="wrap">
-                  {askButton}
-                  {addFilesButton}
-                </HStack>
+                {addFilesButton}
               </HStack>
+
+              {bookedByLemon > 0 && (
+                <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                  <Text>
+                    Lemon booked {bookedByLemon} {bookedByLemon === 1 ? 'bill' : 'bills'} for you.
+                  </Text>
+                  <Button
+                    label="See why, or undo"
+                    variant="ghost"
+                    size="sm"
+                    onClick={onOpenBooked}
+                  />
+                </HStack>
+              )}
 
               {nextItems.length > 0 && (
                 <VStack gap={2}>
@@ -286,7 +290,7 @@ export function HomePage({
               {shown && (
                 <>
                   <VStack gap={2}>
-                    <Heading level={3}>Your money in {month}</Heading>
+                    <Heading level={3}>Your money this month</Heading>
                     <Grid columns={{minWidth: 200, max: 3}} gap={3} align="stretch" width="100%">
                       {moneyCards(shown.current_metrics).map((card) => (
                         <ClickableCard

@@ -358,7 +358,6 @@ class TestScreensDoNotInventFacts(unittest.TestCase):
 
     def test_no_made_up_values_in_the_helpers(self) -> None:
         sources = "".join(p.read_text(encoding="utf-8") for p in sorted(HELPERS.glob("*.ts*")))
-        sources += self._read("pages", "HelpersTab.tsx")
         for banned in (
             "610910",
             "330499",
@@ -390,8 +389,8 @@ class TestScreensDoNotInventFacts(unittest.TestCase):
         self.assertNotIn("allow-scripts", source)
 
     def test_helper_list_uses_plain_words(self) -> None:
-        source = self._read("pages", "HelpersTab.tsx")
-        rows = source[source.index("const HELPER_ROWS") : source.index("export function HelpersTab")]
+        source = self._read("features", "helpers", "MoreTools.tsx")
+        rows = source[source.index("const MORE_TOOLS") : source.index("export function MoreTools")]
         for banned in ("ROC", "HSN", "E-Invoice", "high-growth"):
             self.assertNotIn(banned, rows, banned)
 

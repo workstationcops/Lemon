@@ -1,4 +1,4 @@
-"""Ship-readiness scenarios: whole months, supplier credit notes and TDS without logging."""
+"""Ship-readiness scenarios: whole months, TDS without logging, one answer for several bills."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from checks.evals.suites.whole_month import add_folder, empty_lemon, run_email_m
 from checks.fixed_day import today_is
 from checks.made_up_month import ANSWERS, pages, recorded_answers
 from checks.scenario_types import ScenarioOutcome
+from src.api.books_mark import BOOKS_MARK_HEADER
+from src.schema import PurchaseBillDraft
 
 
 def _outcome(
@@ -77,8 +79,65 @@ def scenario_live_tds_and_undo() -> ScenarioOutcome:
     )  # fmt: skip
 
 
+def scenario_one_answer_for_several_bills() -> ScenarioOutcome:
+    """One yes settles every ticked dinner, never another question, and open pages hear of it."""
+    wrong: list[str] = []
+    dinners = {
+        "Hill Station Diner": "27AABCG5544H1ZM",
+        "Harbour Cafe": "27AABCP3322K1ZI",
+        "Coast Kitchen": "27AAFFR3304G1ZH",
+    }
+    with today_is(date(2026, 12, 20)), empty_lemon() as (store, client, _):
+        for number, (name, gstin) in enumerate(dinners.items()):
+            store.save_purchase_bill(
+                PurchaseBillDraft(
+                    vendor_name=name,
+                    vendor_gstin=gstin,
+                    invoice_no=f"D/{number}",
+                    invoice_date=date(2026, 12, 14),
+                    hsn_or_sac="996331",
+                    description="Dinner",
+                    sec_17_5_hint=True,
+                    taxable_value=Decimal("1000.00"),
+                    cgst=Decimal("25.00"),
+                    sgst=Decimal("25.00"),
+                    total_amount=Decimal("1050.00"),
+                    confidence=Decimal("0.98"),
+                    company_on_bill=False,
+                )
+            )
+        reply = client.get("/api/v1/founder/inbox")
+        cards = [one for one in reply.json()["items"] if one["id"].startswith("bill-")]
+        keys = {one["action_payload"].get("question_key", "") for one in cards}
+        if len(cards) != 3 or len(keys) != 1 or "" in keys:
+            wrong.append(f"{len(cards)} cards with {len(keys)} different questions")
+        answered = client.post(
+            "/api/v1/workspace/bills/same-answer",
+            json={
+                "bill_ids": [one["action_payload"]["bill_id"] for one in cards],
+                "question_key": next(iter(keys), "") or "none",
+                "answer": "Yes, save without GST credit",
+            },
+        )
+        if len(answered.json().get("booked_bill_ids", [])) != 3:
+            wrong.append(f"One yes booked {answered.json()}")
+        if answered.headers.get(BOOKS_MARK_HEADER) == reply.headers.get(BOOKS_MARK_HEADER):
+            wrong.append("An open page is not told that the books changed")
+        credit = sum(
+            bill.result.eligible_goods_itc + bill.result.eligible_services_itc
+            for bill in store.get_workspace_state().verified_bills
+        )
+        if credit != 0:
+            wrong.append(f"Dinners gave Rs {credit} GST credit")
+    return _outcome(
+        "F06", "CALM-1", "One answer settles every bill with the same question", wrong,
+        "Three dinners were booked with one yes and no GST credit, and open pages were told.",
+    )  # fmt: skip
+
+
 SCENARIOS = [
     ("F04", scenario_messy_folder),
     ("F04", scenario_email_months),
     ("F03", scenario_live_tds_and_undo),
+    ("F06", scenario_one_answer_for_several_bills),
 ]

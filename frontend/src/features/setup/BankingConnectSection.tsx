@@ -12,7 +12,7 @@ import {StatusText} from '../../components/StatusText';
 import {CADetailsDisclosure} from '../../components/CADetailsDisclosure';
 import {apiGet, apiPost, apiUpload, listBankReconRuns} from '../../lib/api';
 import {bankLineHint, isMoneyIn, linesToCheck} from '../../lib/bankLines';
-import {formatDay, formatInr, plainText} from '../../lib/constants';
+import {formatDay, formatIndiaDay, formatInr, plainText} from '../../lib/constants';
 import type {
   BankMissingPayout,
   BankReconRunRecord,
@@ -89,12 +89,9 @@ function statusLabel(state: SafeEndState | null): string {
 }
 
 function runFacts(run: BankReconRunRecord): string {
-  const date = run.created_at ? new Date(run.created_at) : null;
   return [
     run.bank_name,
-    date && !Number.isNaN(date.getTime())
-      ? date.toLocaleDateString('en-IN', {day: 'numeric', month: 'long', year: 'numeric'})
-      : '',
+    run.created_at ? formatIndiaDay(run.created_at) : '',
     `${run.matched_count ?? 0} of ${run.rows_processed ?? 0} lines matched`,
   ]
     .filter(Boolean)
@@ -355,7 +352,7 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
         <HStack gap={2} vAlign="end" wrap="wrap">
           <TextInput
             label="Bank name"
-            placeholder="e.g. HDFC, ICICI, SBI, Axis, Kotak, IDFC"
+            placeholder="For example HDFC"
             value={bankName}
             onChange={setBankName}
             width={200}

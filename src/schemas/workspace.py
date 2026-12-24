@@ -43,6 +43,7 @@ __all__ = [
     "BackupDownloadRequest",
     "WorkspaceBillSaveRequest",
     "WorkspaceBillApproveRequest",
+    "SameAnswerRequest",
     "WorkspaceBulkApproveBillsRequest",
     "ChatAskRequest",
     "ChatAskResponse",
@@ -368,6 +369,16 @@ class WorkspaceBillApproveRequest(BaseModel):
     booking_date: date | None = Field(
         default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
+
+
+class SameAnswerRequest(BaseModel):
+    """One answer for several bills that ask the same question."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bill_ids: tuple[str, ...] = Field(..., min_length=1, max_length=500)
+    question_key: str = Field(..., min_length=1)
+    answer: str = Field(..., min_length=1)
 
 
 class WorkspaceBulkApproveBillsRequest(BaseModel):

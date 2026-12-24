@@ -246,6 +246,12 @@ export function formatDay(isoDate: string | null | undefined): string {
   return `${Number.parseInt(match[3], 10)} ${month.slice(0, 3)} ${match[1]}`;
 }
 
+/** The month a day belongs to, as the menu keeps it: month first, then the year. */
+export function monthOfDay(isoDate: string | null | undefined): string {
+  const match = /^(\d{4})-(\d{2})-\d{2}/.exec((isoDate || '').trim());
+  return match ? `${match[2]}${match[1]}` : '';
+}
+
 /** A saved moment as "5 Dec 2026, 5:16 pm" in the time of this computer. */
 export function formatMoment(isoTime: string): string {
   return new Date(isoTime).toLocaleString('en-IN', {dateStyle: 'medium', timeStyle: 'short'});

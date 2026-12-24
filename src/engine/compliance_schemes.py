@@ -79,17 +79,17 @@ HUNDRED_CRORE = Decimal("1000000000.00")
 _FEATURE_SCREEN_ORDER: tuple[str, ...] = (
     "Money & Tax, Monthly Filing",
     "Money & Tax, Monthly Filing",
-    "Money & Tax, Helpers",
+    "Money & Tax, More tools",
     "To-Do",
     "Money & Tax, Monthly Filing",
     "To-Do",
-    "Money & Tax, Helpers",
-    "Money & Tax, Helpers",
+    "Money & Tax, More tools",
+    "Setup, Connected Accounts",
     "Money & Tax, Monthly Filing",
-    "Money & Tax, Helpers",
-    "Money & Tax, Helpers",
+    "Setup, My CA / CS",
+    "Setup, Upload Files",
     "Money & Tax, Monthly Filing",
-    "Money & Tax, Helpers",
+    "Setup, My CA / CS",
 )
 
 
@@ -1423,7 +1423,7 @@ def evaluate_govt_schemes(req: ComplianceProfileRequest) -> GovtSchemesResult:
             "SCHEME_EXPORT_LUT_RFD11",
             status=SchemeEligibilityStatus.NOT_ELIGIBLE,
             blockers=("Requires active GST registration before Form GST RFD-11 can be filed.",),
-            steps=("Obtain GSTIN first via the REG-01 registration check in Money & Tax, Helpers, then file RFD-11 immediately.",),
+            steps=("Obtain GSTIN first via the REG-01 registration check in Money & Tax, More tools, then file RFD-11 immediately.",),
         )
     elif not has_exports:
         add_scheme(
@@ -1485,7 +1485,7 @@ def evaluate_govt_schemes(req: ComplianceProfileRequest) -> GovtSchemesResult:
                 else ("Udyam active — upload Udyam certificate on IP India while filing Form TM-A.",)
             ),
             steps=(
-                f"1. Register free Udyam (Rs 0) -> 2. Run TM Phonetic Check in Money & Tax, Helpers -> 3. File TM-A at Rs 4,500/class (saving Rs {potential_tm_save}).",
+                f"1. Register free Udyam (Rs 0) -> 2. Run TM Phonetic Check in Money & Tax, More tools -> 3. File TM-A at Rs 4,500/class (saving Rs {potential_tm_save}).",
             ),
         )
 

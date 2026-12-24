@@ -344,10 +344,10 @@ def _build_close_bar(
     first_open = next((s.step_index for s in all_steps if s.status != "done"), 4)
     pct = (done_count * 100) // 5
     if done_count == 5:
-        summary_text = f"{label} is completely closed and ready for your CA."
+        summary_text = "This month is closed and ready for your CA."
     else:
         next_step = all_steps[first_open]
-        summary_text = f"{done_count} of 5 steps done for {label}. Next up: {next_step.step_number}. {next_step.label} ({next_step.detail})."
+        summary_text = f"{done_count} of 5 steps done. Next: {next_step.label} ({next_step.detail})."
 
     return MonthlyCloseBarState(
         return_period=period,

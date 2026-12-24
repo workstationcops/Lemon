@@ -1191,16 +1191,16 @@ class TestB2CAAuditPack(unittest.TestCase):
             self.assertIn("Download Complete CA Audit Pack (.zip)", source, filename)
             self.assertIn("ROC Deadline Tracker & CA Audit Data Room", source, filename)
         setup_source = (pages_dir / "SetupPage.tsx").read_text(encoding="utf-8")
-        features_dir = pages_dir.parent / "features" / "helpers"
-        helper_source = (pages_dir / "HelpersTab.tsx").read_text(encoding="utf-8") + (
-            features_dir / "DeadlinesHelper.tsx"
+        # The due dates stand next to the CA pack in Setup, My CA. The pack has one button there.
+        dates_source = (
+            pages_dir.parent / "features" / "setup" / "DueDatesSection.tsx"
         ).read_text(encoding="utf-8")
-        self.assertIn("Download Complete CA Audit Pack (.zip)", helper_source)
-        self.assertIn("Yearly deadlines and CA pack", helper_source)
+        self.assertIn("<DueDatesSection", setup_source)
+        self.assertNotIn("Download Complete CA Audit Pack (.zip)", dates_source)
         self.assertIn("does not file forms directly on the MCA portal", setup_source)
-        self.assertIn("It does not file with the company register.", helper_source)
+        self.assertIn("It does not file with the company register.", dates_source)
         self.assertNotRegex(
-            setup_source + helper_source,
+            setup_source + dates_source,
             r"(?i)(we|lemon)\s+(file|files|submit|submits)\s+forms\s+directly\s+on\s+mca",
         )
         self.assertIsNotNone(re.search(r"ROC Deadline Tracker", setup_source))

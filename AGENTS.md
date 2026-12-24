@@ -21,6 +21,7 @@ src/
 │   ├── main.py, deps.py, security.py           # FastAPI boundary (200 auto_verified, 422 needs review)
 │   ├── intake.py              # Add files: sorts a batch by contents, saves it, three groups (added, check, skipped)
 │   ├── chat_facts.py          # The saved figures of one month or period for Ask Lemon
+│   ├── books_mark.py          # A mark on every answer; open pages load again when it changes
 │   ├── routers/               # intake, workspace, sales, bills, banking, gstr2b, filing, exports, founder, tds, roc, browser, ai_settings
 │   └── static/                # Compiled from frontend/ (npm run build)
 ├── engine/                    # Deterministic rules
@@ -32,6 +33,7 @@ src/
 │   ├── bank_recon.py, bank_match.py, bank_expected.py, bank_text.py
 │   ├── gsp_bridge.py          # GSTR-1 / GSTR-3B figures from the saved month
 │   ├── founder_inbox.py, inbox_sales.py        # To-Do cards and month snapshot
+│   ├── same_question.py       # Which waiting bills one answer can settle together
 │   └── invoices.py, launch_toolkit.py, browser_playbooks.py, shopify_sync.py, gstp_pod.py
 ├── db/                        # SQLite: base.py (read_saved, _write_tx), migrations.py, *_repo.py, store.py, backups
 ├── ingest/                    # Shopify, Razorpay, Shiprocket, marketplace, bank and GSTR-2B files
@@ -46,6 +48,7 @@ checks/
 ├── feature_acceptance.py, ship_scenarios/      # End-to-end scenarios, one file per area
 ├── made_up_month.py           # An invented brand's month with hand-worked answers: messy folder, 18 emails
 ├── recheck_saved_bills.py     # Today's rules for bills an older Lemon saved (says first, changes with --apply)
+├── screen_check.py            # Every page in a real browser: cut-off text, covered buttons, repeated month
 ├── fixed_day.py               # `today_is(day)`: tests with dated books run on a fixed day
 └── evals/                     # Offline golden evals (k=3) and regression lock; suites/whole_month.py runs whole months
 tests/                         # unittest; test_ship_*.py cover the ship-readiness audit
@@ -72,3 +75,5 @@ tests/                         # unittest; test_ship_*.py cover the ship-readine
 7. **Calm Founder-First Frontend (Astryx Neutral)**:
    - All 13 backend engines (`F01`–`F13`), Gmail sync, and Browser Co-Pilot are surfaced through a calm, vanilla Astryx React UI with 4 destinations (`Home`, `To-Do`, `Money & Tax`, `Setup`) and `Ask Lemon` as a side panel that opens on every page (a full page on narrow windows), built from `frontend/` into `src/api/static/` and served at `http://127.0.0.1:8000` with zero `F01`–`F13` developer jargon on primary surfaces and statutory details tucked inside collapsed CA disclosures.
    - `Home` answers one question: what needs doing now. Show each figure and each month picker in one place only, one main button per screen, and only the field a To-Do card asks about.
+   - `Money & Tax` has three tabs (`This Month`, `Monthly Filing`, `TDS`) and one quiet `More tools` menu. A tool lives where it is used: the Shopify check in `Connected Accounts`, due dates and the CA pack in `My CA / CS`, product tax codes next to `Sales`.
+   - Popups open over the page title and never cover a button. After a change to the screens run `uv run python -m checks.screen_check` (needs Chrome) and get it to 0 problems.

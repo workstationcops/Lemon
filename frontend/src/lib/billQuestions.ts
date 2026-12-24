@@ -50,7 +50,12 @@ export function questionFields(item: FounderInboxItem): string[] {
  * The main button and the other answers of a bill card. "Approve & save" as a second button
  * would save the bill without what is typed on the card, so the main button stands for it.
  */
-export function billAnswers(item: FounderInboxItem): {mainLabel: string; others: BillChoice[]} {
+export function billAnswers(item: FounderInboxItem): {
+  mainLabel: string;
+  /** The answer behind the main button, when it is one of the answers on offer. */
+  mainAnswer: string;
+  others: BillChoice[];
+} {
   const raw = item.action_payload?.choices;
   const choices: BillChoice[] = (Array.isArray(raw) ? raw : []).map((entry) => {
     const choice = entry as {label?: unknown; body?: unknown};
@@ -69,10 +74,22 @@ export function billAnswers(item: FounderInboxItem): {mainLabel: string; others:
   }
   return {
     mainLabel,
+    mainAnswer: isYesCard && yes ? yes.label : '',
     others: choices.filter(
       (choice) => !saysOnlyYes(choice) || (!isYesCard && choice.label !== PLAIN_YES),
     ),
   };
+}
+
+/** The other bills in To-Do that ask the very same question. */
+export function sameQuestionBills(
+  item: FounderInboxItem,
+  items: FounderInboxItem[],
+): FounderInboxItem[] {
+  const key = item.action_payload?.question_key;
+  return key
+    ? items.filter((one) => one.id !== item.id && one.action_payload?.question_key === key)
+    : [];
 }
 
 /** 18% of an amount with two decimals, rounded to the paisa. */

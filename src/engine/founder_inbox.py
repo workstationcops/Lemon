@@ -30,6 +30,7 @@ from src.engine.inbox_sales import (
 )
 from src.engine.inbox_sales import format_inr as _fmt_inr
 from src.engine.purchase_bills import BLOCKED_SAC_CODES, is_clean_bill_for_bulk_approval
+from src.engine.same_question import question_key
 from src.engine.vendor_reminders import (
     build_invoice_email_template,
     india_day,
@@ -388,6 +389,13 @@ def _stopped_or_undone(vendor: str, codes: set[str]) -> tuple[str, str, str, str
     if HELD_CODE in codes:
         return HELD_CODE, f"You took out the {vendor} bill", "approve_bill", "Approve & save"
     return None
+
+
+_DEADLINE_PAGES = {
+    DeadlineCategory.GST: ("open_filing", "Open Monthly Filing"),
+    DeadlineCategory.TDS: ("open_tds", "Open TDS"),
+    DeadlineCategory.ROC_MCA: ("open_roc", "See your due dates"),
+}
 
 
 def _inbox_rank(item: FounderInboxItem) -> int:
@@ -856,6 +864,13 @@ def build_founder_inbox(
         for item in items
     ]
 
+    items = [
+        item.model_copy(update={"action_payload": {**item.action_payload, "question_key": key}})
+        if (key := question_key(item))
+        else item
+        for item in items
+    ]
+
     # 2. Sales and marketplace problems: return cards by month, then money cards over all months
     sales = ws.latest_sales_recon
     if sales_months is None:
@@ -1083,42 +1098,34 @@ def build_founder_inbox(
                     else f"in {dl.days_remaining} days"
                 )
             )
-            target_action = (
-                "open_filing"
-                if dl.category == DeadlineCategory.GST
-                else ("open_roc" if dl.category == DeadlineCategory.ROC_MCA else "open_compliance")
+            target_action, action_label = _DEADLINE_PAGES.get(
+                dl.category, ("open_compliance", "See your due dates")
             )
-            entity_lbl = profile.entity_type.value.replace("_", " ").upper()
             gstin_lbl = profile.brand_gstin.strip() or "Unregistered"
             form_u = dl.form_code.upper()
             if "ADVANCE" in form_u or "advance income tax" in dl.title.lower():
                 clean_action = (
-                    f"Applies to {profile.brand_name} ({entity_lbl}) only if you expect ₹10,000 or "
-                    "more income tax for this year. Skip it if you expect less."
+                    "Pay it only if you expect ₹10,000 or more income tax for this year. "
+                    "Skip it if you expect less."
                 )
             elif "GSTR-1" in form_u:
                 clean_action = (
-                    f"Applies to {profile.brand_name} (GSTIN {gstin_lbl}, {profile.brand_state}). "
                     "Review this month's sales invoices and credit notes in Monthly Filing before submitting."
                 )
             elif "GSTR-3B" in form_u:
                 clean_action = (
-                    f"Applies to {profile.brand_name} (GSTIN {gstin_lbl}, {profile.brand_state}). "
-                    + (
-                        "Review your GST summary, pay the reverse-charge GST in cash, and file your monthly GSTR-3B."
-                        if has_rcm
-                        else "Review your sales tax and purchase credits in Monthly Filing, then pay any net GST due."
-                    )
+                    "Review your GST summary, pay the reverse-charge GST in cash, and file your monthly GSTR-3B."
+                    if has_rcm
+                    else "Review your sales tax and purchase credits in Monthly Filing, then pay any net GST due."
                 )
             elif "IMS" in form_u:
                 clean_action = (
-                    f"Applies to {profile.brand_name}. Accept, hold, or reject supplier bills in Monthly Filing "
+                    "Accept, hold, or reject supplier bills in Monthly Filing "
                     "before the 14th so only valid tax credits flow into your return."
                 )
             else:
                 base_action = re.sub(r"\s+in\s+F\d+\b", "", dl.plain_english_action)
-                base_action = re.sub(r"\s{2,}", " ", base_action).strip()
-                clean_action = f"Applies to {profile.brand_name} ({entity_lbl}): {base_action}"
+                clean_action = re.sub(r"\s{2,}", " ", base_action).strip()
 
             items.append(
                 FounderInboxItem(
@@ -1132,11 +1139,7 @@ def build_founder_inbox(
                     rupee_impact=None,
                     rupee_impact_label=f"{dl.due_date:%d %b %Y}, {days_txt}",
                     action_kind=target_action,
-                    action_label=(
-                        "Open Monthly Filing"
-                        if dl.category == DeadlineCategory.GST
-                        else "Open compliance calendar"
-                    ),
+                    action_label=action_label,
                     action_payload={
                         "due_date": dl.due_date.isoformat(),
                         "return_period": dl.return_period,

@@ -2,7 +2,7 @@ import {useEffect, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
-import {Divider} from '@astryxdesign/core/Divider';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Selector} from '@astryxdesign/core/Selector';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
@@ -64,7 +64,7 @@ export function VendorMemorySection({profile}: VendorMemorySectionProps) {
   async function handleSaveRule() {
     if (!vendorName.trim()) {
       showToast({
-        body: 'Enter a vendor name (for example Swiggy, Landlord, or BlueDart).',
+        body: 'Enter a supplier name (for example Swiggy, Landlord, or BlueDart).',
         type: 'error',
         uniqueID: 'vm-name-req',
       });
@@ -85,7 +85,7 @@ export function VendorMemorySection({profile}: VendorMemorySectionProps) {
     setIsSaving(false);
     if (!res.ok) {
       showToast({
-        body: res.data.error || res.error || 'Could not save vendor memory rule.',
+        body: res.data.error || res.error || 'Could not save this supplier.',
         type: 'error',
         uniqueID: 'vm-save-err',
       });
@@ -121,11 +121,10 @@ export function VendorMemorySection({profile}: VendorMemorySectionProps) {
       <VStack gap={3}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
           <VStack gap={0.5}>
-            <Heading level={4}>Smart Vendor Memory</Heading>
+            <Heading level={4}>Suppliers Lemon knows</Heading>
             <Text type="supporting" color="secondary">
-              Lemon remembers how you treated each supplier last month (like Swiggy = Team meal, no
-              credit; Landlord = Rent + TDS; BlueDart = Courier) and pre-fills it automatically next
-              month.
+              Lemon books the next bill of a supplier the way you answered the last time. Forget one
+              and Lemon asks again.
             </Text>
           </VStack>
           <StatusText
@@ -134,86 +133,14 @@ export function VendorMemorySection({profile}: VendorMemorySectionProps) {
           />
         </HStack>
 
-        <HStack gap={2} vAlign="end" wrap="wrap">
-          <TextInput
-            label="Vendor name"
-            placeholder="e.g. Swiggy, BlueDart, Landlord"
-            value={vendorName}
-            onChange={setVendorName}
-            width={210}
-          />
-          <TextInput
-            label="Vendor GSTIN (optional)"
-            placeholder="15-char GSTIN"
-            value={vendorGstin}
-            onChange={setVendorGstin}
-            width={185}
-          />
-          <TextInput
-            label="Short note"
-            placeholder="e.g. Team meal, no credit"
-            value={friendlyLabel}
-            onChange={setFriendlyLabel}
-            width={210}
-          />
-        </HStack>
-
-        <HStack gap={2} vAlign="end" wrap="wrap">
-          <Selector
-            label="Expense type"
-            options={FOUNDER_CATEGORY_OPTIONS}
-            value={category}
-            onChange={(v) => {
-              if (!v) return;
-              setCategory(v);
-              if (v === 'blocked_sec_17_5') {
-                setClaimCredit(false);
-              }
-            }}
-          />
-          <Selector
-            label="Reverse charge"
-            options={RCM_CHOICE_OPTIONS}
-            value={rcmChoice}
-            onChange={(v) => v && setRcmChoice(v)}
-          />
-          <Selector
-            label="TDS reminder"
-            options={TDS_SECTION_OPTIONS}
-            value={tdsSection}
-            onChange={(v) => setTdsSection(v ?? '')}
-          />
-        </HStack>
-
-        <HStack gap={4} vAlign="center" wrap="wrap">
-          <Switch
-            label="Claim GST credit"
-            value={category === 'blocked_sec_17_5' ? false : claimCredit}
-            isDisabled={category === 'blocked_sec_17_5'}
-            onChange={setClaimCredit}
-          />
-          <Switch
-            label="Auto-confirm clean bills from this vendor"
-            value={autoConfirm}
-            onChange={setAutoConfirm}
-          />
-          <Button
-            label="Save vendor rule"
-            variant="primary"
-            size="sm"
-            isLoading={isSaving}
-            onClick={() => void handleSaveRule()}
-          />
-        </HStack>
-
         {items.length > 0 && (
           <>
-            <Divider />
             <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-              <Text weight="medium">Remembered vendors</Text>
+
               <TextInput
-                label="Filter vendors"
-                placeholder="Search vendor…"
+                label="Search suppliers"
+                isLabelHidden
+                placeholder="Search a supplier…"
                 value={search}
                 onChange={(v) => {
                   setSearch(v);
@@ -249,6 +176,83 @@ export function VendorMemorySection({profile}: VendorMemorySectionProps) {
             </List>
           </>
         )}
+        <Collapsible
+          defaultIsOpen={false}
+          trigger={<Text weight="medium">Add one by hand</Text>}>
+          <VStack gap={3} paddingBlockStart={2}>
+              <HStack gap={2} vAlign="end" wrap="wrap">
+                <TextInput
+                  label="Supplier name"
+                  placeholder="For example Swiggy"
+                  value={vendorName}
+                  onChange={setVendorName}
+                  width={210}
+                />
+                <TextInput
+                  label="GST number (optional)"
+                  placeholder="15 characters"
+                  value={vendorGstin}
+                  onChange={setVendorGstin}
+                  width={185}
+                />
+                <TextInput
+                  label="Short note"
+                  placeholder="e.g. Team meal, no credit"
+                  value={friendlyLabel}
+                  onChange={setFriendlyLabel}
+                  width={210}
+                />
+              </HStack>
+
+              <HStack gap={2} vAlign="end" wrap="wrap">
+                <Selector
+                  label="Expense type"
+                  options={FOUNDER_CATEGORY_OPTIONS}
+                  value={category}
+                  onChange={(v) => {
+                    if (!v) return;
+                    setCategory(v);
+                    if (v === 'blocked_sec_17_5') {
+                      setClaimCredit(false);
+                    }
+                  }}
+                />
+                <Selector
+                  label="Reverse charge"
+                  options={RCM_CHOICE_OPTIONS}
+                  value={rcmChoice}
+                  onChange={(v) => v && setRcmChoice(v)}
+                />
+                <Selector
+                  label="TDS reminder"
+                  options={TDS_SECTION_OPTIONS}
+                  value={tdsSection}
+                  onChange={(v) => setTdsSection(v ?? '')}
+                />
+              </HStack>
+
+              <HStack gap={4} vAlign="center" wrap="wrap">
+                <Switch
+                  label="Claim GST credit"
+                  value={category === 'blocked_sec_17_5' ? false : claimCredit}
+                  isDisabled={category === 'blocked_sec_17_5'}
+                  onChange={setClaimCredit}
+                />
+                <Switch
+                  label="Book clean bills of this supplier without asking"
+                  value={autoConfirm}
+                  onChange={setAutoConfirm}
+                />
+                <Button
+                  label="Save"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isSaving}
+                  onClick={() => void handleSaveRule()}
+                />
+              </HStack>
+          </VStack>
+        </Collapsible>
       </VStack>
     </Card>
   );

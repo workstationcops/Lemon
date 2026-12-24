@@ -324,7 +324,7 @@ WORDING_TABLE: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("how do I add my bank statement", ('Press "Add files" on Home and drop your bank statement',), ("Rs ",)),
     ("where do I enter my GST number", ("Open Setup, then Your Business.",), (BRAND_GSTIN,)),
     ("how do I change my brand name", ("Open Setup, then Your Business.",), ()),
-    ("how to change the HSN of a product", ('then Helpers, and open "Product tax codes".',), ()),
+    ("how to change the HSN of a product", ('press "Product tax codes" next to Sales.',), ("Helpers",)),
     ("where do I put my Gemini key", ('Open Setup, then AI Assistant.',), ()),
     ("how do I take a backup", ('"Backup, Appearance & Sample"',), ()),
     (
@@ -335,7 +335,7 @@ WORDING_TABLE: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("is my data safe", ("Your books are saved on this computer, not on a Lemon server.", "Google"), ()),
     ("what is HSN", ("a number for each kind of product", 'Ask me "GST rate for candles"'), ()),
     ("how much should I pay Cotton Mill", ("Lemon does not track which bills you have paid.",), ()),
-    ("how can I change the GST rate of a product", ('open "Product tax codes".',), ()),
+    ("how can I change the GST rate of a product", ('press "Product tax codes" next to Sales.',), ()),
     ("how can I save GST on sales?", ("Rs 405.00",), ("Add files",)),
     ("how do I set off credit against sales GST", (), ("Add files",)),
     ("when is my December return due", ("GSTR-3B for December 2026 is due on 20 January 2027.",), ()),

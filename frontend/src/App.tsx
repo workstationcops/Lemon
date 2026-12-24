@@ -20,9 +20,11 @@ import {
   getFilingPeriod,
   isValidReturnPeriod,
 } from './lib/constants';
+import {BOOKS_CHANGED_EVENT, latestBooksMark} from './lib/booksMark';
 import {placeOfCloseStep} from './lib/closeSteps';
 import {addFiles, countFiles, describeUpload, type SortedBatch} from './lib/addFiles';
 import {extractDroppedFiles} from './lib/folderIntake';
+import {keepSame} from './lib/keepSame';
 import type {
   AgentTraceStep,
   BrowserTaskView,
@@ -57,6 +59,9 @@ const MoneyAndTaxPage = lazy(() =>
 const SetupPage = lazy(() =>
   import('./pages/SetupPage').then((m) => ({default: m.SetupPage})),
 );
+const HelperDialogs = lazy(() =>
+  import('./features/helpers/HelperDialogs').then((m) => ({default: m.HelperDialogs})),
+);
 const CompanySwitcherDialog = lazy(() =>
   import('./components/CompanySwitcherDialog').then((m) => ({
     default: m.CompanySwitcherDialog,
@@ -75,10 +80,14 @@ const AddFilesDialog = lazy(() =>
 interface AppProps {
   colorMode: 'light' | 'dark';
   onChangeColorMode: (mode: 'light' | 'dark') => void;
+  onMovePage: (corner: {top: number; start: number}) => void;
 }
 
+/** Changes that arrive close together, like the bills of one folder, refresh the page once. */
+const REFRESH_AFTER_MS = 1200;
+
 const NAV_DESTINATIONS: NavDestination[] = ['home', 'ask', 'todo', 'money', 'setup'];
-const MONEY_TABS: MoneyTab[] = ['this_month', 'filing', 'tds', 'helpers'];
+const MONEY_TABS: MoneyTab[] = ['this_month', 'filing', 'tds'];
 const SETUP_SECTIONS: SetupSection[] = [
   'business',
   'connections',
@@ -135,7 +144,7 @@ function buildLemonUrl(
   return `${window.location.pathname}${query ? `?${query}` : ''}`;
 }
 
-export function App({colorMode, onChangeColorMode}: AppProps) {
+export function App({colorMode, onChangeColorMode, onMovePage}: AppProps) {
   const showToast = useToast();
   const [inbox, setInbox] = useState<FounderInboxResponse | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceStateResponse | null>(null);
@@ -148,6 +157,8 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     () => readLemonUrlState().moneyTab,
   );
   const [activeHelper, setActiveHelper] = useState<HelperId | null>(null);
+  const [hasOpenedHelper, setHasOpenedHelper] = useState(false);
+  const [showsBookedByLemon, setShowsBookedByLemon] = useState(false);
   const [setupSection, setSetupSection] = useState<SetupSection>(
     () => readLemonUrlState().setupSection,
   );
@@ -189,7 +200,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
 
+  const shownMarkRef = useRef('');
+
   const refreshState = useCallback(async () => {
+    shownMarkRef.current = latestBooksMark();
     if (!hasLoadedRef.current) {
       setIsBootLoading(true);
       setBootError(null);
@@ -213,8 +227,11 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       showToast({body: errMsg, type: 'error', uniqueID: 'refresh-err'});
       return;
     }
-    setInbox(inboxRes.data);
-    setWorkspace(wsRes.data);
+    // Parts that did not change stay the same objects, so a half-typed form is not emptied.
+    // The workspace itself is always new, because pages load their own figures again with it.
+    setInbox((prev) => keepSame(prev, inboxRes.data));
+    setWorkspace((prev) => ({...keepSame(prev, wsRes.data)}));
+    shownMarkRef.current ||= latestBooksMark();
     if (compRes.ok) {
       setCompaniesData(compRes.data);
     }
@@ -298,6 +315,36 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     }
   }, [deadlineNudges]);
 
+  // The books can change behind the page: another tab, the email fetch or a running upload.
+  useEffect(() => {
+    let timer = 0;
+    const refreshSoon = () => {
+      if (timer || !hasLoadedRef.current) {
+        return;
+      }
+      timer = window.setTimeout(() => {
+        timer = 0;
+        if (latestBooksMark() !== shownMarkRef.current) {
+          void refreshState();
+        }
+      }, REFRESH_AFTER_MS);
+    };
+    const lookAgain = () => {
+      if (document.visibilityState === 'visible' && hasLoadedRef.current) {
+        void apiGet('/api/v1/app/identity');
+      }
+    };
+    window.addEventListener(BOOKS_CHANGED_EVENT, refreshSoon);
+    document.addEventListener('visibilitychange', lookAgain);
+    window.addEventListener('focus', lookAgain);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(BOOKS_CHANGED_EVENT, refreshSoon);
+      document.removeEventListener('visibilitychange', lookAgain);
+      window.removeEventListener('focus', lookAgain);
+    };
+  }, [refreshState]);
+
   function setChatOpen(isOpen: boolean) {
     setIsChatOpen(isOpen);
     window.localStorage.setItem(CHAT_OPEN_KEY, isOpen ? '1' : '0');
@@ -342,6 +389,17 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     setActiveNav('money');
   }
 
+  function openMoney(showsOnlyBooked = false) {
+    setShowsBookedByLemon(showsOnlyBooked);
+    setMoneyTab('this_month');
+    setActiveNav('money');
+  }
+
+  function openHelper(helper: HelperId) {
+    setHasOpenedHelper(true);
+    setActiveHelper(helper);
+  }
+
   function openSetup(section: SetupSection) {
     setSetupSection(section);
     setActiveNav('setup');
@@ -356,8 +414,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     } else if (place.page === 'filing') {
       openFiling(place.step);
     } else {
-      setMoneyTab('this_month');
-      setActiveNav('money');
+      openMoney();
     }
   }
 
@@ -378,8 +435,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       openFiling();
       return;
     }
-    setMoneyTab('this_month');
-    setActiveNav('money');
+    openMoney();
   }
 
   async function handleDismissDeadlineNudge(
@@ -853,11 +909,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         onJumpToNav={handleJumpToNav}
         onOpenSetup={openSetup}
         onOpenFiling={() => openFiling()}
-        onOpenHelper={(helper) => {
-          setMoneyTab('helpers');
-          setActiveHelper(helper);
-          setActiveNav('money');
-        }}
+        onOpenHelper={openHelper}
       />
     </Suspense>
   );
@@ -884,7 +936,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
               onLeaveSample={() => void handleLeaveSample()}
               onRemoveSampleEntries={() => void handleRemoveSampleEntries()}
             />
-            {!isSampleMode && deadlineNudges.length > 0 && (
+            {!isSampleMode && activeNav === 'home' && deadlineNudges.length > 0 && (
               <DeadlineNudgeBanner
                 nudges={deadlineNudges}
                 isDismissing={isDismissingNudge}
@@ -904,8 +956,15 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         }
         chatPanel={isChatBeside ? renderChat(true) : null}
         onToggleChat={handleToggleChat}
+        needsMonth={
+          activeNav === 'home' ||
+          activeNav === 'money' ||
+          (activeNav === 'setup' && setupSection === 'ca')
+        }
+        onMovePage={onMovePage}
         onSelectNav={(dest) => {
           setTodoFocusId('');
+          setShowsBookedByLemon(false);
           setActiveNav(dest);
         }}>
         <Suspense fallback={<RouteLoader label="Opening view…" />}>
@@ -914,15 +973,11 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
               inbox={inbox}
               workspace={workspace}
               activeReturnPeriod={activeReturnPeriod}
-              isChatOpen={isChatBeside}
               onOpenTodo={openTodo}
               onOpenFiling={openFiling}
-              onOpenMoney={() => {
-                setMoneyTab('this_month');
-                setActiveNav('money');
-              }}
+              onOpenMoney={() => openMoney()}
+              onOpenBooked={() => openMoney(true)}
               onOpenConnections={() => openSetup('connections')}
-              onOpenChat={openChat}
               onSelectCloseStep={handleSelectCloseStep}
               onAddFiles={openAddFiles}
             />
@@ -934,12 +989,11 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
           <TodoInboxPage
             inbox={inbox}
             onMutated={refreshState}
-            onJumpToMoneyTab={(tab, helper, returnPeriod) => {
+            onJumpToMoneyTab={(tab, returnPeriod) => {
               if (returnPeriod) {
                 handleChangeReturnPeriod(returnPeriod);
               }
               setMoneyTab(tab);
-              setActiveHelper(helper ?? null);
               setActiveNav('money');
             }}
             onJumpToNav={handleJumpToNav}
@@ -953,19 +1007,19 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         {activeNav === 'money' && (
           <MoneyAndTaxPage
             activeTab={moneyTab}
-            activeHelper={activeHelper}
+            showsBookedByLemon={showsBookedByLemon}
+            isCompact={isChatBeside && isMediumWindow}
             inbox={inbox}
             workspace={workspace}
             activeReturnPeriod={activeReturnPeriod}
             onChangeReturnPeriod={handleChangeReturnPeriod}
             onChangeTab={(tab) => setMoneyTab(tab)}
-            onSelectHelper={(h) => setActiveHelper(h)}
+            onOpenHelper={openHelper}
             onAddFiles={openAddFiles}
             onMutated={refreshState}
             requestedFilingStep={filingStep}
             onClearFilingStep={() => setFilingStep(null)}
             onJumpToNav={handleJumpToNav}
-            onOpenSetup={openSetup}
           />
         )}
 
@@ -981,12 +1035,27 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             onChangeSection={setSetupSection}
             onChangeColorMode={onChangeColorMode}
             onOpenCompanySwitcher={() => setCompanySwitcherOpen(true)}
+            onOpenHelper={openHelper}
             onMutated={refreshState}
             onWorkspaceReplaced={handleWorkspaceReplaced}
           />
           )}
         </Suspense>
       </LemonShell>
+
+      {hasOpenedHelper && (
+        <Suspense fallback={null}>
+          <HelperDialogs
+            profile={inbox.brand_profile}
+            isSampleMode={workspace.seeded}
+            returnPeriod={activeReturnPeriod}
+            openHelper={activeHelper}
+            onClose={() => setActiveHelper(null)}
+            onOpenSetup={openSetup}
+            onMutated={refreshState}
+          />
+        </Suspense>
+      )}
 
       {companySwitcherOpen && (
         <Suspense fallback={null}>
@@ -1035,11 +1104,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             onAddFiles={(files) => void handleDropFiles(files)}
             onMutated={refreshState}
             onOpenTodo={() => openTodo()}
-            onOpenProducts={() => {
-              setMoneyTab('helpers');
-              setActiveHelper('shopify_check');
-              setActiveNav('money');
-            }}
+            onOpenProducts={() => openHelper('shopify_check')}
             onTypeBill={() => {
               setAddFilesOpen(false);
               setBillByHandOpen(true);

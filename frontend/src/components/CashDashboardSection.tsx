@@ -145,12 +145,9 @@ export function CashDashboardSection({
     <Card variant="default" padding={4}>
       <VStack gap={4}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-          <VStack gap={0.5}>
-            <Heading level={3}>Cash &amp; GST Pulse — {current.period_label}</Heading>
-            <Text type="supporting" color="secondary">
-              Track Cash Received vs. Stuck COD vs. Cash GST Due vs. Credit Left across months.
-            </Text>
-          </VStack>
+          <Text type="supporting" color="secondary">
+            Press a month in the chart to open it.
+          </Text>
           <Button
             label={showTable ? 'Hide month table' : 'View month table'}
             variant="ghost"

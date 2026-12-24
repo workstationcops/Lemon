@@ -140,6 +140,22 @@ def _stored_draft(draft_json: str, updated_at: str) -> PurchaseBillDraft:
     return draft.model_copy(update={"received_on": received})
 
 
+# Notes in the history that leave every figure as it is.
+_NOT_THE_BOOKS = (
+    "browser_copilot",
+    "ca_audit_pack",
+    "ca_cs_handoff",
+    "chat",
+    "dir3_kyc",
+    "einvoice_irn",
+    "isd_gstr6",
+    "marketplace_csv_import",
+    "multichannel_recon",
+    "roc_compliance",
+    "workspace_backup",
+)
+
+
 class DatabaseCore:
 
     """Shared SQLite core: constants, helpers, transactions, migrations, and audit primitives."""
@@ -310,6 +326,17 @@ class DatabaseCore:
         return str(lifecycle["action"]) == "workspace_seeded"
 
 
+
+    def books_version(self) -> str:
+        """A mark that is new after every change of the books, so open screens know to refresh."""
+        marks = ", ".join("?" for _ in _NOT_THE_BOOKS)
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT event_id FROM audit_events WHERE entity_type NOT IN ({marks}) "  # noqa: S608
+                "ORDER BY rowid DESC LIMIT 1",
+                _NOT_THE_BOOKS,
+            ).fetchone()
+        return str(row["event_id"]) if row is not None else ""
 
     def _insert_audit(
         self,

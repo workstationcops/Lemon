@@ -2,6 +2,7 @@ import {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
+import {Card} from '@astryxdesign/core/Card';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
 import {FormLayout} from '@astryxdesign/core/FormLayout';
@@ -30,6 +31,7 @@ import {
   SwatchIcon,
 } from '@heroicons/react/24/outline';
 import {AutopilotSection} from '../features/setup/AutopilotSection';
+import {DueDatesSection} from '../features/setup/DueDatesSection';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
 import {forgetRememberedBusiness} from '../features/helpers/shared';
@@ -55,7 +57,6 @@ import {
   INDIAN_STATES,
   TURNOVER_PRESETS,
   formatMoment,
-  formatMonth,
   getCurrentReturnPeriod,
   getLastFinancialYear,
   isCorporateEntity,
@@ -67,6 +68,7 @@ import type {
   CAAuditPackDownloadResult,
   EntityType,
   ErasePreviewResponse,
+  HelperId,
   ResetPreviewResponse,
   SetupSection,
   WorkspaceBackupDownloadResult,
@@ -123,6 +125,7 @@ interface SetupPageProps {
   onChangeSection: (section: SetupSection) => void;
   onChangeColorMode: (mode: 'light' | 'dark') => void;
   onOpenCompanySwitcher: () => void;
+  onOpenHelper: (helper: HelperId) => void;
   onMutated: () => Promise<void>;
   onWorkspaceReplaced: () => Promise<void>;
 }
@@ -151,6 +154,7 @@ export function SetupPage({
   onChangeSection,
   onChangeColorMode,
   onOpenCompanySwitcher,
+  onOpenHelper,
   onMutated,
   onWorkspaceReplaced,
 }: SetupPageProps) {
@@ -791,7 +795,7 @@ export function SetupPage({
 
           <Divider />
 
-          <Suspense fallback={<RouteLoader label="Loading vendor memory…" />}>
+          <Suspense fallback={<RouteLoader label="Loading your suppliers…" />}>
             <VendorMemorySection profile={profile} />
           </Suspense>
         </VStack>
@@ -816,6 +820,24 @@ export function SetupPage({
               onSynced={onMutated}
             />
             <GmailConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
+
+            <Card variant="muted" padding={4}>
+              <VStack gap={3}>
+                <VStack gap={1}>
+                  <Heading level={4}>GST on your Shopify products</Heading>
+                  <Text type="supporting" color="secondary">
+                    Find products in your store with a wrong or missing GST rate.
+                  </Text>
+                </VStack>
+                <HStack>
+                  <Button
+                    label="Check my products"
+                    variant="secondary"
+                    onClick={() => onOpenHelper('shopify_check')}
+                  />
+                </HStack>
+              </VStack>
+            </Card>
           </VStack>
         </Suspense>
       );
@@ -869,11 +891,11 @@ export function SetupPage({
           </VStack>
 
           <VStack gap={3}>
-            <Heading level={4}>Everything for {formatMonth(auditPeriod)}</Heading>
+            <Heading level={4}>Everything for one month</Heading>
             <Text color="secondary">
               Both GST returns, the supplier credit check, sales, payouts and bills, TDS statements,
-              the Tally file and your original bills. For another month, change the month in the menu
-              on the left.
+              the Tally file and your original bills. You get the month you have
+              chosen in Lemon.
             </Text>
             <HStack>
               <Button
@@ -939,6 +961,10 @@ export function SetupPage({
               </Text>
             </VStack>
           </Collapsible>
+
+          <Divider />
+
+          <DueDatesSection profile={profile} isSampleMode={workspace.seeded} />
 
           <Divider />
 

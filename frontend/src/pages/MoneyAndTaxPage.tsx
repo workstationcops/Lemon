@@ -13,6 +13,7 @@ import {
   LayoutHeader,
   VStack,
 } from '@astryxdesign/core/Layout';
+import {Link} from '@astryxdesign/core/Link';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
 import {Divider} from '@astryxdesign/core/Divider';
@@ -23,6 +24,7 @@ import {pixel, proportional, Table} from '@astryxdesign/core/Table';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
+import {useMediaQuery} from '@astryxdesign/core/hooks';
 import {DocumentTextIcon} from '@heroicons/react/24/outline';
 import {
   BillEditForm,
@@ -34,6 +36,7 @@ import {
 } from '../components/BillEditForm';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
+import {MoreTools} from '../features/helpers/MoreTools';
 import {
   apiDelete,
   apiPost,
@@ -47,7 +50,6 @@ import {
   addMoneyStrings,
   formatDay,
   formatInr,
-  formatMonth,
   plainText,
 } from '../lib/constants';
 import {channelLabel} from '../lib/marketplaces';
@@ -60,7 +62,6 @@ import {
   type MonthOverview,
   type MonthlyDashboardResponse,
   type NavDestination,
-  type SetupSection,
   type StoredPurchaseBill,
   type WorkspaceStateResponse,
 } from '../lib/types';
@@ -70,9 +71,6 @@ const MonthlyFilingTab = lazy(() =>
 );
 const TDSTab = lazy(() =>
   import('./TDSTab').then((m) => ({default: m.TDSTab})),
-);
-const HelpersTab = lazy(() =>
-  import('./HelpersTab').then((m) => ({default: m.HelpersTab})),
 );
 const CashDashboardSection = lazy(() =>
   import('../components/CashDashboardSection').then((m) => ({default: m.CashDashboardSection})),
@@ -100,39 +98,43 @@ function isTampered(bill: StoredPurchaseBill): boolean {
 
 interface MoneyAndTaxPageProps {
   activeTab: MoneyTab;
-  activeHelper: HelperId | null;
+  /** Opened from "Lemon booked … bills for you" on Home. */
+  showsBookedByLemon: boolean;
+  /** Little room, because Ask Lemon is open beside the page. */
+  isCompact: boolean;
   inbox: FounderInboxResponse;
   workspace: WorkspaceStateResponse;
   activeReturnPeriod: string;
   onChangeReturnPeriod: (period: string) => void;
   onChangeTab: (tab: MoneyTab) => void;
-  onSelectHelper: (helper: HelperId | null) => void;
+  onOpenHelper: (helper: HelperId) => void;
   /** The step of the GST return to open, when another page asks for one. */
   requestedFilingStep: number | null;
   onClearFilingStep: () => void;
   onAddFiles: () => void;
   onMutated: () => Promise<void>;
   onJumpToNav: (dest: NavDestination) => void;
-  onOpenSetup: (section: SetupSection) => void;
 }
 
 export function MoneyAndTaxPage({
   activeTab,
-  activeHelper,
+  showsBookedByLemon,
+  isCompact,
   inbox,
   workspace,
   activeReturnPeriod,
   onChangeReturnPeriod,
   onChangeTab,
-  onSelectHelper,
+  onOpenHelper,
   requestedFilingStep,
   onClearFilingStep,
   onAddFiles,
   onMutated,
   onJumpToNav,
-  onOpenSetup,
 }: MoneyAndTaxPageProps) {
   const showToast = useToast();
+  const isSmallScreen = useMediaQuery('(max-width: 900px)');
+  const isNarrow = isSmallScreen || isCompact;
   const [selectedBill, setSelectedBill] = useState<StoredPurchaseBill | null>(null);
   const [isEditingBill, setIsEditingBill] = useState(false);
   const [billEditFields, setBillEditFields] = useState<Record<string, string>>(() =>
@@ -148,7 +150,7 @@ export function MoneyAndTaxPage({
   const [loadedMonth, setLoadedMonth] = useState<MonthOverview | null>(null);
   const [monthError, setMonthError] = useState('');
   const [billSearch, setBillSearch] = useState('');
-  const [billStatusFilter, setBillStatusFilter] = useState('all');
+  const [billStatusFilter, setBillStatusFilter] = useState(showsBookedByLemon ? 'by_lemon' : 'all');
   const [billVendorFilter, setBillVendorFilter] = useState('all');
   const [billScope, setBillScope] = useState<'selected_month' | 'all_months'>('selected_month');
   const [dashboard, setDashboard] = useState<MonthlyDashboardResponse | null>(null);
@@ -177,7 +179,6 @@ export function MoneyAndTaxPage({
   }, [activeReturnPeriod, workspace]);
 
   const month = loadedMonth?.period === activeReturnPeriod ? loadedMonth : null;
-  const monthLabel = formatMonth(activeReturnPeriod);
   const monthSales = month?.workspace.latest_sales_recon ?? null;
   type BillTableRow = {bill_id: string; bill: StoredPurchaseBill};
 
@@ -206,6 +207,9 @@ export function MoneyAndTaxPage({
     const q = billSearch.trim().toLowerCase();
     return baseBills
       .filter((bill) => {
+        if (billStatusFilter === 'by_lemon' && !bill.result.auto_booked_reason) {
+          return false;
+        }
         if (billStatusFilter === 'ready' && bill.result.safe_end_state !== 'auto_verified') {
           return false;
         }
@@ -391,7 +395,6 @@ export function MoneyAndTaxPage({
     } else {
       const msg = plainText(res.error) || 'Could not save bill changes yet.';
       setBillEditError(msg);
-      showToast({body: msg, type: 'error', uniqueID: 'bill-err'});
     }
   }
 
@@ -435,25 +438,27 @@ export function MoneyAndTaxPage({
     }
   }
 
-  const columns = [
+  const allColumns = [
     {
       key: 'vendor',
       header: 'Supplier',
       width: proportional(3),
       renderCell: (row: BillTableRow) => (
-        <VStack gap={0} hAlign="start">
-          <Button
-            label={row.bill.result.vendor_name || row.bill_id}
-            variant="ghost"
-            size="sm"
-            onClick={() => openBillDetail(row.bill)}
-          />
+        <VStack gap={0.5}>
+          <Link weight="medium" color="primary" onClick={() => openBillDetail(row.bill)}>
+            {row.bill.result.vendor_name || row.bill_id}
+          </Link>
+          {isNarrow && (
+            <Text type="supporting" color="secondary">
+              {[formatDay(row.bill.result.invoice_date), billStatus(row.bill).label]
+                .filter(Boolean)
+                .join(' · ')}
+            </Text>
+          )}
           {row.bill.result.auto_booked_reason && (
-            <VStack paddingInline={2}>
-              <Text type="supporting" color="secondary">
-                {row.bill.result.auto_booked_reason}
-              </Text>
-            </VStack>
+            <Text type="supporting" color="secondary">
+              {row.bill.result.auto_booked_reason}
+            </Text>
           )}
         </VStack>
       ),
@@ -497,7 +502,7 @@ export function MoneyAndTaxPage({
     {
       key: 'undo',
       header: '',
-      width: pixel(120),
+      width: pixel(104),
       renderCell: (row: BillTableRow) =>
         row.bill.result.safe_end_state === 'auto_verified' && (
           <Button
@@ -511,6 +516,10 @@ export function MoneyAndTaxPage({
         ),
     },
   ];
+  // With little room the date and the status stand under the supplier's name.
+  const columns = isNarrow
+    ? allColumns.filter((column) => column.key !== 'date' && column.key !== 'status')
+    : allColumns;
 
   return (
     <Layout
@@ -523,17 +532,20 @@ export function MoneyAndTaxPage({
               <VStack gap={0.5}>
                 <Heading level={1}>Money &amp; Tax</Heading>
                 <Text type="supporting" color="secondary">
-                  Your sales, bills and GST for {monthLabel}.
+                  Your sales, bills and GST of the month.
                 </Text>
               </VStack>
               <HStack gap={2} vAlign="center" wrap="wrap">
-                <Button
-                  label="Add files"
-                  variant="primary"
-                  size="sm"
-                  icon={<Icon icon="upload" size="sm" />}
-                  onClick={onAddFiles}
-                />
+                <MoreTools onOpenHelper={onOpenHelper} />
+                {activeTab === 'this_month' && (
+                  <Button
+                    label="Add files"
+                    variant="primary"
+                    size="sm"
+                    icon={<Icon icon="upload" size="sm" />}
+                    onClick={onAddFiles}
+                  />
+                )}
               </HStack>
             </HStack>
 
@@ -545,7 +557,6 @@ export function MoneyAndTaxPage({
                 <Tab value="this_month" label="This Month" />
                 <Tab value="filing" label="Monthly Filing" />
                 <Tab value="tds" label="TDS" />
-                <Tab value="helpers" label="Helpers" />
               </TabList>
             </VStack>
           </VStack>
@@ -553,29 +564,18 @@ export function MoneyAndTaxPage({
       }
       content={
         <LayoutContent role="main" padding={5} isScrollable>
-          {monthError && activeTab !== 'helpers' && (
+          {monthError && (
             <VStack paddingBlockEnd={4} maxWidth={960}>
               <Banner status="error" collapsible={false} title={monthError} />
             </VStack>
           )}
 
           {activeTab === 'this_month' && !month && !monthError && (
-            <RouteLoader label={`Loading ${monthLabel}…`} />
+            <RouteLoader label="Loading the month…" />
           )}
 
           {activeTab === 'this_month' && month && (
             <VStack gap={6} maxWidth={960}>
-              {dashboard && dashboard.monthly_series.length > 0 && (
-                <Suspense fallback={null}>
-                  <CashDashboardSection
-                    activePeriod={activeReturnPeriod}
-                    current={dashboard.current_metrics}
-                    series={dashboard.monthly_series}
-                    onSelectPeriod={(period) => onChangeReturnPeriod(period)}
-                  />
-                </Suspense>
-              )}
-
               <Text color="secondary">
                 {month.workspace.latest_gstr2b_recon
                   ? `GST credit you can claim from your suppliers: ${formatInr(
@@ -619,7 +619,7 @@ export function MoneyAndTaxPage({
                   <TextInput
                     label="Search bills"
                     isLabelHidden
-                    placeholder="Search supplier, invoice no., GSTIN, or amount…"
+                    placeholder="Search bills by name, number or ₹"
                     value={billSearch}
                     onChange={setBillSearch}
                     width={280}
@@ -631,6 +631,7 @@ export function MoneyAndTaxPage({
                     options={[
                       {value: 'all', label: 'All statuses'},
                       {value: 'ready', label: 'Booked'},
+                      {value: 'by_lemon', label: 'Booked by Lemon'},
                       {value: 'needs_check', label: 'Needs check'},
                       {value: 'normal_expense', label: 'Normal expense'},
                       {value: 'blocked', label: 'Stopped'},
@@ -643,7 +644,7 @@ export function MoneyAndTaxPage({
                     isLabelHidden
                     size="sm"
                     options={[
-                      {value: 'selected_month', label: `Only ${monthLabel}`},
+                      {value: 'selected_month', label: 'This month'},
                       {value: 'all_months', label: 'All months'},
                     ]}
                     value={billScope}
@@ -673,7 +674,7 @@ export function MoneyAndTaxPage({
                       title={
                         hasActiveBillFilters
                           ? 'No matching bills'
-                          : `No bills for ${monthLabel} yet`
+                          : 'No bills this month yet'
                       }
                       description={
                         hasActiveBillFilters
@@ -705,9 +706,17 @@ export function MoneyAndTaxPage({
 
               <VStack gap={2}>
                 <Divider />
-                <Heading level={3}>Sales</Heading>
+                <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                  <Heading level={3}>Sales</Heading>
+                  <Button
+                    label="Product tax codes"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => onOpenHelper('scale')}
+                  />
+                </HStack>
                 {!monthSales && month.marketplaces.length === 0 && (
-                  <Text color="secondary">No sales added for {monthLabel} yet.</Text>
+                  <Text color="secondary">No sales added this month yet.</Text>
                 )}
                 {monthSales && (
                   <Text color="secondary">
@@ -723,6 +732,21 @@ export function MoneyAndTaxPage({
                   </Text>
                 ))}
               </VStack>
+
+              {dashboard && dashboard.monthly_series.length > 0 && (
+                <Collapsible
+                  defaultIsOpen={false}
+                  trigger={<Text weight="medium">Compare months</Text>}>
+                  <Suspense fallback={null}>
+                    <CashDashboardSection
+                      activePeriod={activeReturnPeriod}
+                      current={dashboard.current_metrics}
+                      series={dashboard.monthly_series}
+                      onSelectPeriod={(period) => onChangeReturnPeriod(period)}
+                    />
+                  </Suspense>
+                </Collapsible>
+              )}
 
               <CADetailsDisclosure
                 details={
@@ -754,19 +778,10 @@ export function MoneyAndTaxPage({
 
           {activeTab === 'tds' && (
             <Suspense fallback={<RouteLoader label="Loading TDS tab…" />}>
-              <TDSTab profile={inbox.brand_profile} onMutated={onMutated} />
-            </Suspense>
-          )}
-
-          {activeTab === 'helpers' && (
-            <Suspense fallback={<RouteLoader label="Opening section…" />}>
-              <HelpersTab
+              <TDSTab
                 profile={inbox.brand_profile}
-                isSampleMode={workspace.seeded}
-                defaultAuditPeriod={activeReturnPeriod}
-                openHelper={activeHelper}
-                onSelectHelper={onSelectHelper}
-                onOpenSetup={onOpenSetup}
+                workspace={workspace}
+                activeReturnPeriod={activeReturnPeriod}
                 onMutated={onMutated}
               />
             </Suspense>

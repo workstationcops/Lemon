@@ -451,12 +451,12 @@ export function AISection() {
             </Text>
           </HStack>
           <Text type="supporting" color="secondary">
-            {status.month_label}: {formatInr(status.spent_this_month_inr)} spent of{' '}
+            {formatInr(status.spent_this_month_inr)} spent of{' '}
             {formatInr(status.monthly_budget_inr)} ({status.calls_this_month} AI calls).{' '}
             {formatInr(status.remaining_inr)} left this month.
           </Text>
           <ProgressBar
-            label={`${status.month_label} AI spending`}
+            label="AI spending this month"
             value={barValue}
             max={barMax}
             hasValueLabel

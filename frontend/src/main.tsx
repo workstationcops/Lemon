@@ -20,6 +20,7 @@ function Root() {
   });
 
   const [isClosed, setIsClosed] = useState(false);
+  const [pageCorner, setPageCorner] = useState({top: 0, start: 0});
   useEffect(() => {
     const onClosed = () => setIsClosed(true);
     window.addEventListener(LEMON_CLOSED_EVENT, onClosed);
@@ -39,12 +40,17 @@ function Root() {
     // Indian dates: 03/12/2026 is 3 December, not 12 March.
     <InternationalizationProvider locale="en-IN">
       <Theme theme={themes[defaultThemeSlug]} mode={colorMode}>
-        <LayerProvider>
+        {/* Popups open over the page title, the one place at the top without buttons. */}
+        <LayerProvider toast={{position: 'topStart', maxVisible: 1, inset: pageCorner}}>
           <AppErrorBoundary>
             {isClosed ? (
               <ClosedScreen />
             ) : (
-              <App colorMode={colorMode} onChangeColorMode={handleChangeColorMode} />
+              <App
+                colorMode={colorMode}
+                onChangeColorMode={handleChangeColorMode}
+                onMovePage={setPageCorner}
+              />
             )}
           </AppErrorBoundary>
         </LayerProvider>

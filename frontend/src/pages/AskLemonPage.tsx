@@ -42,7 +42,6 @@ import {defaultMailPeriodSelection} from '../lib/mailPeriods';
 import {
   answerMarkdown,
   formatInr,
-  formatMonth,
   formatPctFromRate,
   readableSentence,
 } from '../lib/constants';
@@ -487,7 +486,7 @@ export function AskLemonPage({
 
   const density = isPanel ? 'compact' : 'spacious';
   const suggestions = [
-    `How much GST do I owe for ${formatMonth(activeReturnPeriod)}?`,
+    'How much GST do I owe this month?',
     'What needs my approval right now?',
     'Send clean files to my CA',
   ];

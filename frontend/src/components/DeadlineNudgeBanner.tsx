@@ -23,7 +23,7 @@ export function DeadlineNudgeBanner({
   const extraCount = nudges.length - 1;
   const title =
     extraCount > 0
-      ? `${primary.title} (+${extraCount} more upcoming)`
+      ? `${primary.title}. ${extraCount} more coming up`
       : primary.title;
 
   return (
@@ -31,7 +31,6 @@ export function DeadlineNudgeBanner({
       status={primary.severity === 'warning' ? 'warning' : 'info'}
       collapsible={false}
       title={title}
-      description={primary.description}
       endContent={
         <HStack gap={1.5} vAlign="center" wrap="wrap">
           <Button
@@ -41,14 +40,14 @@ export function DeadlineNudgeBanner({
             onClick={() => onAction(primary)}
           />
           <Button
-            label="Snooze 1 day"
+            label="Remind me tomorrow"
             variant="ghost"
             size="sm"
             isDisabled={isDismissing}
             onClick={() => onDismiss(primary.nudge_key, 'snooze_1d')}
           />
           <Button
-            label="Done"
+            label="Already done"
             variant="ghost"
             size="sm"
             isDisabled={isDismissing}

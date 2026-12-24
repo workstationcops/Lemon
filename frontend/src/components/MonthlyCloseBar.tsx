@@ -36,7 +36,7 @@ export function MonthlyCloseBar({
       <VStack gap={3}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
           <VStack gap={0.5}>
-            <Heading level={3}>Monthly Close — {closeBar.period_label}</Heading>
+            <Heading level={3}>Monthly Close</Heading>
             <Text type="supporting" color="secondary">
               {closeBar.summary_text}
             </Text>
@@ -48,7 +48,7 @@ export function MonthlyCloseBar({
                 label={
                   closeBar.ready_for_ca
                     ? 'Open CA pack'
-                    : `Go to ${nextStep.step_number}. ${nextStep.label}`
+                    : `Go to ${nextStep.label}`
                 }
                 variant={isMainAction && !closeBar.ready_for_ca ? 'primary' : 'secondary'}
                 size="sm"
@@ -62,9 +62,9 @@ export function MonthlyCloseBar({
           activeStep={closeBar.active_step_index}
           orientation="horizontal"
           density="compact"
-          label={`Monthly close checklist for ${closeBar.period_label}`}
+          label="Monthly close checklist"
           horizontalOptions={{
-            minimumStepWidth: 120,
+            minimumStepWidth: 144,
             collapsedVariant: 'withLabelAndControls',
           }}
           onStepClick={(idx) => {
@@ -77,7 +77,7 @@ export function MonthlyCloseBar({
             <Step
               key={step.key}
               step={step.step_index}
-              label={`${step.step_number}. ${step.label}`}
+              label={step.label}
               description={step.detail}
               status={stepToStepperStatus(step.status)}
             />

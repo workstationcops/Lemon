@@ -521,7 +521,7 @@ export function MarketplacesConnectSection({
             />
             <Button
               label="Match invoice numbers"
-              variant="primary"
+              variant="secondary"
               size="sm"
               isLoading={extBusy}
               isDisabled={!extCsv || extBusy}

@@ -68,6 +68,9 @@ class WorkspaceStore:
         self.productivity = ProductivityRepository(self._db)
         self.automation = AutomationRepository(self._db)
 
+    def books_version(self) -> str:
+        return self._db.books_version()
+
     @property
     def db_path(self) -> Path:
         return self._db.db_path

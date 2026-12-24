@@ -95,7 +95,7 @@ _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
         (
             _CHANGE,
             r"\bhsn\b|\btax\s+code|\bgst\s+rate\b",
-            'Open Money & Tax, then Helpers, and open "Product tax codes".',
+            'Open Money & Tax and press "Product tax codes" next to Sales.',
         ),
         (
             _CHANGE,

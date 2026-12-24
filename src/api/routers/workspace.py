@@ -22,7 +22,7 @@ from src.api.security import (
 
 from src import secrets as secret_store
 from src.ai.gstr2b_decisions import attach_gstr2b_near_match_suggestions
-from src.api.chat_facts import month_page_state
+from src.api.chat_facts import founder_inbox_for, month_page_state
 from src.db.auto_backups import BackupFailedError, list_auto_backups
 from src.db.backup_crypto import (
     BackupPasswordError,
@@ -38,6 +38,7 @@ from src.engine.gst import FIVE_CRORE_INR, GST_RATE_SLABS_PCT, _q, _q_fx
 from src.engine.gstr2b import reconcile_gstr2b
 from src.engine.monthly_dashboard import build_monthly_dashboard
 from src.engine.reconcile_sales import reconcile_d2c_sales
+from src.engine.same_question import answer_named
 from src.ingest.excel_xlsx import (
     ExcelParseError,
     MAX_XLSX_BYTES,
@@ -71,6 +72,7 @@ from src.schema import (
     GSTR2BReconResult,
     SKUHsnOverrideUpsertRequest,
     SafeEndState,
+    SameAnswerRequest,
     SalesOrderFixRequest,
     SalesProductsUpdateRequest,
     SalesReconRequest,
@@ -1101,6 +1103,39 @@ def approve_workspace_bill_endpoint(
             "safe_end_state": bill_res.safe_end_state.value,
             "bill": bill_res.model_dump(mode="json"),
             "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/bills/same-answer")
+def same_answer_endpoint(payload: SameAnswerRequest) -> JSONResponse:
+    """Give one answer to every named bill that still asks this very question."""
+    cards = {
+        str(card.action_payload.get("bill_id", "")): card
+        for card in founder_inbox_for(get_workspace_store()).items
+        if card.action_payload.get("question_key") == payload.question_key
+    }
+    booked: list[str] = []
+    left: list[str] = []
+    for bill_id in dict.fromkeys(payload.bill_ids):
+        card = cards.get(bill_id)
+        body = answer_named(card, payload.answer) if card is not None else None
+        if body is None:
+            left.append(bill_id)
+            continue
+        answered = approve_workspace_bill_endpoint(
+            bill_id, WorkspaceBillApproveRequest.model_validate(body)
+        )
+        (booked if answered.status_code == 200 else left).append(bill_id)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ok",
+            "safe_end_state": (
+                SafeEndState.NEEDS_REVIEW if left else SafeEndState.AUTO_VERIFIED
+            ).value,
+            "booked_bill_ids": booked,
+            "left_bill_ids": left,
         },
     )
 

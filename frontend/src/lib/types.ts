@@ -8,7 +8,7 @@ export type EntityType =
   | 'opc';
 
 export type NavDestination = 'home' | 'ask' | 'todo' | 'money' | 'setup';
-export type MoneyTab = 'this_month' | 'filing' | 'tds' | 'helpers';
+export type MoneyTab = 'this_month' | 'filing' | 'tds';
 export type SetupSection =
   | 'business'
   | 'connections'
@@ -21,7 +21,6 @@ export type HelperId =
   | 'invoice'
   | 'ads_software'
   | 'launch'
-  | 'schemes_roc'
   | 'portal_copilot'
   | 'scale'
   | 'shopify_check';
@@ -1161,6 +1160,7 @@ export type TDSRegisterEntryRecord = {
 export type Challan281Row = {
   financial_year: string;
   deduction_month: string;
+  return_period: string;
   major_head_code: string;
   major_head_label: string;
   nature_of_payment_code: string;

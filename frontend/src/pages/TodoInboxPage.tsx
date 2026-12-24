@@ -45,11 +45,13 @@ import {BulkApproveDialog} from '../components/BulkApproveDialog';
 import {BillDocumentViewer} from '../components/BillDocumentViewer';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {OrderFixForm} from '../components/OrderFixForm';
+import {SameQuestionList} from '../components/SameQuestionList';
 import {
   ProductCodesForm,
   savedMessage,
 } from '../components/ProductCodesForm';
 import {
+  answerSameQuestion,
   apiDelete,
   apiPost,
   approveCleanBills,
@@ -58,7 +60,12 @@ import {
   lookupFxRate,
   saveCreditChoice,
 } from '../lib/api';
-import {billAnswers, foreignBillText, questionFields} from '../lib/billQuestions';
+import {
+  billAnswers,
+  foreignBillText,
+  questionFields,
+  sameQuestionBills,
+} from '../lib/billQuestions';
 import {formatDay, formatIndiaDay, plainText} from '../lib/constants';
 import {SETUP_ANCHOR_KEY} from '../lib/types';
 import type {
@@ -66,7 +73,6 @@ import type {
   FounderInboxItem,
   FounderInboxResponse,
   FxQuoteResponse,
-  HelperId,
   MoneyTab,
   NavDestination,
   OrderFixKind,
@@ -76,7 +82,7 @@ import type {
 interface TodoInboxPageProps {
   inbox: FounderInboxResponse;
   onMutated: () => Promise<void>;
-  onJumpToMoneyTab: (tab: MoneyTab, helper?: HelperId, returnPeriod?: string) => void;
+  onJumpToMoneyTab: (tab: MoneyTab, returnPeriod?: string) => void;
   onJumpToNav: (dest: NavDestination) => void;
   onOpenSetup: (section: SetupSection) => void;
   onTypeBill: () => void;
@@ -153,6 +159,8 @@ export function TodoInboxPage({
   const [isBusy, setIsBusy] = useState(false);
   const [busyChoice, setBusyChoice] = useState('');
   const [cardError, setCardError] = useState('');
+  // Bills with the same question that the founder took out of this answer.
+  const [leftOutIds, setLeftOutIds] = useState<string[]>([]);
   const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
   const [isBulkApproving, setIsBulkApproving] = useState(false);
   const [batchRemindersOpen, setBatchRemindersOpen] = useState(false);
@@ -231,7 +239,6 @@ export function TodoInboxPage({
             p.extractor_mode === 'gemini_error_fallback' ||
             p.extractor_mode === 'offline_vision_stub' ||
             p.extractor_mode === 'empty_input')) ||
-        (p.source === 'gmail_sync' && p.safe_end_state === 'hard_integrity_block') ||
         isOwnSalesGmail
       );
     }).length;
@@ -316,11 +323,6 @@ export function TodoInboxPage({
       await onMutated();
     } else {
       setCardError(res.error || 'Could not remove bill right now.');
-      showToast({
-        body: res.error || 'Could not remove bill right now.',
-        type: 'error',
-        uniqueID: `todo-del-err-${billId}`,
-      });
     }
   }
 
@@ -339,14 +341,24 @@ export function TodoInboxPage({
     [filteredItems, selectedId],
   );
 
+  const savedFields = billFieldsFromPayload(selectedItem?.action_payload?.bill_fields);
+  const isBillEdited = Object.keys(savedFields).some((key) => editFields[key] !== savedFields[key]);
+  // What is typed on this card belongs to this bill, so then the answer is for this bill alone.
+  const sameQuestion =
+    selectedItem && !isBillEdited ? sameQuestionBills(selectedItem, inbox.items) : [];
+  const answeredTogether = sameQuestion.filter((one) => !leftOutIds.includes(one.id));
+
   /** After a card is done the next one is ready, so a list can be worked through in order. */
-  function selectAfter(itemId: string) {
+  function selectAfter(itemId: string, alsoDone: string[] = []) {
     if (isNarrow) {
       setSelectedId(null);
       return;
     }
     const index = filteredItems.findIndex((it) => it.id === itemId);
-    const next = filteredItems[index + 1] ?? filteredItems[index - 1];
+    const isOpen = (it: FounderInboxItem) => it.id !== itemId && !alsoDone.includes(it.id);
+    const next =
+      filteredItems.slice(index + 1).find(isOpen) ??
+      filteredItems.slice(0, Math.max(index, 0)).reverse().find(isOpen);
     setSelectedId(next ? next.id : null);
   }
 
@@ -385,6 +397,8 @@ export function TodoInboxPage({
       setFxFailed(true);
     }
   }
+
+  useEffect(() => setLeftOutIds([]), [selectedItem?.id]);
 
   useEffect(() => {
     resetRateLookup();
@@ -615,6 +629,7 @@ export function TodoInboxPage({
   async function submitBillBody(
     item: FounderInboxItem,
     body: Record<string, unknown>,
+    answer = '',
   ) {
     const payload = item.action_payload || {};
     const billId = String(payload.bill_id || '');
@@ -629,12 +644,29 @@ export function TodoInboxPage({
       error?: string;
     }>(`/api/v1/workspace/bills/${encodeURIComponent(billId)}/approve`, body);
     if (res.status === 200) {
+      const alsoDone = answer ? answeredTogether : [];
+      const others = alsoDone.length
+        ? await answerSameQuestion(
+            alsoDone.map((one) => String(one.action_payload?.bill_id || '')),
+            String(payload.question_key || ''),
+            answer,
+          )
+        : null;
+      const booked = 1 + (others?.data.booked_bill_ids?.length ?? 0);
+      const left = 1 + alsoDone.length - booked;
       showToast({
-        body: plainText(res.data.bill?.plain_english_summary) || 'Saved and verified in your books.',
+        body: others
+          ? `Saved ${booked} ${booked === 1 ? 'bill' : 'bills'}.${
+              left > 0 ? ` ${left} still ${left === 1 ? 'needs' : 'need'} your check.` : ''
+            }`
+          : `Booked: ${String(payload.vendor_name || 'the bill')}.`,
         type: 'info',
         uniqueID: `bill-ok-${billId}`,
       });
-      selectAfter(item.id);
+      selectAfter(
+        item.id,
+        alsoDone.map((one) => one.id),
+      );
       await onMutated();
       setIsBusy(false);
       return;
@@ -649,10 +681,9 @@ export function TodoInboxPage({
     }
     setCardError(message);
     setIsBusy(false);
-    showToast({body: message, type: 'error', uniqueID: `bill-err-${billId}`});
   }
 
-  async function runChoice(item: FounderInboxItem, choiceBody: unknown) {
+  async function runChoice(item: FounderInboxItem, answer: string, choiceBody: unknown) {
     const body: Record<string, unknown> =
       choiceBody && typeof choiceBody === 'object'
         ? {...(choiceBody as Record<string, unknown>)}
@@ -660,7 +691,7 @@ export function TodoInboxPage({
     if (!('founder_approved' in body)) {
       body.founder_approved = true;
     }
-    await submitBillBody(item, body);
+    await submitBillBody(item, body, answer);
   }
 
   async function runNearMatchDecision(
@@ -682,7 +713,6 @@ export function TodoInboxPage({
       setIsBusy(false);
       const msg = res.data.error || res.error || 'Could not update this invoice match.';
       setCardError(msg);
-      showToast({body: msg, type: 'error', uniqueID: `near-match-err-${item.id}`});
       return;
     }
     showToast({
@@ -748,7 +778,7 @@ export function TodoInboxPage({
           }
         }
       }
-      await submitBillBody(item, body);
+      await submitBillBody(item, body, billAnswers(item).mainAnswer);
       return;
     }
 
@@ -767,15 +797,19 @@ export function TodoInboxPage({
 
     const itemPeriod = typeof p.return_period === 'string' ? p.return_period : '';
     if (item.action_kind === 'review_cod') {
-      onJumpToMoneyTab('this_month', undefined, itemPeriod);
+      onJumpToMoneyTab('this_month', itemPeriod);
       return;
     }
     if (item.action_kind === 'open_filing') {
-      onJumpToMoneyTab('filing', undefined, itemPeriod);
+      onJumpToMoneyTab('filing', itemPeriod);
+      return;
+    }
+    if (item.action_kind === 'open_tds') {
+      onJumpToMoneyTab('tds', itemPeriod);
       return;
     }
     if (item.action_kind === 'open_roc' || item.action_kind === 'open_compliance') {
-      onJumpToMoneyTab('helpers', 'schemes_roc');
+      onOpenSetup('ca');
       return;
     }
     if (item.action_kind === 'open_setup') {
@@ -825,7 +859,11 @@ export function TodoInboxPage({
     const rateLabel = isForeign ? `1 ${currency} in rupees` : 'Exchange rate to rupees';
     const answers = isBillItem
       ? billAnswers(item)
-      : {mainLabel: item.action_label, others: []};
+      : {mainLabel: item.action_label, mainAnswer: '', others: []};
+    const mainLabel =
+      answers.mainAnswer && answeredTogether.length > 0
+        ? `${answers.mainLabel} (${answeredTogether.length + 1} bills)`
+        : answers.mainLabel;
     const askedFields = questionFields(item);
     // A file with hidden orders in it can be removed, never approved or corrected.
     const isTampered = item.action_kind === 'remove_bill';
@@ -980,6 +1018,17 @@ export function TodoInboxPage({
           />
         )}
 
+        {isBillItem && sameQuestion.length > 0 && (
+          <SameQuestionList
+            bills={sameQuestion}
+            tickedIds={answeredTogether.map((one) => one.id)}
+            isDisabled={isBusy}
+            onChangeTicked={(ids) =>
+              setLeftOutIds(sameQuestion.map((one) => one.id).filter((id) => !ids.includes(id)))
+            }
+          />
+        )}
+
         {isBillItem && !isTampered && (
           <Collapsible
             key={`${item.id}-all-fields`}
@@ -1085,7 +1134,7 @@ export function TodoInboxPage({
               ))
             : !hasOwnForm && (
                 <Button
-                  label={answers.mainLabel}
+                  label={mainLabel}
                   variant="primary"
                   isLoading={isBusy}
                   onClick={() => void runPrimaryAction(item)}
@@ -1097,7 +1146,7 @@ export function TodoInboxPage({
               label={choice.label}
               variant="secondary"
               isDisabled={isBusy}
-              onClick={() => void runChoice(item, choice.body)}
+              onClick={() => void runChoice(item, choice.label, choice.body)}
             />
           ))}
           {item.action_kind === 'copy_whatsapp' && typeof p.wa_me_url === 'string' && (
@@ -1275,7 +1324,7 @@ export function TodoInboxPage({
                               label={item.urgency}
                             />
                           }
-                          label={item.title}
+                          label={<Text>{item.title}</Text>}
                           description={
                             <Text type="supporting" color="secondary">
                               {item.rupee_impact_label || plainText(item.plain_reason)}
@@ -1302,7 +1351,7 @@ export function TodoInboxPage({
                       <HStack gap={1} vAlign="center">
                         <Kbd keys="Enter" />
                         <Text type="supporting" color="secondary">
-                          Approve this bill
+                          {answeredTogether.length > 0 ? 'Approve these bills' : 'Approve this bill'}
                         </Text>
                       </HStack>
                     )}

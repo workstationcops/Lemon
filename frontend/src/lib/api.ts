@@ -62,6 +62,7 @@ import type {
   WorkspaceRestoreResponse,
   WorkspaceStateResponse,
 } from './types';
+import {lemonFetch} from './booksMark';
 import {readableSentence} from './constants';
 import {latestRuns} from './marketplaces';
 
@@ -164,7 +165,7 @@ async function ensureCsrfToken(forceRefresh = false): Promise<string> {
     }
   }
   try {
-    const res = await fetch('/api/v1/security/csrf', {headers: {Accept: 'application/json'}});
+    const res = await lemonFetch('/api/v1/security/csrf', {headers: {Accept: 'application/json'}});
     if (!res.ok) {
       return '';
     }
@@ -190,7 +191,7 @@ function isCsrfInvalidResponse(res: Response, raw: unknown): boolean {
 
 export async function apiGet<T = Record<string, unknown>>(path: string): Promise<ApiResult<T>> {
   try {
-    const res = await fetch(path, {headers: {Accept: 'application/json'}});
+    const res = await lemonFetch(path, {headers: {Accept: 'application/json'}});
     const raw = await res.json().catch(() => ({}));
     const unwrapped = unwrapPayload<T>(raw);
     const error = !res.ok && !unwrapped.error ? httpErrorDetail(res.status) : unwrapped.error;
@@ -212,7 +213,7 @@ export async function apiPost<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -251,7 +252,7 @@ export async function apiPut<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -290,7 +291,7 @@ export async function apiPostRaw<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -345,7 +346,7 @@ export async function apiDelete<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'DELETE',
         headers: {
           Accept: 'application/json',
@@ -384,7 +385,7 @@ export async function apiUpload<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'POST',
         headers: token ? {[CSRF_HEADER]: token} : {},
         body: formData,
@@ -424,7 +425,7 @@ export async function apiPostStream<T = Record<string, unknown>>(
 ): Promise<void> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -706,7 +707,7 @@ export async function downloadWorkspaceBackup(
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify({password});
     }
-    return fetch('/api/v1/workspace/backup', {
+    return lemonFetch('/api/v1/workspace/backup', {
       method: 'POST',
       headers,
       ...(body !== undefined ? {body} : {}),
@@ -802,7 +803,7 @@ export async function downloadCompleteCAAuditPack(
   const url = `/api/v1/export/ca-audit-pack/${encodeURIComponent(cleanPeriod)}${query}`;
   let res: Response;
   try {
-    res = await fetch(url, {headers: {Accept: 'application/zip, application/json'}});
+    res = await lemonFetch(url, {headers: {Accept: 'application/zip, application/json'}});
   } catch {
     return {
       ok: false,
@@ -1113,13 +1114,15 @@ export async function downloadTdsExportCsv(
   financialYear: string,
   quarter = '',
   companyId = '',
+  returnPeriod = '',
 ): Promise<{ok: boolean; filename: string; error?: string}> {
   const qs = new URLSearchParams({format: 'csv'});
+  if (returnPeriod) qs.set('return_period', returnPeriod);
   if (financialYear) qs.set('financial_year', financialYear);
   if (quarter) qs.set('quarter', quarter);
   if (companyId) qs.set('company_id', companyId);
   try {
-    const res = await fetch(`/api/v1/tds/export/${kind}?${qs.toString()}`);
+    const res = await lemonFetch(`/api/v1/tds/export/${kind}?${qs.toString()}`);
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
       return {
@@ -1184,6 +1187,19 @@ export async function approveCleanBills(
     body.bill_ids = billIds;
   }
   return apiPost<BulkApproveBillsResponse>('/api/v1/workspace/bills/approve-clean', body);
+}
+
+/** One answer for several bills that ask the same question. Lemon looks at each bill again. */
+export async function answerSameQuestion(
+  billIds: string[],
+  questionKey: string,
+  answer: string,
+): Promise<ApiResult<{booked_bill_ids?: string[]; left_bill_ids?: string[]; error?: string}>> {
+  return apiPost('/api/v1/workspace/bills/same-answer', {
+    bill_ids: billIds,
+    question_key: questionKey,
+    answer,
+  });
 }
 
 export async function getLiveSyncStatus(): Promise<ApiResult<LiveSyncStatusResponse>> {

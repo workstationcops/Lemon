@@ -35,7 +35,6 @@ import {
   addMoneyStrings,
   formatDay,
   formatInr,
-  formatMonth,
   getTodayIsoDate,
   isCorporateEntity,
   plainText,
@@ -186,6 +185,7 @@ export function MonthlyFilingTab({
   const periodRef = useRef(activeReturnPeriod);
   periodRef.current = activeReturnPeriod;
   const pendingAutoPrepareRef = useRef(false);
+  const shownPeriodRef = useRef(activeReturnPeriod);
   const [activeStep, setActiveStep] = useState(0);
   const [step1Summary, setStep1Summary] = useState('');
   const [step2Summary, setStep2Summary] = useState('');
@@ -240,7 +240,6 @@ export function MonthlyFilingTab({
   const isCorp = isCorporateEntity(profile.entity_type);
   const authMode: 'dsc_class3' | 'evc_otp' = isCorp ? 'dsc_class3' : 'evc_otp';
   const activeGstin = profile.brand_gstin.trim();
-  const monthLabel = formatMonth(activeReturnPeriod);
   const waitingCount = month?.inbox.snapshot.pending_count ?? 0;
   const hasSales = Boolean(
     month && (month.workspace.latest_sales_recon || month.marketplaces.length > 0),
@@ -297,6 +296,11 @@ export function MonthlyFilingTab({
   }, [activeStep, activeGstin, activeReturnPeriod, isLoading, compiledFiling]);
 
   useEffect(() => {
+    // The books changed under figures that are on screen, so they are worked out again.
+    if (compiledFiling && shownPeriodRef.current === activeReturnPeriod) {
+      pendingAutoPrepareRef.current = true;
+    }
+    shownPeriodRef.current = activeReturnPeriod;
     setCompiledFiling(null);
     setFilingError('');
     let cancelled = false;
@@ -523,6 +527,7 @@ export function MonthlyFilingTab({
             leftOut > 0 ? ` · ${leftOut} held or rejected` : ''
           }`,
     );
+    pendingAutoPrepareRef.current = false;
     setActiveStep(2);
     if (!activeGstin) {
       setCompiledFiling(null);
@@ -690,7 +695,7 @@ export function MonthlyFilingTab({
   return (
     <VStack gap={5} maxWidth={800}>
       <VStack gap={1}>
-        <Heading level={2}>GST return for {monthLabel}</Heading>
+        <Heading level={2}>GST return</Heading>
         <Text color="secondary">
           Check the month, check the credit from your suppliers, then get the files for gst.gov.in
           or your CA.
@@ -728,14 +733,14 @@ export function MonthlyFilingTab({
           {activeStep === 0 && (
             <VStack gap={4} paddingBlockEnd={2}>
               {!month ? (
-                <RouteLoader label={`Loading ${monthLabel}…`} />
+                <RouteLoader label="Loading the month…" />
               ) : waitingCount > 0 ? (
                 <Banner
                   status="warning"
                   collapsible={false}
                   title={`${waitingCount} ${
-                    waitingCount === 1 ? 'item' : 'items'
-                  } for ${monthLabel} still waiting in To-Do`}
+                    waitingCount === 1 ? 'item is' : 'items are'
+                  } still waiting in To-Do`}
                   description="You can preview filing now, or clear those To-Do items first for the cleanest numbers."
                   endContent={
                     <Button
@@ -750,36 +755,30 @@ export function MonthlyFilingTab({
                 <Banner
                   status="info"
                   collapsible={false}
-                  title={`No sales added for ${monthLabel} yet`}
-                  description="Upload your sales files first, or continue if you sold nothing this month."
+                  title="No sales added this month yet"
+                  description="Add your sales files first, or continue if you sold nothing."
+                  endContent={
+                    <Button label="Add files" variant="secondary" size="sm" onClick={onAddFiles} />
+                  }
                 />
               ) : (
                 <Banner
                   status="success"
                   collapsible={false}
-                  title={`Nothing for ${monthLabel} is waiting in To-Do`}
+                  title="Nothing is waiting in To-Do"
                   description={`GST credit you can claim: ${formatInr(
                     month.inbox.snapshot.bills_credit_safe_inr,
                   )}.`}
                 />
               )}
 
-              <Text weight="medium">Month: {monthLabel}</Text>
-
               <HStack gap={2} wrap="wrap">
                 {liveSyncStatus?.any_connected && !liveSyncStatus.offline_mode && (
                   <Button
-                    label={`Sync ${monthLabel} live (1 click)`}
+                    label="Get the latest from your store"
                     variant="secondary"
                     isLoading={isLiveSyncing}
                     onClick={() => void handleLiveSyncShortcut()}
-                  />
-                )}
-                {month && !hasSales && (
-                  <Button
-                    label="Add files"
-                    variant="secondary"
-                    onClick={onAddFiles}
                   />
                 )}
                 <Button
@@ -817,7 +816,8 @@ export function MonthlyFilingTab({
                 <Banner
                   status="info"
                   collapsible={false}
-                  title={`Add your GST credit file (GSTR-2B) for ${monthLabel}. Without it Lemon claims no credit from Indian suppliers.`}
+                  title="Add your GST credit file (GSTR-2B)"
+                  description="Without it Lemon claims no credit from Indian suppliers."
                   endContent={
                     <Button
                       label="Add files"
@@ -851,7 +851,7 @@ export function MonthlyFilingTab({
                               <HStack gap={1.5}>
                                 <Button
                                   label="Yes, same invoice"
-                                  variant="primary"
+                                  variant="secondary"
                                   size="sm"
                                   isLoading={busyNearMatchKey === rowKey}
                                   isDisabled={busyNearMatchKey !== ''}
@@ -999,11 +999,6 @@ export function MonthlyFilingTab({
                 </VStack>
               )}
               <HStack gap={2} wrap="wrap">
-                <Button
-                  label="Add files"
-                  variant="secondary"
-                  onClick={onAddFiles}
-                />
                 <Button
                   label="Continue to return & CA export"
                   variant="primary"
@@ -1268,8 +1263,8 @@ export function MonthlyFilingTab({
                     isBlocked
                       ? 'The files are not ready. Fix the problem shown at the top of this step.'
                       : isCleanVerified
-                        ? `Your files for ${monthLabel} are ready`
-                        : `Draft files for ${monthLabel} are ready. Some items still need a check.`
+                        ? 'Your files are ready'
+                        : 'Draft files are ready. Some items still need a check.'
                   }
                 />
               ) : (

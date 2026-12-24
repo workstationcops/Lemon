@@ -484,7 +484,9 @@ class TestFounderUXAPI(unittest.TestCase):
                 deadlines = [it for it in inbox["items"] if it["category"] == "deadline"]
                 self.assertGreaterEqual(len(deadlines), 1)
                 for dl in deadlines:
-                    self.assertIn("SOTBY LLP", dl["plain_reason"])
+                    # The founder knows their own company. It is named in the details for the CA.
+                    self.assertNotIn("SOTBY LLP", dl["plain_reason"])
+                    self.assertIn("SOTBY LLP", dl["ca_technical_details"])
                     self.assertNotEqual(dl["action_kind"], "open_setup")
 
                 # Clean failed imports removes GMAIL-FAIL-01 cleanly and keeps GMAIL-DIG-01
