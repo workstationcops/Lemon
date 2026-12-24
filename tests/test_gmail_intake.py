@@ -34,7 +34,7 @@ from src.api.routers.bills import _run_gmail_sync
 from src.api.routers.founder import _asked_invoice_kind, _extract_gmail_search_keyword
 from src.db.store import WorkspaceStore
 from src.engine.purchase_bills import verify_and_book_purchase_bill
-from src.ingest.document_gate import is_email_decoration
+from src.ingest.document_gate import is_email_decoration, why_not_a_bill
 from src.schema import (
     BrandProfileUpdateRequest,
     GmailSyncRequest,
@@ -444,6 +444,16 @@ class TestWhatEntersTheBooks(IntakeCase):
         self.assertEqual(
             notes["AcctStatement_12.pdf"], "Bank, card and loan statements are not bills."
         )
+
+    def test_food_and_grocery_apps_need_the_word_in_the_subject_or_file(self) -> None:
+        def why(subject: str, filename: str, sender: str = "noreply@instamart.in") -> str:
+            return why_not_a_bill(
+                sender=sender, subject=subject, snippet="Your bill total", filename=filename
+            )
+
+        self.assertIn("personal order", why("Your Instamart order was delivered", "256_merged.pdf"))
+        self.assertEqual(why("Your Instamart order was delivered", "tax_invoice.pdf"), "")
+        self.assertEqual(why("Material sent", "4411.pdf", "sales@mill.example"), "")
 
     def test_unsure_mail_is_asked_about_before_the_download(self) -> None:
         plain = {"attachmentId": "id-a", "filename": "4411.txt", "mimeType": "text/plain"}

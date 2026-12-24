@@ -50,7 +50,7 @@ _NEWSLETTER_RE = re.compile(
 )
 _NEWSLETTER_SENDER_RE = re.compile(r"\b(?:newsletters?|promos?|promotions?|offers|marketing)[\w.+-]*@")
 _CONSUMER_SENDER_RE = re.compile(
-    r"@(?:[\w-]+\.)*(?:swiggy|zomato|blinkit|zepto|zeptonow|bigbasket|bookmyshow|netflix|spotify|"
+    r"@(?:[\w-]+\.)*(?:swiggy|instamart|zomato|blinkit|zepto|zeptonow|bigbasket|bookmyshow|netflix|spotify|"
     r"uber|olacabs|rapido)\."
 )
 _PICTURE_NAME_RE = re.compile(r"\b(?:logo|icon|banner|signature|footer|spacer|facebook|instagram|linkedin)\b")
@@ -73,22 +73,25 @@ def why_not_a_bill(*, sender: str, subject: str, snippet: str, filename: str) ->
     """Why this email surely holds no bill for the books, or "" when it may.
 
     Statements are refused by their name alone. For the rest, one word such as "invoice" in the
-    subject, the file name or the first lines is enough to look at the file.
+    subject, the file name or the first lines is enough to look at the file. The first lines do
+    not count for food and grocery apps: those always mention a bill.
     """
     title = _words(f"{subject} {filename}")
     if "invoice" not in title and (
         any(term in title for term in NOT_A_BILL_TERMS) or _STATEMENT_RE.search(title)
     ):
         return "Bank, card and loan statements are not bills"
-    if names_a_bill(subject, filename, snippet):
+    if names_a_bill(subject, filename):
         return ""
     address = sender.lower()
+    if _CONSUMER_SENDER_RE.search(address):
+        return "A personal order, not a bill of your company"
+    if names_a_bill(snippet):
+        return ""
     if _DELIVERY_RE.search(title):
         return "A delivery message, not a bill"
     if _NEWSLETTER_RE.search(title) or _NEWSLETTER_SENDER_RE.search(address):
         return "A newsletter or offer, not a bill"
-    if _CONSUMER_SENDER_RE.search(address):
-        return "A personal order, not a bill of your company"
     return ""
 
 
