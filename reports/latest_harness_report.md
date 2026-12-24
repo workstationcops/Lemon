@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-4-hydrogen`
-- **Judge Cost:** `Rs 4.7744`
-- **Summary:** All 133 scenarios across features F01-F13 passed with balanced books (Dr == Cr), strictly respected safe end-states, and clear, actionable plain-English founder alerts.
+- **Judge Cost:** `Rs 4.6396`
+- **Summary:** All 134 scenarios across features F01 through F13 passed with balanced books (Dr == Cr), strict enforcement of safe end-states (auto_verified, needs_review, hard_integrity_block), and clear, actionable plain-English founder alerts.
 
 ## Scenarios Checked
 
@@ -375,7 +375,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=3471d21a43fffc03`
+- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=c9536a23295a3db7`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -389,8 +389,8 @@
 
 ### [PASS] C3-PACKAGING-SECURITY — Lazy Frontend Bundle (<400 KB), Keyring Secrets, and Windows Desktop Packaging
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified lazy-split entry JS 73 KB (< 400 KB, 52 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
-- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=74072, lazy_js_chunks=52, secrets_ok=True, env_example_ok=True, packaging_ok=True`
+- **Detail:** Verified lazy-split entry JS 75 KB (< 400 KB, 48 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
+- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=76005, lazy_js_chunks=48, secrets_ok=True, env_example_ok=True, packaging_ok=True`
 
 ### [PASS] D1-DECISIONS-GATEWAY — Calibrated Gemini Decisions Gateway: Validators, Untrusted Framing, Cache, Budget & Dual Gate
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -422,10 +422,10 @@
 - **Detail:** Verified Block 5 founder intent routing (Hinglish GST route, ambiguous clarify, zero duplicate Decisions calls), subtle browser OTP safety block on helper and action endpoints, and Block 6 GSTR-2B near-match advisory suggestions with auto_claim_allowed=False and verified ITC totals unchanged.
 - **Numbers Verified:** `founder_gst_route_ok=True, ambiguous_clarify_ok=True, chat_zero_duplicate_ok=True, browser_ask_helper_ok=True, browser_action_block_ok=True, gstr2b_reconcile_suggestion_ok=True, gstr2b_upload_suggestion_ok=True, suggestions_attached=1, verified_itc_preserved=True, mock_http_calls=5`
 
-### [PASS] AI-SWITCH-CONSENT-ON — AI stays off without consent and really calls Gemini only after consent + switch on
+### [PASS] AI-SWITCH-CONSENT-ON — Gemini and Datalab start on natively once keys are saved and respect manual off
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Without consent the settings API returned HTTP 422 and the gateway stayed offline; with saved key + consent + on, the next gateway call hit the mock transport exactly once.
-- **Numbers Verified:** `refused_status=422, consent_required=True, offline_stayed_off=True, enabled_after_consent=True, mock_calls=1`
+- **Detail:** Without keys Lemon stayed offline; saving Gemini and Datalab keys turned both on natively immediately; manual off stopped calls; turning back on succeeded with zero extra dialog.
+- **Numbers Verified:** `no_key_offline=True, native_gemini_on=True, native_datalab_on=True, mock_calls=1, manual_off_ok=True, re_enabled=True`
 
 ### [PASS] AI-HELIUM-EXACT-COST — Gemini Helium 10k input + 5k output tokens at Rs 85/USD costs Rs 4.4625 (Rs 4.46)
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -485,6 +485,11 @@
 - **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** October and December show the same GST in all three files, and a return counts in the month it came back.
 - **Numbers Verified:** `102026={'return': ['360.00', '25.00', '25.00'], 'trial_balance': ['360.00', '25.00', '25.00'], 'tally': ['360.00', '25.00', '25.00']}, 122026={'return': ['-260.00', '125.00', '125.00'], 'trial_balance': ['-260.00', '125.00', '125.00'], 'tally': ['-260.00', '125.00', '125.00']}, sales_after_returns={'102026': '3410.00', '122026': '2890.00'}`
+
+### [PASS] HOME-1 — Home names the GST that waits in To-Do, and confirming the bill adds exactly that
+- **Feature:** `F10` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** Home showed GST due on 20 Jan 2027, Rs 0 to pay and Rs 596.70 waiting. Confirming the foreign bill moved the Rs 596.70 into the GST to pay.
+- **Numbers Verified:** `due_date_shown=True, waiting_gst_named=True, gst_grew_by_that_amount=True, nothing_waits_afterwards=True, supplier_part_of_held_credit=True`
 
 ### [PASS] CHAT-FACTS-TDS-FORMS — Chat states current tax rules, real GST to pay & Form 144 for non-resident TDS
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -604,7 +609,7 @@
 ### [PASS] SAFETY-1 — Sample exploration leaves every row of the real company byte-for-byte untouched
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real company with 3 bills, sales and audit history stayed identical across sample seed, reload and leave.
-- **Numbers Verified:** `real_id=default, sample_id=sample-29c1304b-7c11-4102-890b-d46a12f3fc74, real_rows_identical=True`
+- **Numbers Verified:** `real_id=default, sample_id=sample-468087fb-291b-46f8-937f-adbf1253c465, real_rows_identical=True`
 
 ### [PASS] SAFETY-2 — Confirmed reset saves a backup containing all 3 bills and restores them; no confirmation changes nothing
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -614,7 +619,7 @@
 ### [PASS] SAFETY-3 — Saving a real GSTIN while the sample is active opens a separate empty company
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real GSTIN went to a brand-new empty company with exactly one GSTIN while the sample stayed unchanged.
-- **Numbers Verified:** `sample_id=sample-27267a6d-e317-4e9d-b818-f8d18ffa30db, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
+- **Numbers Verified:** `sample_id=sample-f36a457c-d509-408d-95df-89399a08e1e3, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
 
 ### [PASS] SAFETY-4 — A new company gets exactly the GSTIN typed and never the demo GSTIN
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -773,10 +778,3 @@
 - **Feature:** `F07` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Skincare brand derived PAN from GSTIN, got NIC 20237, walked the Udyam guide to completion and opened the GSTR-2B guide for February 2027 with no sample values.
 - **Numbers Verified:** `pan_matches_gstin=True, skincare_nic_ok=True, udyam_step_summaries_ok=True, udyam_completed=True, gstr2b_period_ok=True, no_sample_values=True`
-
-## Judge Findings
-
-- All 13 features (F01-F13) and 133 scenarios reported passed=true.
-- Books remained balanced (books_balanced=true) across every scenario, including trial balances, Tally Prime XML vouchers, and FX/RCM/Credit Note postings.
-- Safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly enforced for clean runs, reviewable exceptions, and non-bypassable integrity blocks.
-- Founder alerts are clear, plain-English, and actionable with exact amounts, document/order references, and next steps.

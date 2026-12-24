@@ -12,7 +12,7 @@ Shows gentle, snoozable local reminders strictly within the 5-day advance window
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 
@@ -24,6 +24,7 @@ from src.schemas import (
     DeadlineNudgesResponse,
     EntityType,
     ExpenseCategory,
+    StoredPurchaseBill,
     WorkspaceGSTR2BSnapshot,
     WorkspaceSalesMonth,
     WorkspaceStateResponse,
@@ -39,6 +40,27 @@ def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
     total = year * 12 + (month - 1) + delta
     y, m_zero = divmod(total, 12)
     return y, m_zero + 1
+
+
+def gst_due_date(period: str) -> date:
+    """When GSTR-3B of a month (MMYYYY) is due: the 20th of the next month."""
+    year, month = _shift_month(int(period[2:]), int(period[:2]), 1)
+    return date(year, month, 20)
+
+
+def self_paid_gst(bills: Iterable[StoredPurchaseBill]) -> Decimal:
+    """GST the founder pays to the government on these bills, not to the supplier."""
+    return _q(
+        sum(
+            (
+                bill.result.rcm_igst_payable
+                + bill.result.rcm_cgst_payable
+                + bill.result.rcm_sgst_payable
+                for bill in bills
+            ),
+            ZERO,
+        )
+    )
 
 
 def _month_label(year: int, month: int) -> str:
@@ -206,7 +228,7 @@ def build_deadline_nudges(
                 )
             )
 
-            g3b_due = date(due_y, due_m, 20)
+            g3b_due = gst_due_date(period)
             g3b_when = _due_day_text((g3b_due - today).days, g3b_due)
             waiting = sum(1 for bill in ws.pending_bills if bill.return_period == period)
             pending_bills_note = (
@@ -214,17 +236,8 @@ def build_deadline_nudges(
                 if waiting
                 else ""
             )
-            reverse_charge = _q(
-                sum(
-                    (
-                        bill.result.rcm_igst_payable
-                        + bill.result.rcm_cgst_payable
-                        + bill.result.rcm_sgst_payable
-                        for bill in ws.verified_bills
-                        if bill.return_period == period
-                    ),
-                    ZERO,
-                )
+            reverse_charge = self_paid_gst(
+                bill for bill in ws.verified_bills if bill.return_period == period
             )
             rcm_note = (
                 f"Includes {format_inr(reverse_charge)} reverse-charge GST paid in cash. "

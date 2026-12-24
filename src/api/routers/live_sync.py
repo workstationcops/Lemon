@@ -302,7 +302,7 @@ def save_live_sync_credentials_endpoint(
 
 
 # The logins that belong to one business: (name, secret keys, settings, settings that alone mean
-# it is connected). Lemon's own AI keys are not here.
+# it is connected). Lemon's own AI keys and Composio Gmail sign-in are kept so they stay connected.
 _BUSINESS_LOGINS: tuple[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
     (
         "Shopify",
@@ -318,7 +318,6 @@ _BUSINESS_LOGINS: tuple[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, 
         ("LEMON_IMAP_EMAIL", "LEMON_IMAP_HOST", "LEMON_IMAP_PORT", "LEMON_IMAP_FOLDER"),
         ("LEMON_IMAP_EMAIL",),
     ),
-    ("Gmail", ("COMPOSIO_API_KEY",), ("COMPOSIO_USER_ID", "COMPOSIO_AUTH_CONFIG_ID"), ()),
     (
         "Bank feed",
         ("LEMON_BANKING_API_KEY", "LEMON_BANKING_API_SECRET"),

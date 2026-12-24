@@ -94,4 +94,6 @@ def ai_save_datalab_key_endpoint(
         )
     except ValueError as exc:
         return outcome(False, guard.FAILED, str(exc))
-    return outcome(True, "", "Datalab accepted your key. Lemon uses it while AI is on.")
+    return outcome(
+        True, "", "Datalab accepted your key. It is on now and stays on every time Lemon starts."
+    )

@@ -762,11 +762,10 @@ class WorkspaceRepository:
         )
         welcome_msg = (
             f"Saved Dec 2026 books for {profile.brand_name} ({profile.brand_state}). "
-            f"You have Rs {batch.verified_goods_itc + batch.verified_services_itc} in booked GST credit, "
-            f"Rs {recon.safe_claimable_itc_table_4a5} safely matched in GSTR-2B, "
-            f"Rs {sales_summary.cod_pending_total} COD pending with Shiprocket, and "
-            f"{batch.needs_review_count} bill(s) waiting for your approval on the right. "
-            "Ask me any plain-English question below!"
+            f"You can claim Rs {recon.safe_claimable_itc_table_4a5} of GST credit from your suppliers. "
+            f"Shiprocket still owes you Rs {sales_summary.cod_pending_total} of cash on delivery. "
+            f"{batch.needs_review_count} bills wait for your yes in To-Do. "
+            "Ask me anything about these books."
         )
         msg_seq = self._db._next_seq(conn, "chat_messages", "seq_order", company_id=cid)
         conn.execute(

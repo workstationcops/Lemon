@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from src import secrets as secret_store
 from src.ai.bill_decisions import (
     BillGatekeeperDecision,
     email_holds_no_bill,
@@ -353,6 +354,22 @@ def _payload_files(msg: dict[str, Any]) -> list[dict[str, Any]]:
     return collected
 
 
+def _extract_user_id_from_account(account: dict[str, Any]) -> str:
+    keys = ("user_id", "userId", "entity_id", "entityId")
+    for key in keys:
+        val = account.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for nested_key in ("data", "meta", "metadata", "member"):
+        nested = account.get(nested_key)
+        if isinstance(nested, dict):
+            for key in keys:
+                val = nested.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+    return ""
+
+
 def _extract_email_from_account(account: dict[str, Any]) -> str:
     for key in ("email", "email_address", "account_email"):
         val = account.get(key)
@@ -411,6 +428,7 @@ class ComposioGmailClient:
     ) -> None:
         dotenv = _load_dotenv_values(env_path)
         explicit_env = env_path is not None
+        self._explicit_env = explicit_env
         self.api_key = (
             api_key
             if api_key is not None
@@ -425,16 +443,18 @@ class ComposioGmailClient:
                 "COMPOSIO_AUTH_CONFIG_ID", "", dotenv, explicit_env_path=explicit_env
             )
         ).strip()
-        self.user_id = (
+        saved_uid = (
             user_id
             if user_id is not None
             else _get_setting(
                 "COMPOSIO_USER_ID",
-                "lemon-founder-default",
+                "",
                 dotenv,
                 explicit_env_path=explicit_env,
             )
-        ).strip() or "lemon-founder-default"
+        ).strip()
+        self._has_saved_user_id = bool(saved_uid)
+        self.user_id = saved_uid or "lemon-founder-default"
         raw_base = (
             base_url
             if base_url is not None
@@ -540,6 +560,40 @@ class ComposioGmailClient:
             data = resp.json()
         return data if isinstance(data, dict) else {}
 
+    def _fetch_connected_accounts(
+        self, client: httpx.Client, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """GET connected_accounts with one quick retry on transient network/5xx/429 blips."""
+        retry_statuses = {429, 500, 502, 503, 504}
+        for attempt in range(2):
+            try:
+                resp = client.get(
+                    f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts",
+                    headers=self._headers(),
+                    params=params,
+                )
+            except httpx.TransportError:
+                if attempt == 0:
+                    time.sleep(0.25)
+                    continue
+                raise
+            if resp.status_code in retry_statuses and attempt == 0:
+                time.sleep(0.25)
+                continue
+            resp.raise_for_status()
+            raw = resp.json()
+            return raw if isinstance(raw, dict) else {}
+        return {}
+
+    def _remember_auth_config(self, cfg_id: str) -> None:
+        if not self._explicit_env:
+            try:
+                secret_store.set_config_value("COMPOSIO_AUTH_CONFIG_ID", cfg_id)
+            except (OSError, ValueError) as exc:
+                logger.debug(
+                    "Could not save COMPOSIO_AUTH_CONFIG_ID: %s", type(exc).__name__
+                )
+
     def get_connection_status(
         self,
         *,
@@ -564,18 +618,15 @@ class ComposioGmailClient:
 
         try:
             with self._client(timeout_s=15.0) as client:
-                resp = client.get(
-                    f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts",
-                    headers=self._headers(),
-                    params={
+                raw = self._fetch_connected_accounts(
+                    client,
+                    {
                         "user_ids": uid,
                         "toolkit_slugs": "gmail",
                         "statuses": ["ACTIVE", "EXPIRED"],
                         "limit": 50,
                     },
                 )
-                resp.raise_for_status()
-                raw = resp.json()
         except (httpx.HTTPError, ValueError) as exc:
             if _key_rejected(exc):
                 return GmailConnectionStatus(
@@ -608,6 +659,75 @@ class ComposioGmailClient:
             raw_list = raw.get("items") or raw.get("data") or []
             if isinstance(raw_list, list):
                 candidates = [item for item in raw_list if isinstance(item, dict)]
+
+        if (
+            not candidates
+            and user_id is None
+            and not self._has_saved_user_id
+            and not self._explicit_env
+        ):
+            try:
+                with self._client(timeout_s=15.0) as client:
+                    fallback_raw = self._fetch_connected_accounts(
+                        client,
+                        {
+                            "toolkit_slugs": "gmail",
+                            "statuses": ["ACTIVE", "EXPIRED"],
+                            "limit": 50,
+                        },
+                    )
+            except (httpx.HTTPError, ValueError):
+                fallback_raw = {}
+            fallback_items = (
+                fallback_raw.get("items") or fallback_raw.get("data") or []
+                if isinstance(fallback_raw, dict)
+                else []
+            )
+            gmail_items = [
+                item
+                for item in fallback_items
+                if isinstance(item, dict)
+                and (
+                    str(item["toolkit"].get("slug", "")).lower()
+                    if isinstance(item.get("toolkit"), dict)
+                    else str(item.get("toolkit_slug", "gmail")).lower()
+                )
+                in {"gmail", ""}
+            ]
+            active_uids = list(
+                dict.fromkeys(
+                    found
+                    for item in gmail_items
+                    if str(item.get("status", "ACTIVE")).upper() == "ACTIVE"
+                    and (found := _extract_user_id_from_account(item))
+                )
+            )
+            lemon_uids = [candidate for candidate in active_uids if candidate.startswith("lemon-")]
+            discovered_uid = ""
+            if len(lemon_uids) == 1:
+                discovered_uid = lemon_uids[0]
+            elif len(active_uids) == 1:
+                discovered_uid = active_uids[0]
+            if discovered_uid:
+                uid = discovered_uid
+                self.user_id = discovered_uid
+                self._has_saved_user_id = True
+                try:
+                    secret_store.set_config_value("COMPOSIO_USER_ID", discovered_uid)
+                except (OSError, ValueError) as exc:
+                    logger.debug(
+                        "Could not save recovered COMPOSIO_USER_ID: %s", type(exc).__name__
+                    )
+                candidates = [
+                    item
+                    for item in gmail_items
+                    if not _extract_user_id_from_account(item)
+                    or _extract_user_id_from_account(item) == discovered_uid
+                ]
+            elif gmail_items and not any(
+                _extract_user_id_from_account(item) for item in gmail_items
+            ):
+                candidates = gmail_items
 
         active_accounts: list[GmailAccountInfo] = []
         signed_out: dict[str, GmailAccountInfo] = {}
@@ -787,6 +907,7 @@ class ComposioGmailClient:
                 cfg_id = str(item.get("id", "")).strip()
                 if cfg_id and str(item.get("status") or "ENABLED").upper() == "ENABLED":
                     self.auth_config_id = cfg_id
+                    self._remember_auth_config(cfg_id)
                     return cfg_id
 
             create_resp = client.post(
@@ -810,6 +931,7 @@ class ComposioGmailClient:
                 ).strip()
                 if cfg_id:
                     self.auth_config_id = cfg_id
+                    self._remember_auth_config(cfg_id)
                     return cfg_id
 
         raise ValueError("Composio did not return an auth_config_id for Gmail.")

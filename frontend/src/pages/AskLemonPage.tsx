@@ -1,4 +1,4 @@
-import {Suspense, lazy, useEffect, useRef, useState} from 'react';
+import {Suspense, lazy, useEffect, useRef, useState, type ChangeEvent} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {DateInput} from '@astryxdesign/core/DateInput';
@@ -12,27 +12,28 @@ import {
   ChatMessageList,
   type ChatComposerInputHandle,
 } from '@astryxdesign/core/Chat';
+import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Icon} from '@astryxdesign/core/Icon';
+import {IconButton} from '@astryxdesign/core/IconButton';
 import {
   HStack,
   Layout,
   LayoutContent,
-  LayoutPanel,
-  StackItem,
   VStack,
 } from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
-import {ResizeHandle, useResizable} from '@astryxdesign/core/Resizable';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {Toolbar} from '@astryxdesign/core/Toolbar';
 import {useToast} from '@astryxdesign/core/Toast';
+import {ArrowsPointingOutIcon} from '@heroicons/react/24/outline';
 import {AgentProcessTrace} from '../components/AgentProcessTrace';
 import {BrowserTaskCard} from '../components/BrowserTaskCard';
 import {BROWSER_PLACEHOLDER, BrowserToggle} from '../components/BrowserToggle';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {GmailConnectCard} from '../components/GmailConnectCard';
+import {LemonMark} from '../components/LemonMark';
 import {RouteLoader} from '../components/RouteLoader';
 import {StatusText} from '../components/StatusText';
 import {downloadCaFile, type CaFileFormat} from '../lib/caFiles';
@@ -41,22 +42,20 @@ import {defaultMailPeriodSelection} from '../lib/mailPeriods';
 import {
   answerMarkdown,
   formatInr,
+  formatMonth,
   formatPctFromRate,
   readableSentence,
 } from '../lib/constants';
+import {ACCEPTED_UPLOAD_EXTENSIONS} from '../lib/folderIntake';
 import type {
   AgentTraceStep,
   BrandProfile,
   GmailAccountInfo,
   HelperId,
   NavDestination,
+  SetupSection,
 } from '../lib/types';
 
-const BrowserCopilotPanel = lazy(() =>
-  import('../components/BrowserCopilotPanel').then((m) => ({
-    default: m.BrowserCopilotPanel,
-  })),
-);
 const ChatActionCards = lazy(() =>
   import('../components/ChatActionCards').then((m) => ({
     default: m.ChatActionCards,
@@ -78,10 +77,13 @@ export interface AskTurn {
 }
 
 interface AskLemonPageProps {
+  /** Shown beside another page instead of filling the window. */
+  isPanel?: boolean;
+  onClosePanel?: () => void;
+  onOpenFullPage?: () => void;
   profile: BrandProfile;
   isSampleMode?: boolean;
   activeReturnPeriod: string;
-  onChangeReturnPeriod: (period: string) => void;
   turns: AskTurn[];
   isBusy: boolean;
   onAsk: (question: string, isForBrowser?: boolean) => void;
@@ -89,8 +91,7 @@ interface AskLemonPageProps {
   onClearLocalChat: () => void;
   onMutated?: () => Promise<void>;
   onJumpToNav: (dest: NavDestination) => void;
-  /** Setup, at the part with Gmail, stores and AI help. */
-  onOpenConnections: () => void;
+  onOpenSetup: (section: SetupSection) => void;
   onOpenFiling: () => void;
   onOpenHelper: (helper: HelperId) => void;
 }
@@ -102,6 +103,9 @@ const ANSWER_COMPONENTS: MarkdownComponents = {
 };
 
 export function AskLemonPage({
+  isPanel = false,
+  onClosePanel,
+  onOpenFullPage,
   profile,
   isSampleMode = false,
   activeReturnPeriod,
@@ -112,18 +116,17 @@ export function AskLemonPage({
   onClearLocalChat,
   onMutated,
   onJumpToNav,
-  onOpenConnections,
+  onOpenSetup,
   onOpenFiling,
   onOpenHelper,
 }: AskLemonPageProps) {
   const showToast = useToast();
   const [isForBrowser, setIsForBrowser] = useState(false);
   const placeholder = isForBrowser ? BROWSER_PLACEHOLDER : 'Ask a question or drop a file…';
-  const [artifactOpen, setArtifactOpen] = useState<'browser_copilot' | null>(null);
   const inputRef = useRef<ChatComposerInputHandle>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const folderRef = useRef<HTMLInputElement | null>(null);
   const turnEndRef = useRef<HTMLElement | null>(null);
-  const panelResizable = useResizable({defaultSize: 400, minWidth: 320, maxWidth: 560});
   const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
   const lastTurnId = lastTurn?.id ?? '';
   const lastTurnContentLength = lastTurn?.content.length ?? 0;
@@ -135,6 +138,14 @@ export function AskLemonPage({
     }
     turnEndRef.current?.scrollIntoView({behavior: 'smooth', block: 'end'});
   }, [lastTurnId, lastTurnContentLength, lastTurnStreaming]);
+
+  function handlePickedFiles(e: ChangeEvent<HTMLInputElement>) {
+    const list = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (list.length > 0) {
+      onDropFiles(list);
+    }
+  }
 
   async function downloadCAPack(format: CaFileFormat) {
     showToast({...(await downloadCaFile(format, activeReturnPeriod)), uniqueID: 'ask-ca-file'});
@@ -287,7 +298,7 @@ export function AskLemonPage({
             onClick={() => void downloadCAPack('zoho_csv')}
           />
           <Button
-            label="Portal Match CSV"
+            label="Supplier credit check (CSV)"
             variant="secondary"
             size="sm"
             onClick={() => void downloadCAPack('gstr2b_csv')}
@@ -335,7 +346,7 @@ export function AskLemonPage({
       }
       return data.reason === 'ai_off' ? (
         <HStack>
-          <Button label="Open Setup" variant="primary" size="sm" onClick={onOpenConnections} />
+          <Button label="Open Setup" variant="primary" size="sm" onClick={() => onOpenSetup('ai')} />
         </HStack>
       ) : null;
     }
@@ -347,7 +358,7 @@ export function AskLemonPage({
             label="Open Website Guide"
             variant="primary"
             size="sm"
-            onClick={() => setArtifactOpen('browser_copilot')}
+            onClick={() => onOpenHelper('portal_copilot')}
           />
         </HStack>
       );
@@ -438,6 +449,7 @@ export function AskLemonPage({
           isBusy={isBusy}
           onAsk={onAsk}
           onJumpToNav={onJumpToNav}
+          onManageInboxes={() => onOpenSetup('connections')}
         />
       );
     }
@@ -455,7 +467,7 @@ export function AskLemonPage({
           }
           isBusy={isBusy}
           onAsk={onAsk}
-          onOpenSetup={onOpenConnections}
+          onOpenSetup={() => onOpenSetup('connections')}
         />
       );
     }
@@ -473,7 +485,7 @@ export function AskLemonPage({
             label="Open Setup"
             variant="secondary"
             size="sm"
-            onClick={() => onJumpToNav('setup')}
+            onClick={() => onOpenSetup('connections')}
           />
         </HStack>
       );
@@ -482,171 +494,201 @@ export function AskLemonPage({
     return null;
   }
 
+  const density = isPanel ? 'compact' : 'spacious';
+  const suggestions = [
+    `How much GST do I owe for ${formatMonth(activeReturnPeriod)}?`,
+    'What needs my approval right now?',
+    'Send clean files to my CA',
+  ];
+
   return (
     <Layout
       height="fill"
       padding={0}
       content={
-        <LayoutContent role="main" padding={0} isScrollable={false}>
-          <HStack height="100%">
-            <StackItem size="fill">
-              <VStack height="100%">
-                <Toolbar
-                  label="Ask Lemon conversation actions"
-                  dividers={['bottom']}
-                  startContent={<Heading level={4}>Ask Lemon</Heading>}
-                  endContent={
-                    <HStack gap={2}>
+        <LayoutContent role={isPanel ? undefined : 'main'} padding={0} isScrollable={false}>
+          <VStack height="100%">
+            <Toolbar
+              label="Ask Lemon conversation actions"
+              dividers={['bottom']}
+              startContent={<Heading level={4}>Ask Lemon</Heading>}
+              endContent={
+                <HStack gap={1} vAlign="center">
+                  {turns.length > 0 && (
+                    <Button label="New chat" variant="ghost" size="sm" onClick={onClearLocalChat} />
+                  )}
+                  {onOpenFullPage && (
+                    <IconButton
+                      label="Open as full page"
+                      variant="ghost"
+                      size="sm"
+                      icon={<Icon icon={ArrowsPointingOutIcon} size="sm" />}
+                      onClick={onOpenFullPage}
+                    />
+                  )}
+                  {onClosePanel && (
+                    <IconButton
+                      label="Close Ask Lemon"
+                      variant="ghost"
+                      size="sm"
+                      icon={<Icon icon="close" size="sm" />}
+                      onClick={onClosePanel}
+                    />
+                  )}
+                </HStack>
+              }
+            />
+
+            {/* Scrolls by itself and keeps the question box at the bottom. */}
+            <ChatLayout
+              density={density}
+              emptyState={
+                <EmptyState
+                  isCompact={isPanel}
+                  icon={<LemonMark size={28} />}
+                  title="Ask about your books"
+                  description="Lemon answers from your saved bills, sales and returns."
+                  actions={
+                    <VStack gap={2} hAlign="center">
+                      {suggestions.map((question) => (
+                        <Button
+                          key={question}
+                          label={question}
+                          variant="secondary"
+                          size="sm"
+                          isDisabled={isBusy}
+                          onClick={() => onAsk(question)}
+                        />
+                      ))}
+                    </VStack>
+                  }
+                />
+              }
+              composer={
+                <ChatComposer
+                  density={isPanel ? 'compact' : 'balanced'}
+                  isDisabled={isBusy}
+                  placeholder={placeholder}
+                  onSubmit={(val) => {
+                    const txt = val.trim();
+                    if (txt) {
+                      onAsk(txt, isForBrowser);
+                      setIsForBrowser(false);
+                    }
+                  }}
+                  input={
+                    <ChatComposerInput
+                      handleRef={inputRef}
+                      placeholder={placeholder}
+                      onFiles={(files) => {
+                        if (files.length > 0) {
+                          onDropFiles(files);
+                        }
+                      }}
+                    />
+                  }
+                  footerActions={
+                    <HStack gap={1} wrap="wrap">
                       <Button
-                        label="New chat"
+                        label="Add bill or file"
                         variant="ghost"
                         size="sm"
-                        onClick={onClearLocalChat}
+                        icon={<Icon icon="upload" size="sm" />}
+                        onClick={() => fileRef.current?.click()}
                       />
+                      {!isPanel && (
+                        <Button
+                          label="Upload folder"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => folderRef.current?.click()}
+                        />
+                      )}
+                      <BrowserToggle isOn={isForBrowser} onChange={setIsForBrowser} />
                     </HStack>
                   }
                 />
-
-                {/* Scrolls by itself and keeps the question box at the bottom. */}
-                <ChatLayout
-                  density="spacious"
-                  composer={
-                    <ChatComposer
-                      isDisabled={isBusy}
-                      placeholder={placeholder}
-                      onSubmit={(val) => {
-                        const txt = val.trim();
-                        if (txt) {
-                          onAsk(txt, isForBrowser);
-                          setIsForBrowser(false);
-                        }
-                      }}
-                      input={
-                        <ChatComposerInput
-                          handleRef={inputRef}
-                          placeholder={placeholder}
-                          onFiles={(files) => {
-                            if (files.length > 0) {
-                              onDropFiles(files);
-                            }
-                          }}
-                        />
-                      }
-                      footerActions={
-                        <HStack gap={1}>
-                          <Button
-                            label="Add bill or file"
-                            variant="ghost"
-                            size="sm"
-                            icon={<Icon icon="upload" size="sm" />}
-                            onClick={() => fileRef.current?.click()}
-                          />
-                          <BrowserToggle isOn={isForBrowser} onChange={setIsForBrowser} />
-                        </HStack>
-                      }
-                    />
-                  }>
-                  <ChatMessageList density="spacious" gap={4}>
-                    {turns.map((turn) => (
-                      <ChatMessage key={turn.id} sender={turn.role}>
-                        <ChatMessageBubble
-                          variant={turn.role === 'user' ? 'filled' : 'ghost'}>
-                          <VStack gap={3}>
-                            {turn.role === 'assistant' && (
-                              <AgentProcessTrace
-                                steps={turn.traceSteps}
-                                isStreaming={Boolean(turn.isStreaming)}
+              }>
+              {turns.length > 0 && (
+                <ChatMessageList density={density} gap={4}>
+                  {turns.map((turn) => (
+                    <ChatMessage key={turn.id} sender={turn.role}>
+                      <ChatMessageBubble
+                        variant={turn.role === 'user' ? 'filled' : 'ghost'}>
+                        <VStack gap={3}>
+                          {turn.role === 'assistant' && (
+                            <AgentProcessTrace
+                              steps={turn.traceSteps}
+                              isStreaming={Boolean(turn.isStreaming)}
+                            />
+                          )}
+                          {turn.content &&
+                            (turn.role === 'assistant' ? (
+                              <Markdown density="compact" components={ANSWER_COMPONENTS}>
+                                {answerMarkdown(readableSentence(turn.content))}
+                              </Markdown>
+                            ) : (
+                              <Text>{turn.content}</Text>
+                            ))}
+                          {turn.role === 'assistant' && renderTurnCard(turn)}
+                          {turn.askAgain && (
+                            <HStack>
+                              <Button
+                                label="Show the buttons again"
+                                variant="secondary"
+                                size="sm"
+                                isDisabled={isBusy}
+                                onClick={() => onAsk(turn.askAgain ?? '')}
                               />
-                            )}
-                            {turn.content &&
-                              (turn.role === 'assistant' ? (
-                                <Markdown density="compact" components={ANSWER_COMPONENTS}>
-                                  {answerMarkdown(readableSentence(turn.content))}
-                                </Markdown>
-                              ) : (
-                                <Text>{turn.content}</Text>
-                              ))}
-                            {turn.role === 'assistant' && renderTurnCard(turn)}
-                            {turn.askAgain && (
-                              <HStack>
-                                <Button
-                                  label="Show the buttons again"
-                                  variant="secondary"
-                                  size="sm"
-                                  isDisabled={isBusy}
-                                  onClick={() => onAsk(turn.askAgain ?? '')}
-                                />
+                            </HStack>
+                          )}
+                          {turn.role === 'assistant' && turn.caDetails && (
+                            <CADetailsDisclosure details={turn.caDetails} />
+                          )}
+                          {turn.role === 'assistant' &&
+                            turn.followups &&
+                            turn.followups.length > 0 && (
+                              <HStack gap={2} wrap="wrap">
+                                {turn.followups.slice(0, 3).map((q) => (
+                                  <Button
+                                    key={q}
+                                    label={q}
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => onAsk(q)}
+                                  />
+                                ))}
                               </HStack>
                             )}
-                            {turn.role === 'assistant' && turn.caDetails && (
-                              <CADetailsDisclosure details={turn.caDetails} />
-                            )}
-                            {turn.role === 'assistant' &&
-                              turn.followups &&
-                              turn.followups.length > 0 && (
-                                <HStack gap={2} wrap="wrap">
-                                  {turn.followups.map((q) => (
-                                    <Button
-                                      key={q}
-                                      label={q}
-                                      variant="secondary"
-                                      size="sm"
-                                      onClick={() => onAsk(q)}
-                                    />
-                                  ))}
-                                </HStack>
-                              )}
-                          </VStack>
-                        </ChatMessageBubble>
-                      </ChatMessage>
-                    ))}
-                    <VStack ref={turnEndRef} gap={0} />
-                  </ChatMessageList>
-                </ChatLayout>
-              </VStack>
-            </StackItem>
-
-            {artifactOpen === 'browser_copilot' && (
-              <>
-                <ResizeHandle
-                  direction="horizontal"
-                  hasDivider
-                  resizable={panelResizable}
-                  label="Resize website guide panel"
-                />
-                <LayoutPanel resizable={panelResizable} padding={4} isScrollable>
-                  <VStack gap={3}>
-                    <HStack hAlign="end">
-                      <Button
-                        label="Close panel"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setArtifactOpen(null)}
-                      />
-                    </HStack>
-                    <Suspense fallback={<RouteLoader label="Loading Browser Co-Pilot…" />}>
-                      <BrowserCopilotPanel profile={profile} />
-                    </Suspense>
-                  </VStack>
-                </LayoutPanel>
-              </>
-            )}
+                        </VStack>
+                      </ChatMessageBubble>
+                    </ChatMessage>
+                  ))}
+                  <VStack ref={turnEndRef} gap={0} />
+                </ChatMessageList>
+              )}
+            </ChatLayout>
 
             <input
               ref={fileRef}
               type="file"
               multiple
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.xlsx,.xls,.json"
+              accept={ACCEPTED_UPLOAD_EXTENSIONS}
               hidden
-              onChange={(e) => {
-                const list = e.target.files ? Array.from(e.target.files) : [];
-                if (list.length > 0) {
-                  onDropFiles(list);
-                }
-                e.target.value = '';
-              }}
+              onChange={handlePickedFiles}
             />
-          </HStack>
+            <input
+              ref={(el) => {
+                folderRef.current = el;
+                el?.setAttribute('webkitdirectory', '');
+                el?.setAttribute('directory', '');
+              }}
+              type="file"
+              multiple
+              hidden
+              onChange={handlePickedFiles}
+            />
+          </VStack>
         </LayoutContent>
       }
     />
@@ -680,6 +722,7 @@ interface GmailSyncResultCardProps {
   isBusy: boolean;
   onAsk: (question: string) => void;
   onJumpToNav: (dest: NavDestination) => void;
+  onManageInboxes: () => void;
 }
 
 function GmailSyncResultCard({
@@ -698,6 +741,7 @@ function GmailSyncResultCard({
   isBusy,
   onAsk,
   onJumpToNav,
+  onManageInboxes,
 }: GmailSyncResultCardProps) {
   const defaults = defaultMailPeriodSelection();
   const [pickingDates, setPickingDates] = useState(false);
@@ -831,7 +875,7 @@ function GmailSyncResultCard({
             label="Manage inboxes"
             variant="ghost"
             size="sm"
-            onClick={() => onJumpToNav('setup')}
+            onClick={onManageInboxes}
           />
         </HStack>
 

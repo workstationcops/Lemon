@@ -35,6 +35,9 @@ const LAZY_ONLY_ASTRYX_DIRS = new Set([
   'dragToSnapPoints',
 ]);
 
+// Point the dev screens at a test copy of Lemon: LEMON_SERVER=http://127.0.0.1:8011 npm run dev
+const LEMON_SERVER = process.env.LEMON_SERVER ?? 'http://127.0.0.1:8000';
+
 export default defineConfig({
   base: '/static/',
   plugins: [
@@ -90,8 +93,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:8000',
-      '/health': 'http://127.0.0.1:8000',
+      '/api': LEMON_SERVER,
+      '/health': LEMON_SERVER,
     },
   },
 });

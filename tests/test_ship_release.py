@@ -515,10 +515,10 @@ class TestReleaseOfflineGSTAndPackaging(unittest.TestCase):
         self.assertNotIn("gsp_api_key", lowered)
         self.assertNotIn("gsp_api_secret", lowered)
         for required in (
-            "AI is off by default",
+            "on natively every time Lemon starts",
             "Gemini",
             "Google",
-            "consent screen",
+            "Setup",
             "lemon-cli.exe secrets set GEMINI_API_KEY",
             "lemon-cli.exe secrets status",
             "lemon-cli.exe ai status",

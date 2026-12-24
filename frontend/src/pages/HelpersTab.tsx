@@ -20,6 +20,12 @@ const BrowserCopilotPanel = lazy(() =>
   })),
 );
 
+const ShopifyConnectSection = lazy(() =>
+  import('../features/setup/ShopifyConnectSection').then((m) => ({
+    default: m.ShopifyConnectSection,
+  })),
+);
+
 interface HelpersTabProps {
   profile: BrandProfile;
   isSampleMode: boolean;
@@ -27,6 +33,7 @@ interface HelpersTabProps {
   openHelper: HelperId | null;
   onSelectHelper: (helper: HelperId | null) => void;
   onOpenSetup: (section: SetupSection) => void;
+  onMutated: () => Promise<void>;
 }
 
 const HELPER_ROWS: Array<{id: HelperId; title: string; summary: string}> = [
@@ -65,6 +72,11 @@ const HELPER_ROWS: Array<{id: HelperId; title: string; summary: string}> = [
     title: 'Product tax codes',
     summary: 'Save the tax code and GST rate of your own products.',
   },
+  {
+    id: 'shopify_check',
+    title: 'Check the tax on your Shopify products',
+    summary: 'Find products in your store with a wrong or missing GST rate.',
+  },
 ];
 
 export function HelpersTab({
@@ -74,6 +86,7 @@ export function HelpersTab({
   openHelper,
   onSelectHelper,
   onOpenSetup,
+  onMutated,
 }: HelpersTabProps) {
   // A helper is built when first opened and kept, so closing it does not lose what was typed.
   const [visited, setVisited] = useState<HelperId[]>([]);
@@ -90,7 +103,7 @@ export function HelpersTab({
 
   function openMarketplaces() {
     window.sessionStorage.setItem(SETUP_ANCHOR_KEY, 'marketplaces');
-    openSetup('connections');
+    openSetup('uploads');
   }
 
   const dialog = (id: HelperId, title: string, width: number, content: ReactNode) => (
@@ -106,9 +119,9 @@ export function HelpersTab({
   return (
     <VStack gap={4} maxWidth={800}>
       <VStack gap={1}>
-        <Heading level={2}>Focused Helpers</Heading>
+        <Heading level={2}>Helpers</Heading>
         <Text color="secondary">
-          Open a single tool when you need it — no clutter on your everyday screen.
+          Small tools for one job each. Open one when you need it.
         </Text>
       </VStack>
 
@@ -187,6 +200,20 @@ export function HelpersTab({
           isSampleMode={isSampleMode}
           onOpenMarketplaces={openMarketplaces}
         />,
+      )}
+
+      {dialog(
+        'shopify_check',
+        'Check the tax on your Shopify products',
+        680,
+        <Suspense fallback={<RouteLoader label="Loading the check…" />}>
+          <ShopifyConnectSection
+            key={brandKey}
+            profile={profile}
+            isSampleMode={isSampleMode}
+            onSynced={onMutated}
+          />
+        </Suspense>,
       )}
     </VStack>
   );

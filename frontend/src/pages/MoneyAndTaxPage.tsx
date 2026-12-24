@@ -1,11 +1,10 @@
 import {Suspense, lazy, useEffect, useMemo, useRef, useState} from 'react';
+import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {Card} from '@astryxdesign/core/Card';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Drawer} from '@astryxdesign/core/Drawer';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
-import {Grid} from '@astryxdesign/core/Grid';
 import {Icon} from '@astryxdesign/core/Icon';
 import {
   HStack,
@@ -48,20 +47,17 @@ import {
   formatDay,
   formatInr,
   formatMonth,
-  monthOptions,
   plainText,
 } from '../lib/constants';
 import {ACCEPTED_UPLOAD_EXTENSIONS} from '../lib/folderIntake';
 import {channelLabel} from '../lib/marketplaces';
 import {
-  SETUP_ANCHOR_KEY,
   type BillHistoryEvent,
   type FounderInboxResponse,
   type FxQuoteResponse,
   type HelperId,
   type MoneyTab,
   type MonthOverview,
-  type MonthlyCloseStep,
   type MonthlyDashboardResponse,
   type NavDestination,
   type SetupSection,
@@ -77,9 +73,6 @@ const TDSTab = lazy(() =>
 );
 const HelpersTab = lazy(() =>
   import('./HelpersTab').then((m) => ({default: m.HelpersTab})),
-);
-const MonthlyCloseBar = lazy(() =>
-  import('../components/MonthlyCloseBar').then((m) => ({default: m.MonthlyCloseBar})),
 );
 const CashDashboardSection = lazy(() =>
   import('../components/CashDashboardSection').then((m) => ({default: m.CashDashboardSection})),
@@ -100,6 +93,9 @@ interface MoneyAndTaxPageProps {
   onChangeReturnPeriod: (period: string) => void;
   onChangeTab: (tab: MoneyTab) => void;
   onSelectHelper: (helper: HelperId | null) => void;
+  /** The step of the GST return to open, when another page asks for one. */
+  requestedFilingStep: number | null;
+  onClearFilingStep: () => void;
   onDropFiles: (files: File[]) => void;
   onMutated: () => Promise<void>;
   onJumpToNav: (dest: NavDestination) => void;
@@ -115,6 +111,8 @@ export function MoneyAndTaxPage({
   onChangeReturnPeriod,
   onChangeTab,
   onSelectHelper,
+  requestedFilingStep,
+  onClearFilingStep,
   onDropFiles,
   onMutated,
   onJumpToNav,
@@ -140,7 +138,7 @@ export function MoneyAndTaxPage({
   const [billVendorFilter, setBillVendorFilter] = useState('all');
   const [billScope, setBillScope] = useState<'selected_month' | 'all_months'>('selected_month');
   const [dashboard, setDashboard] = useState<MonthlyDashboardResponse | null>(null);
-  const [requestedFilingStep, setRequestedFilingStep] = useState<number | null>(null);
+  const [confirmRemoveBill, setConfirmRemoveBill] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
 
@@ -165,38 +163,6 @@ export function MoneyAndTaxPage({
       cancelled = true;
     };
   }, [activeReturnPeriod, workspace]);
-
-  function handleSelectCloseStep(step: MonthlyCloseStep) {
-    if (step.action_target === 'todo') {
-      onJumpToNav('todo');
-      return;
-    }
-    if (step.action_target === 'setup_banking') {
-      window.sessionStorage.setItem(SETUP_ANCHOR_KEY, 'banking');
-      onOpenSetup('connections');
-      return;
-    }
-    if (step.action_target === 'setup_marketplaces') {
-      window.sessionStorage.setItem(SETUP_ANCHOR_KEY, 'marketplaces');
-      onOpenSetup('connections');
-      return;
-    }
-    if (step.action_target === 'setup_ca') {
-      onOpenSetup('ca');
-      return;
-    }
-    if (step.action_target === 'filing_step2') {
-      setRequestedFilingStep(1);
-      onChangeTab('filing');
-      return;
-    }
-    if (step.action_target === 'filing_step3') {
-      setRequestedFilingStep(2);
-      onChangeTab('filing');
-      return;
-    }
-    onChangeTab('this_month');
-  }
 
   const month = loadedMonth?.period === activeReturnPeriod ? loadedMonth : null;
   const monthLabel = formatMonth(activeReturnPeriod);
@@ -425,8 +391,9 @@ export function MoneyAndTaxPage({
       `/api/v1/workspace/bills/${encodeURIComponent(selectedBill.bill_id)}`,
     );
     setIsSaving(false);
+    setConfirmRemoveBill(false);
     if (res.ok) {
-      showToast({body: 'Bill removed from workspace.', type: 'info', uniqueID: 'bill-deleted'});
+      showToast({body: 'Removed the bill from your books.', type: 'info', uniqueID: 'bill-deleted'});
       setSelectedBill(null);
       await onMutated();
     } else {
@@ -513,21 +480,10 @@ export function MoneyAndTaxPage({
               <VStack gap={0.5}>
                 <Heading level={1}>Money &amp; Tax</Heading>
                 <Text type="supporting" color="secondary">
-                  Your sales, bills, monthly GST filing, and guided helpers in one place.
+                  Your sales, bills and GST for {monthLabel}.
                 </Text>
               </VStack>
               <HStack gap={2} vAlign="center" wrap="wrap">
-                <Selector
-                  label="Month"
-                  isLabelHidden
-                  size="sm"
-                  options={monthOptions([
-                    ...(workspace.available_return_periods ?? []),
-                    activeReturnPeriod,
-                  ])}
-                  value={activeReturnPeriod}
-                  onChange={(value) => value && onChangeReturnPeriod(value)}
-                />
                 <Button
                   label="Type a bill"
                   variant="secondary"
@@ -611,68 +567,6 @@ export function MoneyAndTaxPage({
 
           {activeTab === 'this_month' && month && (
             <VStack gap={6} maxWidth={960}>
-              {dashboard && (
-                <Suspense fallback={null}>
-                  <MonthlyCloseBar
-                    closeBar={dashboard.close_bar}
-                    onSelectStep={handleSelectCloseStep}
-                  />
-                </Suspense>
-              )}
-
-              {/* 3 restrained summary figures */}
-              <Grid
-                columns={{minWidth: 180, max: 3, repeat: 'fit'}}
-                gap={3}
-                width="100%"
-                align="stretch"
-                justify="stretch">
-                <Card variant="muted" padding={4} height="100%" minHeight={104}>
-                  <VStack gap={1}>
-                    <Text type="supporting" color="secondary">
-                      Received in your bank
-                    </Text>
-                    <Heading level={2} type="display-3">
-                      {formatInr(month.inbox.snapshot.money_in_inr)}
-                    </Heading>
-                  </VStack>
-                </Card>
-
-                <Card variant="muted" padding={4} height="100%" minHeight={104}>
-                  <VStack gap={1}>
-                    <Text type="supporting" color="secondary">
-                      GST credit you can claim
-                    </Text>
-                    <Heading level={2} type="display-3">
-                      {formatInr(month.inbox.snapshot.bills_credit_safe_inr)}
-                    </Heading>
-                    {!month.workspace.latest_gstr2b_recon && (
-                      <Text type="supporting" color="secondary">
-                        Add your GST credit file (GSTR-2B) to see the credit from your bills.
-                      </Text>
-                    )}
-                  </VStack>
-                </Card>
-
-                <Card variant="muted" padding={4} height="100%" minHeight={104}>
-                  <VStack gap={1}>
-                    <Text type="supporting" color="secondary">
-                      Needs attention
-                    </Text>
-                    <Heading level={2} type="display-3">
-                      {`${month.inbox.snapshot.pending_count} ${
-                        month.inbox.snapshot.pending_count === 1 ? 'item' : 'items'
-                      }`}
-                    </Heading>
-                    {addMoneyStrings([month.inbox.snapshot.money_at_risk_inr]) !== '0.00' && (
-                      <Text type="supporting" color="secondary" hasTabularNumbers>
-                        {formatInr(month.inbox.snapshot.money_at_risk_inr)} affected
-                      </Text>
-                    )}
-                  </VStack>
-                </Card>
-              </Grid>
-
               {dashboard && dashboard.monthly_series.length > 0 && (
                 <Suspense fallback={null}>
                   <CashDashboardSection
@@ -683,6 +577,14 @@ export function MoneyAndTaxPage({
                   />
                 </Suspense>
               )}
+
+              <Text color="secondary">
+                {month.workspace.latest_gstr2b_recon
+                  ? `GST credit you can claim from your suppliers: ${formatInr(
+                      month.inbox.snapshot.bills_credit_safe_inr,
+                    )}.`
+                  : 'Add your GST credit file (GSTR-2B) to see the credit from your bills.'}
+              </Text>
 
               <VStack gap={3}>
                 <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
@@ -855,7 +757,7 @@ export function MoneyAndTaxPage({
                 month={month}
                 activeReturnPeriod={activeReturnPeriod}
                 requestedStep={requestedFilingStep}
-                onClearRequestedStep={() => setRequestedFilingStep(null)}
+                onClearRequestedStep={onClearFilingStep}
                 onJumpToNav={onJumpToNav}
                 onDropFiles={onDropFiles}
                 onMutated={onMutated}
@@ -878,6 +780,7 @@ export function MoneyAndTaxPage({
                 openHelper={activeHelper}
                 onSelectHelper={onSelectHelper}
                 onOpenSetup={onOpenSetup}
+                onMutated={onMutated}
               />
             </Suspense>
           )}
@@ -1005,16 +908,25 @@ export function MoneyAndTaxPage({
 
                 <HStack>
                   <Button
-                    label="Remove bill"
+                    label="Remove this bill"
                     variant="ghost"
                     size="sm"
-                    isLoading={isSaving}
-                    onClick={() => void deleteSelectedBill()}
+                    isDisabled={isSaving}
+                    onClick={() => setConfirmRemoveBill(true)}
                   />
                 </HStack>
               </VStack>
             )}
           </Drawer>
+          <AlertDialog
+            isOpen={confirmRemoveBill}
+            onOpenChange={setConfirmRemoveBill}
+            title="Remove this bill?"
+            description="The bill leaves your books. To bring it back, you have to add the file again."
+            actionLabel="Remove bill"
+            isActionLoading={isSaving}
+            onAction={() => void deleteSelectedBill()}
+          />
 
           {manualBillOpen && (
             <Suspense fallback={null}>

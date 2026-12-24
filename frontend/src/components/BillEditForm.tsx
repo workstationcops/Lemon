@@ -252,6 +252,10 @@ interface BillEditFormProps {
   fields: Record<string, string>;
   readCategory?: unknown;
   readReverseCharge?: unknown;
+  /** Shows these fields and no others. */
+  onlyFields?: string[];
+  /** Fields that the page already shows somewhere else. */
+  exceptFields?: string[];
   onChangeField: (key: string, value: string) => void;
   onChangeCurrency: (currency: string) => void;
 }
@@ -260,9 +264,13 @@ export function BillEditForm({
   fields,
   readCategory,
   readReverseCharge,
+  onlyFields,
+  exceptFields = [],
   onChangeField,
   onChangeCurrency,
 }: BillEditFormProps) {
+  const isShown = (key: string) =>
+    !exceptFields.includes(key) && (onlyFields === undefined || onlyFields.includes(key));
   const currency = (fields.currency || 'INR').trim().toUpperCase() || 'INR';
   const isForeign = currency !== 'INR';
   // Lemon's own reading counts until the founder answers "Who pays the GST?" differently.
@@ -273,7 +281,8 @@ export function BillEditForm({
   return (
     <FormLayout>
       {TEXT_BILL_FIELDS.filter(
-        (field) => isForeign || !FOREIGN_BILL_FIELDS.includes(field.key),
+        (field) =>
+          isShown(field.key) && (isForeign || !FOREIGN_BILL_FIELDS.includes(field.key)),
       ).map((field) =>
         field.key === 'currency' ? (
           <Selector
@@ -306,31 +315,37 @@ export function BillEditForm({
           />
         ),
       )}
-      <Selector
-        label="Expense category"
-        options={FOUNDER_CATEGORY_OPTIONS}
-        placeholder={lemonChose(FOUNDER_CATEGORY_OPTIONS, readCategory)}
-        value={fields.founder_category || null}
-        hasClear
-        onChange={(value) => onChangeField('founder_category', value ?? '')}
-      />
-      <Selector
-        label="Who pays the GST?"
-        options={RCM_CHOICE_OPTIONS}
-        placeholder={lemonChose(RCM_CHOICE_OPTIONS, readReverseCharge)}
-        value={fields.rcm_choice || null}
-        hasClear
-        onChange={(value) => onChangeField('rcm_choice', value ?? '')}
-      />
-      <Selector
-        label="Is your GST number printed on this bill?"
-        options={BUYER_GSTIN_ON_BILL_OPTIONS}
-        placeholder="Not checked"
-        value={fields.buyer_gstin_on_bill || null}
-        hasClear
-        onChange={(value) => onChangeField('buyer_gstin_on_bill', value ?? '')}
-      />
-      {paysGstYourself ? (
+      {isShown('founder_category') && (
+        <Selector
+          label="Expense category"
+          options={FOUNDER_CATEGORY_OPTIONS}
+          placeholder={lemonChose(FOUNDER_CATEGORY_OPTIONS, readCategory)}
+          value={fields.founder_category || null}
+          hasClear
+          onChange={(value) => onChangeField('founder_category', value ?? '')}
+        />
+      )}
+      {isShown('rcm_choice') && (
+        <Selector
+          label="Who pays the GST?"
+          options={RCM_CHOICE_OPTIONS}
+          placeholder={lemonChose(RCM_CHOICE_OPTIONS, readReverseCharge)}
+          value={fields.rcm_choice || null}
+          hasClear
+          onChange={(value) => onChangeField('rcm_choice', value ?? '')}
+        />
+      )}
+      {isShown('buyer_gstin_on_bill') && (
+        <Selector
+          label="Is your GST number printed on this bill?"
+          options={BUYER_GSTIN_ON_BILL_OPTIONS}
+          placeholder="Not checked"
+          value={fields.buyer_gstin_on_bill || null}
+          hasClear
+          onChange={(value) => onChangeField('buyer_gstin_on_bill', value ?? '')}
+        />
+      )}
+      {!isShown('claim_credit') ? null : paysGstYourself ? (
         <Text type="supporting" color="secondary">
           You pay the GST on this bill to the government yourself, and Lemon claims the same amount
           back.

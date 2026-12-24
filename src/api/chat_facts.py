@@ -6,6 +6,7 @@ the saved month of Money & Tax, the To-Do page and the TDS register.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -28,6 +29,7 @@ from src.ai.question_topics import (
 )
 from src.db.filing_repo import _line_is_return
 from src.db.store import WorkspaceStore
+from src.engine.deadline_nudges import self_paid_gst
 from src.engine.founder_inbox import build_founder_inbox
 from src.export.month_books import ordered_total, sales_after_returns
 from src.schema import (
@@ -50,6 +52,7 @@ from src.schema import (
     GSTR2BReconResult,
     MarketplacePayout,
     SafeEndState,
+    StoredPurchaseBill,
     UnifiedFilingPrepareRequest,
     WorkspaceStateResponse,
     default_return_period,
@@ -345,7 +348,9 @@ def _paise(amount: Decimal) -> Decimal:
     return amount.quantize(_PAISE, rounding=ROUND_HALF_UP)
 
 
-def _return_figures(ctx: dict[str, Any]) -> ChatReturnFigures:
+def _return_figures(
+    ctx: dict[str, Any], waiting: Iterable[StoredPurchaseBill] = ()
+) -> ChatReturnFigures:
     util = ctx["prep"].gstr3b_utilization
     return ChatReturnFigures(
         state=ctx["final_state"],
@@ -361,6 +366,7 @@ def _return_figures(ctx: dict[str, Any]) -> ChatReturnFigures:
         ),
         self_paid_gst=_paise(util.cash_payable_rcm_igst),
         gst_to_pay=_paise(util.total_cash_payable),
+        self_paid_waiting=self_paid_gst(waiting),
         cash_igst=_paise(util.cash_payable_igst + util.rcm_igst_cash_mandatory),
         cash_cgst=_paise(util.cash_payable_cgst),
         cash_sgst=_paise(util.cash_payable_sgst),
@@ -625,7 +631,7 @@ def collect_chat_facts(
         if month_ws.latest_gstr2b_recon is not None:
             credit = _credit_figures(month_ws.latest_gstr2b_recon)
     else:
-        figures = _return_figures(ctx)
+        figures = _return_figures(ctx, month_ws.pending_bills)
         replayed = ctx.get("replayed_gstr2b_recon")
         unreadable = bool(ctx.get("gstr2b_replay_failed"))
         if replayed is not None:

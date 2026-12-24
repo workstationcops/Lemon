@@ -223,7 +223,7 @@ def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
             return [
                 {
                     "label": (
-                        f"Use GST Rule 34(2) rate "
+                        f"Use the official rate "
                         f"(₹{format_fx_rate(sys_rate)} → {_fmt_inr(sys_inr)})"
                     ),
                     "body": {
@@ -237,7 +237,7 @@ def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
                 },
                 {
                     "label": (
-                        f"Use invoice / card rate "
+                        f"Use the rate on the bill or card "
                         f"(₹{format_fx_rate(imp_rate)} → {_fmt_inr(imp_inr)})"
                     ),
                     "body": {
@@ -1152,7 +1152,7 @@ def build_founder_inbox(
         plural = "" if action_items_count == 1 else "s"
         headline = f"{action_items_count} quick thing{plural} to check"
         subline = (
-            "Tap any item on the left to review and clear it in one click."
+            "Open an item to check it and clear it."
             if high_action_count == 0
             else f"{high_action_count} need your quick confirmation before filing."
         )

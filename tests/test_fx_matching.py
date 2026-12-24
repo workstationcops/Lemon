@@ -161,9 +161,9 @@ class TestFxRateDifferenceFlow(unittest.TestCase):
             self.assertEqual(card.title, "Choose the USD rate for the Anthropic PBC bill")
             choices = card.action_payload["choices"]
             self.assertEqual(len(choices), 2)
-            self.assertIn("Rule 34(2) rate", choices[0]["label"])
+            self.assertIn("official rate", choices[0]["label"])
             self.assertIn("84.80", choices[0]["label"])
-            self.assertIn("invoice / card rate", choices[1]["label"])
+            self.assertIn("rate on the bill or card", choices[1]["label"])
             self.assertIn("86.50", choices[1]["label"])
 
             # Choice 1: Rule 34(2) rate -> AUTO_VERIFIED at ₹8,480.00

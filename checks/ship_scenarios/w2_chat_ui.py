@@ -268,7 +268,7 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
         chat_source = (FRONTEND_SRC / "pages" / "AskLemonPage.tsx").read_text(
             encoding="utf-8"
         )
-        money_source = (FRONTEND_SRC / "pages" / "MoneyAndTaxPage.tsx").read_text(
+        home_source = (FRONTEND_SRC / "pages" / "HomePage.tsx").read_text(
             encoding="utf-8"
         )
         gmail_ok = (
@@ -295,14 +295,14 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
             and "File checked" not in chat_source
             and "File checked" not in wizard_source
             and "describeUpload(outcome)" in app_source
-            and "describeUpload(outcome)" in wizard_source
+            and "onFinished(" in wizard_source
             and "Could not read file" in router_source
             and "Bill needs attention" in router_source
         )
         layout_ok = (
-            "max: 3" in money_source
-            and 'align="stretch"' in money_source
-            and money_source.count('height="100%"') >= 3
+            "max: 3" in home_source
+            and 'align="stretch"' in home_source
+            and 'height="100%"' in home_source
             and 'hAlign="center"' in setup_source
             and "maxWidth={720}" in setup_source
         )

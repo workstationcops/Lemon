@@ -172,6 +172,12 @@ def gst_to_pay_answer(
             "- GST you pay yourself on foreign or unregistered suppliers: "
             f"{format_inr(figures.self_paid_gst)}. You claim it back in the same return."
         )
+    if figures.self_paid_waiting > Decimal("0.00"):
+        lines.append(
+            f"- Not counted yet: {format_inr(figures.self_paid_waiting)} GST on bills that wait "
+            "in To-Do. Once you confirm them you pay it yourself and claim it back in the same "
+            "return."
+        )
     lines += gst_split_lines(figures, question)
     lines.append("GSTR-3B is normally due on the 20th of the next month.")
     excluded_orders = max(0, figures.orders_total - figures.orders_included)

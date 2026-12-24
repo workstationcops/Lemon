@@ -2,8 +2,8 @@ import type {ReactNode} from 'react';
 import {AppShell} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Divider} from '@astryxdesign/core/Divider';
-import {Icon} from '@astryxdesign/core/Icon';
-import {NavIcon} from '@astryxdesign/core/NavIcon';
+import {Layout, LayoutContent, LayoutPanel} from '@astryxdesign/core/Layout';
+import {ResizeHandle, useResizable} from '@astryxdesign/core/Resizable';
 import {
   SideNav,
   SideNavHeading,
@@ -19,14 +19,16 @@ import {
   ChatBubbleLeftRightIcon,
   CheckCircleIcon,
   Cog6ToothIcon,
-  SparklesIcon,
+  HomeIcon,
 } from '@heroicons/react/24/outline';
 import {
   BanknotesIcon as BanknotesSolidIcon,
   ChatBubbleLeftRightIcon as ChatSolidIcon,
   CheckCircleIcon as CheckSolidIcon,
   Cog6ToothIcon as CogSolidIcon,
+  HomeIcon as HomeSolidIcon,
 } from '@heroicons/react/24/solid';
+import {LemonMark} from '../components/LemonMark';
 import type {BrandProfile, NavDestination} from '../lib/types';
 
 interface LemonShellProps {
@@ -38,7 +40,10 @@ interface LemonShellProps {
   companiesCount: number;
   activeGstinsCount: number;
   banner?: ReactNode;
+  /** Ask Lemon at the side of the page; null when it is closed. */
+  chatPanel: ReactNode;
   onSelectNav: (dest: NavDestination) => void;
+  onToggleChat: () => void;
   onChangeReturnPeriod: (period: string) => void;
   onOpenCompanySwitcher: () => void;
   children: ReactNode;
@@ -53,11 +58,20 @@ export function LemonShell({
   companiesCount,
   activeGstinsCount,
   banner,
+  chatPanel,
   onSelectNav,
+  onToggleChat,
   onChangeReturnPeriod,
   onOpenCompanySwitcher,
   children,
 }: LemonShellProps) {
+  const chatWidth = useResizable({
+    defaultSize: 400,
+    minSize: 340,
+    maxSize: 640,
+    autoSaveId: 'lemon-chat-panel',
+  });
+
   return (
     <AppShell
       contentPadding={0}
@@ -72,8 +86,8 @@ export function LemonShell({
             <SideNavHeading
               heading="Lemon"
               subheading="Calm D2C Books & Tax"
-              icon={<NavIcon icon={<Icon icon={SparklesIcon} size="sm" />} />}
-              headingHref="#ask"
+              icon={<LemonMark size={32} />}
+              headingHref="#home"
             />
           }
           footer={
@@ -108,13 +122,13 @@ export function LemonShell({
           }>
           <SideNavSection title="Workspace" isHeaderHidden>
             <SideNavItem
-              label="Ask Lemon"
-              icon={ChatBubbleLeftRightIcon}
-              selectedIcon={ChatSolidIcon}
-              isSelected={activeNav === 'ask'}
+              label="Home"
+              icon={HomeIcon}
+              selectedIcon={HomeSolidIcon}
+              isSelected={activeNav === 'home'}
               onClick={(e) => {
                 e.preventDefault();
-                onSelectNav('ask');
+                onSelectNav('home');
               }}
             />
             <SideNavItem
@@ -149,7 +163,7 @@ export function LemonShell({
           <SideNavSection title="Filing Month" isHeaderHidden>
             <VStack paddingInline={2} paddingBlock={1}>
               <Selector
-                label="Active filing period"
+                label="Month"
                 size="sm"
                 variant="ghost"
                 options={periodOptions}
@@ -159,7 +173,17 @@ export function LemonShell({
             </VStack>
           </SideNavSection>
           <Divider />
-          <SideNavSection title="Settings" isHeaderHidden>
+          <SideNavSection title="Help and settings" isHeaderHidden>
+            <SideNavItem
+              label="Ask Lemon"
+              icon={ChatBubbleLeftRightIcon}
+              selectedIcon={ChatSolidIcon}
+              isSelected={activeNav === 'ask'}
+              onClick={(e) => {
+                e.preventDefault();
+                onToggleChat();
+              }}
+            />
             <SideNavItem
               label="Setup"
               icon={Cog6ToothIcon}
@@ -173,7 +197,36 @@ export function LemonShell({
           </SideNavSection>
         </SideNav>
       }>
-      {children}
+      <Layout
+        height="fill"
+        padding={0}
+        content={
+          <LayoutContent padding={0} isScrollable={false}>
+            {children}
+          </LayoutContent>
+        }
+        end={
+          chatPanel ? (
+            <>
+              <ResizeHandle
+                direction="horizontal"
+                isReversed
+                hasDivider
+                resizable={chatWidth}
+                label="Resize Ask Lemon"
+              />
+              <LayoutPanel
+                resizable={chatWidth}
+                padding={0}
+                isScrollable={false}
+                role="complementary"
+                label="Ask Lemon">
+                {chatPanel}
+              </LayoutPanel>
+            </>
+          ) : undefined
+        }
+      />
     </AppShell>
   );
 }

@@ -2,6 +2,7 @@ import {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
 import {FormLayout} from '@astryxdesign/core/FormLayout';
 import {Icon} from '@astryxdesign/core/Icon';
@@ -21,9 +22,11 @@ import {useMediaQuery} from '@astryxdesign/core/hooks';
 import {useToast} from '@astryxdesign/core/Toast';
 import {
   ArrowLeftIcon,
+  ArrowUpTrayIcon,
   BuildingOffice2Icon,
   BriefcaseIcon,
   LinkIcon,
+  SparklesIcon,
   SwatchIcon,
 } from '@heroicons/react/24/outline';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
@@ -49,7 +52,6 @@ import {downloadCaFile, TALLY_IMPORT_HINT, type CaFileFormat} from '../lib/caFil
 import {
   ENTITY_TYPE_OPTIONS,
   INDIAN_STATES,
-  monthOptions,
   TURNOVER_PRESETS,
   formatMoment,
   formatMonth,
@@ -87,11 +89,6 @@ const GmailConnectSection = lazy(() =>
     default: m.GmailConnectSection,
   })),
 );
-const ShopifyConnectSection = lazy(() =>
-  import('../features/setup/ShopifyConnectSection').then((m) => ({
-    default: m.ShopifyConnectSection,
-  })),
-);
 const BankingConnectSection = lazy(() =>
   import('../features/setup/BankingConnectSection').then((m) => ({
     default: m.BankingConnectSection,
@@ -120,9 +117,10 @@ interface SetupPageProps {
   colorMode: 'light' | 'dark';
   activeReturnPeriod: string;
   companiesData: WorkspaceCompaniesResponse | null;
+  /** Little room, because Ask Lemon is open beside the page. */
+  isCompact?: boolean;
   onChangeSection: (section: SetupSection) => void;
   onChangeColorMode: (mode: 'light' | 'dark') => void;
-  onChangeReturnPeriod: (period: string) => void;
   onOpenCompanySwitcher: () => void;
   onMutated: () => Promise<void>;
   onWorkspaceReplaced: () => Promise<void>;
@@ -135,6 +133,8 @@ const NAV_SECTIONS: Array<{
 }> = [
   {id: 'business', label: 'Your Business', icon: BuildingOffice2Icon},
   {id: 'connections', label: 'Connected Accounts', icon: LinkIcon},
+  {id: 'uploads', label: 'Upload Files', icon: ArrowUpTrayIcon},
+  {id: 'ai', label: 'AI Assistant', icon: SparklesIcon},
   {id: 'ca', label: 'My CA / CS', icon: BriefcaseIcon},
   {id: 'preferences', label: 'Backup, Appearance & Sample', icon: SwatchIcon},
 ];
@@ -146,19 +146,22 @@ export function SetupPage({
   colorMode,
   activeReturnPeriod,
   companiesData,
+  isCompact = false,
   onChangeSection,
   onChangeColorMode,
-  onChangeReturnPeriod,
   onOpenCompanySwitcher,
   onMutated,
   onWorkspaceReplaced,
 }: SetupPageProps) {
   const showToast = useToast();
-  const isNarrow = useMediaQuery('(max-width: 767px)');
-  const [mobileShowContent, setMobileShowContent] = useState(false);
+  const isSmallScreen = useMediaQuery('(max-width: 767px)');
+  const isNarrow = isSmallScreen || isCompact;
+  // A phone starts at the list of sections, unless another page asked for one of them.
+  const [mobileShowContent, setMobileShowContent] = useState(
+    () => activeSection !== 'business' || window.innerWidth >= 768,
+  );
   const [anchorId] = useState(() => window.sessionStorage.getItem(SETUP_ANCHOR_KEY));
-  const derivedAuditPeriod = activeReturnPeriod || getCurrentReturnPeriod();
-  const auditPeriodTouchedRef = useRef(false);
+  const auditPeriod = activeReturnPeriod || getCurrentReturnPeriod();
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const companyCount = companiesData?.companies.length ?? 1;
   const activeCompanyId = companiesData?.active_company_id || profile.brand_id || 'default';
@@ -182,7 +185,6 @@ export function SetupPage({
   );
   const [caNote, setCaNote] = useState('');
   const [caSha, setCaSha] = useState('');
-  const [auditPeriod, setAuditPeriod] = useState(derivedAuditPeriod);
   const [auditPackResult, setAuditPackResult] = useState<CAAuditPackDownloadResult | null>(
     null,
   );
@@ -279,15 +281,8 @@ export function SetupPage({
   }, [workspace.seeded]);
 
   useEffect(() => {
-    auditPeriodTouchedRef.current = false;
-    setAuditPeriod(derivedAuditPeriod);
     setAuditPackResult(null);
-  }, [workspace.seeded, workspace.active_company_id]);
-
-  useEffect(() => {
-    auditPeriodTouchedRef.current = false;
-    setAuditPeriod(activeReturnPeriod || getCurrentReturnPeriod());
-  }, [activeReturnPeriod]);
+  }, [workspace.seeded, workspace.active_company_id, activeReturnPeriod]);
 
   useEffect(() => {
     void refreshAutoBackups();
@@ -299,7 +294,7 @@ export function SetupPage({
       return undefined;
     }
     window.sessionStorage.removeItem(SETUP_ANCHOR_KEY);
-    onChangeSection('connections');
+    onChangeSection('uploads');
     setMobileShowContent(true);
     let tries = 0;
     const timer = window.setInterval(() => {
@@ -351,6 +346,7 @@ export function SetupPage({
       preview.logins.length > 0
         ? `Saved logins for ${preview.logins.join(', ')} are deleted.`
         : '',
+      'Your Gemini, Datalab, and Composio Gmail sign-in stay connected.',
       'A safety copy of the books is saved on this computer first. You can bring it back under Automatic backups.',
     ]
       .filter(Boolean)
@@ -430,17 +426,8 @@ export function SetupPage({
   }
 
   async function downloadCompleteAuditPack() {
-    const cleanPeriod = auditPeriod.trim();
-    if (!/^(0[1-9]|1[0-2])\d{4}$/.test(cleanPeriod)) {
-      showToast({
-        body: `Type the month as 2 digits and the year, for example ${getCurrentReturnPeriod()}.`,
-        type: 'error',
-        uniqueID: 'setup-audit-period-err',
-      });
-      return;
-    }
     setIsBusy(true);
-    const res = await downloadCompleteCAAuditPack(cleanPeriod, profile.brand_id || undefined);
+    const res = await downloadCompleteCAAuditPack(auditPeriod, profile.brand_id || undefined);
     setIsBusy(false);
     if (!res.ok) {
       showToast({
@@ -813,8 +800,8 @@ export function SetupPage({
             <VStack gap={1}>
               <Heading level={2}>Connected Accounts</Heading>
               <Text color="secondary">
-                Connect Shopify, Razorpay, and Shiprocket for 1-click monthly sync, bring in bills
-                from email, or upload quick-commerce and invoice app files.
+                Connect your store and your email once. Lemon then brings in orders, payouts and
+                supplier bills for you.
               </Text>
             </VStack>
 
@@ -824,9 +811,41 @@ export function SetupPage({
               onSynced={onMutated}
             />
             <GmailConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
-            <ShopifyConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
+          </VStack>
+        </Suspense>
+      );
+    }
+
+    if (activeSection === 'uploads') {
+      return (
+        <Suspense fallback={<RouteLoader label="Loading uploads…" />}>
+          <VStack gap={4} width="100%">
+            <VStack gap={1}>
+              <Heading level={2}>Upload Files</Heading>
+              <Text color="secondary">
+                Add your bank statement, and the monthly files from Amazon, Flipkart, quick-commerce
+                and invoice apps.
+              </Text>
+            </VStack>
+
             <BankingConnectSection profile={profile} isSampleMode={workspace.seeded} onUpdated={onMutated} />
             <MarketplacesConnectSection profile={profile} onUpdated={onMutated} />
+          </VStack>
+        </Suspense>
+      );
+    }
+
+    if (activeSection === 'ai') {
+      return (
+        <Suspense fallback={<RouteLoader label="Loading AI settings…" />}>
+          <VStack gap={4} width="100%">
+            <VStack gap={1}>
+              <Heading level={2}>AI Assistant</Heading>
+              <Text color="secondary">
+                Decide if Lemon may use AI, how much it may cost, and which websites it may use.
+              </Text>
+            </VStack>
+
             <AISection />
             <WebsitesSection />
           </VStack>
@@ -840,35 +859,18 @@ export function SetupPage({
           <VStack gap={1}>
             <Heading level={2}>My CA / CS</Heading>
             <Text color="secondary">
-              Download clean accounting exports or prepare a verified yearly handoff package with
-              ₹0 platform commission.
+              One file with everything your CA needs for a month, and a pack for the yearly papers.
             </Text>
           </VStack>
 
           <VStack gap={3}>
-            <Heading level={4}>Complete CA Audit Pack (.zip)</Heading>
+            <Heading level={4}>Everything for {formatMonth(auditPeriod)}</Heading>
             <Text color="secondary">
-              One SHA-256-verified ZIP for your CA or CS with GSTR-1 &amp; GSTR-3B offline JSONs,
-              the GSTR-2B check, sales, returns, payout and purchase registers, TDS statements
-              (Form 140 and Form 144), Tally Prime XML, balanced Trial Balance, stored original bills, and
-              the SHA-256 MANIFEST.txt.
+              Both GST returns, the supplier credit check, sales, payouts and bills, TDS statements,
+              the Tally file and your original bills. For another month, change the month in the menu
+              on the left.
             </Text>
-            <HStack gap={2} wrap="wrap" vAlign="end">
-              <Selector
-                label="Month"
-                options={monthOptions([
-                  ...(workspace.available_return_periods ?? []),
-                  auditPeriod,
-                ])}
-                value={auditPeriod}
-                onChange={(period) => {
-                  if (period) {
-                    auditPeriodTouchedRef.current = true;
-                    setAuditPeriod(period);
-                    onChangeReturnPeriod(period);
-                  }
-                }}
-              />
+            <HStack>
               <Button
                 label="Download Complete CA Audit Pack (.zip)"
                 variant="primary"
@@ -893,100 +895,105 @@ export function SetupPage({
             )}
           </VStack>
 
+          <Collapsible
+            defaultIsOpen={false}
+            trigger={<Text weight="medium">Download single files instead</Text>}>
+            <VStack gap={2} paddingBlockStart={2}>
+              <HStack gap={2} wrap="wrap">
+                <Button
+                  label="Tally Prime XML"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void downloadCAPack('tally_xml')}
+                />
+                <Button
+                  label="Zoho Books CSV"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void downloadCAPack('zoho_csv')}
+                />
+                <Button
+                  label="Supplier credit check (CSV)"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void downloadCAPack('gstr2b_csv')}
+                />
+                <Button
+                  label="GSTR-3B Summary"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void downloadCAPack('gstr3b_json')}
+                />
+              </HStack>
+              <Text type="supporting" color="secondary">
+                {TALLY_IMPORT_HINT}
+              </Text>
+            </VStack>
+          </Collapsible>
+
           <Divider />
 
-          <VStack gap={2}>
-            <Heading level={4}>Accounting files for {formatMonth(activeReturnPeriod)}</Heading>
-            <HStack gap={2} wrap="wrap">
-              <Button
-                label="Tally Prime XML"
-                variant="primary"
-                size="sm"
-                isLoading={isBusy}
-                onClick={() => void downloadCAPack('tally_xml')}
-              />
-              <Button
-                label="Zoho Books CSV"
-                variant="secondary"
-                size="sm"
-                isLoading={isBusy}
-                onClick={() => void downloadCAPack('zoho_csv')}
-              />
-              <Button
-                label="Portal Match CSV"
-                variant="secondary"
-                size="sm"
-                isLoading={isBusy}
-                onClick={() => void downloadCAPack('gstr2b_csv')}
-              />
-              <Button
-                label="GSTR-3B Summary"
-                variant="secondary"
-                size="sm"
-                isLoading={isBusy}
-                onClick={() => void downloadCAPack('gstr3b_json')}
-              />
-            </HStack>
-            <Text type="supporting" color="secondary">
-              {TALLY_IMPORT_HINT}
-            </Text>
-          </VStack>
+          <Collapsible
+            defaultIsOpen={false}
+            trigger={<Text weight="medium">Yearly papers for your CA or Company Secretary</Text>}>
+            <VStack gap={3} paddingBlockStart={2}>
+              <Heading level={4}>ROC Deadline Tracker & CA Audit Data Room</Heading>
+              <Text color="secondary">
+                Lemon tracks the yearly company deadlines (MCA/ROC) and packs your books into one ZIP
+                with a check code. Lemon does not file forms directly on the MCA portal — share the ZIP with
+                your independent CA or CS.
+              </Text>
+              <FormLayout>
+                <TextInput
+                  label="Your CA or Company Secretary's name"
+                  placeholder="e.g. Sharma & Associates"
+                  value={caName}
+                  onChange={setCaName}
+                />
+                <Selector
+                  label="Practitioner role"
+                  options={[
+                    {value: 'statutory_auditor_ca', label: 'Chartered Accountant (CA)'},
+                    {value: 'company_secretary_cs', label: 'Company Secretary (CS)'},
+                  ]}
+                  value={caRole}
+                  onChange={(v) =>
+                    v && setCaRole(v as 'statutory_auditor_ca' | 'company_secretary_cs')
+                  }
+                />
+              </FormLayout>
 
-          <Divider />
+              <HStack>
+                <Button
+                  label="Package verified books for my CA"
+                  variant="secondary"
+                  isLoading={isBusy}
+                  onClick={() => void packageDataRoom()}
+                />
+              </HStack>
 
-          <VStack gap={3}>
-            <Heading level={4}>ROC Deadline Tracker & CA Audit Data Room (0% commission)</Heading>
-            <Text color="secondary">
-              Lemon tracks MCA/ROC deadlines and prepares your SHA-256-verified CA Audit Data
-              Room. Lemon does not file forms directly on the MCA portal — share the ZIP with
-              your independent CA or CS.
-            </Text>
-            <FormLayout>
-              <TextInput
-                label="Your CA or Company Secretary's name"
-                placeholder="e.g. Sharma & Associates"
-                value={caName}
-                onChange={setCaName}
-              />
-              <Selector
-                label="Practitioner role"
-                options={[
-                  {value: 'statutory_auditor_ca', label: 'Chartered Accountant (CA)'},
-                  {value: 'company_secretary_cs', label: 'Company Secretary (CS)'},
-                ]}
-                value={caRole}
-                onChange={(v) =>
-                  v && setCaRole(v as 'statutory_auditor_ca' | 'company_secretary_cs')
+              {caNote && (
+                <Banner
+                  status="success"
+                  collapsible={false}
+                  title="Data room ready"
+                  description={caNote}
+                />
+              )}
+
+              <CADetailsDisclosure
+                details={
+                  `Entity: ${isCorporateEntity(profile.entity_type) ? 'Corporate / LLP' : 'Non-corporate'} | ` +
+                  `Verified bills attached: ${workspace.auto_verified_bills_count}` +
+                  (caSha ? ` | Bundle SHA-256: ${caSha}` : '')
                 }
               />
-            </FormLayout>
-
-            <HStack>
-              <Button
-                label="Package verified books for my CA"
-                variant="secondary"
-                isLoading={isBusy}
-                onClick={() => void packageDataRoom()}
-              />
-            </HStack>
-
-            {caNote && (
-              <Banner
-                status="success"
-                collapsible={false}
-                title="Data room ready"
-                description={caNote}
-              />
-            )}
-
-            <CADetailsDisclosure
-              details={
-                `Entity: ${isCorporateEntity(profile.entity_type) ? 'Corporate / LLP' : 'Non-corporate'} | ` +
-                `Verified bills attached: ${workspace.auto_verified_bills_count}` +
-                (caSha ? ` | Bundle SHA-256: ${caSha}` : '')
-              }
-            />
-          </VStack>
+            </VStack>
+          </Collapsible>
         </VStack>
       );
     }
@@ -1030,14 +1037,6 @@ export function SetupPage({
             value={backupPassword}
             onChange={setBackupPassword}
           />
-          <TextInput
-            label="Check code of the backup file"
-            description="Shown under the details after a download. Lemon uses it to make sure the file was not changed."
-            isOptional
-            placeholder="Paste the code (SHA-256)"
-            value={restoreChecksum}
-            onChange={setRestoreChecksum}
-          />
           <HStack gap={2} wrap="wrap">
             <Button
               label="Download Backup (.zip)"
@@ -1052,6 +1051,24 @@ export function SetupPage({
               onClick={() => restoreInputRef.current?.click()}
             />
           </HStack>
+          <Collapsible
+            defaultIsOpen={false}
+            trigger={
+              <Text type="supporting" color="secondary" weight="medium">
+                More restore options
+              </Text>
+            }>
+            <VStack paddingBlockStart={2}>
+              <TextInput
+                label="Check code of the backup file"
+                description="Shown under the details after a download. Lemon uses it to make sure the file was not changed."
+                isOptional
+                placeholder="Paste the code (SHA-256)"
+                value={restoreChecksum}
+                onChange={setRestoreChecksum}
+              />
+            </VStack>
+          </Collapsible>
           <input
             ref={restoreInputRef}
             type="file"

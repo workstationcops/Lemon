@@ -358,20 +358,61 @@ class BudgetTests(AICase):
 
 
 class SwitchTests(AICase):
-    def test_off_by_default_even_with_a_saved_key(self) -> None:
-        secret_store.set_secret("GEMINI_API_KEY", KEY)
-        gw = self.gateway()
-        self.assertTrue(gw.offline_mode)
+    def test_no_key_stays_off_and_saved_gemini_starts_on_natively(self) -> None:
+        self.assertTrue(self.gateway().offline_mode)
         self.assertFalse(DecisionsClient().is_enabled())
+        secret_store.set_secret("GEMINI_API_KEY", KEY)
+        state = secret_store.read_ai_state()
+        self.assertTrue(state.enabled)
+        self.assertFalse(self.gateway().offline_mode)
+        self.assertTrue(DecisionsClient().is_enabled())
 
-    def test_turning_on_needs_a_key_and_consent(self) -> None:
+    def test_datalab_key_starts_on_independently_of_gemini(self) -> None:
+        secret_store.set_secret("DATALAB_API_KEY", "dl-native-key-1234")
+        state = secret_store.read_ai_state()
+        self.assertFalse(state.enabled)
+        self.assertTrue(state.datalab_saved)
+        self.assertTrue(state.datalab_enabled)
+        status = guard.ai_status()
+        self.assertTrue(status["datalab_key_saved"])
+        self.assertTrue(status["datalab_enabled"])
+        self.assertTrue(status["datalab_key_preview"].endswith("1234"))
+
+        def datalab_handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            if request.method == "POST":
+                return httpx.Response(200, json={"success": True, "request_id": "req_1234"})
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "status": "complete",
+                        "page_count": 1,
+                        "markdown": "Total: 118.00",
+                        "extraction_schema_json": json.dumps({"total_amount": 118.00}),
+                    },
+                )
+            return httpx.Response(200, json={"ok": True})
+
+        gw = AIGateway(
+            http_transport=httpx.MockTransport(datalab_handler),
+            sleep_fn=self.sleeps.append,
+            jitter_fn=lambda: Decimal("0"),
+        )
+        result = gw.read_bill_file(
+            b"\x89PNG\r\n\x1a\nphoto", mode="fast", filename="bill.png", mime_type="image/png"
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(self.requests[0].headers["X-API-Key"], "dl-native-key-1234")
+
+    def test_turning_on_needs_a_key_not_consent(self) -> None:
         with self.assertRaisesRegex(ValueError, "Save your Gemini key first"):
             secret_store.update_ai_settings(enabled=True, consent=True)
         secret_store.set_secret("GEMINI_API_KEY", KEY)
-        with self.assertRaisesRegex(ValueError, "agree"):
-            secret_store.update_ai_settings(enabled=True)
+        secret_store.update_ai_settings(enabled=False)
         self.assertFalse(secret_store.read_ai_state().enabled)
-        secret_store.update_ai_settings(enabled=True, consent=True)
+        secret_store.update_ai_settings(enabled=True)
         state = secret_store.read_ai_state()
         self.assertTrue(state.enabled)
         self.assertTrue(state.consent_at)
@@ -379,26 +420,31 @@ class SwitchTests(AICase):
         self.assertEqual(config["LEMON_AI_CONSENT_VERSION"], secret_store.AI_CONSENT_VERSION)
         self.assertFalse(self.gateway().offline_mode)
 
-    def test_an_agreement_to_an_older_list_is_asked_again(self) -> None:
+    def test_consent_version_change_never_turns_ai_off(self) -> None:
         secret_store.set_secret("GEMINI_API_KEY", KEY)
+        secret_store.set_secret("DATALAB_API_KEY", "dl-consent-key-5678")
         with patch.object(secret_store, "AI_CONSENT_VERSION", "an older list"):
             secret_store.update_ai_settings(enabled=True, consent=True)
             self.assertTrue(secret_store.read_ai_state().enabled)
             self.assertFalse(guard.ai_status()["consent_outdated"])
         state = secret_store.read_ai_state()
-        self.assertFalse(state.enabled)
-        self.assertTrue(state.consent_outdated)
-        self.assertTrue(guard.ai_status()["consent_outdated"])
-        self.assertTrue(self.gateway().offline_mode)
-        secret_store.update_ai_settings(enabled=True, consent=True)
-        self.assertTrue(secret_store.read_ai_state().enabled)
+        self.assertTrue(state.enabled)
+        self.assertTrue(state.datalab_enabled)
+        self.assertFalse(state.consent_outdated)
         self.assertFalse(guard.ai_status()["consent_outdated"])
+        self.assertFalse(self.gateway().offline_mode)
 
-    def test_env_file_or_environment_alone_never_skips_consent(self) -> None:
+    def test_env_file_or_environment_turns_ai_on_and_offline_wins(self) -> None:
         secret_store.set_secret("GEMINI_API_KEY", KEY)
+        secret_store.set_secret("DATALAB_API_KEY", "dl-env-key-9999")
         (self.tmp / ".env").write_text("LEMON_OFFLINE_MODE=0\n", encoding="utf-8")
-        self.assertTrue(self.gateway().offline_mode)
+        self.assertFalse(self.gateway().offline_mode)
         os.environ["LEMON_OFFLINE_MODE"] = "0"
+        self.assertFalse(self.gateway().offline_mode)
+        os.environ["LEMON_OFFLINE_MODE"] = "1"
+        state = secret_store.read_ai_state()
+        self.assertFalse(state.enabled)
+        self.assertFalse(state.datalab_enabled)
         self.assertTrue(self.gateway().offline_mode)
 
     def test_environment_beats_saved_setting_which_beats_env_file(self) -> None:
@@ -416,13 +462,25 @@ class SwitchTests(AICase):
         self.switch_on()
         self.assertEqual(secret_store.get_setting("LEMON_OFFLINE_MODE", "1"), "1")
 
-    def test_deleting_the_key_switches_ai_off(self) -> None:
-        self.switch_on()
-        secret_store.delete_secret("GEMINI_API_KEY")
+    def test_deleting_gemini_key_turns_off_only_until_readded(self) -> None:
         secret_store.set_secret("GEMINI_API_KEY", KEY)
+        secret_store.set_secret("DATALAB_API_KEY", "dl-keep-key-1111")
+        self.assertTrue(secret_store.read_ai_state().enabled)
+        secret_store.delete_secret("GEMINI_API_KEY")
         state = secret_store.read_ai_state()
         self.assertFalse(state.enabled)
-        self.assertTrue(state.consent_given)
+        self.assertTrue(state.datalab_enabled)
+        secret_store.set_secret("GEMINI_API_KEY", KEY)
+        self.assertTrue(secret_store.read_ai_state().enabled)
+
+    def test_saving_key_clears_manual_off_flag(self) -> None:
+        secret_store.set_secret("GEMINI_API_KEY", KEY)
+        secret_store.update_ai_settings(enabled=False)
+        self.assertFalse(secret_store.read_ai_state().enabled)
+        secret_store.set_secret("DATALAB_API_KEY", "dl-reopen-key-2222")
+        state = secret_store.read_ai_state()
+        self.assertTrue(state.enabled)
+        self.assertTrue(state.datalab_enabled)
 
     def test_retired_filing_keys_can_be_deleted_but_not_set(self) -> None:
         with self.assertRaisesRegex(ValueError, "no longer used"):
@@ -461,7 +519,7 @@ class ApiTests(AICase):
                 "model_label", "monthly_budget_inr", "spent_this_month_inr",
                 "remaining_inr", "month_label", "calls_this_month", "paused",
                 "pause_reason", "managed_by_environment", "what_is_sent", "consent_outdated",
-                "datalab_key_saved",
+                "datalab_key_saved", "datalab_key_preview", "datalab_enabled",
             },
         )
         self.assertFalse(body["enabled"])
@@ -475,9 +533,13 @@ class ApiTests(AICase):
         self.client.post(
             "/api/v1/workspace/secrets", json={"key": "GEMINI_API_KEY", "value": KEY}
         )
-        refused = self.client.post("/api/v1/ai/settings", json={"enabled": True})
-        self.assertEqual(refused.status_code, 422)
-        self.assertIn("agree", refused.json()["error"])
+        self.assertTrue(self.client.get("/api/v1/ai/status").json()["enabled"])
+        turned_off = self.client.post("/api/v1/ai/settings", json={"enabled": False})
+        self.assertEqual(turned_off.status_code, 200)
+        self.assertFalse(turned_off.json()["enabled"])
+        turned_on = self.client.post("/api/v1/ai/settings", json={"enabled": True})
+        self.assertEqual(turned_on.status_code, 200)
+        self.assertTrue(turned_on.json()["enabled"])
 
         on = self.client.post(
             "/api/v1/ai/settings",
@@ -562,21 +624,21 @@ class CliTests(AICase):
     def test_save_key_then_switch_on_off_and_budget(self) -> None:
         code, text = self.run_cli("secrets", "set", "GEMINI_API_KEY", "--value-stdin")
         self.assertEqual(code, 0)
-        self.assertIn("AI is still off", text)
-        self.assertIn("lemon ai on", text)
+        self.assertIn("Gemini AI is on", text)
+        self.assertTrue(secret_store.read_ai_state().enabled)
 
-        code, text = self.run_cli("ai", "on", typed="no")
-        self.assertEqual(code, 1)
-        self.assertIn("Google", text)
+        code, text = self.run_cli("ai", "off")
+        self.assertEqual(code, 0)
         self.assertFalse(secret_store.read_ai_state().enabled)
 
-        code, text = self.run_cli("ai", "on", typed="yes")
+        code, text = self.run_cli("ai", "on")
         self.assertEqual(code, 0)
         self.assertTrue(secret_store.read_ai_state().enabled)
 
         self.assertEqual(self.run_cli("ai", "budget", "500")[0], 0)
         code, text = self.run_cli("ai", "status")
         self.assertIn("AI is on", text)
+        self.assertIn("Datalab key:", text)
         self.assertIn("Rs 500", text)
 
         self.assertEqual(self.run_cli("ai", "off")[0], 0)

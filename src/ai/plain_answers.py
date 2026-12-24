@@ -68,7 +68,7 @@ _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
         (
             r"\b(?:change|choose|select|switch|set|see|open)\b",
             r"^(?!.*\b(?:sales?|sold|gst|bills?|refund\w*|orders?|profit|spen\w+)\b).*\bmonth\b",
-            "Choose the month at the top of Money & Tax.",
+            "Choose the month in the menu on the left.",
         ),
         (
             _PUT_IN,
@@ -78,7 +78,7 @@ _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
         (
             rf"{_PUT_IN}|\bconnect\b",
             r"\bbank\b",
-            'Open Setup, then Connected Accounts, and press "Upload bank file".',
+            'Open Setup, then Upload Files, and press "Upload bank file".',
         ),
         (
             _CHANGE,
@@ -99,13 +99,13 @@ _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
         (
             _CHANGE,
             r"\bai\b|\bgemini\b",
-            'Open Setup, then Connected Accounts, and look for "AI Assistant".',
+            'Open Setup, then AI Assistant.',
         ),
         (r"", r"back\s*-?\s*up|\brestore\b", 'Open Setup, then "Backup, Appearance & Sample".'),
         (
             _PUT_IN,
             r"\b(?:amazon|flipkart|blinkit|zepto|meesho|nykaa|unicommerce|easyecom|marketplace)\b",
-            'Open Setup, then Connected Accounts, and look for "Marketplaces and invoice apps".',
+            'Open Setup, then Upload Files, and look for "Marketplaces and invoice apps".',
         ),
         (_PUT_IN, r"\bshopify\b|\borders?\b|\bsales\b", _UPLOAD_SALES),
         (

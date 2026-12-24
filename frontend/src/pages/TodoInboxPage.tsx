@@ -1,7 +1,9 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
+import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Kbd} from '@astryxdesign/core/Kbd';
@@ -9,6 +11,7 @@ import {
   HStack,
   Layout,
   LayoutContent,
+  LayoutFooter,
   LayoutHeader,
   LayoutPanel,
   StackItem,
@@ -55,7 +58,8 @@ import {
   lookupFxRate,
   saveCreditChoice,
 } from '../lib/api';
-import {formatDay, formatIndiaDay, formatInr, plainText} from '../lib/constants';
+import {billAnswers, foreignBillText, questionFields} from '../lib/billQuestions';
+import {formatDay, formatIndiaDay, plainText} from '../lib/constants';
 import {SETUP_ANCHOR_KEY} from '../lib/types';
 import type {
   CreditChoice,
@@ -66,6 +70,7 @@ import type {
   MoneyTab,
   NavDestination,
   OrderFixKind,
+  SetupSection,
 } from '../lib/types';
 
 interface TodoInboxPageProps {
@@ -73,6 +78,11 @@ interface TodoInboxPageProps {
   onMutated: () => Promise<void>;
   onJumpToMoneyTab: (tab: MoneyTab, helper?: HelperId, returnPeriod?: string) => void;
   onJumpToNav: (dest: NavDestination) => void;
+  onOpenSetup: (section: SetupSection) => void;
+  /** The item to open first, when the founder came here for one thing. */
+  focusItemId?: string;
+  /** Little room, because Ask Lemon is open beside the page. */
+  isCompact?: boolean;
 }
 
 type FilterBucket = 'all' | 'approval' | 'money_recovery' | 'deadline';
@@ -89,6 +99,14 @@ const ORDER_FIX_KINDS: OrderFixKind[] = [
   'gst_too_high',
   'refund_item',
 ];
+
+function todoSummary(toCheck: number, dates: number): string {
+  const parts = [
+    toCheck > 0 ? `${toCheck} to check` : 'Nothing to check',
+    ...(dates > 0 ? [`${dates} ${dates === 1 ? 'date' : 'dates'} coming up`] : []),
+  ];
+  return `${parts.join(', ')}. This list covers all months.`;
+}
 
 function payloadStrings(value: unknown): string[] {
   return Array.isArray(value) ? value.map((entry) => String(entry)) : [];
@@ -112,12 +130,16 @@ export function TodoInboxPage({
   onMutated,
   onJumpToMoneyTab,
   onJumpToNav,
+  onOpenSetup,
+  focusItemId = '',
+  isCompact = false,
 }: TodoInboxPageProps) {
   const showToast = useToast();
   const clipboard = useClipboard();
-  const isNarrow = useMediaQuery('(max-width: 767px)');
+  const isSmallScreen = useMediaQuery('(max-width: 767px)');
+  const isNarrow = isSmallScreen || isCompact;
   const [bucket, setBucket] = useState<FilterBucket>('all');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(focusItemId || null);
   const [fieldDraft, setFieldDraft] = useState('');
   const [editFields, setEditFields] = useState<Record<string, string>>(() =>
     emptyBillEditFields(),
@@ -132,9 +154,11 @@ export function TodoInboxPage({
   const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
   const [isBulkApproving, setIsBulkApproving] = useState(false);
   const [batchRemindersOpen, setBatchRemindersOpen] = useState(false);
-  const listRef = useRef<HTMLDivElement | null>(null);
+  // The bill is kept with its card's words, so the question always names the right one.
+  const [billToRemove, setBillToRemove] = useState<{id: string; about: string} | null>(null);
+  const listRef = useRef<HTMLElement | null>(null);
   const errorItemRef = useRef('');
-  const paneResizable = useResizable({defaultSize: 420, minWidth: 320, maxWidth: 600});
+  const paneResizable = useResizable({defaultSize: 480, minSize: 360, maxSize: 720});
 
   const supplierNudgeCount = useMemo(
     () =>
@@ -279,10 +303,11 @@ export function TodoInboxPage({
       `/api/v1/workspace/bills/${encodeURIComponent(billId)}`,
     );
     setIsBusy(false);
+    setBillToRemove(null);
     if (res.ok) {
       setSelectedId(null);
       showToast({
-        body: 'Removed bill from workspace.',
+        body: 'Removed the bill from your books.',
         type: 'info',
         uniqueID: `todo-del-${billId}`,
       });
@@ -508,6 +533,7 @@ export function TodoInboxPage({
     confirmBulkOpen ||
     isBulkApproving ||
     batchRemindersOpen ||
+    billToRemove !== null ||
     filteredItems.length === 0;
   useHotkeys([
     {
@@ -753,8 +779,10 @@ export function TodoInboxPage({
     if (item.action_kind === 'open_setup') {
       if (p.section === 'marketplaces') {
         window.sessionStorage.setItem(SETUP_ANCHOR_KEY, 'marketplaces');
+        onOpenSetup('uploads');
+        return;
       }
-      onJumpToNav('setup');
+      onOpenSetup('business');
     }
   }
 
@@ -793,16 +821,24 @@ export function TodoInboxPage({
     const currency = (editFields.currency || 'INR').toUpperCase();
     const isForeign = currency !== 'INR';
     const rateLabel = isForeign ? `1 ${currency} in rupees` : 'Exchange rate to rupees';
-    const rawChoices = Array.isArray(item.action_payload.choices)
-      ? (item.action_payload.choices as Array<Record<string, unknown>>)
-      : [];
-    const choices = rawChoices.map((choice) => ({
-      label: typeof choice.label === 'string' ? choice.label : 'Use this',
-      body: choice.body,
-    }));
+    const answers = isBillItem
+      ? billAnswers(item)
+      : {mainLabel: item.action_label, others: []};
+    const askedFields = questionFields(item);
+    const missingField =
+      item.action_kind === 'fix_bill_field' && typeof p.missing_field === 'string'
+        ? p.missing_field
+        : '';
+    const foreignText =
+      missingField === 'fx_rate'
+        ? foreignBillText(item, editFields.usd_amount, currency, fieldDraft.trim())
+        : null;
+    const impactLabel = foreignText?.impact ?? item.rupee_impact_label;
+    // A bill to correct, where Lemon cannot say which field is wrong, opens with all of them.
+    const showsAllFields = item.action_kind === 'edit_bill' && askedFields.length === 0;
 
-    return (
-      <VStack gap={4} padding={5}>
+    const body = (
+      <VStack gap={4}>
         {showBack && (
           <HStack>
             <Button
@@ -827,14 +863,14 @@ export function TodoInboxPage({
                     : 'When you have time'
               }
             />
-            {item.rupee_impact_label && (
+            {impactLabel && (
               <Text type="supporting" color="secondary" weight="medium">
-                {item.rupee_impact_label}
+                {impactLabel}
               </Text>
             )}
           </HStack>
           <Heading level={2}>{item.title}</Heading>
-          <Text>{plainText(item.plain_reason)}</Text>
+          <Text>{foreignText?.reason ?? plainText(item.plain_reason)}</Text>
           {item.action_kind === 'review_cod' && orderIds.length > 0 && (
             <Text type="supporting" color="secondary">
               Orders: {orderIds.slice(0, 20).join(', ')}
@@ -887,35 +923,6 @@ export function TodoInboxPage({
           />
         )}
 
-        {isBillItem && (
-          <BillDocumentViewer
-            billId={billId}
-            filename={filename}
-            hasDocument={hasDoc}
-            rawExcerpt={rawExcerpt}
-          />
-        )}
-
-        {isBillItem && choices.length > 0 && (
-          <VStack gap={2}>
-            <Text type="supporting" color="secondary" weight="medium">
-              One-click choices
-            </Text>
-            <HStack gap={2} wrap="wrap">
-              {choices.map((choice, idx) => (
-                <Button
-                  key={`${item.id}-choice-${idx}`}
-                  label={choice.label}
-                  variant="secondary"
-                  size="sm"
-                  isLoading={isBusy}
-                  onClick={() => void runChoice(item, choice.body)}
-                />
-              ))}
-            </HStack>
-          </VStack>
-        )}
-
         {item.action_kind === 'fix_bill_field' && (
           <VStack gap={2}>
             <TextInput
@@ -947,17 +954,42 @@ export function TodoInboxPage({
           </VStack>
         )}
 
+        {isBillItem && askedFields.length > 0 && (
+          <BillEditForm
+            fields={editFields}
+            readCategory={p.read_category}
+            readReverseCharge={p.read_reverse_charge}
+            onlyFields={askedFields}
+            onChangeField={updateBillField}
+            onChangeCurrency={changeCurrency}
+          />
+        )}
+
         {isBillItem && (
-          <VStack gap={2}>
-            <Text weight="medium">Edit every bill detail before saving</Text>
-            <BillEditForm
-              fields={editFields}
-              readCategory={p.read_category}
-              readReverseCharge={p.read_reverse_charge}
-              onChangeField={updateBillField}
-              onChangeCurrency={changeCurrency}
-            />
-          </VStack>
+          <BillDocumentViewer
+            billId={billId}
+            filename={filename}
+            hasDocument={hasDoc}
+            rawExcerpt={rawExcerpt}
+          />
+        )}
+
+        {isBillItem && (
+          <Collapsible
+            key={`${item.id}-all-fields`}
+            defaultIsOpen={showsAllFields}
+            trigger={<Text weight="medium">Edit other bill details</Text>}>
+            <VStack paddingBlockStart={3}>
+              <BillEditForm
+                fields={editFields}
+                readCategory={p.read_category}
+                readReverseCharge={p.read_reverse_charge}
+                exceptFields={missingField ? [missingField] : askedFields}
+                onChangeField={updateBillField}
+                onChangeCurrency={changeCurrency}
+              />
+            </VStack>
+          </Collapsible>
         )}
 
         {item.action_kind === 'copy_whatsapp' && waText && (
@@ -989,6 +1021,28 @@ export function TodoInboxPage({
           </VStack>
         )}
 
+        <CADetailsDisclosure details={item.ca_technical_details} />
+
+        {isBillItem && (
+          <HStack>
+            <Button
+              label="Remove this bill"
+              variant="ghost"
+              size="sm"
+              isDisabled={isBusy}
+              onClick={() => setBillToRemove({
+                  id: billId,
+                  about: String(item.action_payload.vendor_name || '') || item.title,
+                })}
+            />
+          </HStack>
+        )}
+      </VStack>
+    );
+
+    // The buttons stay on screen while a long bill scrolls.
+    const footer = hasOwnForm ? undefined : (
+      <LayoutFooter hasDivider padding={4}>
         <HStack gap={2} wrap="wrap">
           {item.action_kind === 'confirm_gstr2b_near_match' ? (
             <>
@@ -1018,21 +1072,21 @@ export function TodoInboxPage({
               ))
             : !hasOwnForm && (
                 <Button
-                  label={item.action_label}
+                  label={answers.mainLabel}
                   variant="primary"
                   isLoading={isBusy}
                   onClick={() => void runPrimaryAction(item)}
                 />
               )}
-          {isBillItem && (
+          {answers.others.map((choice) => (
             <Button
-              label="Remove bill"
-              variant="ghost"
-              size="sm"
-              isLoading={isBusy}
-              onClick={() => void removeBill(billId)}
+              key={`${item.id}-${choice.label}`}
+              label={choice.label}
+              variant="secondary"
+              isDisabled={isBusy}
+              onClick={() => void runChoice(item, choice.body)}
             />
-          )}
+          ))}
           {item.action_kind === 'copy_whatsapp' && typeof p.wa_me_url === 'string' && (
             <Button
               label="Open WhatsApp"
@@ -1063,9 +1117,16 @@ export function TodoInboxPage({
             />
           )}
         </HStack>
+      </LayoutFooter>
+    );
 
-        <CADetailsDisclosure details={item.ca_technical_details} />
-      </VStack>
+    return (
+      <Layout
+        height="fill"
+        padding={0}
+        content={<LayoutContent padding={5}>{body}</LayoutContent>}
+        footer={footer}
+      />
     );
   }
 
@@ -1083,7 +1144,7 @@ export function TodoInboxPage({
               <VStack gap={0.5}>
                 <Heading level={1}>To-Do</Heading>
                 <Text type="supporting" color="secondary">
-                  {inbox.headline} — {inbox.subline}
+                  {todoSummary(inbox.snapshot.pending_count, counts.deadline)}
                 </Text>
               </VStack>
               <HStack gap={3} vAlign="center" wrap="wrap">
@@ -1098,7 +1159,7 @@ export function TodoInboxPage({
                 {cleanApprovableItems.length > 0 && (
                   <Button
                     label={`Approve all clean bills (${cleanApprovableItems.length})`}
-                    variant="primary"
+                    variant="secondary"
                     size="sm"
                     isLoading={isBulkApproving}
                     onClick={() => setConfirmBulkOpen(true)}
@@ -1113,9 +1174,6 @@ export function TodoInboxPage({
                     onClick={() => void cleanupFailedImports()}
                   />
                 )}
-                <Text type="supporting" color="secondary" hasTabularNumbers>
-                  At risk: {formatInr(inbox.snapshot.money_at_risk_inr)}
-                </Text>
               </HStack>
             </HStack>
 
@@ -1160,7 +1218,7 @@ export function TodoInboxPage({
         </LayoutHeader>
       }
       content={
-        <LayoutContent role="main" padding={0}>
+        <LayoutContent role="main" padding={0} isScrollable={false}>
           {isMobileDetail && selectedItem ? (
             renderDetailPane(selectedItem, true)
           ) : (
@@ -1190,33 +1248,33 @@ export function TodoInboxPage({
                     />
                   </VStack>
                 ) : (
-                  <div ref={listRef}>
-                  <List density="spacious" hasDividers>
-                    {filteredItems.map((item) => (
-                      <ListItem
-                        key={item.id}
-                        itemKey={item.id}
-                        isSelected={!isNarrow && selectedItem?.id === item.id}
-                        onClick={() => setSelectedId(item.id)}
-                        startContent={
-                          <StatusDot
-                            variant={item.urgency === 'high' ? 'warning' : 'neutral'}
-                            label={item.urgency}
-                          />
-                        }
-                        label={item.title}
-                        description={
-                          <Text type="supporting" color="secondary">
-                            {item.rupee_impact_label || plainText(item.plain_reason)}
-                          </Text>
-                        }
-                        endContent={
-                          <Icon icon={ChevronRightIcon} size="sm" color="secondary" />
-                        }
-                      />
-                    ))}
-                  </List>
-                  </div>
+                  <VStack ref={listRef}>
+                    <List density="spacious" hasDividers>
+                      {filteredItems.map((item) => (
+                        <ListItem
+                          key={item.id}
+                          itemKey={item.id}
+                          isSelected={!isNarrow && selectedItem?.id === item.id}
+                          onClick={() => setSelectedId(item.id)}
+                          startContent={
+                            <StatusDot
+                              variant={item.urgency === 'high' ? 'warning' : 'neutral'}
+                              label={item.urgency}
+                            />
+                          }
+                          label={item.title}
+                          description={
+                            <Text type="supporting" color="secondary">
+                              {item.rupee_impact_label || plainText(item.plain_reason)}
+                            </Text>
+                          }
+                          endContent={
+                            <Icon icon={ChevronRightIcon} size="sm" color="secondary" />
+                          }
+                        />
+                      ))}
+                    </List>
+                  </VStack>
                 )}
                 {!isNarrow && filteredItems.length > 0 && (
                   <HStack gap={3} vAlign="center" padding={3}>
@@ -1247,7 +1305,7 @@ export function TodoInboxPage({
                     resizable={paneResizable}
                     label="Resize details pane"
                   />
-                  <LayoutPanel resizable={paneResizable} padding={0} isScrollable>
+                  <LayoutPanel resizable={paneResizable} padding={0} isScrollable={false}>
                     {renderDetailPane(selectedItem, false)}
                   </LayoutPanel>
                 </>
@@ -1263,6 +1321,15 @@ export function TodoInboxPage({
       isApproving={isBulkApproving}
       onApprove={() => void handleConfirmBulkApprove()}
       onClose={() => setConfirmBulkOpen(false)}
+    />
+    <AlertDialog
+      isOpen={billToRemove !== null}
+      onOpenChange={(isOpen) => !isOpen && setBillToRemove(null)}
+      title="Remove this bill?"
+      description={`${billToRemove?.about ?? ''}: this bill leaves your books. To bring it back, add the file again.`}
+      actionLabel="Remove bill"
+      isActionLoading={isBusy}
+      onAction={() => void removeBill(billToRemove?.id ?? '')}
     />
     <BatchVendorRemindersDialog
       isOpen={batchRemindersOpen}

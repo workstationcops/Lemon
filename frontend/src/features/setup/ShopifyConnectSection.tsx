@@ -1,10 +1,9 @@
 import {useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
-import {Card} from '@astryxdesign/core/Card';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
-import {Heading, Text} from '@astryxdesign/core/Text';
+import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
 import {StatusText} from '../../components/StatusText';
@@ -254,21 +253,14 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
   }
 
   return (
-    <Card padding={4} variant="muted">
       <VStack gap={3}>
-        <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-          <VStack gap={0.5}>
-            <Heading level={4}>Shopify Store Catalog &amp; Tax Sync</Heading>
-            <Text type="supporting" color="secondary">
-              Check your Shopify products for missing tax categories, wrong GST collections, and
-              discount traps. Lemon never changes your store without your click.
-            </Text>
-          </VStack>
-          <StatusText
-            variant={diffs.length > 0 ? 'warning' : 'neutral'}
-            label={diffs.length > 0 ? `${diffs.length} updates` : 'Ready'}
-          />
-        </HStack>
+        <Text type="supporting" color="secondary">
+          Lemon looks for products with a missing or wrong GST rate, and for discounts that change
+          the rate. It never changes your store without your click.
+        </Text>
+        {diffs.length > 0 && (
+          <StatusText variant="warning" label={`${diffs.length} products to look at`} />
+        )}
 
         <HStack gap={2} vAlign="end" wrap="wrap">
           <TextInput
@@ -406,6 +398,5 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
           />
         )}
       </VStack>
-    </Card>
   );
 }

@@ -38,6 +38,7 @@ class FakeComposio:
         self.reject_key = False
         self.protects_sessions = True
         self.session_answer = 0
+        self.transient_failures = 0
         self.calls: list[str] = []
 
     def choose_account(self, email: str) -> None:
@@ -77,14 +78,27 @@ class FakeComposio:
             return httpx.Response(200, json={"items": []})
         if path == "/connected_accounts/link":
             account_id = f"ca_inbox_{len(self.accounts) + 1}"
-            self.accounts[account_id] = {"id": account_id, "status": "INITIATED"}
+            self.accounts[account_id] = {
+                "id": account_id,
+                "status": "INITIATED",
+                "user_id": body.get("user_id", ""),
+            }
             url = f"https://connect.composio.dev/link/{account_id}"
             return httpx.Response(
                 201, json={"redirect_url": url, "connected_account_id": account_id}
             )
         if path == "/connected_accounts":
+            if self.transient_failures > 0:
+                self.transient_failures -= 1
+                return httpx.Response(503, json={"error": {"message": "temporary outage"}})
             wanted = request.url.params.get_list("statuses")
-            items = [a for a in self.accounts.values() if not wanted or a["status"] in wanted]
+            wanted_uids = request.url.params.get_list("user_ids")
+            items = [
+                a
+                for a in self.accounts.values()
+                if (not wanted or a["status"] in wanted)
+                and (not wanted_uids or a.get("user_id") in wanted_uids)
+            ]
             return httpx.Response(200, json={"items": items})
         if path.startswith("/connected_accounts/"):
             account = self.accounts.get(path.rsplit("/", 1)[-1])
@@ -127,12 +141,6 @@ class GmailSignInTest(unittest.TestCase):
         )
         clients.start()
         self.addCleanup(clients.stop)
-        erase_clients = patch(
-            "src.api.routers.workspace.get_gmail_client",
-            lambda: ComposioGmailClient(transport=transport),
-        )
-        erase_clients.start()
-        self.addCleanup(erase_clients.stop)
         set_gmail_client(None)
         set_gmail_sign_in(GmailSignIn(transport=transport))
         self.addCleanup(set_gmail_sign_in, None)
@@ -266,17 +274,37 @@ class GmailSignInTest(unittest.TestCase):
         self.api.post("/api/v1/gmail/signin/cancel", json={"signin_id": state["signin_id"]})
         self.assertEqual(self.check(state)["step"], "stopped")
 
-    def test_erasing_everything_disconnects_gmail(self) -> None:
+    def test_erasing_everything_keeps_composio_and_gmail_connected(self) -> None:
         self.connect("founder@brand.in")
         self.connect("accounts@brand.in")
-        self.assertIn("Gmail", self.api.get("/api/v1/workspace/erase-preview").json()["logins"])
+        self.assertNotIn("Gmail", self.api.get("/api/v1/workspace/erase-preview").json()["logins"])
         old_user = secret_store.get_setting("COMPOSIO_USER_ID")
         erased = self.api.post("/api/v1/workspace/erase", json={"confirm": True}).json()
         self.assertEqual(erased["still_connected"], [])
-        self.assertEqual(self.composio.accounts, {})
-        self.assertEqual(secret_store.get_secret("COMPOSIO_API_KEY")[0], "")
+        self.assertEqual(len(self.composio.accounts), 2)
+        self.assertEqual(secret_store.get_secret("COMPOSIO_API_KEY")[0], KEY)
         self.assertTrue(old_user.startswith("lemon-"))
-        self.assertEqual(secret_store.get_setting("COMPOSIO_USER_ID"), "")
+        self.assertEqual(secret_store.get_setting("COMPOSIO_USER_ID"), old_user)
+        status = self.api.get("/api/v1/gmail/status").json()
+        self.assertTrue(status["connected"])
+        self.assertEqual(status["connected_accounts_count"], 2)
+
+    def test_composio_recovers_user_id_when_config_is_fresh(self) -> None:
+        self.connect("founder@brand.in")
+        old_user = secret_store.get_setting("COMPOSIO_USER_ID")
+        secret_store.delete_config_value("COMPOSIO_USER_ID")
+        status = self.api.get("/api/v1/gmail/status").json()
+        self.assertTrue(status["connected"])
+        self.assertEqual(status["connected_accounts"][0]["email_address"], "founder@brand.in")
+        self.assertEqual(secret_store.get_setting("COMPOSIO_USER_ID"), old_user)
+
+    def test_composio_retries_transient_503_and_stays_connected(self) -> None:
+        self.connect("founder@brand.in")
+        self.composio.transient_failures = 1
+        with patch("src.ai.gmail_connector.time.sleep"):
+            status = self.api.get("/api/v1/gmail/status").json()
+        self.assertTrue(status["connected"])
+        self.assertEqual(status["connected_accounts_count"], 1)
 
 
 if __name__ == "__main__":

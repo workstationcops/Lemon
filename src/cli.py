@@ -201,11 +201,16 @@ def _run_secrets_cli(argv: Sequence[str]) -> int:
         print(
             f"Saved {result.key} in {result.backend} ({result.masked_preview})."
         )
-        if result.key == "GEMINI_API_KEY" and not secret_store.read_ai_state().enabled:
-            print(
-                f"AI is still off. To switch it on, run: {cli_name()} ai on "
-                "(or open Setup in Lemon)."
-            )
+        if result.key == "GEMINI_API_KEY":
+            if secret_store.read_ai_state().enabled:
+                print("Gemini AI is on and stays on every time Lemon starts.")
+            else:
+                print(
+                    f"AI is still off. To switch it on, run: {cli_name()} ai on "
+                    "(or open Setup in Lemon)."
+                )
+        elif result.key == "DATALAB_API_KEY" and secret_store.read_ai_state().datalab_enabled:
+            print("Datalab bill reading is on and stays on every time Lemon starts.")
         return 0
 
     if command == "delete":
@@ -265,9 +270,20 @@ def _print_ai_status() -> None:
     from src.ai import guard
 
     status = guard.ai_status()
-    print("AI is on." if status["enabled"] else "AI is off: Lemon works fully by hand.")
+    if status["enabled"]:
+        print("AI is on.")
+    elif status["datalab_enabled"]:
+        print("AI is on (Datalab bill reading).")
+    else:
+        print("AI is off: Lemon works fully by hand.")
     key = f"saved {status['key_preview']}" if status["key_saved"] else "not saved"
     print(f"Gemini key: {key}")
+    datalab = (
+        f"saved {status['datalab_key_preview']} ({'on' if status['datalab_enabled'] else 'off'})"
+        if status["datalab_key_saved"]
+        else "not saved"
+    )
+    print(f"Datalab key: {datalab}")
     print(f"Model: {status['model_label']}")
     print(
         f"{status['month_label']}: Rs {status['spent_this_month_inr']} spent of "
@@ -296,25 +312,15 @@ def _run_ai_cli(argv: Sequence[str]) -> int:
             secret_store.update_ai_settings(monthly_budget_inr=str(args.rupees))
             print(f"Monthly AI budget saved: Rs {secret_store.read_ai_budget()}.")
         else:
-            if not secret_store.read_ai_state().key_saved:
+            state = secret_store.read_ai_state()
+            if not (state.key_saved or state.datalab_saved):
                 print(
                     f"Save your Gemini key first: {cli_name()} secrets set GEMINI_API_KEY",
                     file=sys.stderr,
                 )
                 return 2
-            print("Before AI is switched on, here is what Lemon sends:")
-            for sentence in secret_store.what_is_sent():
-                print(f"  - {sentence}")
-            if not args.yes:
-                try:
-                    typed = input("Type yes to agree and switch AI on: ")
-                except EOFError:
-                    typed = ""
-                if typed.strip().lower() != "yes":
-                    print("Nothing changed. AI stays as it was.")
-                    return 1
             secret_store.update_ai_settings(consent=True, enabled=True)
-            print("AI is on.")
+            print("AI is on and stays on every time Lemon starts.")
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2

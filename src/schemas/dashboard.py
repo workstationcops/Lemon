@@ -5,6 +5,7 @@ All monetary values use exact Decimal precision. Floats are strictly forbidden.
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from typing import Literal
 
@@ -65,6 +66,12 @@ class MonthlyCashMetricPoint(BaseModel):
     stuck_cod_inr: Decimal = Field(default=Decimal("0.00"))
     cash_gst_due_inr: Decimal = Field(default=Decimal("0.00"))
     credit_left_inr: Decimal = Field(default=Decimal("0.00"))
+    # Credit of the month's bills that the GSTR-2B check does not count yet.
+    credit_at_risk_inr: Decimal = Field(default=Decimal("0.00"))
+    # The part of it that waits for a supplier to report the bill.
+    credit_with_suppliers_inr: Decimal = Field(default=Decimal("0.00"))
+    # GST to pay yourself on bills that still wait for a yes. It is not in cash_gst_due_inr.
+    cash_gst_waiting_inr: Decimal = Field(default=Decimal("0.00"))
     safe_end_state: SafeEndState = SafeEndState.NEEDS_REVIEW
     has_sales_data: bool = False
     has_bank_recon: bool = False
@@ -82,3 +89,6 @@ class MonthlyDashboardResponse(BaseModel):
     close_bar: MonthlyCloseBarState
     current_metrics: MonthlyCashMetricPoint
     monthly_series: tuple[MonthlyCashMetricPoint, ...] = ()
+    # When GSTR-3B of the active month is due; empty without a GST number.
+    gst_due_date: date | None = None
+    gst_days_left: int | None = None

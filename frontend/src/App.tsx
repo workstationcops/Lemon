@@ -8,6 +8,7 @@ import {Spinner} from '@astryxdesign/core/Spinner';
 import {VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
+import {useMediaQuery} from '@astryxdesign/core/hooks';
 import {ExclamationTriangleIcon} from '@heroicons/react/24/outline';
 import {DeadlineNudgeBanner} from './components/DeadlineNudgeBanner';
 import {RouteLoader} from './components/RouteLoader';
@@ -19,6 +20,7 @@ import {
   getFilingPeriod,
   isValidReturnPeriod,
 } from './lib/constants';
+import {placeOfCloseStep} from './lib/closeSteps';
 import {describeUpload, routeUploadedFile} from './lib/fileRouter';
 import {runBulkUploadBatch, type BulkUploadSummary} from './lib/bulkUpload';
 import {extractDroppedFiles} from './lib/folderIntake';
@@ -30,6 +32,7 @@ import type {
   FounderInboxResponse,
   HelperId,
   MoneyTab,
+  MonthlyCloseStep,
   NavDestination,
   SetupSection,
   WorkspaceCompaniesResponse,
@@ -41,8 +44,8 @@ import type {AskTurn} from './pages/AskLemonPage';
 const WelcomeWizard = lazy(() =>
   import('./components/WelcomeWizard').then((m) => ({default: m.WelcomeWizard})),
 );
-const AskLemonLanding = lazy(() =>
-  import('./pages/AskLemonLanding').then((m) => ({default: m.AskLemonLanding})),
+const HomePage = lazy(() =>
+  import('./pages/HomePage').then((m) => ({default: m.HomePage})),
 );
 const AskLemonPage = lazy(() =>
   import('./pages/AskLemonPage').then((m) => ({default: m.AskLemonPage})),
@@ -73,9 +76,17 @@ interface AppProps {
   onChangeColorMode: (mode: 'light' | 'dark') => void;
 }
 
-const NAV_DESTINATIONS: NavDestination[] = ['ask', 'todo', 'money', 'setup'];
+const NAV_DESTINATIONS: NavDestination[] = ['home', 'ask', 'todo', 'money', 'setup'];
 const MONEY_TABS: MoneyTab[] = ['this_month', 'filing', 'tds', 'helpers'];
-const SETUP_SECTIONS: SetupSection[] = ['business', 'connections', 'ca', 'preferences'];
+const SETUP_SECTIONS: SetupSection[] = [
+  'business',
+  'connections',
+  'uploads',
+  'ai',
+  'ca',
+  'preferences',
+];
+const CHAT_OPEN_KEY = 'lemon-chat-open';
 
 function readLemonUrlState(): {
   nav: NavDestination;
@@ -83,14 +94,14 @@ function readLemonUrlState(): {
   setupSection: SetupSection;
 } {
   if (typeof window === 'undefined') {
-    return {nav: 'ask', moneyTab: 'this_month', setupSection: 'business'};
+    return {nav: 'home', moneyTab: 'this_month', setupSection: 'business'};
   }
   const params = new URLSearchParams(window.location.search);
   const hashParts = window.location.hash.replace(/^#\/?/, '').split('/');
-  const navRaw = params.get('nav') || hashParts[0] || 'ask';
+  const navRaw = params.get('nav') || hashParts[0] || 'home';
   const nav = (NAV_DESTINATIONS as string[]).includes(navRaw)
     ? (navRaw as NavDestination)
-    : 'ask';
+    : 'home';
   const tabRaw =
     params.get('tab') || (nav === 'money' ? hashParts[1] : '') || 'this_month';
   const moneyTab = (MONEY_TABS as string[]).includes(tabRaw)
@@ -110,7 +121,7 @@ function buildLemonUrl(
   setupSection: SetupSection,
 ): string {
   const params = new URLSearchParams();
-  if (nav !== 'ask') {
+  if (nav !== 'home') {
     params.set('nav', nav);
   }
   if (nav === 'money' && moneyTab !== 'this_month') {
@@ -144,6 +155,18 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   );
   const [bootError, setBootError] = useState<string | null>(null);
   const [isBootLoading, setIsBootLoading] = useState(true);
+
+  // Wide windows show Ask Lemon beside the page, narrow ones as a page of its own.
+  const hasRoomForChat = useMediaQuery('(min-width: 1024px)');
+  const isMediumWindow = useMediaQuery('(max-width: 1499px)');
+  const [isChatOpen, setIsChatOpen] = useState(
+    () => window.localStorage.getItem(CHAT_OPEN_KEY) === '1',
+  );
+  const isChatBeside = hasRoomForChat && isChatOpen && activeNav !== 'ask';
+  const isChatVisible = isChatBeside || activeNav === 'ask';
+  const [todoFocusId, setTodoFocusId] = useState('');
+  const [filingStep, setFilingStep] = useState<number | null>(null);
+  const [filesFromWelcome, setFilesFromWelcome] = useState<File[]>([]);
 
   const [turns, setTurns] = useState<AskTurn[]>([]);
   const chatHydratedRef = useRef(false);
@@ -272,6 +295,69 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     }
   }, [deadlineNudges]);
 
+  function setChatOpen(isOpen: boolean) {
+    setIsChatOpen(isOpen);
+    window.localStorage.setItem(CHAT_OPEN_KEY, isOpen ? '1' : '0');
+  }
+
+  function openChat() {
+    if (hasRoomForChat) {
+      setChatOpen(true);
+    } else {
+      setActiveNav('ask');
+    }
+  }
+
+  function handleToggleChat() {
+    if (isChatBeside) {
+      setChatOpen(false);
+    } else if (activeNav !== 'ask') {
+      openChat();
+    }
+  }
+
+  function handleJumpToNav(dest: NavDestination) {
+    if (dest === 'ask') {
+      openChat();
+    } else if (dest === 'todo') {
+      openTodo();
+    } else if (dest === 'setup') {
+      openSetup('business');
+    } else {
+      setActiveNav(dest);
+    }
+  }
+
+  function openTodo(itemId = '') {
+    setTodoFocusId(itemId);
+    setActiveNav('todo');
+  }
+
+  function openFiling(step: number | null = null) {
+    setFilingStep(step);
+    setMoneyTab('filing');
+    setActiveNav('money');
+  }
+
+  function openSetup(section: SetupSection) {
+    setSetupSection(section);
+    setActiveNav('setup');
+  }
+
+  function handleSelectCloseStep(step: MonthlyCloseStep) {
+    const place = placeOfCloseStep(step);
+    if (place.page === 'todo') {
+      openTodo();
+    } else if (place.page === 'setup') {
+      openSetup(place.section);
+    } else if (place.page === 'filing') {
+      openFiling(place.step);
+    } else {
+      setMoneyTab('this_month');
+      setActiveNav('money');
+    }
+  }
+
   function handleDeadlineNudgeAction(nudge: DeadlineNudgeItem) {
     if (nudge.return_period && isValidReturnPeriod(nudge.return_period)) {
       handleChangeReturnPeriod(nudge.return_period);
@@ -286,8 +372,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       return;
     }
     if (nudge.action_tab === 'filing') {
-      setMoneyTab('filing');
-      setActiveNav('money');
+      openFiling();
       return;
     }
     setMoneyTab('this_month');
@@ -413,7 +498,9 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       traceSteps: [{id: 'init', status: 'running', title: 'Thinking…'}],
     };
     setTurns((prev) => [...prev, userTurn, streamingTurn]);
-    setActiveNav('ask');
+    if (activeNav !== 'ask') {
+      openChat();
+    }
     if (isForBrowser) {
       await startBrowserTask(clean, asstId);
       return;
@@ -591,7 +678,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             caDetails: outcome.kind === 'unsupported' ? undefined : outcome.caDetails,
           },
         ]);
-        if (activeNav !== 'ask') {
+        if (!isChatVisible) {
           // The chat is not on screen, so say it where the founder is.
           showToast({
             body: content,
@@ -677,6 +764,14 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   const handleDropFilesRef = useRef(handleDropFiles);
   handleDropFilesRef.current = handleDropFiles;
 
+  // Files chosen on the welcome screens wait until the new business details are loaded.
+  useEffect(() => {
+    if (filesFromWelcome.length > 0 && inbox && !inbox.needs_onboarding) {
+      setFilesFromWelcome([]);
+      void handleDropFilesRef.current(filesFromWelcome);
+    }
+  }, [filesFromWelcome, inbox]);
+
   useEffect(() => {
     const isFileDrag = (e: DragEvent) =>
       Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
@@ -759,18 +854,19 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       <Suspense fallback={<RouteLoader fullScreen label="Opening setup…" />}>
         <WelcomeWizard
           initialProfile={inbox.brand_profile}
-          onFinished={() => {
+          onFinished={(filesToAdd) => {
             setTurns([]);
             chatHydratedRef.current = false;
             periodTouchedRef.current = false;
-            setActiveNav('ask');
+            setActiveNav('home');
+            setFilesFromWelcome(filesToAdd);
             void refreshState();
           }}
           onSeededSample={() => {
             setTurns([]);
             chatHydratedRef.current = false;
             periodTouchedRef.current = false;
-            setActiveNav('ask');
+            setActiveNav('home');
             void refreshState();
           }}
         />
@@ -786,6 +882,33 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   const periodOptions = buildFilingPeriodOptions(
     workspace.available_return_periods ?? [],
     activeReturnPeriod,
+  );
+
+  const renderChat = (isPanel: boolean) => (
+    <Suspense fallback={<RouteLoader label="Opening Ask Lemon…" />}>
+      <AskLemonPage
+        isPanel={isPanel}
+        onClosePanel={isPanel ? () => setChatOpen(false) : undefined}
+        onOpenFullPage={isPanel ? () => setActiveNav('ask') : undefined}
+        profile={inbox.brand_profile}
+        isSampleMode={workspace.seeded}
+        activeReturnPeriod={activeReturnPeriod}
+        turns={turns}
+        isBusy={isBusy}
+        onAsk={(q, isForBrowser) => void handleAsk(q, isForBrowser)}
+        onDropFiles={(files) => void handleDropFiles(files)}
+        onClearLocalChat={() => setTurns([])}
+        onMutated={refreshState}
+        onJumpToNav={handleJumpToNav}
+        onOpenSetup={openSetup}
+        onOpenFiling={() => openFiling()}
+        onOpenHelper={(helper) => {
+          setMoneyTab('helpers');
+          setActiveHelper(helper);
+          setActiveNav('money');
+        }}
+      />
+    </Suspense>
   );
 
   return (
@@ -828,50 +951,33 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             )}
           </VStack>
         }
-        onSelectNav={(dest) => setActiveNav(dest)}>
+        chatPanel={isChatBeside ? renderChat(true) : null}
+        onToggleChat={handleToggleChat}
+        onSelectNav={(dest) => {
+          setTodoFocusId('');
+          setActiveNav(dest);
+        }}>
         <Suspense fallback={<RouteLoader label="Opening view…" />}>
-          {activeNav === 'ask' &&
-          (turns.length === 0 ? (
-            <AskLemonLanding
-              brandName={inbox.brand_profile.brand_name}
-              pendingCount={inbox.snapshot.pending_count}
-              isBusy={isBusy}
-              onAsk={(q, isForBrowser) => void handleAsk(q, isForBrowser)}
-              onDropFiles={(files) => void handleDropFiles(files)}
-              onOpenTodo={() => setActiveNav('todo')}
-              onOpenFiling={() => {
-                setMoneyTab('filing');
-                setActiveNav('money');
-              }}
-            />
-          ) : (
-            <AskLemonPage
-              profile={inbox.brand_profile}
-              isSampleMode={workspace.seeded}
+          {activeNav === 'home' && (
+            <HomePage
+              inbox={inbox}
+              workspace={workspace}
               activeReturnPeriod={activeReturnPeriod}
-              onChangeReturnPeriod={handleChangeReturnPeriod}
-              turns={turns}
-              isBusy={isBusy}
-              onAsk={(q, isForBrowser) => void handleAsk(q, isForBrowser)}
+              isChatOpen={isChatBeside}
+              onOpenTodo={openTodo}
+              onOpenFiling={openFiling}
+              onOpenMoney={() => {
+                setMoneyTab('this_month');
+                setActiveNav('money');
+              }}
+              onOpenConnections={() => openSetup('connections')}
+              onOpenChat={openChat}
+              onSelectCloseStep={handleSelectCloseStep}
               onDropFiles={(files) => void handleDropFiles(files)}
-              onClearLocalChat={() => setTurns([])}
-              onMutated={refreshState}
-              onJumpToNav={(dest) => setActiveNav(dest)}
-              onOpenConnections={() => {
-                setSetupSection('connections');
-                setActiveNav('setup');
-              }}
-              onOpenFiling={() => {
-                setMoneyTab('filing');
-                setActiveNav('money');
-              }}
-              onOpenHelper={(helper) => {
-                setMoneyTab('helpers');
-                setActiveHelper(helper);
-                setActiveNav('money');
-              }}
             />
-          ))}
+          )}
+
+          {activeNav === 'ask' && renderChat(false)}
 
         {activeNav === 'todo' && (
           <TodoInboxPage
@@ -885,7 +991,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
               setActiveHelper(helper ?? null);
               setActiveNav('money');
             }}
-            onJumpToNav={(dest) => setActiveNav(dest)}
+            onJumpToNav={handleJumpToNav}
+            onOpenSetup={openSetup}
+            focusItemId={todoFocusId}
+            isCompact={isChatBeside && isMediumWindow}
           />
         )}
 
@@ -901,11 +1010,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             onSelectHelper={(h) => setActiveHelper(h)}
             onDropFiles={(files) => void handleDropFiles(files)}
             onMutated={refreshState}
-            onJumpToNav={(dest) => setActiveNav(dest)}
-            onOpenSetup={(section) => {
-              setSetupSection(section);
-              setActiveNav('setup');
-            }}
+            requestedFilingStep={filingStep}
+            onClearFilingStep={() => setFilingStep(null)}
+            onJumpToNav={handleJumpToNav}
+            onOpenSetup={openSetup}
           />
         )}
 
@@ -917,9 +1025,9 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             colorMode={colorMode}
             activeReturnPeriod={activeReturnPeriod}
             companiesData={companiesData}
+            isCompact={isChatBeside && isMediumWindow}
             onChangeSection={setSetupSection}
             onChangeColorMode={onChangeColorMode}
-            onChangeReturnPeriod={handleChangeReturnPeriod}
             onOpenCompanySwitcher={() => setCompanySwitcherOpen(true)}
             onMutated={refreshState}
             onWorkspaceReplaced={handleWorkspaceReplaced}
@@ -938,8 +1046,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             onCompanyOrGstinChanged={handleCompanyOrGstinChanged}
             onOpenBusinessSetup={() => {
               setCompanySwitcherOpen(false);
-              setSetupSection('business');
-              setActiveNav('setup');
+              openSetup('business');
             }}
           />
         </Suspense>
@@ -973,7 +1080,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             isRunning={bulkRunning}
             summary={bulkSummary}
             onAddMoreFiles={(more) => void runBulkFiles(more)}
-            onOpenTodo={() => setActiveNav('todo')}
+            onOpenTodo={() => openTodo()}
             onOpenMoney={() => setActiveNav('money')}
             onClose={() => setBulkOpen(false)}
           />

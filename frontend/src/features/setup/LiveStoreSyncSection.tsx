@@ -3,7 +3,6 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {List, ListItem} from '@astryxdesign/core/List';
-import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Heading, Text} from '@astryxdesign/core/Text';
@@ -226,8 +225,8 @@ export function LiveStoreSyncSection({
             <VStack gap={0.5}>
               <Heading level={4}>Store &amp; Payout Connections</Heading>
               <Text type="supporting" color="secondary">
-                Connect once to pull monthly orders, payouts, and COD remittances in one click — or
-                keep dropping CSV exports anytime.
+                Connect once and Lemon brings in the orders and payouts of a month with one click. You
+                can also keep adding the files yourself.
               </Text>
             </VStack>
             <HStack gap={2} vAlign="center" wrap="wrap">
@@ -315,32 +314,61 @@ export function LiveStoreSyncSection({
           onClose={() => {
             if (!busyAction) setActiveDialog(null);
           }}
-          width={520}>
+          width={520}
+          footer={
+            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+              <HStack gap={2}>
+                {dialogInfo?.connected && (
+                  <>
+                    <Button
+                      label="Test connection"
+                      variant="secondary"
+                      size="sm"
+                      isLoading={busyAction === 'test'}
+                      onClick={() => void handleTest(activeDialog)}
+                    />
+                    <Button
+                      label="Disconnect"
+                      variant="ghost"
+                      size="sm"
+                      isLoading={busyAction === 'disconnect'}
+                      onClick={() => void handleDisconnect(activeDialog)}
+                    />
+                  </>
+                )}
+              </HStack>
+              <HStack gap={2}>
+                <Button
+                  label="Cancel"
+                  variant="ghost"
+                  size="sm"
+                  isDisabled={Boolean(busyAction)}
+                  onClick={() => setActiveDialog(null)}
+                />
+                <Button
+                  label="Save & connect"
+                  variant="primary"
+                  size="sm"
+                  isLoading={busyAction === 'save'}
+                  onClick={() => void handleSave(activeDialog)}
+                />
+              </HStack>
+            </HStack>
+          }>
           <VStack gap={3}>
             {activeDialog === 'shopify' && (
               <>
                 <Banner
                   status="info"
                   collapsible={false}
-                  title="Shopify changed how apps connect in 2026"
-                  description="New Shopify stores no longer have Admin custom app tokens — use your Shopify Dev Dashboard Client ID & Secret (your app and store must be in the same Shopify organization), or upload Shopify's Orders export with zero setup."
+                  title="You do not need this to use Lemon"
+                  description="In Shopify, open Orders, press Export, and drop that file into Lemon. A connection only saves you that monthly step."
                 />
-
-                <SegmentedControl
-                  label="Shopify connection method"
-                  value={shopifyAuthMode}
-                  onChange={(v) =>
-                    setShopifyAuthMode(v as 'client_credentials' | 'legacy_token')
-                  }>
-                  <SegmentedControlItem
-                    value="client_credentials"
-                    label="Dev Dashboard (2026+)"
-                  />
-                  <SegmentedControlItem
-                    value="legacy_token"
-                    label="Existing custom app"
-                  />
-                </SegmentedControl>
+                <Text color="secondary">
+                  {shopifyAuthMode === 'client_credentials'
+                    ? 'To connect, create an app in the Shopify Dev Dashboard and copy its Client ID and Client Secret. The app and your store must belong to the same Shopify organization.'
+                    : 'Only for stores that made their own app before 2026 and still have its access token.'}
+                </Text>
 
                 <TextInput
                   label="Store address"
@@ -382,6 +410,24 @@ export function LiveStoreSyncSection({
                     onChange={setShopToken}
                   />
                 )}
+                <HStack>
+                  <Button
+                    label={
+                      shopifyAuthMode === 'client_credentials'
+                        ? 'I have an old access token instead'
+                        : 'Use a Client ID and Secret instead'
+                    }
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      setShopifyAuthMode(
+                        shopifyAuthMode === 'client_credentials'
+                          ? 'legacy_token'
+                          : 'client_credentials',
+                      )
+                    }
+                  />
+                </HStack>
               </>
             )}
 
@@ -428,45 +474,6 @@ export function LiveStoreSyncSection({
                 />
               </>
             )}
-
-            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-              <HStack gap={2}>
-                {dialogInfo?.connected && (
-                  <>
-                    <Button
-                      label="Test connection"
-                      variant="secondary"
-                      size="sm"
-                      isLoading={busyAction === 'test'}
-                      onClick={() => void handleTest(activeDialog)}
-                    />
-                    <Button
-                      label="Disconnect"
-                      variant="ghost"
-                      size="sm"
-                      isLoading={busyAction === 'disconnect'}
-                      onClick={() => void handleDisconnect(activeDialog)}
-                    />
-                  </>
-                )}
-              </HStack>
-              <HStack gap={2}>
-                <Button
-                  label="Cancel"
-                  variant="ghost"
-                  size="sm"
-                  isDisabled={Boolean(busyAction)}
-                  onClick={() => setActiveDialog(null)}
-                />
-                <Button
-                  label="Save & connect"
-                  variant="primary"
-                  size="sm"
-                  isLoading={busyAction === 'save'}
-                  onClick={() => void handleSave(activeDialog)}
-                />
-              </HStack>
-            </HStack>
           </VStack>
         </AppDialog>
       )}

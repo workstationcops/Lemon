@@ -224,7 +224,6 @@ export function buildFilingPeriodOptions(
   }));
 }
 
-/** "2026-12-05" -> "5 Dec 2026"; other text is returned unchanged. */
 /** The day in India of a saved time: "24 Dec". */
 export function formatIndiaDay(timestamp: string): string {
   const moment = new Date(timestamp);
@@ -237,6 +236,7 @@ export function formatIndiaDay(timestamp: string): string {
       });
 }
 
+/** "2026-12-05" -> "5 Dec 2026"; other text is returned unchanged. */
 export function formatDay(isoDate: string | null | undefined): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec((isoDate || '').trim());
   const month = match ? MONTH_NAMES[Number.parseInt(match[2], 10) - 1] : undefined;

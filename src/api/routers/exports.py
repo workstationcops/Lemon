@@ -342,7 +342,7 @@ def _generate_ca_pack_artifact(
     if not raw_2b:
         return (
             None,
-            "Upload your GSTR-2B JSON file from gst.gov.in first before exporting Portal Match CSV or GSTR-3B summary.",
+            "Upload your GSTR-2B JSON file from gst.gov.in first before you download the supplier credit check or the GSTR-3B summary.",
         )
     doc = parse_gstr2b_json(raw_2b)
     recon = reconcile_gstr2b(

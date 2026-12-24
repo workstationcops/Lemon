@@ -1,19 +1,26 @@
 import {useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
-import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
+import {StatusText} from '../../components/StatusText';
 import {deleteDatalabKey, saveDatalabKey} from '../../lib/api';
 
 interface ScanReaderKeyProps {
   isSaved: boolean;
+  isActive: boolean;
+  keyPreview?: string;
   onChanged: () => Promise<void>;
 }
 
-/** The optional Datalab key, for bills that Lemon cannot read by itself. */
-export function ScanReaderKey({isSaved, onChanged}: ScanReaderKeyProps) {
+/** The Datalab bill reader key, active on startup whenever saved. */
+export function ScanReaderKey({
+  isSaved,
+  isActive,
+  keyPreview = '',
+  onChanged,
+}: ScanReaderKeyProps) {
   const showToast = useToast();
   const [keyDraft, setKeyDraft] = useState('');
   const [keyError, setKeyError] = useState('');
@@ -49,12 +56,24 @@ export function ScanReaderKey({isSaved, onChanged}: ScanReaderKeyProps) {
 
   return (
     <VStack gap={2}>
-      <Heading level={4}>Photos and scans of bills (optional)</Heading>
+      <Heading level={4}>Datalab bill reader</Heading>
       <Text type="supporting" color="secondary">
-        With a Datalab key, bills that Lemon cannot read by itself go to Datalab. It costs less
-        than ₹1 a page, inside the monthly budget below. Without it, Gemini reads them.
+        Reads photos, scans, and tricky PDF bills automatically every time Lemon starts. Costs less
+        than ₹1 a page, inside your monthly budget below.
       </Text>
-      {isSaved && <StatusDot variant="success" label="Datalab key saved" />}
+      {isSaved && (
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <StatusText
+            variant={isActive ? 'success' : 'neutral'}
+            label={isActive ? 'Active on startup' : 'Key saved (paused while AI is off)'}
+          />
+          {keyPreview && (
+            <Text type="supporting" color="secondary">
+              Saved key: {keyPreview} (never shown in full again)
+            </Text>
+          )}
+        </HStack>
+      )}
       <HStack gap={2} vAlign="end" wrap="wrap">
         <TextInput
           type="password"

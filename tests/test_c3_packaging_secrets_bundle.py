@@ -520,7 +520,7 @@ class TestC3BundleAndPackaging(unittest.TestCase):
         assets_dir = static_dir / "assets"
         self.assertEqual(list(assets_dir.glob("*.map")), [])
         expected_lazy_chunks = (
-            "AskLemonLanding",
+            "HomePage",
             "AskLemonPage",
             "TodoInboxPage",
             "MoneyAndTaxPage",

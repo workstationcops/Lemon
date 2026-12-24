@@ -1,6 +1,5 @@
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
-import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Step, Stepper} from '@astryxdesign/core/Stepper';
 import {Heading, Text} from '@astryxdesign/core/Text';
@@ -9,6 +8,8 @@ import type {MonthlyCloseBarState, MonthlyCloseStep} from '../lib/types';
 
 interface MonthlyCloseBarProps {
   closeBar: MonthlyCloseBarState;
+  /** False when the page already has another button to press first. */
+  isMainAction?: boolean;
   onSelectStep: (step: MonthlyCloseStep) => void;
 }
 
@@ -21,7 +22,11 @@ function stepToStepperStatus(
   return undefined;
 }
 
-export function MonthlyCloseBar({closeBar, onSelectStep}: MonthlyCloseBarProps) {
+export function MonthlyCloseBar({
+  closeBar,
+  isMainAction = true,
+  onSelectStep,
+}: MonthlyCloseBarProps) {
   const nextStep =
     closeBar.steps.find((s) => s.status !== 'done') ??
     closeBar.steps[closeBar.steps.length - 1];
@@ -37,14 +42,7 @@ export function MonthlyCloseBar({closeBar, onSelectStep}: MonthlyCloseBarProps) 
             </Text>
           </VStack>
           <HStack gap={2} vAlign="center" wrap="wrap">
-            <StatusText
-              variant={closeBar.ready_for_ca ? 'success' : 'warning'}
-              label={
-                closeBar.ready_for_ca
-                  ? 'Ready for CA'
-                  : `${closeBar.completed_steps}/${closeBar.total_steps} closed`
-              }
-            />
+            {closeBar.ready_for_ca && <StatusText variant="success" label="Ready for CA" />}
             {nextStep && (
               <Button
                 label={
@@ -52,22 +50,13 @@ export function MonthlyCloseBar({closeBar, onSelectStep}: MonthlyCloseBarProps) 
                     ? 'Open CA pack'
                     : `Go to ${nextStep.step_number}. ${nextStep.label}`
                 }
-                variant={closeBar.ready_for_ca ? 'secondary' : 'primary'}
+                variant={isMainAction && !closeBar.ready_for_ca ? 'primary' : 'secondary'}
                 size="sm"
                 onClick={() => onSelectStep(nextStep)}
               />
             )}
           </HStack>
         </HStack>
-
-        <ProgressBar
-          label={`Monthly close progress for ${closeBar.period_label}`}
-          value={closeBar.completed_steps}
-          max={closeBar.total_steps}
-          variant={closeBar.ready_for_ca ? 'success' : 'accent'}
-          hasValueLabel
-          formatValueLabel={(val, max) => `${val} of ${max} done`}
-        />
 
         <Stepper
           activeStep={closeBar.active_step_index}

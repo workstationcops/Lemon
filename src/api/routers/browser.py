@@ -422,8 +422,8 @@ def why_no_browser() -> tuple[str, str]:
     """(reason, plain sentence) when Lemon cannot use websites right now, else two empty texts."""
     if AIGateway().offline_mode:
         return "ai_off", (
-            "To use websites for you, Lemon needs AI help. Switch it on in Setup, under Connected "
-            "Accounts."
+            "To use websites for you, Lemon needs AI help. Switch it on in Setup, under AI "
+            "Assistant."
         )
     runtime = get_runtime_capabilities()
     if not runtime.live_browser_ready:

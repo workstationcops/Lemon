@@ -10,9 +10,11 @@ next free loopback port in `8001–8020`). Lemon only binds to loopback
 ## What Stays on Your Computer vs What Leaves It
 
 - Your local SQLite books live at `%LOCALAPPDATA%\Lemon\lemon.db` and stay on your PC.
-- **AI is off by default.** AI features stay off until you save your own Gemini key and
-  agree on the consent screen. Without AI, Lemon works fully by hand at ₹0.
-- **When AI is on, this goes to Google (Gemini) under your own key:**
+- **Gemini and Datalab stay on natively every time Lemon starts.** Without any saved key,
+  Lemon works fully by hand at ₹0. Once you save your own Gemini key or Datalab key in Setup
+  (or via the command line), they stay on automatically whenever Lemon opens — and you can
+  switch AI off at any time in Setup.
+- **When Gemini is on, this goes to Google (Gemini) under your own key:**
   - bills you give Lemon (photos, PDFs and text, also ones from your email), with supplier
     names, GSTINs and amounts, plus your business name and GSTIN;
   - your questions, with a summary of your books: your business name and GSTIN, totals, supplier
@@ -121,7 +123,7 @@ Lemon works offline at ₹0 by default. Optional online features such as Gemini-
 reading, direct Gmail/IMAP bill sync, or Shopify sync stay off until you add the matching
 key.
 
-**AI:** open **Setup -> Connected Accounts**, paste your Gemini key, read what is sent to
+**AI:** open **Setup -> AI Assistant**, paste your Gemini key, read what is sent to
 Google and switch AI on. A saved key alone does not switch it on. You set a monthly budget
 there and see what you have spent. From a terminal: `lemon-cli.exe ai on`,
 `lemon-cli.exe ai budget`.
@@ -181,8 +183,8 @@ To take a safe backup:
 To restore on this PC or a new laptop:
 
 1. Install and open Lemon on the new computer.
-2. Go to **Setup -> Backup, Appearance & Sample**, paste the backup ZIP's SHA-256 checksum
-   into the optional field, and click **Restore from Backup (.zip)**.
+2. Go to **Setup -> Backup, Appearance & Sample** and click **Restore from Backup (.zip)**.
+   To check the file first, open **More restore options** and paste its SHA-256 checksum.
 3. Choose the backup ZIP and confirm. Lemon checks the checksum and replaces your local
    books only when the backup is valid.
 
@@ -192,7 +194,7 @@ To restore on this PC or a new laptop:
 
 Follow these five quiet steps at the start of every month:
 
-1. **Add or sync purchase bills** — upload PDFs/photos in Ask Lemon, or sync bills from
+1. **Add or sync purchase bills** — press **Add bill or file** on **Home**, or sync bills from
    your Gmail/IMAP inbox, and approve anything waiting in **To-Do**.
 2. **Upload sales and settlement CSVs** — drop your Shopify, Shiprocket, Razorpay, Amazon,
    or Flipkart exports (plus bank statement CSVs) so Lemon matches every rupee and flags

@@ -359,16 +359,35 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
             </Text>
           </VStack>
           <StatusText
-            variant={status?.connected ? 'success' : 'neutral'}
-            label={
+            variant={
               status?.connected
-                ? status.connected_accounts_count > 1
-                  ? `${status.connected_accounts_count} connected`
-                  : 'Connected'
-                : 'Not connected'
+                ? 'success'
+                : status?.mode === 'composio_unreachable'
+                  ? 'warning'
+                  : 'neutral'
+            }
+            label={
+              status === null
+                ? 'Checking…'
+                : status.connected
+                  ? status.connected_accounts_count > 1
+                    ? `${status.connected_accounts_count} connected`
+                    : 'Connected'
+                  : status.mode === 'composio_unreachable'
+                    ? 'Temporarily offline'
+                    : 'Not connected'
             }
           />
         </HStack>
+
+        {status?.mode === 'composio_unreachable' && (
+          <Banner
+            status="warning"
+            collapsible={false}
+            title="Could not reach Composio right now"
+            description="Your Composio sign-in is still saved on this computer. Check your internet and try again."
+          />
+        )}
 
         {gmailError && (
           <Banner
@@ -469,6 +488,15 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
 
         <HStack gap={2} vAlign="start" wrap="wrap">
           <GmailSignIn hasInbox={hasInbox} isDisabled={isBusy} onConnected={handleConnected} />
+          {status?.mode === 'composio_unreachable' && (
+            <Button
+              label="Check again"
+              variant="secondary"
+              size="sm"
+              isDisabled={isBusy}
+              onClick={() => void refreshStatus()}
+            />
+          )}
           {isSampleMode && (
             <Button
               label="Preview sample inbox sync"

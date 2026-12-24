@@ -165,66 +165,80 @@ def _scenario_switch_consent_on() -> ScenarioOutcome:
             from src.api.main import app
             from src.api.security import CSRF_HEADER_NAME, get_csrf_token
 
-            secret_store.set_secret("GEMINI_API_KEY", KEY)
             client = TestClient(app, base_url="http://127.0.0.1:8000")
             headers = {
                 "Origin": "http://127.0.0.1:8000",
                 CSRF_HEADER_NAME: get_csrf_token(),
             }
-            refused = client.post(
-                "/api/v1/ai/settings", json={"enabled": True}, headers=headers
+            no_key_status = client.get("/api/v1/ai/status", headers=headers).json()
+            no_key_transport, no_key_requests = _transport(_answer())
+            no_key_gateway = _gateway(no_key_transport)
+            no_key_reply = no_key_gateway.complete("hello")
+            no_key_offline = (
+                no_key_status.get("enabled") is False
+                and no_key_gateway.offline_mode
+                and no_key_requests == []
+                and no_key_reply.offline is True
             )
-            status_off = client.get("/api/v1/ai/status", headers=headers).json()
+
+            secret_store.set_secret("GEMINI_API_KEY", KEY)
+            secret_store.set_secret("DATALAB_API_KEY", "dl-scenario-key-1234")
+            native_status = client.get("/api/v1/ai/status", headers=headers).json()
+            native_transport, native_requests = _transport(_answer("live answer"))
+            native_reply = _gateway(native_transport).complete("hello")
+
+            turned_off = client.post(
+                "/api/v1/ai/settings", json={"enabled": False}, headers=headers
+            )
             off_transport, off_requests = _transport(_answer())
             off_gateway = _gateway(off_transport)
             off_reply = off_gateway.complete("hello")
-            off_stayed_off = (
-                off_gateway.offline_mode
+            manual_off_ok = (
+                turned_off.status_code == 200
+                and turned_off.json().get("enabled") is False
+                and off_gateway.offline_mode
                 and off_requests == []
                 and off_reply.offline is True
             )
-            allowed = client.post(
-                "/api/v1/ai/settings",
-                json={"enabled": True, "consent": True},
-                headers=headers,
+
+            turned_on = client.post(
+                "/api/v1/ai/settings", json={"enabled": True}, headers=headers
             )
-            on_transport, requests = _transport(_answer("live answer"))
-            on_gateway = _gateway(on_transport)
-            reply = on_gateway.complete("hello")
             passed = (
-                refused.status_code == 422
-                and "agree" in str(refused.json().get("error", "")).lower()
-                and status_off.get("enabled") is False
-                and off_stayed_off
-                and allowed.status_code == 200
-                and allowed.json().get("enabled") is True
-                and len(requests) == 1
-                and reply.text == "live answer"
+                no_key_offline
+                and native_status.get("enabled") is True
+                and native_status.get("datalab_enabled") is True
+                and len(native_requests) == 1
+                and native_reply.text == "live answer"
+                and manual_off_ok
+                and turned_on.status_code == 200
+                and turned_on.json().get("enabled") is True
             )
             metrics = {
-                "refused_status": str(refused.status_code),
-                "consent_required": str("agree" in str(refused.json().get("error", "")).lower()),
-                "offline_stayed_off": str(off_stayed_off),
-                "enabled_after_consent": str(allowed.json().get("enabled")),
-                "mock_calls": str(len(requests)),
+                "no_key_offline": str(no_key_offline),
+                "native_gemini_on": str(native_status.get("enabled")),
+                "native_datalab_on": str(native_status.get("datalab_enabled")),
+                "mock_calls": str(len(native_requests)),
+                "manual_off_ok": str(manual_off_ok),
+                "re_enabled": str(turned_on.json().get("enabled")),
             }
             return _outcome(
                 feature_id="F04",
                 scenario_id="AI-SWITCH-CONSENT-ON",
-                title="AI stays off without consent and really calls Gemini only after consent + switch on",
+                title="Gemini and Datalab start on natively once keys are saved and respect manual off",
                 passed=passed,
                 metrics=metrics,
                 detail=(
-                    "Without consent the settings API returned HTTP 422 and the gateway stayed "
-                    "offline; with saved key + consent + on, the next gateway call hit the mock "
-                    "transport exactly once."
+                    "Without keys Lemon stayed offline; saving Gemini and Datalab keys turned both "
+                    "on natively immediately; manual off stopped calls; turning back on succeeded "
+                    "with zero extra dialog."
                 ),
             )
     except Exception as exc:
         return _outcome(
             feature_id="F04",
             scenario_id="AI-SWITCH-CONSENT-ON",
-            title="AI stays off without consent and really calls Gemini only after consent + switch on",
+            title="Gemini and Datalab start on natively once keys are saved and respect manual off",
             passed=False,
             metrics={"error": f"{type(exc).__name__}: {exc}"},
             detail=f"{type(exc).__name__}: {exc}",

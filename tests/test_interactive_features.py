@@ -585,7 +585,7 @@ class TestMonthlyCloseAndCashDashboard(unittest.TestCase):
                 self.assertEqual(len(close_bar["steps"]), 5)
                 self.assertEqual(
                     [s["label"] for s in close_bar["steps"]],
-                    ["Bills", "Sales", "Bank", "Portal Match", "Ready for CA"],
+                    ["Bills", "Sales", "Bank", "Supplier credit", "Ready for CA"],
                 )
                 # Step 1 (Bills) should not be 'done' while DASH-B1 is pending, Bank is pending
                 self.assertNotEqual(close_bar["steps"][0]["status"], "done")

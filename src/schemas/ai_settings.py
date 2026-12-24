@@ -27,6 +27,8 @@ class AIStatusResponse(BaseModel):
     managed_by_environment: bool
     what_is_sent: list[str]
     datalab_key_saved: bool = False
+    datalab_key_preview: str = ""
+    datalab_enabled: bool = False
 
 
 class AISettingsUpdateRequest(BaseModel):

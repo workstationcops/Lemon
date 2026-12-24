@@ -325,7 +325,7 @@ WORDING_TABLE: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("where do I enter my GST number", ("Open Setup, then Your Business.",), (BRAND_GSTIN,)),
     ("how do I change my brand name", ("Open Setup, then Your Business.",), ()),
     ("how to change the HSN of a product", ('then Helpers, and open "Product tax codes".',), ()),
-    ("where do I put my Gemini key", ('look for "AI Assistant".',), ()),
+    ("where do I put my Gemini key", ('Open Setup, then AI Assistant.',), ()),
     ("how do I take a backup", ('"Backup, Appearance & Sample"',), ()),
     (
         "how do I connect Gmail",
@@ -401,7 +401,7 @@ LAST_TABLE: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("what's blocked on my bills", _HELD, ()),
     ("how do i add my ca", ("open Setup, then My CA / CS",), ()),
     ("how do I delete a bill", ('press "Remove bill"',), ("Rs ",)),
-    ("how do I change the month", ("Choose the month at the top of Money & Tax.",), ()),
+    ("how do I change the month", ("Choose the month in the menu on the left.",), ()),
     ("how can I see my sales by month", ("- October 2026: Rs 3,150.00",), ("Choose the month",)),
     ("How to pay GST?", ("You pay GST on the GST portal (gst.gov.in)",), ()),
     ("How do I pay GST on rent?", ("rent",), ("Ask me",)),

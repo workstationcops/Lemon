@@ -46,16 +46,16 @@ interface TDSTabProps {
   onMutated: () => Promise<void>;
 }
 
-const TDS_SECTION_OPTIONS: Array<{value: TdsSectionCode; label: string}> = [
-  {value: '194C', label: 'Contractors, Meta India & Logistics (Sec 194C)'},
-  {value: '194J_PROF', label: 'CA, Legal & Professional Fees (Sec 194J)'},
-  {value: '194J_TECH', label: 'Technical / Design Fees 2% (Sec 194J)'},
-  {value: '194I_LAND', label: 'Office / Warehouse Rent (Sec 194I)'},
-  {value: '194I_PLANT', label: 'Equipment / Machinery Rent (Sec 194I)'},
-  {value: '194H', label: 'Commission & Brokerage (Sec 194H)'},
-  {value: '194O', label: 'Marketplace Operator Fees (Sec 194O)'},
-  {value: '194Q', label: 'Goods Purchase > ₹50L (Sec 194Q)'},
-  {value: '195', label: 'Foreign Vendor / SaaS (Sec 195 DTAA)'},
+const TDS_SECTION_OPTIONS: Array<{value: TdsSectionCode; label: string; description: string}> = [
+  {value: '194C', label: 'Contractor, courier or Meta ads', description: 'Section 194C'},
+  {value: '194J_PROF', label: 'CA, lawyer or other professional', description: 'Section 194J'},
+  {value: '194J_TECH', label: 'Technical or design work', description: 'Section 194J, 2%'},
+  {value: '194I_LAND', label: 'Office or warehouse rent', description: 'Section 194I'},
+  {value: '194I_PLANT', label: 'Machine or equipment rent', description: 'Section 194I'},
+  {value: '194H', label: 'Commission or brokerage', description: 'Section 194H'},
+  {value: '194O', label: 'Marketplace fees', description: 'Section 194O'},
+  {value: '194Q', label: 'Goods above ₹50 lakh a year', description: 'Section 194Q'},
+  {value: '195', label: 'Supplier outside India', description: 'Section 195'},
 ];
 
 const QUARTER_OPTIONS = [
@@ -561,6 +561,8 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
     },
   ];
 
+  // A full PAN already says what kind of supplier this is.
+  const panOwner = deducteeFromPan(vendorPan);
   const alertVendors = vendorRows.filter(
     (v) => v.warning_level === 'approaching' || v.warning_level === 'crossed',
   );
@@ -569,75 +571,38 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
     <VStack gap={5} maxWidth={960}>
       {loadError && <Banner status="error" collapsible={false} title={loadError} />}
 
-      {/* 1-Click TDS Exports & Period Filter */}
-      <Card variant="muted" padding={4}>
-        <VStack gap={3}>
-          <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
-            <VStack gap={0.5}>
-              <Heading level={3}>TDS Vendor Limits &amp; Downloads</Heading>
-              <Text type="supporting" color="secondary">
-                See every vendor&apos;s yearly running total, check payments before crossing legal
-                thresholds, and export Challan 281 or quarterly forms in 1 click.
-              </Text>
-            </VStack>
-            <HStack gap={2} wrap="wrap">
-              <Selector
-                label="Financial Year"
-                size="sm"
-                options={fyOptions}
-                value={financialYear || overview?.financial_year || '2026-27'}
-                onChange={(v) => {
-                  const next = v || '';
-                  setFinancialYear(next);
-                  void refreshOverview(next, quarter);
-                }}
-              />
-              <Selector
-                label="Quarter"
-                size="sm"
-                options={QUARTER_OPTIONS}
-                value={quarter}
-                onChange={(v) => {
-                  const next = v ?? '';
-                  setQuarter(next);
-                  void refreshOverview(financialYear, next);
-                }}
-              />
-            </HStack>
-          </HStack>
-
-          <HStack gap={2} wrap="wrap">
-            <Button
-              label="Download Challan 281"
-              variant="primary"
-              size="sm"
-              isLoading={downloadingKind === 'challan-281'}
-              onClick={() => void handleDownload('challan-281')}
-            />
-            <Button
-              label="Download Form 140"
-              variant="secondary"
-              size="sm"
-              isLoading={downloadingKind === 'form-140'}
-              onClick={() => void handleDownload('form-140')}
-            />
-            <Button
-              label="Download Form 144"
-              variant="secondary"
-              size="sm"
-              isLoading={downloadingKind === 'form-144'}
-              onClick={() => void handleDownload('form-144')}
-            />
-            <Button
-              label="Download Form 26Q"
-              variant="secondary"
-              size="sm"
-              isLoading={downloadingKind === 'form-26q'}
-              onClick={() => void handleDownload('form-26q')}
-            />
-          </HStack>
+      <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
+        <VStack gap={0.5}>
+          <Heading level={2}>TDS on supplier payments</Heading>
+          <Text color="secondary">
+            Some suppliers must be paid a little less. You pay that part to the government for them.
+          </Text>
         </VStack>
-      </Card>
+        <HStack gap={2} wrap="wrap">
+          <Selector
+            label="Financial Year"
+            size="sm"
+            options={fyOptions}
+            value={financialYear || overview?.financial_year || '2026-27'}
+            onChange={(v) => {
+              const next = v || '';
+              setFinancialYear(next);
+              void refreshOverview(next, quarter);
+            }}
+          />
+          <Selector
+            label="Quarter"
+            size="sm"
+            options={QUARTER_OPTIONS}
+            value={quarter}
+            onChange={(v) => {
+              const next = v ?? '';
+              setQuarter(next);
+              void refreshOverview(financialYear, next);
+            }}
+          />
+        </HStack>
+      </HStack>
 
       {overview?.sole_prop_exempt && (
         <Banner
@@ -701,6 +666,47 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
           </VStack>
         </Card>
       </Grid>
+
+      <VStack gap={2}>
+        <HStack>
+          <Button
+            label="Download Challan 281"
+            variant="secondary"
+            isLoading={downloadingKind === 'challan-281'}
+            onClick={() => void handleDownload('challan-281')}
+          />
+        </HStack>
+        <Text type="supporting" color="secondary">
+          The figures you need to pay the TDS of each month on the income tax website.
+        </Text>
+        <Collapsible
+          defaultIsOpen={false}
+          trigger={<Text weight="medium">Forms your CA files every three months</Text>}>
+          <HStack gap={2} wrap="wrap" paddingBlockStart={2}>
+            <Button
+              label="Download Form 140"
+              variant="secondary"
+              size="sm"
+              isLoading={downloadingKind === 'form-140'}
+              onClick={() => void handleDownload('form-140')}
+            />
+            <Button
+              label="Download Form 144"
+              variant="secondary"
+              size="sm"
+              isLoading={downloadingKind === 'form-144'}
+              onClick={() => void handleDownload('form-144')}
+            />
+            <Button
+              label="Download Form 26Q"
+              variant="secondary"
+              size="sm"
+              isLoading={downloadingKind === 'form-26q'}
+              onClick={() => void handleDownload('form-26q')}
+            />
+          </HStack>
+        </Collapsible>
+      </VStack>
 
       {/* Pre-payment threshold warning checker */}
       <Card variant="default" padding={4}>
@@ -778,35 +784,42 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
                   onChange={(v) => {
                     setVendorPan(v.toUpperCase());
                     const known = deducteeFromPan(v);
-                    if (known) setDeducteeType(known);
+                    if (known) {
+                      setDeducteeType(known);
+                      setPanAvailable(true);
+                    }
                     setPrePayResult(null);
                   }}
                   width={170}
                 />
-                <Selector
-                  label="Vendor type"
-                  options={[
-                    {value: 'company', label: 'Company (2%)'},
-                    {value: 'individual_huf', label: 'Individual / HUF (1%)'},
-                    {value: 'firm_llp', label: 'Partnership / LLP'},
-                  ]}
-                  value={deducteeType}
-                  onChange={(v) => {
-                    if (v) {
-                      setDeducteeType(v as DeducteeType);
-                      setPrePayResult(null);
-                    }
-                  }}
-                  width={190}
-                />
-                <Switch
-                  label="Vendor PAN on file"
-                  value={panAvailable}
-                  onChange={(v) => {
-                    setPanAvailable(v);
-                    setPrePayResult(null);
-                  }}
-                />
+                {!panOwner && (
+                  <>
+                    <Selector
+                      label="Vendor type"
+                      options={[
+                        {value: 'company', label: 'Company (2%)'},
+                        {value: 'individual_huf', label: 'Individual / HUF (1%)'},
+                        {value: 'firm_llp', label: 'Partnership / LLP'},
+                      ]}
+                      value={deducteeType}
+                      onChange={(v) => {
+                        if (v) {
+                          setDeducteeType(v as DeducteeType);
+                          setPrePayResult(null);
+                        }
+                      }}
+                      width={190}
+                    />
+                    <Switch
+                      label="Vendor PAN on file"
+                      value={panAvailable}
+                      onChange={(v) => {
+                        setPanAvailable(v);
+                        setPrePayResult(null);
+                      }}
+                    />
+                  </>
+                )}
               </>
             )}
             <Button

@@ -43,7 +43,10 @@ class TestSandbox(unittest.TestCase):
 
     def test_erasing_everything_in_a_block_leaves_the_saved_keys_alone(self) -> None:
         """The quality gate once deleted the founder's real Gmail connection this way."""
-        saved = {(secret_store.KEYRING_SERVICE_NAME, "COMPOSIO_API_KEY"): "the-founders-key"}
+        saved = {
+            (secret_store.KEYRING_SERVICE_NAME, "COMPOSIO_API_KEY"): "the-founders-key",
+            (secret_store.KEYRING_SERVICE_NAME, "SHOPIFY_ADMIN_TOKEN"): "the-shopify-key",
+        }
 
         class ComputerKeys(KeyringBackend):
             priority = 9  # type: ignore[assignment]
@@ -63,9 +66,18 @@ class TestSandbox(unittest.TestCase):
         with sandbox.sandbox():
             self.assertFalse(secret_store.is_keyring_available())
             secret_store.set_secret("COMPOSIO_API_KEY", "a-test-key-of-some-length")
+            secret_store.set_secret("SHOPIFY_ADMIN_TOKEN", "a-shopify-test-token")
             forget_business_logins()
-        self.assertEqual(list(saved.values()), ["the-founders-key"])
+            secret_store.delete_secret("COMPOSIO_API_KEY")
+        self.assertEqual(
+            saved,
+            {
+                (secret_store.KEYRING_SERVICE_NAME, "COMPOSIO_API_KEY"): "the-founders-key",
+                (secret_store.KEYRING_SERVICE_NAME, "SHOPIFY_ADMIN_TOKEN"): "the-shopify-key",
+            },
+        )
         self.assertEqual(secret_store.get_secret("COMPOSIO_API_KEY")[0], "the-founders-key")
+        self.assertEqual(secret_store.get_secret("SHOPIFY_ADMIN_TOKEN")[0], "the-shopify-key")
 
 
 if __name__ == "__main__":

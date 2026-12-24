@@ -33,7 +33,7 @@ from src.db.backup_crypto import (
 from src.db.filing_repo import OldMonthWouldBeReplacedError
 from src.db.gstr2b_check import act_on_gstr2b_near_match
 from src.db.migrations import normalize_return_period
-from src.db.sample_company import sample_brand_profile
+from src.db.sample_company import SAMPLE_FX_RATE, sample_brand_profile
 from src.engine.gst import FIVE_CRORE_INR, GST_RATE_SLABS_PCT, _q, _q_fx
 from src.engine.gstr2b import reconcile_gstr2b
 from src.engine.monthly_dashboard import build_monthly_dashboard
@@ -87,7 +87,6 @@ from src.api.deps import (
     FEATURE_LIST_PATH,
     HARNESS_REPORT_PATH,
     get_browser_agent,
-    get_gmail_client,
     get_workspace_store,
     _build_initial_sample_drafts,
 )
@@ -603,7 +602,13 @@ def seed_sample_workspace_endpoint() -> JSONResponse:
         recon_date=recon_dt,
     )
 
-    drafts = _build_initial_sample_drafts(brand_gstin=brand_profile.brand_gstin)
+    # The sample keeps its own made-up rate, so its figures are the same on every screen.
+    drafts = [
+        draft.model_copy(update={"fx_rate_source": SAMPLE_FX_RATE})
+        if draft.fx_rate_source
+        else draft
+        for draft in _build_initial_sample_drafts(brand_gstin=brand_profile.brand_gstin)
+    ]
     gstr2b_json = load_sample_gstr2b_json()
 
     try:
@@ -686,9 +691,7 @@ def erase_everything_endpoint(payload: Annotated[Any, Body()] = None) -> JSONRes
     except BackupFailedError as exc:
         return _bill_upload_error(str(exc))
     # The books are already erased here, so a login that will not delete is reported, not raised.
-    # The inboxes come first: disconnecting them needs the login that is deleted next.
-    with contextlib.suppress(OSError, ValueError):
-        get_gmail_client().disconnect_all()
+    # Gemini, Datalab, and Composio Gmail sign-in stay connected on purpose.
     with contextlib.suppress(OSError):
         agent.forget()
     with contextlib.suppress(OSError, ValueError):

@@ -12,6 +12,7 @@ from typing import Any, Literal
 from src.db.migrations import normalize_return_period
 from src.db.store import WorkspaceStore
 from src.engine.bank_month import read_month_bank_status
+from src.engine.deadline_nudges import gst_due_date, self_paid_gst
 from src.engine.gst import _q, format_inr
 from src.engine.inbox_sales import MONTH_NAMES, month_label
 from src.engine.purchase_bills import is_clean_bill_for_bulk_approval
@@ -23,6 +24,7 @@ from src.schemas import (
     WorkspaceSalesMonth,
     WorkspaceStateResponse,
     default_return_period,
+    default_today_ist,
 )
 from src.schemas.dashboard import (
     MonthlyCashMetricPoint,
@@ -248,7 +250,7 @@ def _build_close_bar(
         count_pending=bank_open,
     )
 
-    # 4. Portal Match (GSTR-2B). Credit a supplier has not filed yet stays out of the return,
+    # 4. Supplier credit (GSTR-2B). Credit a supplier has not filed yet stays out of the return,
     # so the month can close once every such supplier was reminded.
     portal_status: _StepStatus = "warning"
     portal_open = 0
@@ -292,7 +294,7 @@ def _build_close_bar(
         step_index=3,
         step_number=4,
         key="portal_match",
-        label="Portal Match",
+        label="Supplier credit",
         status=portal_status,
         detail=portal_detail,
         action_target="filing_step2",
@@ -420,6 +422,15 @@ def _cash_point_for_period(
         stuck_cod_inr=stuck_cod,
         cash_gst_due_inr=cash_gst_due,
         credit_left_inr=credit_left,
+        credit_at_risk_inr=(
+            _q(gstr2b_snap.at_risk_itc_missing_or_mismatch) if gstr2b_snap is not None else ZERO
+        ),
+        credit_with_suppliers_inr=(
+            _q(sum((n.stuck_itc for n in gstr2b_snap.whatsapp_nudges), ZERO))
+            if gstr2b_snap is not None
+            else ZERO
+        ),
+        cash_gst_waiting_inr=self_paid_gst(month_ws.pending_bills),
         safe_end_state=month_ws.safe_end_state,
         has_sales_data=(sales_snap is not None or bool(mkt_runs)),
         has_bank_recon=(latest_bank is not None),
@@ -512,6 +523,7 @@ def build_monthly_dashboard(
         (pt for pt in series if pt.return_period == active_period),
         series[-1],
     )
+    gst_due = gst_due_date(active_period) if profile.brand_gstin.strip() else None
     return MonthlyDashboardResponse(
         company_id=cid,
         brand_name=profile.brand_name,
@@ -521,4 +533,6 @@ def build_monthly_dashboard(
         close_bar=close_bar,
         current_metrics=current_metrics,
         monthly_series=tuple(series),
+        gst_due_date=gst_due,
+        gst_days_left=(gst_due - default_today_ist()).days if gst_due is not None else None,
     )

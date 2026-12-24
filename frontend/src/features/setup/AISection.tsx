@@ -2,11 +2,11 @@ import {useCallback, useEffect, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
-import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
@@ -18,7 +18,6 @@ import {
   saveGeminiKey,
   updateAISettings,
 } from '../../lib/api';
-import {AppDialog} from '../../components/AppDialog';
 import {ScanReaderKey} from './ScanReaderKey';
 import {StatusText} from '../../components/StatusText';
 import {formatInr} from '../../lib/constants';
@@ -44,7 +43,6 @@ export function AISection() {
   const [budgetDraft, setBudgetDraft] = useState('');
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [keyCheck, setKeyCheck] = useState<FeedbackState | null>(null);
-  const [consentOpen, setConsentOpen] = useState(false);
 
   const refreshStatus = useCallback(async () => {
     const res = await getAIStatus();
@@ -113,7 +111,7 @@ export function AISection() {
         status: 'success',
         title: 'Gemini key saved',
         description:
-          'Your key is saved securely. Use the switch above to turn AI on when you are ready.',
+          'Your Gemini key is saved and AI is on now. It stays on every time Lemon starts.',
       },
       'ai-key-saved',
     );
@@ -141,7 +139,8 @@ export function AISection() {
       {
         status: 'info',
         title: 'Gemini key removed',
-        description: 'AI is now off. Lemon works fully by hand until you add a key and switch it on.',
+        description:
+          'Gemini is now off. Adding a key turns it right back on automatically.',
       },
       'ai-key-removed',
     );
@@ -207,33 +206,22 @@ export function AISection() {
       );
       return;
     }
-    if (!status.key_saved) {
+    if (!(status.key_saved || status.datalab_key_saved)) {
       showFeedback(
         {
           status: 'warning',
           title: 'Save your Gemini key first',
-          description: 'Add your Gemini key below, then switch AI on.',
+          description: 'Add your Gemini or Datalab key below, then switch AI on.',
         },
         'ai-need-key',
       );
       return;
     }
-    if (!status.consent_given) {
-      setConsentOpen(true);
-      return;
-    }
-    await applySettings({enabled: true}, 'AI is on.', 'ai-on');
-  }
-
-  async function handleConfirmConsent() {
-    const ok = await applySettings(
+    await applySettings(
       {enabled: true, consent: true},
-      'AI is on. You can switch it off at any time.',
-      'ai-consent-on',
+      'AI is on. It stays on every time Lemon starts.',
+      'ai-on',
     );
-    if (ok) {
-      setConsentOpen(false);
-    }
   }
 
   async function handleSaveBudget() {
@@ -291,18 +279,19 @@ export function AISection() {
   const budgetValue = parseAmount(status.monthly_budget_inr);
   const barMax = budgetValue > 0 ? budgetValue : 1;
   const barValue = Math.min(spentValue, barMax);
-  const switchLockedByKey = !status.key_saved && !status.enabled;
+  const datalabActive = Boolean(
+    status.datalab_enabled ?? (status.datalab_key_saved && status.enabled),
+  );
+  const anyActive = status.enabled || datalabActive;
+  const anyKeySaved = status.key_saved || status.datalab_key_saved;
+  const switchLockedByKey = !anyKeySaved && !anyActive;
   const switchDisabled = isBusy || status.managed_by_environment || switchLockedByKey;
   const switchDescription = status.managed_by_environment
     ? "This computer's start-up settings manage AI on or off, so it is locked here."
-    : !status.key_saved
-      ? 'Save your Gemini key below first, then switch AI on.'
-      : 'When AI is on, Lemon can read bills and answer chat questions with Google Gemini.';
-  const statusLabel = status.paused
-    ? 'Paused'
-    : status.enabled
-      ? 'AI is on'
-      : 'AI is off';
+    : !anyKeySaved
+      ? 'Save your Gemini or Datalab key below and AI turns on automatically.'
+      : 'Gemini and Datalab start on automatically every time Lemon opens while their keys are saved.';
+  const statusLabel = status.paused ? 'Paused' : anyActive ? 'On' : 'Off';
 
   return (
     <Card padding={4} variant="muted">
@@ -316,7 +305,7 @@ export function AISection() {
             </Text>
           </VStack>
           <StatusText
-            variant={status.paused ? 'warning' : status.enabled ? 'success' : 'neutral'}
+            variant={status.paused ? 'warning' : anyActive ? 'success' : 'neutral'}
             label={statusLabel}
           />
         </HStack>
@@ -330,19 +319,15 @@ export function AISection() {
           />
         )}
 
-        {!status.enabled && (
+        {!anyActive && (
           <Banner
             status="info"
             collapsible={false}
-            title={
-              status.consent_outdated
-                ? 'AI is off until you agree again'
-                : 'AI is off: Lemon works fully by hand'
-            }
+            title="AI is off: Lemon works fully by hand"
             description={
-              status.consent_outdated
-                ? 'The list of what Lemon sends to Google has changed. Switch AI on below to read the new list.'
-                : 'No bills, questions, or book summaries are sent to Google while AI is off.'
+              anyKeySaved
+                ? 'Turn the switch on above to start using your saved keys again.'
+                : 'No bills, questions, or book summaries are sent while no key is saved.'
             }
           />
         )}
@@ -366,15 +351,15 @@ export function AISection() {
         )}
 
         <Switch
-          label="Use Google Gemini for AI help"
+          label="Use Gemini and Datalab automatically"
           description={switchDescription}
-          value={status.enabled}
+          value={anyActive}
           onChange={(checked) => void handleToggle(checked)}
           isDisabled={switchDisabled}
           disabledMessage={
             status.managed_by_environment
               ? "This computer's start-up settings manage AI on or off, so it is locked here."
-              : 'Save your Gemini key below first, then switch AI on.'
+              : 'Save your Gemini or Datalab key below and AI turns on automatically.'
           }
           isLoading={isBusy}
         />
@@ -385,7 +370,10 @@ export function AISection() {
           <Heading level={4}>Gemini key</Heading>
           {status.key_saved ? (
             <HStack gap={2} vAlign="center" wrap="wrap">
-              <StatusDot variant="success" label="Key saved" />
+              <StatusText
+                variant={status.enabled ? 'success' : 'neutral'}
+                label={status.enabled ? 'Active on startup' : 'Key saved'}
+              />
               <Text type="supporting" color="secondary">
                 Saved key: {status.key_preview} (never shown in full again)
               </Text>
@@ -446,7 +434,12 @@ export function AISection() {
 
         <Divider />
 
-        <ScanReaderKey isSaved={status.datalab_key_saved} onChanged={refreshStatus} />
+        <ScanReaderKey
+          isSaved={status.datalab_key_saved}
+          isActive={datalabActive}
+          keyPreview={status.datalab_key_preview ?? ''}
+          onChanged={refreshStatus}
+        />
 
         <Divider />
 
@@ -495,17 +488,13 @@ export function AISection() {
           )}
         </VStack>
 
-        <AppDialog
-          title="Before AI is switched on"
-          subtitle="Please read what Lemon sends to Google, and what it never sends."
-          isOpen={consentOpen}
-          onClose={() => {
-            if (!isBusy) {
-              setConsentOpen(false);
-            }
-          }}
-          width={560}
-          purpose="form">
+        <Collapsible
+          defaultIsOpen={false}
+          trigger={
+            <Text type="supporting" color="secondary" weight="medium">
+              What Lemon sends to Google and Datalab
+            </Text>
+          }>
           <List density="compact" hasDividers edge="flush">
             {status.what_is_sent.map((sentence, index) => (
               <ListItem
@@ -514,23 +503,7 @@ export function AISection() {
               />
             ))}
           </List>
-          <HStack gap={2} vAlign="center" wrap="wrap">
-            <Button
-              label="Agree & switch on"
-              variant="primary"
-              size="sm"
-              isLoading={isBusy}
-              onClick={() => void handleConfirmConsent()}
-            />
-            <Button
-              label="Not now"
-              variant="secondary"
-              size="sm"
-              isDisabled={isBusy}
-              onClick={() => setConsentOpen(false)}
-            />
-          </HStack>
-        </AppDialog>
+        </Collapsible>
       </VStack>
     </Card>
   );

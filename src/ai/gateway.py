@@ -300,15 +300,17 @@ class AIGateway:
         self._usd_to_inr_rate = _parse_positive_rate(
             raw_usd_to_inr, DEFAULT_USD_TO_INR_RATE
         )
-        self._datalab_key = _get_setting(
-            "DATALAB_API_KEY", "", dotenv, explicit_env_path=explicit_env
-        ).strip()
+        self._datalab_key = ai_state.datalab_key
         self.reader_failed = False  # Datalab is set up but did not read a file
         self.usd_to_inr = float(self._usd_to_inr_rate)
         self._http_transport = http_transport
 
-        # AI is on only with a saved switch, a key and the founder's consent.
+        # Gemini and Datalab start ON natively whenever their keys are saved.
         self.offline_mode = not ai_state.enabled if offline_mode is None else offline_mode
+        self._initial_offline_mode = self.offline_mode
+        self._datalab_enabled = (
+            (not offline_mode) if offline_mode is not None else ai_state.datalab_enabled
+        )
 
         self.decisions_model = _get_setting(
             "AI_MODEL_DECISIONS",
@@ -628,7 +630,8 @@ class AIGateway:
     ) -> tuple[datalab_reader.BillReading, Decimal] | None:
         """One Datalab reading of a bill and its cost in rupees. None without Datalab."""
         if (
-            self.offline_mode
+            not self._datalab_enabled
+            or (self.offline_mode and not self._initial_offline_mode)
             or not self._datalab_key
             or mime_type not in datalab_reader.READABLE_MIMES
         ):

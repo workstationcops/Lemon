@@ -92,6 +92,7 @@ def _program(name, console):
         strip=False,
         upx=False,
         console=console,
+        icon=str(ROOT / "brand" / "logo" / "lemon.ico"),
         disable_windowed_traceback=False,
         argv_emulation=False,
         target_arch=None,

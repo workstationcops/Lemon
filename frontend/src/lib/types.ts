@@ -7,9 +7,15 @@ export type EntityType =
   | 'private_limited'
   | 'opc';
 
-export type NavDestination = 'ask' | 'todo' | 'money' | 'setup';
+export type NavDestination = 'home' | 'ask' | 'todo' | 'money' | 'setup';
 export type MoneyTab = 'this_month' | 'filing' | 'tds' | 'helpers';
-export type SetupSection = 'business' | 'connections' | 'ca' | 'preferences';
+export type SetupSection =
+  | 'business'
+  | 'connections'
+  | 'uploads'
+  | 'ai'
+  | 'ca'
+  | 'preferences';
 export type HelperId =
   | 'price_check'
   | 'invoice'
@@ -17,7 +23,8 @@ export type HelperId =
   | 'launch'
   | 'schemes_roc'
   | 'portal_copilot'
-  | 'scale';
+  | 'scale'
+  | 'shopify_check';
 
 export interface BrandProfile {
   brand_id: string;
@@ -696,6 +703,8 @@ export interface AIStatusResponse {
   managed_by_environment: boolean;
   what_is_sent: string[];
   datalab_key_saved: boolean;
+  datalab_key_preview?: string;
+  datalab_enabled?: boolean;
 }
 
 export interface AISettingsUpdatePayload {
@@ -1297,6 +1306,9 @@ export type MonthlyCashMetricPoint = {
   stuck_cod_inr: string;
   cash_gst_due_inr: string;
   credit_left_inr: string;
+  credit_at_risk_inr?: string;
+  credit_with_suppliers_inr?: string;
+  cash_gst_waiting_inr?: string;
   safe_end_state: SafeEndState;
   has_sales_data: boolean;
   has_bank_recon: boolean;
@@ -1312,6 +1324,9 @@ export interface MonthlyDashboardResponse {
   close_bar: MonthlyCloseBarState;
   current_metrics: MonthlyCashMetricPoint;
   monthly_series: MonthlyCashMetricPoint[];
+  /** When GSTR-3B of the month is due; empty without a GST number. */
+  gst_due_date?: string | null;
+  gst_days_left?: number | null;
   error?: string;
 }
 

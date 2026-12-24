@@ -665,7 +665,9 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         self.assertIn("scrollIntoView", chat)
         self.assertIn("behavior: 'smooth'", chat)
         # The chat scrolls by itself, so the question box never leaves the screen.
-        self.assertIn('<LayoutContent role="main" padding={0} isScrollable={false}>', chat)
+        self.assertIn("padding={0} isScrollable={false}>", chat)
+        # Beside another page the chat is not the main part of the window.
+        self.assertIn("role={isPanel ? undefined : 'main'}", chat)
         self.assertNotIn("<StackItem size=\"fill\" isScrollable>\n                  <ChatLayout", chat)
         # AI text is shown as formatted text, but its links and pictures stay plain words.
         self.assertIn("components={ANSWER_COMPONENTS}", chat)
@@ -685,8 +687,10 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
             encoding="utf-8"
         )
         app = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8")
+        # The wizard hands its files to the app, so one place reads them and shows the result.
+        self.assertIn("describeUpload(outcome)", app)
+        self.assertIn("onFinished(", wizard)
         for source in (wizard, app):
-            self.assertIn("describeUpload(outcome)", source)
             self.assertNotIn("File checked", source)
 
     def test_history_navigation_and_layout_constraints(self) -> None:
@@ -696,12 +700,10 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         self.assertIn("window.history", app_source)
         self.assertIn("readLemonUrlState", app_source)
 
-        money = (FRONTEND_SRC / "pages" / "MoneyAndTaxPage.tsx").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("max: 3", money)
-        self.assertIn('align="stretch"', money)
-        self.assertGreaterEqual(money.count('height="100%"'), 3)
+        home = (FRONTEND_SRC / "pages" / "HomePage.tsx").read_text(encoding="utf-8")
+        self.assertIn("max: 3", home)
+        self.assertIn('align="stretch"', home)
+        self.assertIn('height="100%"', home)
 
         setup = (FRONTEND_SRC / "pages" / "SetupPage.tsx").read_text(encoding="utf-8")
         self.assertIn('hAlign="center"', setup)

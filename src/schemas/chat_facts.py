@@ -52,6 +52,8 @@ class ChatReturnFigures(BaseModel):
     credit_used: Decimal = Field(default=_ZERO)
     self_paid_gst: Decimal = Field(default=_ZERO)
     gst_to_pay: Decimal = Field(default=_ZERO)
+    # GST to pay yourself on bills that still wait for a yes. gst_to_pay does not hold it yet.
+    self_paid_waiting: Decimal = Field(default=_ZERO)
     # The cash of gst_to_pay by head, as the portal takes the payment.
     cash_igst: Decimal = Field(default=_ZERO)
     cash_cgst: Decimal = Field(default=_ZERO)

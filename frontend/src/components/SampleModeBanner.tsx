@@ -28,8 +28,7 @@ export function SampleModeBanner({
         status="info"
         container="section"
         collapsible={false}
-        title="You are exploring the sample clothing brand — your own books are untouched"
-        description="This sample brand lives in its own separate company. Your real bills, sales and audit history stay exactly as you left them."
+        title="This is a made-up sample brand. Your own books are untouched."
         endContent={
           <Button
             label="Back to my business"

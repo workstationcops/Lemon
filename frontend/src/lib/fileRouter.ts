@@ -486,7 +486,7 @@ async function routeTableFile(
     return {
       kind: 'unsupported',
       title: file.name,
-      message: 'Add this payout file in Setup, together with the tax report.',
+      message: 'Add this payout file in Setup, under Upload Files, together with the tax report.',
     };
   }
 

@@ -407,8 +407,10 @@ def ai_status(now: datetime | None = None) -> dict[str, Any]:
     )
     remaining = max(budget - spent, Decimal("0"))
     rate = secret_store.read_usd_to_inr()
-    paused = state.enabled and (
-        remaining <= 0 or estimate_call_inr(model, thinking, 1_000, rate) > remaining
+    any_enabled = state.enabled or state.datalab_enabled
+    paused = any_enabled and (
+        remaining <= 0
+        or (state.enabled and estimate_call_inr(model, thinking, 1_000, rate) > remaining)
     )
     india = moment.astimezone(_IST)
     return {
@@ -428,9 +430,9 @@ def ai_status(now: datetime | None = None) -> dict[str, Any]:
         "pause_reason": founder_message(BUDGET_REACHED, "bill", budget=budget) if paused else "",
         "managed_by_environment": state.managed_by_environment,
         "what_is_sent": secret_store.what_is_sent(),
-        "datalab_key_saved": bool(
-            secret_store.get_setting("DATALAB_API_KEY", "", secret_store.load_dotenv())
-        ),
+        "datalab_key_saved": state.datalab_saved,
+        "datalab_key_preview": secret_store.mask_secret(state.datalab_key),
+        "datalab_enabled": state.datalab_enabled,
     }
 
 
