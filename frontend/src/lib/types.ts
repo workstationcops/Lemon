@@ -442,6 +442,23 @@ export interface ResetPreviewResponse {
   tds_entries?: number;
 }
 
+export interface ErasePreviewResponse {
+  company_names: string[];
+  bills: number;
+  sales_months: number;
+  bank_statements: number;
+  marketplace_uploads: number;
+  tds_entries: number;
+  chat_messages: number;
+  logins: string[];
+}
+
+export interface EraseResponse {
+  status: 'erased';
+  backup_name: string;
+  still_connected: string[];
+}
+
 export interface AutoBackupRecord {
   name: string;
   reason_code: string;
@@ -549,6 +566,42 @@ export interface GmailAccountInfo {
   status: string;
 }
 
+export interface BrowserTaskQuestion {
+  question_id: string;
+  kind: 'site' | 'action' | 'turn' | 'question' | 'more';
+  title: string;
+  detail: string;
+}
+
+export interface BrowserWebsites {
+  always_allowed: string[];
+  has_sign_ins: boolean;
+}
+
+/** One job Lemon does on a website, from Ask Lemon. */
+export interface BrowserTaskView {
+  task_id: string;
+  goal: string;
+  status: 'working' | 'waiting' | 'done' | 'stopped' | 'failed';
+  steps: AgentTraceStep[];
+  question: BrowserTaskQuestion | null;
+  answer: string;
+  website: string;
+  page_title: string;
+  picture_number: number;
+  ai_cost_inr: string;
+}
+
+/** Where one press of "Connect Gmail" stands. */
+export interface GmailSignInState {
+  signin_id: string;
+  step: 'approve' | 'google' | 'done' | 'stopped';
+  url: string;
+  code: string;
+  email_address: string;
+  plain_english_message: string;
+}
+
 export interface GmailConnectionStatus {
   configured: boolean;
   connected: boolean;
@@ -559,6 +612,8 @@ export interface GmailConnectionStatus {
   email_address: string;
   connected_accounts: GmailAccountInfo[];
   connected_accounts_count: number;
+  /** Inboxes Google signed Lemon out of. */
+  needs_sign_in?: GmailAccountInfo[];
   synced_emails_count: number;
   last_sync_at: string;
   plain_english_status: string;

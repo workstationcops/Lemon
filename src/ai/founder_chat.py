@@ -320,8 +320,9 @@ def _advisory_answer(question: str) -> str | None:
         return (
             "I won't delete your saved bills from chat — your books are untouched and "
             "nothing was removed. To clear old data safely, open Setup, then Backup, "
-            "Appearance & Sample, then Reset workspace (Lemon saves an automatic backup "
-            "first), or remove individual bills from Money & Tax."
+            "Appearance & Sample. Reset workspace clears the books and keeps this company. "
+            "Erase everything starts again with a new company. Lemon saves an automatic "
+            "backup first either way. You can also remove single bills from Money & Tax."
         )
 
     if _WHAT_IS_HSN_RE.match(q):

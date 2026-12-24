@@ -1678,7 +1678,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
         att_b64 = base64.urlsafe_b64encode(attachment_bytes).decode("ascii")
 
         def handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/api/v3/connected_accounts":
+            if request.url.path == "/api/v3.1/connected_accounts":
                 return httpx.Response(
                     200,
                     json={
@@ -1692,7 +1692,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                         ]
                     },
                 )
-            if request.url.path == "/api/v3/tools/execute/GMAIL_FETCH_EMAILS":
+            if request.url.path == "/api/v3.1/tools/execute/GMAIL_FETCH_EMAILS":
                 return httpx.Response(
                     200,
                     json={

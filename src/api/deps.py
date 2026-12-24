@@ -14,9 +14,11 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from src.ai.bill_extractor import extract_purchase_bill
+from src.ai.browser_agent import BrowserAgent, get_default_browser_agent
 from src.ai.browser_copilot import BrowserCopilotRuntime, get_default_browser_runtime
 from src.ai.gateway import AIGateway
 from src.ai.gmail_connector import ComposioGmailClient
+from src.ai.gmail_signin import GmailSignIn
 from src.ai.imap_connector import LocalIMAPClient
 from src.ai.razorpay_client import RazorpayClient
 from src.ai.shiprocket_client import ShiprocketClient
@@ -43,8 +45,10 @@ _WORKSPACE_STORE_CACHE: WorkspaceStore | None = None
 _WORKSPACE_STORE_CACHE_PATH: Path | None = None
 _WORKSPACE_STORE_LOCK = threading.Lock()
 _GMAIL_CLIENT_OVERRIDE: ComposioGmailClient | None = None
+_GMAIL_SIGN_IN = GmailSignIn()
 _IMAP_CLIENT_OVERRIDE: LocalIMAPClient | None = None
 _BROWSER_RUNTIME_OVERRIDE: Any = None
+_BROWSER_AGENT_OVERRIDE: BrowserAgent | None = None
 _SHOPIFY_CLIENT_OVERRIDE: ShopifyGraphQLClient | None = None
 _RAZORPAY_CLIENT_OVERRIDE: RazorpayClient | None = None
 _SHIPROCKET_CLIENT_OVERRIDE: ShiprocketClient | None = None
@@ -78,6 +82,16 @@ def get_browser_runtime() -> BrowserCopilotRuntime | Any:
     return get_default_browser_runtime()
 
 
+def set_browser_agent(agent: BrowserAgent | None) -> None:
+    """Override the website agent of Ask Lemon (used by isolated tests)."""
+    global _BROWSER_AGENT_OVERRIDE
+    _BROWSER_AGENT_OVERRIDE = agent
+
+
+def get_browser_agent() -> BrowserAgent:
+    return _BROWSER_AGENT_OVERRIDE or get_default_browser_agent()
+
+
 def set_gmail_client(client: ComposioGmailClient | None) -> None:
     """Override the Composio Gmail connector client (used by isolated tests)."""
     global _GMAIL_CLIENT_OVERRIDE
@@ -89,6 +103,17 @@ def get_gmail_client() -> ComposioGmailClient:
     if _GMAIL_CLIENT_OVERRIDE is not None:
         return _GMAIL_CLIENT_OVERRIDE
     return ComposioGmailClient()
+
+
+def set_gmail_sign_in(sign_in: GmailSignIn | None) -> None:
+    """Override the "Connect Gmail" sign-in (used by isolated tests)."""
+    global _GMAIL_SIGN_IN
+    _GMAIL_SIGN_IN = sign_in or GmailSignIn()
+
+
+def get_gmail_sign_in() -> GmailSignIn:
+    """The sign-ins that are open right now, kept for as long as Lemon runs."""
+    return _GMAIL_SIGN_IN
 
 
 def set_imap_client(client: LocalIMAPClient | None) -> None:

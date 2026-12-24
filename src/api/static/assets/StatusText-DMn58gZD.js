@@ -1,1 +1,0 @@
-import{j as t}from"./vendor-react-CycvGi9z.js";import{H as o,Q as e,T as n}from"./vendor-astryx-BgzC-yI0.js";function p({variant:r,label:s}){return t.jsxs(o,{gap:2,vAlign:"center",children:[t.jsx(e,{variant:r,label:s}),t.jsx(n,{type:"supporting",color:"secondary",children:s})]})}export{p as S};

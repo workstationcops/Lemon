@@ -13,15 +13,7 @@ import {DeadlineNudgeBanner} from './components/DeadlineNudgeBanner';
 import {RouteLoader} from './components/RouteLoader';
 import {SampleModeBanner} from './components/SampleModeBanner';
 import {LemonShell} from './layout/LemonShell';
-import {
-  apiGet,
-  apiPostStream,
-  dismissDeadlineNudge,
-  getDeadlineNudges,
-  leaveSample,
-  listWorkspaceCompanies,
-  removeSampleEntries,
-} from './lib/api';
+import {apiGet, apiPost, apiPostStream, dismissDeadlineNudge, getDeadlineNudges, leaveSample, listWorkspaceCompanies, removeSampleEntries} from './lib/api';
 import {
   buildFilingPeriodOptions,
   getFilingPeriod,
@@ -32,6 +24,7 @@ import {runBulkUploadBatch, type BulkUploadSummary} from './lib/bulkUpload';
 import {extractDroppedFiles} from './lib/folderIntake';
 import type {
   AgentTraceStep,
+  BrowserTaskView,
   DeadlineNudgeItem,
   FounderAssistResponse,
   FounderInboxResponse,
@@ -223,6 +216,22 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         })),
       );
       chatHydratedRef.current = true;
+      // A website task goes on while the page is reloaded, so show it again.
+      const running = await apiGet<{task: BrowserTaskView | null}>('/api/v1/browser/tasks/current');
+      const task = running.ok ? running.data.task : null;
+      if (task) {
+        setTurns((prev) => [
+          ...prev,
+          {id: `u-${task.task_id}`, role: 'user', content: task.goal},
+          {
+            id: `a-${task.task_id}`,
+            role: 'assistant',
+            content: '',
+            cardType: 'browser_task',
+            cardData: {taskId: task.task_id},
+          },
+        ]);
+      }
     }
     if (!periodTouchedRef.current) {
       const savedPeriod = wsRes.data.available_return_periods?.[0];
@@ -326,12 +335,17 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       setActiveNav('setup');
       if (params.get('status') === 'success') {
         showToast({
-          body: 'Your Gmail inbox is connected. You can now bring in bills.',
+          body: 'Your Gmail inbox is connected. You can add another one or bring in bills.',
           type: 'info',
           uniqueID: 'gmail-oauth-return',
         });
       }
       window.history.replaceState({}, '', window.location.pathname);
+      // This is the sign-in tab. The Lemon tab that opened it is waiting and shows the inbox.
+      // Where the browser does not let it close, it stays open on the same Setup page.
+      if (params.get('status') === 'success') {
+        window.close();
+      }
     }
   }, [showToast]);
 
@@ -358,7 +372,28 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  async function handleAsk(question: string) {
+  /** Lemon does this on a website. The card in the chat shows it at work. */
+  async function startBrowserTask(goal: string, turnId: string) {
+    const res = await apiPost<BrowserTaskView & {reason?: string}>('/api/v1/browser/tasks', {goal});
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.id === turnId
+          ? {
+              ...t,
+              isStreaming: false,
+              traceSteps: [],
+              cardType: 'browser_task',
+              cardData: {taskId: res.data.task_id ?? '', reason: res.data.reason ?? ''},
+              content: res.data.task_id
+                ? ''
+                : res.error || 'Lemon could not open the browser. Please try again.',
+            }
+          : t,
+      ),
+    );
+  }
+
+  async function handleAsk(question: string, isForBrowser = false) {
     const clean = question.trim();
     if (!clean) {
       return;
@@ -379,6 +414,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     };
     setTurns((prev) => [...prev, userTurn, streamingTurn]);
     setActiveNav('ask');
+    if (isForBrowser) {
+      await startBrowserTask(clean, asstId);
+      return;
+    }
     setIsBusy(true);
 
     const mergeStep = (
@@ -408,6 +447,10 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         },
         onResult: (res) => {
           setIsBusy(false);
+          if (res.data.card_type === 'browser_task' && !res.data.card_data?.reason) {
+            void startBrowserTask(clean, asstId);
+            return;
+          }
           setTurns((prev) =>
             prev.map((t) =>
               t.id === asstId
@@ -793,7 +836,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
               brandName={inbox.brand_profile.brand_name}
               pendingCount={inbox.snapshot.pending_count}
               isBusy={isBusy}
-              onAsk={(q) => void handleAsk(q)}
+              onAsk={(q, isForBrowser) => void handleAsk(q, isForBrowser)}
               onDropFiles={(files) => void handleDropFiles(files)}
               onOpenTodo={() => setActiveNav('todo')}
               onOpenFiling={() => {
@@ -809,11 +852,15 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
               onChangeReturnPeriod={handleChangeReturnPeriod}
               turns={turns}
               isBusy={isBusy}
-              onAsk={(q) => void handleAsk(q)}
+              onAsk={(q, isForBrowser) => void handleAsk(q, isForBrowser)}
               onDropFiles={(files) => void handleDropFiles(files)}
               onClearLocalChat={() => setTurns([])}
               onMutated={refreshState}
               onJumpToNav={(dest) => setActiveNav(dest)}
+              onOpenConnections={() => {
+                setSetupSection('connections');
+                setActiveNav('setup');
+              }}
               onOpenFiling={() => {
                 setMoneyTab('filing');
                 setActiveNav('money');

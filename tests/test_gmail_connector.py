@@ -82,20 +82,20 @@ class TestComposioGmailConnector(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             path = request.url.path
-            if path == "/api/v3/auth_configs" and request.method == "GET":
+            if path == "/api/v3.1/auth_configs" and request.method == "GET":
                 return httpx.Response(200, json={"items": []})
-            if path == "/api/v3/auth_configs" and request.method == "POST":
+            if path == "/api/v3.1/auth_configs" and request.method == "POST":
                 return httpx.Response(201, json={"id": "ac_gmail_test_01"})
-            if path == "/api/v3/connected_accounts/link" and request.method == "POST":
+            if path == "/api/v3.1/connected_accounts/link" and request.method == "POST":
                 return httpx.Response(
                     201,
                     json={
-                        "redirect_url": "https://backend.composio.dev/api/v3/oauth/mock-consent",
+                        "redirect_url": "https://backend.composio.dev/api/v3.1/oauth/mock-consent",
                         "connected_account_id": "ca_gmail_01",
                         "expires_at": "2026-12-15T12:00:00Z",
                     },
                 )
-            if path == "/api/v3/connected_accounts" and request.method == "GET":
+            if path == "/api/v3.1/connected_accounts" and request.method == "GET":
                 return httpx.Response(
                     200,
                     json={
@@ -109,7 +109,7 @@ class TestComposioGmailConnector(unittest.TestCase):
                         ]
                     },
                 )
-            if path == "/api/v3/tools/execute/GMAIL_FETCH_EMAILS":
+            if path == "/api/v3.1/tools/execute/GMAIL_FETCH_EMAILS":
                 return httpx.Response(
                     200,
                     json={
@@ -138,7 +138,7 @@ class TestComposioGmailConnector(unittest.TestCase):
                         },
                     },
                 )
-            if path == "/api/v3/tools/execute/GMAIL_GET_ATTACHMENT":
+            if path == "/api/v3.1/tools/execute/GMAIL_GET_ATTACHMENT":
                 return httpx.Response(
                     200,
                     json={
@@ -278,7 +278,7 @@ class TestComposioGmailConnector(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             path = request.url.path
-            if path == "/api/v3/connected_accounts" and request.method == "GET":
+            if path == "/api/v3.1/connected_accounts" and request.method == "GET":
                 return httpx.Response(
                     200,
                     json={
@@ -300,10 +300,10 @@ class TestComposioGmailConnector(unittest.TestCase):
                         ]
                     },
                 )
-            if path.startswith("/api/v3/connected_accounts/") and request.method == "DELETE":
+            if path.startswith("/api/v3.1/connected_accounts/") and request.method == "DELETE":
                 deleted_ids.append(path.rsplit("/", 1)[-1])
                 return httpx.Response(200, json={"deleted": True})
-            if path == "/api/v3/tools/execute/GMAIL_FETCH_EMAILS":
+            if path == "/api/v3.1/tools/execute/GMAIL_FETCH_EMAILS":
                 body = request.read().decode("utf-8")
                 is_founder = "ca_founder_02" in body
                 msg_id = "msg-fnd-01" if is_founder else "msg-acc-01"
@@ -376,12 +376,12 @@ class TestComposioGmailConnector(unittest.TestCase):
     def test_gmail_s3url_rejects_private_network_hosts(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             path = request.url.path
-            if path == "/api/v3/connected_accounts":
+            if path == "/api/v3.1/connected_accounts":
                 return httpx.Response(
                     200,
                     json={"items": [{"id": "ca_1", "status": "ACTIVE", "toolkit": {"slug": "gmail"}}]},
                 )
-            if path == "/api/v3/tools/execute/GMAIL_FETCH_EMAILS":
+            if path == "/api/v3.1/tools/execute/GMAIL_FETCH_EMAILS":
                 return httpx.Response(
                     200,
                     json={
@@ -403,7 +403,7 @@ class TestComposioGmailConnector(unittest.TestCase):
                         }
                     },
                 )
-            if path == "/api/v3/tools/execute/GMAIL_GET_ATTACHMENT":
+            if path == "/api/v3.1/tools/execute/GMAIL_GET_ATTACHMENT":
                 return httpx.Response(
                     200,
                     json={"data": {"s3url": "http://169.254.169.254/latest/meta-data/"}},
@@ -425,7 +425,7 @@ class TestComposioGmailConnector(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             path = request.url.path
-            if path == "/api/v3/connected_accounts" and request.method == "GET":
+            if path == "/api/v3.1/connected_accounts" and request.method == "GET":
                 return httpx.Response(
                     200,
                     json={
@@ -445,10 +445,10 @@ class TestComposioGmailConnector(unittest.TestCase):
                         ]
                     },
                 )
-            if path == "/api/v3/connected_accounts/ca_stale_2" and request.method == "DELETE":
+            if path == "/api/v3.1/connected_accounts/ca_stale_2" and request.method == "DELETE":
                 deleted_stale.append("ca_stale_2")
                 return httpx.Response(200, json={"success": True})
-            if path == "/api/v3/connected_accounts/link" and request.method == "POST":
+            if path == "/api/v3.1/connected_accounts/link" and request.method == "POST":
                 body = _json.loads(request.content.decode("utf-8"))
                 captured_bodies.append(body)
                 if body.get("alias") == "Force-Err":
@@ -474,7 +474,7 @@ class TestComposioGmailConnector(unittest.TestCase):
         self.assertEqual(res.safe_end_state.value, "auto_verified")
         self.assertEqual(deleted_stale, ["ca_stale_2"])
         self.assertEqual(len(captured_bodies), 1)
-        self.assertTrue(captured_bodies[0]["allow_multiple"])
+        self.assertNotIn("allow_multiple", captured_bodies[0])  # not part of the v3.1 request
         self.assertEqual(captured_bodies[0]["alias"], "Work-Gmail-2")
 
         err_res = client.create_connect_link(alias="Force Err")
@@ -505,7 +505,7 @@ class TestComposioGmailConnector(unittest.TestCase):
             if request.url.host == "temp.abc123.r2.cloudflarestorage.com":
                 return httpx.Response(200, content=invoice_bytes)
             path = request.url.path
-            if path == "/api/v3/connected_accounts":
+            if path == "/api/v3.1/connected_accounts":
                 return httpx.Response(
                     200,
                     json={
@@ -519,7 +519,7 @@ class TestComposioGmailConnector(unittest.TestCase):
                         ]
                     },
                 )
-            if path == "/api/v3/tools/execute/GMAIL_FETCH_EMAILS":
+            if path == "/api/v3.1/tools/execute/GMAIL_FETCH_EMAILS":
                 body = _json.loads(request.content.decode("utf-8"))
                 captured_fetch_args.append(body.get("arguments", {}))
                 return httpx.Response(
@@ -545,7 +545,7 @@ class TestComposioGmailConnector(unittest.TestCase):
                         },
                     },
                 )
-            if path == "/api/v3/tools/execute/GMAIL_GET_ATTACHMENT":
+            if path == "/api/v3.1/tools/execute/GMAIL_GET_ATTACHMENT":
                 body = _json.loads(request.content.decode("utf-8"))
                 captured_att_args.append(body.get("arguments", {}))
                 return httpx.Response(
@@ -677,12 +677,12 @@ class TestComposioGmailConnector(unittest.TestCase):
         rotated_att_id = ["att-valid-v1"]
 
         def handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/api/v3/connected_accounts":
+            if request.url.path == "/api/v3.1/connected_accounts":
                 return httpx.Response(
                     200,
                     json={"items": [{"id": "ca_scr_1", "status": "ACTIVE", "alias": "Work", "toolkit": {"slug": "gmail"}}]},
                 )
-            if request.url.path == "/api/v3/tools/execute/GMAIL_FETCH_EMAILS":
+            if request.url.path == "/api/v3.1/tools/execute/GMAIL_FETCH_EMAILS":
                 return httpx.Response(
                     200,
                     json={
@@ -888,12 +888,12 @@ class TestComposioGmailConnector(unittest.TestCase):
 
         # 6. Companion Receipt-*.pdf in same email as Invoice-*.pdf is skipped cleanly
         def handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/api/v3/connected_accounts":
+            if request.url.path == "/api/v3.1/connected_accounts":
                 return httpx.Response(
                     200,
                     json={"items": [{"id": "ca_rw_1", "status": "ACTIVE", "alias": "Work", "toolkit": {"slug": "gmail"}}]},
                 )
-            if request.url.path == "/api/v3/tools/execute/GMAIL_FETCH_EMAILS":
+            if request.url.path == "/api/v3.1/tools/execute/GMAIL_FETCH_EMAILS":
                 return httpx.Response(
                     200,
                     json={

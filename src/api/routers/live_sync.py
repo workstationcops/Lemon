@@ -301,6 +301,53 @@ def save_live_sync_credentials_endpoint(
     )
 
 
+# The logins that belong to one business: (name, secret keys, settings, settings that alone mean
+# it is connected). Lemon's own AI keys are not here.
+_BUSINESS_LOGINS: tuple[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        "Shopify",
+        ("SHOPIFY_ADMIN_TOKEN", "SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_SECRET"),
+        ("SHOPIFY_SHOP_DOMAIN", "SHOPIFY_API_VERSION"),
+        ("SHOPIFY_SHOP_DOMAIN",),
+    ),
+    ("Razorpay", ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET"), (), ()),
+    ("Shiprocket", ("SHIPROCKET_PASSWORD",), ("SHIPROCKET_EMAIL",), ("SHIPROCKET_EMAIL",)),
+    (
+        "Email inbox",
+        ("LEMON_IMAP_APP_PASSWORD",),
+        ("LEMON_IMAP_EMAIL", "LEMON_IMAP_HOST", "LEMON_IMAP_PORT", "LEMON_IMAP_FOLDER"),
+        ("LEMON_IMAP_EMAIL",),
+    ),
+    ("Gmail", ("COMPOSIO_API_KEY",), ("COMPOSIO_USER_ID", "COMPOSIO_AUTH_CONFIG_ID"), ()),
+    (
+        "Bank feed",
+        ("LEMON_BANKING_API_KEY", "LEMON_BANKING_API_SECRET"),
+        ("LEMON_BANKING_BASE_URL",),
+        (),
+    ),
+)
+
+
+def saved_business_logins() -> list[str]:
+    """Names of the store, payment, shipping, email and bank logins saved on this computer."""
+    dotenv = secret_store.load_dotenv()
+    return [
+        name
+        for name, secrets, _settings, telling in _BUSINESS_LOGINS
+        if any(secret_store.get_secret(key, dotenv=dotenv)[0] for key in secrets)
+        or any(secret_store.get_setting(key, "", dotenv).strip() for key in telling)
+    ]
+
+
+def forget_business_logins() -> None:
+    """Delete those logins, so a new business never pulls the old one's sales."""
+    for _name, secrets, settings, _telling in _BUSINESS_LOGINS:
+        for key in secrets:
+            secret_store.delete_secret(key)
+        for key in settings:
+            secret_store.delete_config_value(key)
+
+
 @router.delete("/api/v1/live-sync/credentials/{provider}")
 def delete_live_sync_credentials_endpoint(provider: str) -> JSONResponse:
     """Disconnect a live store/payout provider and scrub its stored credentials."""

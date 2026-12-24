@@ -28,12 +28,15 @@ import {
 } from '@heroicons/react/24/outline';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
+import {forgetRememberedBusiness} from '../features/helpers/shared';
 import {QuitLemonSection} from '../features/setup/QuitLemonSection';
 import {
   apiGet,
   apiPost,
   downloadCompleteCAAuditPack,
   downloadWorkspaceBackup,
+  eraseEverything,
+  getErasePreview,
   getResetPreview,
   leaveSample,
   listAutoBackups,
@@ -60,6 +63,7 @@ import type {
   BrandProfile,
   CAAuditPackDownloadResult,
   EntityType,
+  ErasePreviewResponse,
   ResetPreviewResponse,
   SetupSection,
   WorkspaceBackupDownloadResult,
@@ -96,6 +100,11 @@ const BankingConnectSection = lazy(() =>
 const AISection = lazy(() =>
   import('../features/setup/AISection').then((m) => ({
     default: m.AISection,
+  })),
+);
+const WebsitesSection = lazy(() =>
+  import('../features/setup/WebsitesSection').then((m) => ({
+    default: m.WebsitesSection,
   })),
 );
 const MarketplacesConnectSection = lazy(() =>
@@ -195,6 +204,8 @@ export function SetupPage({
   const [isAutoRestoreBusy, setIsAutoRestoreBusy] = useState(false);
   const [resetPreview, setResetPreview] = useState<ResetPreviewResponse | null>(null);
   const [isResetBusy, setIsResetBusy] = useState(false);
+  const [erasePreview, setErasePreview] = useState<ErasePreviewResponse | null>(null);
+  const [isEraseBusy, setIsEraseBusy] = useState(false);
   const [isLeavingSample, setIsLeavingSample] = useState(false);
   const [isRemovingSampleEntries, setIsRemovingSampleEntries] = useState(false);
   const [confirmRemoveSampleEntries, setConfirmRemoveSampleEntries] = useState(false);
@@ -319,6 +330,31 @@ export function SetupPage({
       return `${Math.max(1, Math.round(bytes / 1024))} KB`;
     }
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function erasePreviewText(preview: ErasePreviewResponse): string {
+    const count = (n: number, one: string, many: string) => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
+    const items = [
+      ...count(preview.bills, 'bill', 'bills'),
+      ...count(preview.sales_months, 'month of sales', 'months of sales'),
+      ...count(preview.bank_statements, 'bank statement', 'bank statements'),
+      ...count(preview.marketplace_uploads, 'marketplace upload', 'marketplace uploads'),
+      ...count(preview.tds_entries, 'TDS entry', 'TDS entries'),
+      ...count(preview.chat_messages, 'chat message', 'chat messages'),
+    ];
+    const names = preview.company_names.join(', ');
+    return [
+      names
+        ? `This removes ${names}, with the GST number and history.`
+        : 'This removes the business details and history.',
+      items.length > 0 ? `It also removes ${items.join(', ')}.` : '',
+      preview.logins.length > 0
+        ? `Saved logins for ${preview.logins.join(', ')} are deleted.`
+        : '',
+      'A safety copy of the books is saved on this computer first. You can bring it back under Automatic backups.',
+    ]
+      .filter(Boolean)
+      .join(' ');
   }
 
   function resetPreviewSummary(preview: ResetPreviewResponse): string {
@@ -526,6 +562,51 @@ export function SetupPage({
     });
     await onWorkspaceReplaced();
     await refreshAutoBackups();
+  }
+
+  async function beginErase() {
+    setIsBusy(true);
+    const res = await getErasePreview();
+    setIsBusy(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not check what would be erased right now.',
+        type: 'error',
+        uniqueID: 'setup-erase-preview-err',
+      });
+      return;
+    }
+    setErasePreview(res.data);
+  }
+
+  async function confirmErase() {
+    setIsEraseBusy(true);
+    const res = await eraseEverything({confirm: true});
+    if (!res.ok) {
+      setIsEraseBusy(false);
+      setErasePreview(null);
+      showToast({
+        body: res.error || 'Could not erase. Nothing was changed.',
+        type: 'error',
+        uniqueID: 'setup-erase-err',
+      });
+      return;
+    }
+    forgetRememberedBusiness();
+    if (res.data.still_connected.length > 0) {
+      setIsEraseBusy(false);
+      setErasePreview(null);
+      showToast({
+        body: `Erased, but ${res.data.still_connected.join(', ')} is still connected. Disconnect it in Setup before you sync.`,
+        type: 'error',
+        isAutoHide: false,
+        uniqueID: 'setup-erase-connected',
+      });
+      await onWorkspaceReplaced();
+      return;
+    }
+    // Start the app afresh, so nothing of the old business stays on screen.
+    window.location.assign('/');
   }
 
   async function handleRemoveSampleEntries() {
@@ -747,6 +828,7 @@ export function SetupPage({
             <BankingConnectSection profile={profile} isSampleMode={workspace.seeded} onUpdated={onMutated} />
             <MarketplacesConnectSection profile={profile} onUpdated={onMutated} />
             <AISection />
+            <WebsitesSection />
           </VStack>
         </Suspense>
       );
@@ -1071,8 +1153,8 @@ export function SetupPage({
             />
           </HStack>
           <Text color="secondary">
-            Lemon saves an automatic backup before a reset, restore or sample refresh. Newest
-            backups are kept so you can roll back safely.
+            Lemon saves an automatic backup before an erase, reset, restore or sample refresh.
+            Newest backups are kept so you can roll back safely.
           </Text>
           {autoBackups.length === 0 ? (
             <Text color="secondary">
@@ -1110,8 +1192,8 @@ export function SetupPage({
           <Heading level={4}>Sample brand &amp; workspace reset</Heading>
           <Text color="secondary">
             The sample clothing brand lives in its own separate company, so trying it never touches
-            your own bills or sales. Resetting this company saves an automatic backup first and
-            keeps its name, GSTIN and audit history.
+            your own bills or sales. Reset workspace saves an automatic backup first, then
+            clears this company’s books and keeps its name, GSTIN and audit history.
           </Text>
           <HStack gap={2} wrap="wrap">
             {workspace.is_sample_company ? (
@@ -1151,6 +1233,24 @@ export function SetupPage({
               real business books. Removing them keeps your own rows untouched.
             </Text>
           )}
+        </VStack>
+
+        <Divider />
+
+        <VStack gap={3}>
+          <Heading level={4}>Start again with a new company</Heading>
+          <Text color="secondary">
+            Erases every company, its books and its saved store logins, then opens the welcome
+            steps so you can enter a new registration. A safety copy of the books is saved first.
+          </Text>
+          <HStack gap={2} wrap="wrap">
+            <Button
+              label="Erase everything & start fresh"
+              variant="destructive"
+              isLoading={isBusy}
+              onClick={() => void beginErase()}
+            />
+          </HStack>
         </VStack>
 
         <Divider />
@@ -1215,6 +1315,22 @@ export function SetupPage({
           actionVariant="destructive"
           isActionLoading={isResetBusy}
           onAction={() => void confirmResetWorkspace()}
+        />
+
+        <AlertDialog
+          isOpen={erasePreview !== null}
+          onOpenChange={(open) => {
+            if (!open && !isEraseBusy) {
+              setErasePreview(null);
+            }
+          }}
+          title="Erase everything and start fresh?"
+          description={erasePreview ? erasePreviewText(erasePreview) : ''}
+          actionLabel="Erase & start fresh"
+          cancelLabel="Keep my books"
+          actionVariant="destructive"
+          isActionLoading={isEraseBusy}
+          onAction={() => void confirmErase()}
         />
 
         <AlertDialog

@@ -10,7 +10,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 
@@ -40,6 +40,8 @@ from src.schema import (
     default_today_ist,
     GmailConnectRequest,
     GmailDisconnectResponse,
+    GmailSignInCheckRequest,
+    GmailSignInState,
     GmailSyncedItem,
     GmailSyncRequest,
     GmailSyncResponse,
@@ -57,6 +59,7 @@ from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES
 from src.api.deps import (
     get_workspace_store,
     get_gmail_client,
+    get_gmail_sign_in,
     get_imap_client,
     _safe_response,
 )
@@ -535,6 +538,7 @@ def _get_combined_email_status(
             email_address=imap_status.email_address,
             connected_accounts=(account,),
             connected_accounts_count=1,
+            needs_sign_in=composio.needs_sign_in,
             auth_config_id=composio.auth_config_id,
             synced_emails_count=synced_emails_count,
             last_sync_at=last_sync_at,
@@ -649,6 +653,36 @@ def gmail_connect_endpoint(payload: GmailConnectRequest) -> JSONResponse:
         alias=payload.alias.strip(),
     )
     return _safe_response(resp)
+
+
+@router.post("/api/v1/gmail/signin")
+def gmail_sign_in_endpoint(request: Request) -> GmailSignInState:
+    """One press of "Connect Gmail": the page to open next. Each press can add one more inbox."""
+    return get_gmail_sign_in().start(
+        get_gmail_client, callback_url=f"{request.base_url}?gmail_connected=1"
+    )
+
+
+@router.post("/api/v1/gmail/signin/check")
+def gmail_sign_in_check_endpoint(payload: GmailSignInCheckRequest) -> GmailSignInState:
+    """Where that sign-in stands. The page asks every few seconds until it is done."""
+    state = get_gmail_sign_in().check(get_gmail_client, payload.signin_id)
+    if state.step == "done":
+        get_workspace_store().record_audit_event(
+            entity_type="gmail_account",
+            entity_id=state.email_address or "gmail",
+            action="account_connected",
+            actor="founder",
+            detail=state.plain_english_message,
+        )
+    return state
+
+
+@router.post("/api/v1/gmail/signin/cancel")
+def gmail_sign_in_cancel_endpoint(payload: GmailSignInCheckRequest) -> dict[str, str]:
+    """Stop waiting for a sign-in the founder gave up on."""
+    get_gmail_sign_in().cancel(payload.signin_id)
+    return {"status": "cancelled"}
 
 
 @router.delete("/api/v1/gmail/accounts/{connected_account_id}")
@@ -827,12 +861,9 @@ def _run_gmail_sync(
             )
         else:
             if err_code == "COMPOSIO_API_KEY_MISSING":
-                note = (
-                    "Google sign-in is not set up on this computer yet. You can use an app "
-                    f"password instead. {_WHERE_EMAIL_IS_SET_UP}"
-                )
+                note = f"Connect Gmail first. {_WHERE_EMAIL_IS_SET_UP}"
             elif err_code == "GMAIL_NOT_CONNECTED":
-                note = f"Sign in with Google first. {_WHERE_EMAIL_IS_SET_UP}"
+                note = f"Connect Gmail first. {_WHERE_EMAIL_IS_SET_UP}"
             elif err_code == "GMAIL_ACCOUNT_NOT_FOUND":
                 note = f"This inbox is not connected any more. {_WHERE_EMAIL_IS_SET_UP}"
             else:
@@ -892,6 +923,7 @@ def _run_gmail_sync(
             plain_english_summary=why,
         )
 
+    unread_inboxes = () if use_imap else getattr(composio_client, "unread_inboxes", ())
     items: list[GmailSyncedItem] = []
     imported_drafts: list[PurchaseBillDraft] = []
     seen_invoice_keys: dict[tuple[str, str], str] = {}
@@ -1272,6 +1304,7 @@ def _run_gmail_sync(
         overall_state = SafeEndState.HARD_INTEGRITY_BLOCK
     elif (
         needs_review_count > 0
+        or unread_inboxes
         or "PROMPT_INJECTION_SUSPECTED" in sync_warnings
         or (len(imported_drafts) == 0 and unsupported_skipped > 0)
     ):
@@ -1290,6 +1323,11 @@ def _run_gmail_sync(
         left_out=filtered_out_count,
         unreadable=unsupported_skipped,
     )
+    if unread_inboxes:
+        summary = (
+            f"{summary} Lemon could not read {', '.join(unread_inboxes)}. Sign in to it again in "
+            "Setup, Connected Accounts."
+        )
 
     return GmailSyncResponse(
         safe_end_state=overall_state,

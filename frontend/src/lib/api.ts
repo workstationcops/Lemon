@@ -16,6 +16,8 @@ import type {
   OpeningCreditLedgerRecord,
   OpeningCreditLedgerUpdatePayload,
   ResetPreviewResponse,
+  ErasePreviewResponse,
+  EraseResponse,
   SafeEndState,
   SecretDeleteResponse,
   SecretSaveResponse,
@@ -655,6 +657,16 @@ export async function resetWorkspace(payload: {
   confirm: true;
 }): Promise<ApiResult<WorkspaceStateResponse>> {
   return apiPost<WorkspaceStateResponse>('/api/v1/workspace/reset', payload);
+}
+
+export async function getErasePreview(): Promise<ApiResult<ErasePreviewResponse>> {
+  return apiGet<ErasePreviewResponse>('/api/v1/workspace/erase-preview');
+}
+
+export async function eraseEverything(payload: {
+  confirm: true;
+}): Promise<ApiResult<EraseResponse>> {
+  return apiPost<EraseResponse>('/api/v1/workspace/erase', payload);
 }
 
 export async function listAutoBackups(): Promise<ApiResult<AutoBackupsResponse>> {

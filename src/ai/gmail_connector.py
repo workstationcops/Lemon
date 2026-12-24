@@ -1,7 +1,7 @@
 """Isolated Composio 1-Click Gmail invoice connector (strictly inside src/ai/).
 
 MUST NEVER import src.engine or src.db.
-Handles read-only Composio v3 Gmail OAuth status, connect-link generation, and
+Handles read-only Composio v3.1 Gmail OAuth status, connect-link generation, and
 invoice email attachment fetching, plus a deterministic 3-email sample preview.
 """
 
@@ -10,7 +10,10 @@ from __future__ import annotations
 import base64
 import binascii
 import ipaddress
+import logging
 import re
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +33,6 @@ from src.ingest.purchase_bills import (
     MAX_UPLOAD_BYTES,
     infer_mime_type,
 )
-from src.paths import cli_name
 from src.schema import (
     GmailAccountInfo,
     GmailConnectionStatus,
@@ -39,13 +41,18 @@ from src.schema import (
     SafeEndState,
 )
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_COMPOSIO_BASE_URL = "https://backend.composio.dev"
+COMPOSIO_API_PATH = "/api/v3.1"
+LEMON_AUTH_CONFIG_NAME = "Lemon Gmail Invoices"
 ALLOWED_COMPOSIO_HOSTS = frozenset({"backend.composio.dev"})
 ALLOWED_GMAIL_READ_TOOLS = frozenset(
     {
         "GMAIL_FETCH_EMAILS",
         "GMAIL_GET_ATTACHMENT",
         "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID",
+        "GMAIL_GET_PROFILE",
     }
 )
 ALLOWED_ATTACHMENT_DOWNLOAD_SUFFIXES = (
@@ -57,12 +64,22 @@ ALLOWED_ATTACHMENT_DOWNLOAD_SUFFIXES = (
 ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,80}$")
 
 GMAIL_SETUP_STEPS: tuple[str, ...] = (
-    "Google sign-in works through Composio, an outside service. Make an account at "
-    "app.composio.dev and copy the API key of your project.",
-    f"Save the key on this computer: run `{cli_name()} secrets set COMPOSIO_API_KEY` in a "
-    "terminal and paste it when asked.",
-    "Restart Lemon. Then open Setup, Connected Accounts, and press \"Connect Gmail (1-Click)\".",
+    "Open Setup, then Connected Accounts, and press \"Connect Gmail\".",
+    "The first time, sign in to Composio in the tab that opens and approve Lemon. It is the "
+    "outside service that runs the Google sign-in, and making an account is free.",
+    "Choose your Gmail account and allow access. Press \"Add another Gmail\" for each extra "
+    "inbox.",
 )
+
+_SIGN_IN_ENDED = (
+    "Composio, the Google sign-in service, signed Lemon out. Press \"Connect Gmail\" to approve "
+    "Lemon again."
+)
+
+# The address of each inbox, so its name is asked for once. A failed look-up is tried again.
+_EMAIL_RETRY_S = 60.0
+_EMAIL_BY_ACCOUNT: dict[str, tuple[str, float]] = {}
+_EMAIL_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -240,6 +257,10 @@ def _extract_composio_error(exc: Exception) -> str:
     return " ".join(sanitized.split())[:200]
 
 
+def _key_rejected(exc: Exception) -> bool:
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 401
+
+
 class ComposioGmailClient:
     """Read-only Composio v3 Gmail connector with strict allowlists and offline preview."""
 
@@ -291,6 +312,8 @@ class ComposioGmailClient:
         )
         self.base_url = _validate_composio_base_url(raw_base or DEFAULT_COMPOSIO_BASE_URL)
         self._transport = transport
+        # Inboxes the last fetch could not read, by name.
+        self.unread_inboxes: tuple[str, ...] = ()
 
     @property
     def is_configured(self) -> bool:
@@ -313,10 +336,9 @@ class ComposioGmailClient:
         )
 
     def _headers(self) -> dict[str, str]:
-        return {
-            "x-api-key": self.api_key,
-            "Content-Type": "application/json",
-        }
+        # A key made for a person instead of a project has its own header.
+        header = "x-user-api-key" if self.api_key.startswith("uak_") else "x-api-key"
+        return {header: self.api_key, "Content-Type": "application/json"}
 
     def _client(self, timeout_s: float = 20.0) -> httpx.Client:
         if self._transport is not None:
@@ -370,7 +392,7 @@ class ComposioGmailClient:
             payload["connected_account_id"] = connected_account_id
         with self._client(timeout_s=timeout_s) as client:
             resp = client.post(
-                f"{self.base_url}/api/v3/tools/execute/{slug}",
+                f"{self.base_url}{COMPOSIO_API_PATH}/tools/execute/{slug}",
                 headers=self._headers(),
                 json=payload,
             )
@@ -403,17 +425,29 @@ class ComposioGmailClient:
         try:
             with self._client(timeout_s=15.0) as client:
                 resp = client.get(
-                    f"{self.base_url}/api/v3/connected_accounts",
+                    f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts",
                     headers=self._headers(),
                     params={
                         "user_ids": uid,
                         "toolkit_slugs": "gmail",
-                        "statuses": "ACTIVE",
+                        "statuses": ["ACTIVE", "EXPIRED"],
+                        "limit": 50,
                     },
                 )
                 resp.raise_for_status()
                 raw = resp.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError) as exc:
+            if _key_rejected(exc):
+                return GmailConnectionStatus(
+                    configured=False,
+                    connected=False,
+                    mode="composio_key_rejected",
+                    user_id=uid,
+                    synced_emails_count=synced_emails_count,
+                    last_sync_at=last_sync_at,
+                    plain_english_status=_SIGN_IN_ENDED,
+                    setup_steps=GMAIL_SETUP_STEPS,
+                )
             return GmailConnectionStatus(
                 configured=True,
                 connected=False,
@@ -424,7 +458,7 @@ class ComposioGmailClient:
                 last_sync_at=last_sync_at,
                 plain_english_status=(
                     "Lemon could not reach Composio, the Google sign-in service. Check your "
-                    "internet connection and the saved key."
+                    "internet connection."
                 ),
                 setup_steps=(),
             )
@@ -436,7 +470,9 @@ class ComposioGmailClient:
                 candidates = [item for item in raw_list if isinstance(item, dict)]
 
         active_accounts: list[GmailAccountInfo] = []
+        signed_out: dict[str, GmailAccountInfo] = {}
         seen_ids: set[str] = set()
+        seen_emails: set[str] = set()
         for item in candidates:
             status = str(item.get("status", "ACTIVE")).upper()
             toolkit_obj = item.get("toolkit")
@@ -445,13 +481,30 @@ class ComposioGmailClient:
                 if isinstance(toolkit_obj, dict)
                 else str(item.get("toolkit_slug", "gmail")).lower()
             )
-            if status == "ACTIVE" and toolkit_slug in {"gmail", ""}:
-                acct_id = str(item.get("id") or item.get("connected_account_id") or "").strip()
-                if not acct_id or acct_id in seen_ids:
-                    continue
-                seen_ids.add(acct_id)
-                email_addr = _extract_email_from_account(item)
-                alias_val = str(item.get("alias") or "").strip()
+            if status not in {"ACTIVE", "EXPIRED"} or toolkit_slug not in {"gmail", ""}:
+                continue
+            acct_id = str(item.get("id") or item.get("connected_account_id") or "").strip()
+            if not acct_id or acct_id in seen_ids:
+                continue
+            seen_ids.add(acct_id)
+            alias_val = str(item.get("alias") or "").strip()
+            email_addr = _extract_email_from_account(item) or (
+                alias_val if "@" in alias_val else ""
+            )
+            if status == "EXPIRED":
+                # A sign-in that was never finished also ends up expired, but has no address.
+                if email_addr:
+                    signed_out[email_addr.lower()] = GmailAccountInfo(
+                        connected_account_id=acct_id,
+                        email_address=email_addr,
+                        alias=alias_val,
+                        status="EXPIRED",
+                    )
+            else:
+                email_addr = email_addr or self.email_of(acct_id, uid)
+                if email_addr and email_addr.lower() in seen_emails:
+                    continue  # the same inbox signed in twice is one inbox
+                seen_emails.add(email_addr.lower())
                 active_accounts.append(
                     GmailAccountInfo(
                         connected_account_id=acct_id,
@@ -461,6 +514,9 @@ class ComposioGmailClient:
                     )
                 )
 
+        needs_sign_in = tuple(
+            account for email, account in signed_out.items() if email not in seen_emails
+        )
         if active_accounts:
             primary = active_accounts[0]
             if len(active_accounts) == 1:
@@ -484,6 +540,7 @@ class ComposioGmailClient:
                 email_address=primary.email_address,
                 connected_accounts=tuple(active_accounts),
                 connected_accounts_count=len(active_accounts),
+                needs_sign_in=needs_sign_in,
                 auth_config_id=self.auth_config_id,
                 synced_emails_count=synced_emails_count,
                 last_sync_at=last_sync_at,
@@ -500,10 +557,69 @@ class ComposioGmailClient:
             synced_emails_count=synced_emails_count,
             last_sync_at=last_sync_at,
             plain_english_status=(
-                "Google sign-in is ready. Press \"Connect Gmail (1-Click)\" to sign in."
+                "Google signed Lemon out of your inbox. Press \"Connect Gmail\" to sign in again."
+                if needs_sign_in
+                else "Google sign-in is ready. Press \"Connect Gmail\" to sign in."
             ),
+            needs_sign_in=needs_sign_in,
             setup_steps=(),
         )
+
+    def email_of(self, account_id: str, user_id: str = "") -> str:
+        """The address of a connected inbox, or "" when Gmail does not say it right now."""
+        with _EMAIL_LOCK:
+            known, asked_at = _EMAIL_BY_ACCOUNT.get(account_id, ("", 0.0))
+        if known or (asked_at and time.monotonic() - asked_at < _EMAIL_RETRY_S):
+            return known
+        email = ""
+        try:
+            answer = self._execute_tool(
+                "GMAIL_GET_PROFILE",
+                user_id=user_id or self.user_id,
+                connected_account_id=account_id,
+                arguments={"user_id": "me"},
+                timeout_s=8.0,
+            )
+            data = answer.get("data")
+            for place in (data, data.get("response_data") if isinstance(data, dict) else None):
+                found = place.get("emailAddress") if isinstance(place, dict) else ""
+                if isinstance(found, str) and "@" in found:
+                    email = found.strip()
+                    break
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("Gmail address look-up failed: %s", type(exc).__name__)
+        with _EMAIL_LOCK:
+            _EMAIL_BY_ACCOUNT[account_id] = (email, time.monotonic())
+        if email:
+            self._name_account(account_id, email)
+        return email
+
+    def _name_account(self, account_id: str, email: str) -> None:
+        """Label the connection with its address, so it is known even after a sign-out."""
+        try:
+            with self._client(timeout_s=8.0) as client:
+                client.patch(
+                    f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts/{account_id}",
+                    headers=self._headers(),
+                    json={"alias": email},
+                ).raise_for_status()
+        except httpx.HTTPError as exc:
+            logger.debug("Gmail label was not saved: %s", type(exc).__name__)
+
+    def account_state(self, connected_account_id: str) -> str:
+        """ACTIVE once the founder has finished the Google sign-in; "" when it is not known."""
+        clean_id = _validate_account_id(connected_account_id)
+        try:
+            with self._client(timeout_s=10.0) as client:
+                resp = client.get(
+                    f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts/{clean_id}",
+                    headers=self._headers(),
+                )
+                resp.raise_for_status()
+                raw = resp.json()
+        except (httpx.HTTPError, ValueError):
+            return ""
+        return str(raw.get("status") or "").upper() if isinstance(raw, dict) else ""
 
     def ensure_gmail_auth_config(self) -> str:
         """Return configured Gmail auth_config_id, or find/create a Composio-managed Gmail config."""
@@ -514,7 +630,7 @@ class ComposioGmailClient:
 
         with self._client(timeout_s=15.0) as client:
             list_resp = client.get(
-                f"{self.base_url}/api/v3/auth_configs",
+                f"{self.base_url}{COMPOSIO_API_PATH}/auth_configs",
                 headers=self._headers(),
                 params={"toolkit_slug": "gmail"},
             )
@@ -525,20 +641,22 @@ class ComposioGmailClient:
                 raw_items = raw_list.get("items") or raw_list.get("data") or []
                 if isinstance(raw_items, list):
                     items = [x for x in raw_items if isinstance(x, dict)]
+            # Lemon's own entry comes first; another one in the account may ask for other access.
+            items.sort(key=lambda item: item.get("name") != LEMON_AUTH_CONFIG_NAME)
             for item in items:
                 cfg_id = str(item.get("id", "")).strip()
-                if cfg_id:
+                if cfg_id and str(item.get("status") or "ENABLED").upper() == "ENABLED":
                     self.auth_config_id = cfg_id
                     return cfg_id
 
             create_resp = client.post(
-                f"{self.base_url}/api/v3/auth_configs",
+                f"{self.base_url}{COMPOSIO_API_PATH}/auth_configs",
                 headers=self._headers(),
                 json={
                     "toolkit": {"slug": "gmail"},
                     "auth_config": {
                         "type": "use_composio_managed_auth",
-                        "name": "Lemon Gmail Invoices",
+                        "name": LEMON_AUTH_CONFIG_NAME,
                     },
                 },
             )
@@ -563,15 +681,15 @@ class ComposioGmailClient:
         callback_url: str = "",
         alias: str = "",
     ) -> GmailConnectResponse:
-        """Generate a 1-click Google OAuth consent redirect link via Composio v3."""
+        """Make the Google sign-in link. Every call can add one more inbox."""
         uid = (user_id or self.user_id).strip() or self.user_id
         if not self.is_configured:
             return GmailConnectResponse(
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 mode="composio_key_missing",
                 plain_english_message=(
-                    "Google sign-in is not set up on this computer yet. You can use an app "
-                    "password instead."
+                    "Lemon is not signed in to Composio yet. Press \"Connect Gmail\" in Setup, "
+                    "Connected Accounts."
                 ),
                 setup_steps=GMAIL_SETUP_STEPS,
             )
@@ -583,7 +701,7 @@ class ComposioGmailClient:
                 taken_aliases: set[str] = set()
                 try:
                     resp_list = client.get(
-                        f"{self.base_url}/api/v3/connected_accounts",
+                        f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts",
                         headers=self._headers(),
                         params={"user_ids": uid, "toolkit_slugs": "gmail"},
                     )
@@ -608,7 +726,7 @@ class ComposioGmailClient:
                         ):
                             try:
                                 client.delete(
-                                    f"{self.base_url}/api/v3/connected_accounts/{acct_id}",
+                                    f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts/{acct_id}",
                                     headers=self._headers(),
                                 )
                                 continue
@@ -629,7 +747,6 @@ class ComposioGmailClient:
                 body: dict[str, Any] = {
                     "auth_config_id": auth_cfg,
                     "user_id": uid,
-                    "allow_multiple": True,
                 }
                 if callback_url.strip():
                     body["callback_url"] = callback_url.strip()
@@ -637,20 +754,27 @@ class ComposioGmailClient:
                     body["alias"] = clean_alias
 
                 resp = client.post(
-                    f"{self.base_url}/api/v3/connected_accounts/link",
+                    f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts/link",
                     headers=self._headers(),
                     json=body,
                 )
                 resp.raise_for_status()
                 data = resp.json()
         except (httpx.HTTPError, ValueError) as exc:
+            if _key_rejected(exc):
+                return GmailConnectResponse(
+                    safe_end_state=SafeEndState.NEEDS_REVIEW,
+                    mode="composio_key_rejected",
+                    plain_english_message=_SIGN_IN_ENDED,
+                    setup_steps=GMAIL_SETUP_STEPS,
+                )
             err_msg = _extract_composio_error(exc)
             return GmailConnectResponse(
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
                 mode="composio_error",
                 plain_english_message=(
-                    "Lemon could not open the Google sign-in. Try another inbox label, or try "
-                    f"again in a few minutes. Composio said: {err_msg}"
+                    "Lemon could not open the Google sign-in. Try again in a few minutes. "
+                    f"Composio said: {err_msg}"
                 ),
                 setup_steps=GMAIL_SETUP_STEPS,
             )
@@ -675,8 +799,7 @@ class ComposioGmailClient:
             expires_at=str(data.get("expires_at") or ""),
             auth_config_id=auth_cfg,
             plain_english_message=(
-                "Sign in with Google and allow access. Then come back to Lemon and press \"Sync "
-                "bills now\"."
+                "Choose your Gmail account and allow access. Then come back to Lemon."
             ),
             setup_steps=(),
         )
@@ -693,12 +816,13 @@ class ComposioGmailClient:
             )
         try:
             with self._client(timeout_s=15.0) as client:
-                resp = client.delete(
-                    f"{self.base_url}/api/v3/connected_accounts/{clean_id}",
-                    headers=self._headers(),
-                    params={"revoke_on_delete": "true"},
-                )
-                resp.raise_for_status()
+                for account_id in (clean_id, *self._same_inbox(client, clean_id)):
+                    resp = client.delete(
+                        f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts/{account_id}",
+                        headers=self._headers(),
+                        params={"revoke_on_delete": "true"},
+                    )
+                    resp.raise_for_status()
         except httpx.HTTPError:
             return GmailDisconnectResponse(
                 safe_end_state=SafeEndState.NEEDS_REVIEW,
@@ -714,6 +838,42 @@ class ComposioGmailClient:
             disconnected=True,
             plain_english_message="The inbox is disconnected. The bills you saved stay in Lemon.",
         )
+
+    def _same_inbox(self, client: httpx.Client, account_id: str) -> list[str]:
+        """Other connections to the inbox being disconnected, so it does not come back."""
+        with _EMAIL_LOCK:
+            email = _EMAIL_BY_ACCOUNT.get(account_id, ("", 0.0))[0].lower()
+            if not email:
+                return []
+            twins = {
+                other
+                for other, (address, _asked_at) in _EMAIL_BY_ACCOUNT.items()
+                if other != account_id and address.lower() == email
+            }
+        if not twins:
+            return []
+        try:
+            resp = client.get(
+                f"{self.base_url}{COMPOSIO_API_PATH}/connected_accounts",
+                headers=self._headers(),
+                params={"user_ids": self.user_id, "toolkit_slugs": "gmail", "limit": 50},
+            )
+            resp.raise_for_status()
+            listed = resp.json().get("items") or []
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return []
+        return [str(item["id"]) for item in listed if item.get("id") in twins]
+
+    def disconnect_all(self) -> bool:
+        """Disconnect every inbox of this founder. False when one of them is still connected."""
+        if not self.is_configured:
+            return True
+        status = self.get_connection_status()
+        if status.mode == "composio_unreachable":
+            return False
+        accounts = (*status.connected_accounts, *status.needs_sign_in)
+        results = [self.disconnect_account(item.connected_account_id) for item in accounts]
+        return all(result.disconnected for result in results)
 
     @staticmethod
     def fetch_demo_invoice_attachments() -> list[FetchedGmailAttachment]:
@@ -941,6 +1101,8 @@ class ComposioGmailClient:
         attachments: list[FetchedGmailAttachment] = []
         skipped_unsupported: list[tuple[str, str, str, str, str, str]] = []
         total_emails_scanned = 0
+        unread: list[str] = []
+        self.unread_inboxes = ()
 
         for acct in target_accounts:
             acct_label = (
@@ -952,18 +1114,31 @@ class ComposioGmailClient:
                 f"Searching {acct_label}",
                 f"Looking through the last {max(1, min(int(days_back), 365))} days",
             )
-            fetch_res = self._execute_tool(
-                "GMAIL_FETCH_EMAILS",
-                user_id=uid,
-                connected_account_id=acct.connected_account_id,
-                arguments={
-                    "query": query_used,
-                    "max_results": max(1, min(int(max_emails), 25)),
-                    "include_payload": True,
-                },
-            )
-            if fetch_res.get("successful") is False:
-                raise RuntimeError(str(fetch_res.get("error") or "GMAIL_FETCH_FAILED"))
+            try:
+                fetch_res = self._execute_tool(
+                    "GMAIL_FETCH_EMAILS",
+                    user_id=uid,
+                    connected_account_id=acct.connected_account_id,
+                    arguments={
+                        "query": query_used,
+                        "max_results": max(1, min(int(max_emails), 25)),
+                        "include_payload": True,
+                    },
+                )
+                if fetch_res.get("successful") is False:
+                    raise RuntimeError(str(fetch_res.get("error") or "GMAIL_FETCH_FAILED"))
+            except (httpx.HTTPError, RuntimeError):
+                unread.append(acct_label)
+                # One inbox that cannot be read must not hide the bills in the others.
+                if len(unread) == len(target_accounts):
+                    raise
+                _emit(
+                    f"search_{acct.connected_account_id}",
+                    "warning",
+                    f"Could not read {acct_label}",
+                    "Sign in to it again in Setup, Connected Accounts",
+                )
+                continue
             data = fetch_res.get("data") if isinstance(fetch_res.get("data"), dict) else fetch_res
             messages: list[dict[str, Any]] = []
             if isinstance(data, dict):
@@ -1072,10 +1247,11 @@ class ComposioGmailClient:
                         )
                     )
 
+        self.unread_inboxes = tuple(unread)
         return (
             "live_composio",
             query_used,
-            len(target_accounts),
+            len(target_accounts) - len(unread),
             total_emails_scanned,
             attachments,
             skipped_unsupported,

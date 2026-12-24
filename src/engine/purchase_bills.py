@@ -695,6 +695,12 @@ def verify_and_book_purchase_bill(
                     warnings.append(f"Total rounded by Rs {abs(diff)}.")
                 return diff
         gap = abs(diff)
+        advice = (
+            "If the bill has charges without GST (insurance, TCS), enter them as other charges."
+            if total_amount > total_excl_gst
+            else "Check that the total was read correctly, and that the taxable amount is the one "
+            "after any discount."
+        )
         _add_ex(
             exceptions,
             code="BILL_ARITHMETIC_MISMATCH",
@@ -705,8 +711,7 @@ def verify_and_book_purchase_bill(
                 f"Taxable Rs {taxable_value} + GST Rs "
                 f"{gst_charged if domestic_rcm_applied else printed_tax} + other charges Rs "
                 f"{other_charges} = Rs {total_excl_gst}, but the bill total is Rs "
-                f"{total_amount}. Rs {gap} is unexplained. If the bill has charges "
-                "without GST (insurance, TCS), enter them as other charges."
+                f"{total_amount}. Rs {gap} is unexplained. {advice}"
             ),
             bill_id=bill_id,
         )

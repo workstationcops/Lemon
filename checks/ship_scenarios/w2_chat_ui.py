@@ -274,7 +274,7 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
         gmail_ok = (
             "BODY.PEEK[]" not in gmail_source
             and ".env" not in gmail_source
-            and "secrets set COMPOSIO_API_KEY" in " ".join(GMAIL_SETUP_STEPS)
+            and "COMPOSIO_API_KEY" not in " ".join(GMAIL_SETUP_STEPS)
             and "never deletes or marks" in gmail_source
         )
         gstin_copy_ok = all(

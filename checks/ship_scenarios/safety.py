@@ -7,6 +7,7 @@ Covers the six end-to-end safety checks:
 4. A new company gets only the GSTIN the founder typed.
 5. Password-protected backups hide books, open only with the right password and reject tampering.
 6. A version 6 database upgrades to version 7 with the same bills and totals.
+7. Erase everything opens a new company with no old data, and the safety copy brings it back.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from checks.sandbox import sandbox
 from src.api.main import app, set_workspace_store
 from src.db.auto_backups import list_auto_backups
 from src.db.backup_crypto import (
@@ -614,6 +616,59 @@ def _scenario_safety_6_version_6_upgrade() -> Any:
     )
 
 
+def _scenario_safety_7_erase_everything_and_start_fresh() -> Any:
+    try:
+        with sandbox(), _isolated_store("safety_erase") as (store, client):
+            _make_real_business(client, store)
+            r_no = client.post("/api/v1/workspace/erase", json={})
+            unconfirmed_ok = (
+                r_no.status_code == 422
+                and _scalar(store.db_path, "SELECT COUNT(*) FROM purchase_bills") == 3
+            )
+            r_erase = client.post("/api/v1/workspace/erase", json={"confirm": True})
+            backup_name = r_erase.json().get("backup_name", "")
+            inbox = client.get("/api/v1/founder/inbox").json()
+            fresh_ok = (
+                r_erase.status_code == 200
+                and inbox.get("needs_onboarding") is True
+                and inbox.get("brand_profile", {}).get("brand_gstin") == ""
+                and all(
+                    _scalar(store.db_path, f"SELECT COUNT(*) FROM {table}") == 0  # noqa: S608
+                    for table in (
+                        "purchase_bills",
+                        "bill_documents",
+                        "sales_recon_runs",
+                        "chat_messages",
+                        "company_gstins",
+                    )
+                )
+            )
+            r_restore = client.post(
+                f"/api/v1/workspace/backups/{backup_name}/restore", json={"confirm": True}
+            )
+            restore_ok = (
+                r_restore.status_code == 200
+                and r_restore.json().get("workspace", {}).get("total_bills") == 3
+            )
+            passed = unconfirmed_ok and fresh_ok and restore_ok
+            metrics = {
+                "erase_status": r_erase.status_code,
+                "restore_status": r_restore.status_code,
+            }
+    except Exception as exc:  # pragma: no cover
+        passed = False
+        metrics = {"error": f"{type(exc).__name__}: {exc}"}
+    return _outcome(
+        "SAFETY-7",
+        "Erase everything leaves a new company with no old data, and the safety copy restores it",
+        passed,
+        "Erase needed confirmation, opened on the welcome steps with no old books, and the safety copy restored all 3 bills."
+        if passed
+        else "Erase confirmation, fresh start or restore check failed.",
+        metrics,
+    )
+
+
 SCENARIOS = [
     ("F13", _scenario_safety_1_sample_leaves_real_books_untouched),
     ("F13", _scenario_safety_2_confirmed_reset_backup_and_restore),
@@ -621,4 +676,5 @@ SCENARIOS = [
     ("F13", _scenario_safety_4_new_company_has_exact_typed_gstin),
     ("F13", _scenario_safety_5_encrypted_backup),
     ("F13", _scenario_safety_6_version_6_upgrade),
+    ("F13", _scenario_safety_7_erase_everything_and_start_fresh),
 ]

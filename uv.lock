@@ -744,15 +744,13 @@ dependencies = [
     { name = "httpx" },
     { name = "keyring" },
     { name = "pdfplumber" },
+    { name = "playwright" },
     { name = "pydantic" },
     { name = "python-multipart" },
     { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
-browser = [
-    { name = "playwright" },
-]
 packaging = [
     { name = "pyinstaller" },
 ]
@@ -773,13 +771,13 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.0" },
     { name = "keyring", specifier = ">=25.6.0" },
     { name = "pdfplumber", specifier = ">=0.11.4" },
-    { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.66.0" },
+    { name = "playwright", specifier = ">=1.66.0" },
     { name = "pydantic", specifier = ">=2.10.0" },
     { name = "pyinstaller", marker = "extra == 'packaging'", specifier = ">=6.11.0" },
     { name = "python-multipart", specifier = ">=0.0.18" },
     { name = "uvicorn", specifier = ">=0.32.0" },
 ]
-provides-extras = ["browser", "packaging"]
+provides-extras = ["packaging"]
 
 [package.metadata.requires-dev]
 dev = [

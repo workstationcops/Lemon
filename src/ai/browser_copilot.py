@@ -157,10 +157,8 @@ def is_safe_action_target(target: str) -> bool:
         return False
     tokens = re.findall(r"[a-z0-9]+", low)
     for forbidden in FORBIDDEN_ACTION_TOKENS:
-        if " " in forbidden:
-            if forbidden in low:
-                return False
-        elif forbidden in tokens or forbidden in low:
+        # Short words count only as whole words: "pin" is not in "shopping".
+        if forbidden in tokens or (len(forbidden) >= 6 and forbidden in low):
             return False
     return True
 
@@ -177,34 +175,50 @@ def is_safe_prefill_field(field: BrowserPrefillField) -> bool:
     return True
 
 
-def _detect_local_browsers() -> tuple[str, ...]:
-    found: list[str] = []
-    local_app = os.getenv("LOCALAPPDATA", "")
-    if local_app:
-        pw_cache = Path(local_app) / "ms-playwright"
-        if pw_cache.exists() and any(
-            p.name.startswith("chromium") for p in pw_cache.iterdir() if p.is_dir()
-        ):
+_BROWSER_PLACES: dict[str, tuple[str, ...]] = {
+    "chrome": (
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+        "/Applications/Google Chrome.app",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/opt/google/chrome/chrome",
+    ),
+    "msedge": (
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        "/Applications/Microsoft Edge.app",
+        "/usr/bin/microsoft-edge",
+        "/usr/bin/microsoft-edge-stable",
+    ),
+}
+_PLAYWRIGHT_BROWSERS = (
+    r"%LOCALAPPDATA%\ms-playwright",
+    "~/Library/Caches/ms-playwright",
+    "~/.cache/ms-playwright",
+)
+
+
+def detect_local_browsers() -> tuple[str, ...]:
+    """The browsers on this computer that Lemon can open, the usual one first."""
+    found = [
+        name
+        for name, places in _BROWSER_PLACES.items()
+        if any(Path(os.path.expandvars(place)).exists() for place in places)
+    ]
+    for place in _PLAYWRIGHT_BROWSERS:
+        folder = Path(os.path.expandvars(place)).expanduser()
+        if folder.is_dir() and any(folder.glob("chromium-*")):
             found.append("chromium")
-    chrome_paths = (
-        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-        Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
-    )
-    if any(p.exists() for p in chrome_paths):
-        found.append("chrome")
-    edge_paths = (
-        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-    )
-    if any(p.exists() for p in edge_paths):
-        found.append("msedge")
+            break
     return tuple(found)
 
 
 def get_runtime_capabilities() -> BrowserRuntimeCapabilities:
     """Inspect whether Playwright and at least one local Chromium/Chrome/Edge browser are available."""
     pw_ok = importlib.util.find_spec("playwright") is not None
-    browsers = _detect_local_browsers()
+    browsers = detect_local_browsers()
     return BrowserRuntimeCapabilities(
         playwright_installed=pw_ok,
         available_browsers=browsers,

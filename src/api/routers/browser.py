@@ -3,18 +3,21 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from urllib.parse import urlparse
 from typing import Any
 
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 
+from src.ai.browser_agent import CannotStart
 from src.ai.browser_copilot import (
     answer_portal_step_question,
     get_runtime_capabilities,
     is_safe_action_target,
 )
+from src.ai.gateway import AIGateway
 from src.ai.intent_decisions import check_browser_safety
 from src.engine.browser_playbooks import (
     advance_portal_session,
@@ -22,6 +25,7 @@ from src.engine.browser_playbooks import (
     list_portal_playbooks,
     validate_public_web_url,
 )
+from src.engine.gst import STATE_CODE_TO_DISPLAY
 from src.schema import (
     BrowserActionRequest,
     BrowserActionResponse,
@@ -32,12 +36,15 @@ from src.schema import (
     BrowserSessionStartRequest,
     BrowserStepAdvanceRequest,
     BrowserStepKind,
+    BrowserTaskReplyRequest,
+    BrowserTaskStartRequest,
     SafeEndState,
 )
 
 
 
 from src.api.deps import (
+    get_browser_agent,
     get_workspace_store,
     get_browser_runtime,
     _safe_response,
@@ -403,3 +410,144 @@ def browser_session_action_endpoint(
             plain_english_message=msg,
         )
     )
+
+
+# -- a website task from Ask Lemon -----------------------------------------------------------
+
+_NO_STORE = {"Cache-Control": "no-store"}
+_TASK_GONE = "This website task is not running any more."
+
+
+def why_no_browser() -> tuple[str, str]:
+    """(reason, plain sentence) when Lemon cannot use websites right now, else two empty texts."""
+    if AIGateway().offline_mode:
+        return "ai_off", (
+            "To use websites for you, Lemon needs AI help. Switch it on in Setup, under Connected "
+            "Accounts."
+        )
+    runtime = get_runtime_capabilities()
+    if not runtime.live_browser_ready:
+        return "no_browser", (
+            "Lemon found no browser it can use on this computer. Install Google Chrome, then try "
+            "again."
+        )
+    return "", ""
+
+
+def _task_error(message: str, reason: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": "review_draft",
+            "safe_end_state": SafeEndState.NEEDS_REVIEW.value,
+            "reason": reason,
+            "error": message,
+        },
+        headers=_NO_STORE,
+    )
+
+
+@router.post("/api/v1/browser/tasks")
+def browser_task_start_endpoint(payload: BrowserTaskStartRequest) -> JSONResponse:
+    """Use a website for the founder, in a window they can see."""
+    reason, message = why_no_browser()
+    if reason:
+        return _task_error(message, reason)
+    store = get_workspace_store()
+    profile = store.get_brand_profile()
+    company_id = store.get_active_company_id()
+    facts = {
+        "name": profile.brand_name.strip(),
+        "state": STATE_CODE_TO_DISPLAY.get(profile.brand_state, profile.brand_state),
+        "GST number": profile.brand_gstin.strip(),
+    }
+
+    def keep_in_chat(goal: str, answer: str, cost: Decimal) -> None:
+        # The founder may have opened another company in the meantime.
+        store.append_chat_exchange(
+            goal, answer, mode="browser_task", ai_cost_inr=cost, company_id=company_id
+        )
+
+    try:
+        view = get_browser_agent().start(
+            payload.goal,
+            facts="; ".join(f"{what}: {value}" for what, value in facts.items() if value),
+            on_finish=keep_in_chat,
+        )
+    except CannotStart as exc:
+        return _task_error(str(exc), "cannot_start")
+    return JSONResponse(content=view.model_dump(mode="json"), headers=_NO_STORE)
+
+
+def _websites() -> dict[str, Any]:
+    agent = get_browser_agent()
+    return {"always_allowed": agent.always_allowed(), "has_sign_ins": agent.has_sign_ins()}
+
+
+@router.get("/api/v1/browser/websites")
+def browser_websites_endpoint() -> dict[str, Any]:
+    """The websites Lemon may always use, and whether its browser keeps any sign-ins."""
+    return _websites()
+
+
+@router.delete("/api/v1/browser/websites/{name}")
+def browser_website_remove_endpoint(name: str) -> dict[str, Any]:
+    """Take back "Always allow" for one website."""
+    get_browser_agent().ask_again(name)
+    return _websites()
+
+
+@router.post("/api/v1/browser/websites/forget")
+def browser_websites_forget_endpoint() -> dict[str, Any]:
+    """Sign Lemon's browser out everywhere and ask about every website again."""
+    agent = get_browser_agent()
+    task = agent.current()
+    if task is not None:
+        agent.stop(task.task_id)
+    agent.forget()
+    return _websites()
+
+
+@router.get("/api/v1/browser/tasks/current")
+def browser_task_current_endpoint() -> JSONResponse:
+    """The task that is running, so a reloaded page can show it again."""
+    task = get_browser_agent().current()
+    running = task.view().model_dump(mode="json") if task is not None and not task.is_over else None
+    return JSONResponse(content={"task": running}, headers=_NO_STORE)
+
+
+@router.get("/api/v1/browser/tasks/{task_id}")
+def browser_task_endpoint(task_id: str) -> JSONResponse:
+    task = get_browser_agent().find(task_id)
+    if task is None:
+        return _task_error(_TASK_GONE, "gone")
+    return JSONResponse(content=task.view().model_dump(mode="json"), headers=_NO_STORE)
+
+
+@router.get("/api/v1/browser/tasks/{task_id}/picture")
+def browser_task_picture_endpoint(task_id: str) -> Response:
+    """What the window shows. It is kept in memory only and never sent to AI."""
+    task = get_browser_agent().find(task_id)
+    if task is None or not task.picture:
+        return Response(status_code=404, headers=_NO_STORE)
+    return Response(content=task.picture, media_type="image/jpeg", headers=_NO_STORE)
+
+
+@router.post("/api/v1/browser/tasks/{task_id}/reply")
+def browser_task_reply_endpoint(task_id: str, payload: BrowserTaskReplyRequest) -> JSONResponse:
+    agent = get_browser_agent()
+    agent.reply(task_id, payload.question_id, payload.choice, payload.text)
+    return browser_task_endpoint(task_id)
+
+
+@router.post("/api/v1/browser/tasks/{task_id}/stop")
+def browser_task_stop_endpoint(task_id: str) -> JSONResponse:
+    get_browser_agent().stop(task_id)
+    return browser_task_endpoint(task_id)
+
+
+@router.post("/api/v1/browser/tasks/{task_id}/show")
+def browser_task_show_endpoint(task_id: str) -> JSONResponse:
+    """Bring the browser window to the front."""
+    get_browser_agent().show(task_id)
+    return browser_task_endpoint(task_id)

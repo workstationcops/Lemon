@@ -349,6 +349,28 @@ def _migrate_v1_initial_schema(conn: sqlite3.Connection) -> None:
         )
 
 
+def insert_blank_company(conn: sqlite3.Connection, now: str) -> None:
+    """The unnamed company a new install has, so Lemon opens on the welcome steps."""
+    conn.execute(
+        """
+        INSERT INTO brand_profile (
+            brand_id, brand_name, brand_gstin, brand_state,
+            entity_type, prior_fy_turnover_inr, updated_at
+        ) VALUES (?, '', '', 'MH', 'private_limited', '15000000.00', ?)
+        """,
+        (DEFAULT_COMPANY_ID, now),
+    )
+    conn.execute(
+        """
+        INSERT INTO companies (
+            company_id, brand_name, gstin, state_code, entity_type,
+            prior_fy_turnover_inr, fy_start_month, is_active, created_at, updated_at
+        ) VALUES (?, '', '', 'MH', 'private_limited', '15000000.00', 4, 1, ?, ?)
+        """,
+        (DEFAULT_COMPANY_ID, now, now),
+    )
+
+
 def _migrate_v2_multi_company_period_and_uniqueness(conn: sqlite3.Connection) -> None:
     """Add schema_migrations, companies/gstins, return_period partitioning, and bill uniqueness."""
     now = _now_iso()

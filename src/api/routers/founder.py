@@ -23,6 +23,7 @@ from src.ai.founder_chat import (
 )
 from src.ai.answer_parts import day_label, gst_split_lines, month_label
 from src.ai.books_answers import CANNOT_SEE_PAYMENT, PAID_RE, return_status_lines
+from src.ai.browser_rules import wants_browser
 from src.ai.fx_rates import lookup_usd_inr_rate
 from src.ai.gateway import AIGateway
 from src.ai.intent_decisions import (
@@ -90,6 +91,7 @@ from src.api.routers.bills import (
     _get_combined_email_status,
     _run_gmail_sync,
 )
+from src.api.routers.browser import why_no_browser
 
 router = APIRouter()
 
@@ -521,6 +523,24 @@ def _execute_founder_assist(
             suggested_followups=DEFAULT_SUGGESTIONS[:3],
             pending_approval_count=ws.pending_approval_count,
         )
+
+    if wants_browser(clean_q):
+        reason, why_not = why_no_browser()
+        # Without AI or a browser, the step by step guide still helps on government websites.
+        has_guide = re.search(r"\b(gst|udyam|msme|trademark|mca|gov|government)\b", q_lower)
+        if not reason or not has_guide:
+            _emit_step("browser", "warning" if reason else "done", "Using a website", why_not)
+            if reason:
+                store.append_chat_exchange(clean_q, why_not, mode="browser_task")
+            # When it starts, the finished answer is what goes into the chat history.
+            return FounderAssistResponse(
+                safe_end_state=SafeEndState.NEEDS_REVIEW,
+                reply=why_not,
+                mode="browser_task",
+                card_type="browser_task",
+                card_data={"goal": clean_q, "reason": reason},
+                pending_approval_count=ws.pending_approval_count,
+            )
 
     planned_action = plan_chat_action(
         clean_q,
@@ -1396,7 +1416,7 @@ def _execute_founder_assist(
                 else (
                     ("Your Gmail inbox is connected. " if inboxes == 1
                      else f"{inboxes} Gmail inboxes are connected. ")
-                    + "You can pull bills right here in chat or manage connected inboxes in Setup."
+                    + "You can pull bills right here in chat, or add another Gmail."
                 )
             )
             g_data: dict[str, Any] = {
@@ -1404,21 +1424,15 @@ def _execute_founder_assist(
                 "connected": True,
                 "accounts": [a.model_dump(mode="json") for a in g_status.connected_accounts],
             }
-        elif g_status.configured:
-            reply_txt = (
-                "Google sign-in is ready. Open Setup, then Connected Accounts, to sign in. Lemon "
-                "only reads your emails."
-            )
-            g_data = {"configured": True, "connected": False}
         else:
             reply_txt = (
-                "Lemon can bring PDF and photo bills from your email. Open Setup, then Connected "
-                'Accounts, and look for "Bills from your email". You can use an app password, which '
-                "connects straight from this computer, or Google sign-in. Lemon only reads your "
-                "emails and never deletes them. Until then, drop any bill here."
+                "Lemon can bring PDF and photo bills from your email. Press Connect Gmail and "
+                "choose your account. You can add more than one. Lemon only reads your emails and "
+                "never deletes them. For Zoho, Outlook or an app password, open Setup, then "
+                'Connected Accounts, and look for "Bills from your email". Until then, drop any '
+                "bill here."
             )
-            # Setup shows the steps; the technical ones are not for the chat.
-            g_data = {"configured": False, "connected": False, "setup_steps": []}
+            g_data = {"configured": g_status.configured, "connected": False}
         store.append_chat_exchange(clean_q, reply_txt, mode="deterministic_gmail_status")
         return FounderAssistResponse(
             safe_end_state=SafeEndState.AUTO_VERIFIED if g_status.connected else SafeEndState.NEEDS_REVIEW,

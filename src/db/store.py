@@ -252,6 +252,10 @@ class WorkspaceStore:
         ws = self.workspace.reset_workspace(company_id=company_id, actor=actor)
         self.filing.clear_company_aux_runs(ws.active_company_id)
         return ws
+    def erase_preview(self) -> dict[str, Any]:
+        return self.workspace.erase_preview()
+    def erase_everything(self, *, actor: str='founder') -> str:
+        return self.workspace.erase_everything(actor=actor)
     def seed_workspace(self, *, brand_profile: BrandProfile, bills: list[PurchaseBillDraft], sales_summary: SalesReconSummary, sales_recon_date: date, gstr2b_json: str, booking_date: date | None=None, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:
         return self.workspace.seed_workspace(brand_profile=brand_profile, bills=bills, sales_summary=sales_summary, sales_recon_date=sales_recon_date, gstr2b_json=gstr2b_json, booking_date=booking_date, company_id=company_id, actor=actor)
     def seed_sample_workspace(self, *, brand_profile: BrandProfile, bills: list[PurchaseBillDraft], sales_summary: SalesReconSummary, sales_recon_date: date, gstr2b_json: str, orders: Sequence[ShopifyOrder]=(), shipments: Sequence[ShiprocketShipment]=(), settlements: Sequence[RazorpaySettlement]=(), booking_date: date | None=None, actor: str='founder') -> WorkspaceStateResponse:

@@ -22,6 +22,7 @@ KEEP_DAYS = 30
 REASON_LABELS: dict[str, str] = {
     "pre_migration": "Before a Lemon update",
     "before_reset": "Before a reset",
+    "before_erase": "Before erasing everything",
     "pre_restore": "Before restoring a backup",
     "before_sample_refresh": "Before reloading the sample brand",
     "before_remove_sample": "Before removing sample entries",

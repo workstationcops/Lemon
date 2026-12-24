@@ -594,7 +594,7 @@ def migrate_dotenv_secrets(
 # ---------------------------------------------------------------------------
 
 # Change it whenever the list below says more than before: then everyone is asked again.
-AI_CONSENT_VERSION = "2026-12-23"
+AI_CONSENT_VERSION = "2026-12-24"
 AI_DEFAULT_MONTHLY_BUDGET_INR = Decimal("1000")
 AI_MAX_MONTHLY_BUDGET_INR = Decimal("1000000")
 
@@ -607,7 +607,9 @@ _WHAT_IS_SENT: tuple[str, ...] = (
     "customers.",
     "Unmatched bank statement lines, product names that need an HSN code, and supplier "
     "invoice details that nearly match your GST records.",
-    "In the government website helper, your question and the visible text of the page.",
+    "When Lemon uses a website for you, what you asked, your business name, state and GST number, "
+    "and the text and button names of the pages it opens. Lemon asks you before it uses a website "
+    "you did not name.",
     "It goes to Google's Gemini service under your own key. On Google's free tier, Google "
     "may use what you send to improve its products. On the paid tier it does not.",
     "Lemon does not send your saved passwords or bank and email logins, or your whole books "

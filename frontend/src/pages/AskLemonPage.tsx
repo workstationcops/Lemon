@@ -27,7 +27,10 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {Toolbar} from '@astryxdesign/core/Toolbar';
 import {useToast} from '@astryxdesign/core/Toast';
 import {AgentProcessTrace} from '../components/AgentProcessTrace';
+import {BrowserTaskCard} from '../components/BrowserTaskCard';
+import {BROWSER_PLACEHOLDER, BrowserToggle} from '../components/BrowserToggle';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
+import {GmailConnectCard} from '../components/GmailConnectCard';
 import {RouteLoader} from '../components/RouteLoader';
 import {downloadCaFile, type CaFileFormat} from '../lib/caFiles';
 import {
@@ -39,6 +42,7 @@ import {
 import type {
   AgentTraceStep,
   BrandProfile,
+  GmailAccountInfo,
   HelperId,
   NavDestination,
 } from '../lib/types';
@@ -75,11 +79,13 @@ interface AskLemonPageProps {
   onChangeReturnPeriod: (period: string) => void;
   turns: AskTurn[];
   isBusy: boolean;
-  onAsk: (question: string) => void;
+  onAsk: (question: string, isForBrowser?: boolean) => void;
   onDropFiles: (files: File[]) => void;
   onClearLocalChat: () => void;
   onMutated?: () => Promise<void>;
   onJumpToNav: (dest: NavDestination) => void;
+  /** Setup, at the part with Gmail, stores and AI help. */
+  onOpenConnections: () => void;
   onOpenFiling: () => void;
   onOpenHelper: (helper: HelperId) => void;
 }
@@ -101,10 +107,13 @@ export function AskLemonPage({
   onClearLocalChat,
   onMutated,
   onJumpToNav,
+  onOpenConnections,
   onOpenFiling,
   onOpenHelper,
 }: AskLemonPageProps) {
   const showToast = useToast();
+  const [isForBrowser, setIsForBrowser] = useState(false);
+  const placeholder = isForBrowser ? BROWSER_PLACEHOLDER : 'Ask a question or drop a file…';
   const [artifactOpen, setArtifactOpen] = useState<'browser_copilot' | null>(null);
   const inputRef = useRef<ChatComposerInputHandle>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -314,6 +323,18 @@ export function AskLemonPage({
       );
     }
 
+    if (type === 'browser_task') {
+      const taskId = String(data.taskId ?? '');
+      if (taskId) {
+        return <BrowserTaskCard taskId={taskId} />;
+      }
+      return data.reason === 'ai_off' ? (
+        <HStack>
+          <Button label="Open Setup" variant="primary" size="sm" onClick={onOpenConnections} />
+        </HStack>
+      ) : null;
+    }
+
     if (type === 'browser_copilot') {
       return (
         <HStack>
@@ -462,73 +483,14 @@ export function AskLemonPage({
     }
 
     if (type === 'gmail_connect') {
-      const configured = Boolean(data.configured);
-      const connected = Boolean(data.connected);
-      const setupSteps = Array.isArray(data.setup_steps)
-        ? (data.setup_steps as string[])
-        : [];
+      const accounts = Array.isArray(data.accounts) ? (data.accounts as GmailAccountInfo[]) : [];
       return (
-        <Card padding={4} variant="muted">
-          <VStack gap={3}>
-            <HStack gap={2} vAlign="center">
-              <StatusDot
-                variant={connected ? 'success' : configured ? 'accent' : 'warning'}
-                label={
-                  connected ? 'Connected' : configured ? 'Ready to sign in' : 'Setup needed'
-                }
-              />
-              <Text weight="semibold">
-                {connected
-                  ? 'Your inbox is connected'
-                  : configured
-                    ? 'Google sign-in is ready'
-                    : 'Bills from your email'}
-              </Text>
-            </HStack>
-            {setupSteps.length > 0 && (
-              <List density="compact" hasDividers>
-                {setupSteps.map((step, idx) => (
-                  <ListItem key={idx} label={`Step ${idx + 1}`} description={step} />
-                ))}
-              </List>
-            )}
-            <HStack gap={2} wrap="wrap">
-              {connected ? (
-                <>
-                  <Button
-                    label="Bring in bills now"
-                    variant="primary"
-                    size="sm"
-                    onClick={() => onAsk('Fetch my invoices from Gmail')}
-                  />
-                  <Button
-                    label="Manage inboxes in Setup"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => onJumpToNav('setup')}
-                  />
-                </>
-              ) : (
-                <>
-                  {!configured && (
-                    <Button
-                      label="Upload bills now"
-                      variant="primary"
-                      size="sm"
-                      onClick={() => fileRef.current?.click()}
-                    />
-                  )}
-                  <Button
-                    label="Open Setup"
-                    variant={configured ? 'primary' : 'secondary'}
-                    size="sm"
-                    onClick={() => onJumpToNav('setup')}
-                  />
-                </>
-              )}
-            </HStack>
-          </VStack>
-        </Card>
+        <GmailConnectCard
+          accounts={accounts}
+          isBusy={isBusy}
+          onBringBills={() => onAsk('Fetch my invoices from Gmail')}
+          onOpenSetup={onOpenConnections}
+        />
       );
     }
 
@@ -570,16 +532,6 @@ export function AskLemonPage({
                   endContent={
                     <HStack gap={2}>
                       <Button
-                        label="Website Guide"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setArtifactOpen((prev) =>
-                            prev === 'browser_copilot' ? null : 'browser_copilot',
-                          )
-                        }
-                      />
-                      <Button
                         label="New chat"
                         variant="ghost"
                         size="sm"
@@ -595,17 +547,18 @@ export function AskLemonPage({
                   composer={
                     <ChatComposer
                       isDisabled={isBusy}
-                      placeholder="Ask a question or drop a file…"
+                      placeholder={placeholder}
                       onSubmit={(val) => {
                         const txt = val.trim();
                         if (txt) {
-                          onAsk(txt);
+                          onAsk(txt, isForBrowser);
+                          setIsForBrowser(false);
                         }
                       }}
                       input={
                         <ChatComposerInput
                           handleRef={inputRef}
-                          placeholder="Ask a question or drop a file…"
+                          placeholder={placeholder}
                           onFiles={(files) => {
                             if (files.length > 0) {
                               onDropFiles(files);
@@ -614,13 +567,16 @@ export function AskLemonPage({
                         />
                       }
                       footerActions={
-                        <Button
-                          label="Add bill or file"
-                          variant="ghost"
-                          size="sm"
-                          icon={<Icon icon="upload" size="sm" />}
-                          onClick={() => fileRef.current?.click()}
-                        />
+                        <HStack gap={1}>
+                          <Button
+                            label="Add bill or file"
+                            variant="ghost"
+                            size="sm"
+                            icon={<Icon icon="upload" size="sm" />}
+                            onClick={() => fileRef.current?.click()}
+                          />
+                          <BrowserToggle isOn={isForBrowser} onChange={setIsForBrowser} />
+                        </HStack>
                       }
                     />
                   }>

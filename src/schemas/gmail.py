@@ -5,6 +5,8 @@ Floats are strictly forbidden in this module.
 """
 
 from decimal import Decimal
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.schemas.common import SafeEndState
@@ -15,6 +17,8 @@ __all__ = [
     "GmailConnectionStatus",
     "GmailConnectRequest",
     "GmailConnectResponse",
+    "GmailSignInCheckRequest",
+    "GmailSignInState",
     "GmailDisconnectResponse",
     "GmailSyncRequest",
     "GmailSyncedItem",
@@ -47,6 +51,8 @@ class GmailConnectionStatus(BaseModel):
     email_address: str = ""
     connected_accounts: tuple[GmailAccountInfo, ...] = ()
     connected_accounts_count: int = 0
+    # Inboxes Google signed Lemon out of. They need a new sign-in.
+    needs_sign_in: tuple[GmailAccountInfo, ...] = ()
     auth_config_id: str = ""
     synced_emails_count: int = 0
     last_sync_at: str = ""
@@ -77,6 +83,27 @@ class GmailConnectResponse(BaseModel):
     auth_config_id: str = ""
     plain_english_message: str
     setup_steps: tuple[str, ...] = ()
+
+
+class GmailSignInCheckRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    signin_id: str = Field(min_length=8, max_length=80)
+
+
+class GmailSignInState(BaseModel):
+    """Where one press of "Connect Gmail" stands."""
+
+    model_config = ConfigDict(frozen=True)
+
+    signin_id: str = ""
+    # approve: allow Lemon in Composio (first time only). google: choose the Gmail account.
+    step: Literal["approve", "google", "done", "stopped"]
+    url: str = ""
+    code: str = ""
+    email_address: str = ""
+    safe_end_state: SafeEndState
+    plain_english_message: str
 
 
 class GmailDisconnectResponse(BaseModel):

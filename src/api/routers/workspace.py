@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import re
@@ -85,11 +86,14 @@ from src.api.deps import (
     SAMPLE_DIR,
     FEATURE_LIST_PATH,
     HARNESS_REPORT_PATH,
+    get_browser_agent,
+    get_gmail_client,
     get_workspace_store,
     _build_initial_sample_drafts,
 )
 
 from src.api.routers.bills import _bill_upload_error, look_up_rupee_rate, with_live_rupee_rate
+from src.api.routers.live_sync import forget_business_logins, saved_business_logins
 from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES
 
 
@@ -652,6 +656,51 @@ def reset_workspace_endpoint(payload: Annotated[Any, Body()] = None) -> JSONResp
     except (ValueError, BackupFailedError) as exc:
         return _bill_upload_error(str(exc))
     return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+def _everything_signed_in() -> list[str]:
+    websites = ["websites used by Lemon"] if get_browser_agent().has_sign_ins() else []
+    return [*saved_business_logins(), *websites]
+
+
+@router.get("/api/v1/workspace/erase-preview")
+def erase_preview_endpoint() -> JSONResponse:
+    """List exactly what erasing everything would remove before the founder confirms."""
+    preview = get_workspace_store().erase_preview()
+    preview["logins"] = _everything_signed_in()
+    return JSONResponse(status_code=200, content=preview)
+
+
+@router.post("/api/v1/workspace/erase")
+def erase_everything_endpoint(payload: Annotated[Any, Body()] = None) -> JSONResponse:
+    """Snapshot first, then erase every company and its logins; needs explicit confirmation."""
+    if not _is_confirmed(payload):
+        return _not_confirmed_response("erasing everything in Lemon")
+    store = get_workspace_store()
+    agent = get_browser_agent()
+    task = agent.current()
+    if task is not None:
+        agent.stop(task.task_id)  # before the books, so its answer is not added to the new ones
+    try:
+        backup_name = store.erase_everything()
+    except BackupFailedError as exc:
+        return _bill_upload_error(str(exc))
+    # The books are already erased here, so a login that will not delete is reported, not raised.
+    # The inboxes come first: disconnecting them needs the login that is deleted next.
+    with contextlib.suppress(OSError, ValueError):
+        get_gmail_client().disconnect_all()
+    with contextlib.suppress(OSError):
+        agent.forget()
+    with contextlib.suppress(OSError, ValueError):
+        forget_business_logins()
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "erased",
+            "backup_name": backup_name,
+            "still_connected": _everything_signed_in(),
+        },
+    )
 
 
 @router.post("/api/v1/workspace/sample-entries/remove")

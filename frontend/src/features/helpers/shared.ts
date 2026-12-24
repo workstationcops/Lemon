@@ -70,6 +70,19 @@ export function missingLine(needs: Array<[boolean, string]>): string {
 export const NOT_IN_RETURN =
   'This sale is not in your monthly return. Lemon reads sales from your store and marketplace files. Enter it there too, or give this invoice to your CA.';
 
+/** Drop what this browser remembers about a business, after everything has been erased. */
+export function forgetRememberedBusiness(): void {
+  try {
+    for (const key of Object.keys(window.localStorage)) {
+      if (key.startsWith('lemon.invoice.') || key === 'lemon_notified_nudges') {
+        window.localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Private browsing can refuse storage; there is nothing remembered then.
+  }
+}
+
 /** Where the last invoice number and the business address of a brand are remembered. */
 export function invoiceMemoryKeys(brandId: string | undefined): {number: string; address: string} {
   const brandKey = brandId || 'default';

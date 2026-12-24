@@ -2,10 +2,10 @@ import {useEffect, useRef, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Selector} from '@astryxdesign/core/Selector';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
-import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
@@ -13,7 +13,13 @@ import {StatusText} from '../../components/StatusText';
 import {CADetailsDisclosure} from '../../components/CADetailsDisclosure';
 import {apiDelete, apiGet, apiPost} from '../../lib/api';
 import {formatInr} from '../../lib/constants';
-import type {BrandProfile, GmailConnectionStatus, IMAPStatusResponse} from '../../lib/types';
+import type {
+  BrandProfile,
+  GmailAccountInfo,
+  GmailConnectionStatus,
+  IMAPStatusResponse,
+} from '../../lib/types';
+import {GmailSignIn} from './GmailSignIn';
 
 interface GmailSyncItemPreview {
   bill_id?: string;
@@ -25,7 +31,6 @@ interface GmailSyncItemPreview {
   plain_english_note?: string;
 }
 
-type EmailSetupTab = 'imap' | 'composio';
 type FeedbackStatus = 'info' | 'warning' | 'error' | 'success';
 
 interface FeedbackState {
@@ -69,15 +74,12 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   const showToast = useToast();
   const [status, setStatus] = useState<GmailConnectionStatus | null>(null);
   const [imapStatus, setImapStatus] = useState<IMAPStatusResponse | null>(null);
-  const [activeTab, setActiveTab] = useState<EmailSetupTab>('imap');
-  const tabInitializedRef = useRef(false);
   const imapHostSyncedRef = useRef(false);
-  const [alias, setAlias] = useState('Work Gmail');
   const [daysBack, setDaysBack] = useState('30');
   const [searchKeyword, setSearchKeyword] = useState('');
   const [syncSummary, setSyncSummary] = useState('');
   const [syncedItems, setSyncedItems] = useState<GmailSyncItemPreview[]>([]);
-  const [composioError, setComposioError] = useState<FeedbackState | null>(null);
+  const [gmailError, setGmailError] = useState<FeedbackState | null>(null);
   const [technicalNotes, setTechnicalNotes] = useState('');
   const [isBusy, setIsBusy] = useState(false);
 
@@ -111,14 +113,6 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   }, []);
 
   useEffect(() => {
-    if (!status || tabInitializedRef.current) {
-      return;
-    }
-    tabInitializedRef.current = true;
-    setActiveTab(status.provider === 'imap' || !status.configured ? 'imap' : 'composio');
-  }, [status]);
-
-  useEffect(() => {
     if (!imapStatus || imapHostSyncedRef.current) {
       return;
     }
@@ -128,67 +122,13 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
     }
   }, [imapStatus]);
 
-  useEffect(() => {
-    const accounts = status?.connected_accounts ?? [];
-    if (accounts.length === 0) {
-      return;
-    }
-    const taken = new Set(
-      accounts.map((a) => (a.alias || '').trim().toLowerCase()).filter(Boolean),
-    );
-    const currentClean = alias.trim().replace(/[^A-Za-z0-9_-]+/g, '-').toLowerCase();
-    if (taken.has(currentClean) || alias.trim() === 'Work Gmail') {
-      const candidates = [
-        'Accounts Gmail',
-        'Founder Gmail',
-        `Gmail Inbox ${accounts.length + 1}`,
-        `Gmail Inbox ${accounts.length + 2}`,
-      ];
-      const next = candidates.find(
-        (c) => !taken.has(c.replace(/[^A-Za-z0-9_-]+/g, '-').toLowerCase()),
-      );
-      if (next && next !== alias) {
-        setAlias(next);
-      }
-    }
-  }, [status?.connected_accounts]);
-
-  async function connectGmail() {
-    setIsBusy(true);
-    setComposioError(null);
-    const res = await apiPost<{redirect_url?: string; plain_english_message?: string}>(
-      '/api/v1/gmail/connect',
-      {
-        alias: alias.trim() || 'Primary Gmail',
-        callback_url: `${window.location.origin}/?gmail_connected=1`,
-      },
-    );
-    setIsBusy(false);
-    if (res.data.redirect_url) {
-      window.open(res.data.redirect_url, '_blank', 'noopener,noreferrer');
-      showToast({
-        body: 'Opened Google sign-in in a new tab. Choose any Gmail account — you can connect multiple inboxes.',
-        type: 'info',
-        uniqueID: 'gmail-oauth',
-      });
-    } else {
-      const raw = res.data.plain_english_message || res.error;
-      const msg = plainOr(
-        raw,
-        'Could not open Google sign-in. Check the one-time setup and try again.',
-      );
-      setTechnicalNotes(raw || '');
-      setComposioError({
-        status: 'error',
-        title: 'Could not open Gmail sign-in',
-        description: msg,
-      });
-      showToast({
-        body: msg,
-        type: 'error',
-        uniqueID: 'gmail-setup-msg',
-      });
-    }
+  async function handleConnected(emailAddress: string) {
+    setGmailError(null);
+    showToast({
+      body: `${emailAddress || 'Your Gmail inbox'} is connected. You can add another one.`,
+      type: 'info',
+      uniqueID: `gmail-connected-${emailAddress}`,
+    });
     await refreshStatus();
   }
 
@@ -199,14 +139,14 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
     );
     setIsBusy(false);
     if (res.ok) {
-      setComposioError(null);
+      setGmailError(null);
       showToast({
         body: plainOr(res.data.plain_english_message, 'Disconnected Gmail inbox.'),
         type: 'info',
         uniqueID: `gmail-del-${accountId}`,
       });
     } else {
-      setComposioError({
+      setGmailError({
         status: 'error',
         title: 'Could not disconnect this inbox',
         description: plainOr(res.data.plain_english_message || res.error, 'Try again.'),
@@ -217,7 +157,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
 
   async function runSync(demoMode: boolean) {
     setIsBusy(true);
-    setComposioError(null);
+    setGmailError(null);
     setSyncSummary('');
     const res = await apiPost<{
       plain_english_summary?: string;
@@ -238,7 +178,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
     setTechnicalNotes(raw || '');
     setSyncedItems(items);
     if (res.safeEndState === 'hard_integrity_block' || (!res.ok && items.length === 0)) {
-      setComposioError({
+      setGmailError({
         status: 'error',
         title: 'Could not fetch bills',
         description: plainOr(raw, 'Check that your inbox is still connected and try again.'),
@@ -345,15 +285,11 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
     await onSynced();
   }
 
-  const composioConfigured = Boolean(
-    status?.available_providers
-      ? status.available_providers.includes('composio')
-      : status?.configured && status.provider !== 'imap',
-  );
-  const composioAccounts = (status?.connected_accounts ?? []).filter(
+  const accounts = (status?.connected_accounts ?? []).filter(
     (acc) => !acc.connected_account_id.startsWith('imap-'),
   );
-  const composioConnected = composioConfigured && composioAccounts.length > 0;
+  const signedOut = status?.needs_sign_in ?? [];
+  const hasInbox = accounts.length > 0;
 
   const imapDetails = [
     imapStatus?.plain_english_status ?? '',
@@ -362,9 +298,24 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   ]
     .filter(Boolean)
     .join(' ');
-  const composioSetupDetails = (status?.setup_steps ?? [])
-    .map((step, idx) => `${idx + 1}. ${step}`)
-    .join(' ');
+  function inboxRow(acc: GmailAccountInfo, isSignedOut: boolean) {
+    return (
+      <ListItem
+        key={acc.connected_account_id}
+        label={acc.email_address || 'Gmail inbox'}
+        description={isSignedOut ? 'Signed out. Press Add another Gmail to sign in again.' : undefined}
+        endContent={
+          <Button
+            label={isSignedOut ? 'Remove' : 'Disconnect'}
+            variant="ghost"
+            size="sm"
+            isDisabled={isBusy}
+            onClick={() => void disconnectAccount(acc.connected_account_id)}
+          />
+        }
+      />
+    );
+  }
 
   return (
     <Card padding={4} variant="muted">
@@ -388,15 +339,83 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
           />
         </HStack>
 
-        <TabList
-          hasDivider
-          value={activeTab}
-          onChange={(v) => setActiveTab(v as EmailSetupTab)}>
-          <Tab value="imap" label="App password (private)" />
-          <Tab value="composio" label="Google sign-in (via Composio)" />
-        </TabList>
+        {gmailError && (
+          <Banner
+            status={gmailError.status}
+            collapsible={false}
+            title={gmailError.title}
+            description={gmailError.description}
+          />
+        )}
 
-        {activeTab === 'imap' && (
+        {(hasInbox || signedOut.length > 0) && (
+          <List density="compact" hasDividers>
+            {accounts.map((acc) => inboxRow(acc, false))}
+            {signedOut.map((acc) => inboxRow(acc, true))}
+          </List>
+        )}
+
+        {hasInbox && !profile.brand_gstin.trim() && (
+          <Banner
+            status="info"
+            collapsible={false}
+            title="Add your GST number"
+            description={GST_NUMBER_HINT}
+          />
+        )}
+
+        {hasInbox && (
+          <HStack gap={2} vAlign="end" wrap="wrap">
+            <Selector
+              label="Look back"
+              options={WINDOW_OPTIONS}
+              value={daysBack}
+              onChange={(v) => v && setDaysBack(v)}
+            />
+            <TextInput
+              label="Supplier or word"
+              isOptional
+              placeholder="e.g. Amazon, Shiprocket"
+              value={searchKeyword}
+              onChange={setSearchKeyword}
+              width={220}
+            />
+            <Button
+              label="Bring in bills"
+              variant="primary"
+              size="sm"
+              isLoading={isBusy}
+              onClick={() => void runSync(false)}
+            />
+          </HStack>
+        )}
+
+        <HStack gap={2} vAlign="start" wrap="wrap">
+          <GmailSignIn hasInbox={hasInbox} isDisabled={isBusy} onConnected={handleConnected} />
+          {isSampleMode && (
+            <Button
+              label="Preview sample inbox sync"
+              variant="ghost"
+              size="sm"
+              isLoading={isBusy}
+              onClick={() => void runSync(true)}
+            />
+          )}
+        </HStack>
+
+        <Text type="supporting" color="secondary">
+          The sign-in runs through Composio, an outside service that can read the emails Lemon asks
+          for. Google asks for wider access than Lemon needs. Lemon only reads, and never deletes or
+          marks an email.
+        </Text>
+
+        <Collapsible
+          defaultIsOpen={false}
+          trigger={
+            <Text type="supporting" color="secondary" weight="medium">
+              Use Zoho, Outlook or an app password instead
+            </Text>
+          }>
           <VStack gap={3}>
             <Banner
               status="info"
@@ -490,125 +509,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
             </HStack>
 
           </VStack>
-        )}
-
-        {activeTab === 'composio' && (
-          <VStack gap={3}>
-            <Text type="supporting" color="secondary">
-              Composio is an outside service. It can read the emails Lemon asks for.
-            </Text>
-
-            {composioError && (
-              <Banner
-                status={composioError.status}
-                collapsible={false}
-                title={composioError.title}
-                description={composioError.description}
-              />
-            )}
-
-            {composioAccounts.length > 0 && (
-              <List density="compact" hasDividers>
-                {composioAccounts.map((acc) => (
-                  <ListItem
-                    key={acc.connected_account_id}
-                    label={acc.email_address || acc.alias || 'Gmail inbox'}
-                    description={acc.email_address && acc.alias ? acc.alias : 'Connected Gmail inbox'}
-                    endContent={
-                      <Button
-                        label="Disconnect"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => void disconnectAccount(acc.connected_account_id)}
-                      />
-                    }
-                  />
-                ))}
-              </List>
-            )}
-
-            {status && !composioConfigured && (
-              <Banner
-                status="info"
-                collapsible={false}
-                title="One-time setup needed to connect real Gmail"
-                description="Google sign-in is not set up on this computer yet. The steps are under Details for your CA below. Until then, drop bill PDFs or photos into Ask Lemon or Money & Tax."
-              />
-            )}
-
-            {composioConnected && !profile.brand_gstin.trim() && (
-              <Banner
-                status="info"
-                collapsible={false}
-                title="Add your GST number"
-                description={GST_NUMBER_HINT}
-              />
-            )}
-
-            {composioConfigured && composioConnected && (
-              <HStack gap={2} vAlign="end" wrap="wrap">
-                <Selector
-                  label="Search window"
-                  options={WINDOW_OPTIONS}
-                  value={daysBack}
-                  onChange={(v) => v && setDaysBack(v)}
-                />
-                <TextInput
-                  label="Vendor or keyword"
-                  isOptional
-                  placeholder="e.g. Amazon, Shiprocket"
-                  value={searchKeyword}
-                  onChange={setSearchKeyword}
-                  width={220}
-                />
-                <Button
-                  label="Sync bills now"
-                  variant="primary"
-                  size="sm"
-                  isLoading={isBusy}
-                  onClick={() => void runSync(false)}
-                />
-              </HStack>
-            )}
-
-            <HStack gap={2} vAlign="end" wrap="wrap">
-              {composioConfigured ? (
-                <>
-                  <TextInput
-                    label="Inbox label"
-                    value={alias}
-                    onChange={setAlias}
-                    width={220}
-                  />
-                  <Button
-                    label={composioConnected ? 'Add another Gmail inbox' : 'Connect Gmail (1-Click)'}
-                    variant="secondary"
-                    size="sm"
-                    isLoading={isBusy}
-                    onClick={() => void connectGmail()}
-                  />
-                </>
-              ) : (
-                <Button
-                  label="Refresh status"
-                  variant="secondary"
-                  size="sm"
-                  isLoading={isBusy}
-                  onClick={() => void refreshStatus()}
-                />
-              )}
-              {isSampleMode && (
-                <Button
-                  label="Preview sample inbox sync"
-                  variant="ghost"
-                  size="sm"
-                  isLoading={isBusy}
-                  onClick={() => void runSync(true)}
-                />
-              )}
-            </HStack>
-          </VStack>
-        )}
+        </Collapsible>
 
         {syncSummary && <Text type="supporting">{syncSummary}</Text>}
 
@@ -639,11 +540,8 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
 
         <CADetailsDisclosure
           details={[
-            activeTab === 'imap'
-              ? imapDetails
-              : status && !composioConfigured
-                ? composioSetupDetails
-                : (status?.plain_english_status ?? ''),
+            status?.plain_english_status ?? '',
+            imapDetails,
             technicalNotes,
           ]
             .filter(Boolean)

@@ -392,13 +392,7 @@ class TestA2PackagingAndCLI(unittest.TestCase):
         deps = [d.split(">=")[0].split("==")[0].strip().lower() for d in project["dependencies"]]
         self.assertIn("httpx", deps)
         self.assertNotIn("openpyxl", deps)
-        self.assertNotIn("playwright", deps)
-
-        browser_extra = [
-            d.split(">=")[0].split("==")[0].strip().lower()
-            for d in project.get("optional-dependencies", {}).get("browser", [])
-        ]
-        self.assertIn("playwright", browser_extra)
+        self.assertIn("playwright", deps)  # Ask Lemon uses websites, so every install needs it
         self.assertEqual(project["scripts"]["lemon"], "src.cli:main")
 
     def test_cli_loopback_enforcement_and_launcher_bat(self) -> None:

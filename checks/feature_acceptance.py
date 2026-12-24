@@ -2053,7 +2053,7 @@ def _scenario_f04_gmail_security_and_setup() -> ScenarioOutcome:
         alerts=(),
         detail=(
             "Verified read-only Gmail allowlist blocks GMAIL_SEND_EMAIL, SSRF base_url and invalid account IDs "
-            "are rejected, and missing COMPOSIO_API_KEY serves 3 clean setup steps."
+            "are rejected, and a computer without a Composio sign-in gets 3 clean steps."
             if checks_ok
             else "Gmail security or setup guidance check failed."
         ),
@@ -2153,7 +2153,7 @@ def _scenario_f04_a2_security_bill_hardening_and_packaging() -> ScenarioOutcome:
         and inj_res.safe_end_state == SafeEndState.NEEDS_REVIEW
         and "httpx" in deps
         and "openpyxl" not in deps
-        and "playwright" not in deps
+        and "playwright" in deps
         and pyproject["project"]["scripts"].get("lemon") == "src.cli:main"
         and cli_blocks_wild
         and (ROOT / "Start-Lemon.bat").exists()

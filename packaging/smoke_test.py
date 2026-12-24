@@ -67,6 +67,22 @@ def _wait_for_health(port: int, server: subprocess.Popen[bytes]) -> None:
     raise SmokeFailure(f"No answer on port {port} in {START_TIMEOUT_S} seconds")
 
 
+def _check_browser_parts(folder: Path, port: int) -> None:
+    """Ask Lemon works on websites through Playwright, which starts its own helper program."""
+    runtime = json.loads(_fetch(port, "/api/v1/browser/playbooks"))["runtime"]
+    if not runtime["playwright_installed"]:
+        raise SmokeFailure("The packed app cannot use websites: Playwright is missing")
+    helpers = [
+        path
+        for name in ("node.exe", "node")
+        for path in folder.rglob(name)
+        if path.is_file() and path.parent.name == "driver"
+    ]
+    if not helpers:
+        raise SmokeFailure("The packed app cannot use websites: Playwright's helper is missing")
+    subprocess.run([str(helpers[0]), "--version"], check=True, timeout=60)  # noqa: S603
+
+
 def _use_app(port: int) -> None:
     identity = json.loads(_fetch(port, "/api/v1/app/identity"))
     home = _fetch(port, "/")
@@ -114,6 +130,7 @@ def run(folder: Path) -> None:
         try:
             _wait_for_health(port, server)
             _use_app(port)
+            _check_browser_parts(folder, port)
             if not log_path.is_file() or "starting at" not in log_path.read_text(encoding="utf-8"):
                 raise SmokeFailure(f"No log file written at {log_path}")
             subprocess.run(  # noqa: S603

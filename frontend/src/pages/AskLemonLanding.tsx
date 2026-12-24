@@ -1,4 +1,4 @@
-import {useRef} from 'react';
+import {useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {
   ChatComposer,
@@ -11,13 +11,14 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {Layout, LayoutContent, VStack, HStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {SparklesIcon} from '@heroicons/react/24/outline';
+import {BROWSER_PLACEHOLDER, BrowserToggle} from '../components/BrowserToggle';
 import {ACCEPTED_UPLOAD_EXTENSIONS} from '../lib/folderIntake';
 
 interface AskLemonLandingProps {
   brandName: string;
   pendingCount: number;
   isBusy: boolean;
-  onAsk: (question: string) => void;
+  onAsk: (question: string, isForBrowser?: boolean) => void;
   onDropFiles: (files: File[]) => void;
   onOpenTodo: () => void;
   onOpenFiling: () => void;
@@ -58,6 +59,10 @@ export function AskLemonLanding({
   const inputRef = useRef<ChatComposerInputHandle>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
+  const [isForBrowser, setIsForBrowser] = useState(false);
+  const placeholder = isForBrowser
+    ? BROWSER_PLACEHOLDER
+    : 'Ask anything about your bills, GST, pricing, or drop a file…';
 
   function handleTileClick(id: (typeof STARTER_TILES)[number]['id']) {
     if (id === 'upload') {
@@ -107,17 +112,18 @@ export function AskLemonLanding({
 
             <ChatComposer
               isDisabled={isBusy}
-              placeholder="Ask anything about your bills, GST, pricing, or drop a file…"
+              placeholder={placeholder}
               onSubmit={(val) => {
                 const text = val.trim();
                 if (text) {
-                  onAsk(text);
+                  onAsk(text, isForBrowser);
+                  setIsForBrowser(false);
                 }
               }}
               input={
                 <ChatComposerInput
                   handleRef={inputRef}
-                  placeholder="Ask anything about your bills, GST, pricing, or drop a file…"
+                  placeholder={placeholder}
                   onFiles={(files) => {
                     if (files.length > 0) {
                       onDropFiles(files);
@@ -140,6 +146,7 @@ export function AskLemonLanding({
                     size="sm"
                     onClick={() => folderRef.current?.click()}
                   />
+                  <BrowserToggle isOn={isForBrowser} onChange={setIsForBrowser} />
                 </HStack>
               }
             />

@@ -641,9 +641,12 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         self.assertNotIn("BODY.PEEK[]", source)
         self.assertNotIn(".env", source)
         self.assertIn("never deletes or marks", source)
-        # The command comes from the server, because the Windows app has another name for it.
-        self.assertNotIn("secrets set", source)
-        self.assertIn("lemon secrets set COMPOSIO_API_KEY", " ".join(GMAIL_SETUP_STEPS))
+        # Connecting is one button: no key and no terminal command, on the page or in the steps.
+        for text in (source, " ".join(GMAIL_SETUP_STEPS)):
+            self.assertNotIn("secrets set", text)
+            self.assertNotIn("API key", text)
+            self.assertNotIn("COMPOSIO_API_KEY", text)
+        self.assertIn('press "Connect Gmail"', GMAIL_SETUP_STEPS[0])
 
     def test_honest_gstin_wording_across_ui(self) -> None:
         for rel in (

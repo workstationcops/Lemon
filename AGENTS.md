@@ -13,8 +13,9 @@ src/
 │   ├── gateway.py, models.py, guard.py         # model calls, prices, monthly budget, consent
 │   ├── decisions.py, *_decisions.py, bank_triage.py   # Decision 2 suggestions (advice, never booked alone)
 │   ├── bill_extractor.py, browser_copilot.py, fx_rates.py
+│   ├── browser_agent.py, browser_window.py, browser_rules.py   # Ask Lemon on websites: the task, the window, what needs a yes
 │   ├── founder_chat.py, question_topics.py, *_answers.py, answer_parts.py   # Ask Lemon: what is asked, answers from the books
-│   └── gmail_connector.py, imap_connector.py, shopify_graphql.py, local_client.py
+│   └── gmail_connector.py, gmail_signin.py, imap_connector.py, shopify_graphql.py, local_client.py
 ├── api/
 │   ├── main.py, deps.py, security.py           # FastAPI boundary (200 auto_verified, 422 needs review)
 │   ├── chat_facts.py          # The saved figures of one month or period for Ask Lemon
