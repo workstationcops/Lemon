@@ -68,6 +68,16 @@ import type {
   WorkspaceStateResponse,
 } from '../lib/types';
 
+const LiveStoreSyncSection = lazy(() =>
+  import('../features/setup/LiveStoreSyncSection').then((m) => ({
+    default: m.LiveStoreSyncSection,
+  })),
+);
+const VendorMemorySection = lazy(() =>
+  import('../features/setup/VendorMemorySection').then((m) => ({
+    default: m.VendorMemorySection,
+  })),
+);
 const GmailConnectSection = lazy(() =>
   import('../features/setup/GmailConnectSection').then((m) => ({
     default: m.GmailConnectSection,
@@ -189,6 +199,61 @@ export function SetupPage({
   const [isRemovingSampleEntries, setIsRemovingSampleEntries] = useState(false);
   const [confirmRemoveSampleEntries, setConfirmRemoveSampleEntries] = useState(false);
   const [actionNotice, setActionNotice] = useState('');
+  const [desktopRemindersEnabled, setDesktopRemindersEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lemon_desktop_deadline_notifications') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  async function handleToggleDesktopReminders(checked: boolean) {
+    if (!checked) {
+      setDesktopRemindersEnabled(false);
+      try {
+        window.localStorage.setItem('lemon_desktop_deadline_notifications', '0');
+      } catch {
+        // Ignore storage errors
+      }
+      showToast({
+        body: 'Desktop filing reminders turned off. In-app reminders stay on.',
+        type: 'info',
+        uniqueID: 'desktop-nudge-off',
+      });
+      return;
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        setDesktopRemindersEnabled(false);
+        showToast({
+          body: 'Browser notification permission was blocked. In-app deadline banners will still show 5 days before each due date.',
+          type: 'info',
+          uniqueID: 'desktop-nudge-denied',
+        });
+        return;
+      }
+    } else if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+      setDesktopRemindersEnabled(false);
+      showToast({
+        body: 'Allow notifications for Lemon in your browser settings to enable desktop alerts.',
+        type: 'error',
+        uniqueID: 'desktop-nudge-blocked',
+      });
+      return;
+    }
+    setDesktopRemindersEnabled(true);
+    try {
+      window.localStorage.setItem('lemon_desktop_deadline_notifications', '1');
+    } catch {
+      // Ignore storage errors
+    }
+    showToast({
+      body: 'Local desktop reminders enabled for 5 days before the 7th, 11th, 14th, and 20th.',
+      type: 'info',
+      uniqueID: 'desktop-nudge-on',
+    });
+  }
 
   useEffect(() => {
     setBrandName(profile.brand_name);
@@ -650,6 +715,12 @@ export function SetupPage({
               />
             </HStack>
           </VStack>
+
+          <Divider />
+
+          <Suspense fallback={<RouteLoader label="Loading vendor memory…" />}>
+            <VendorMemorySection profile={profile} />
+          </Suspense>
         </VStack>
       );
     }
@@ -661,11 +732,16 @@ export function SetupPage({
             <VStack gap={1}>
               <Heading level={2}>Connected Accounts</Heading>
               <Text color="secondary">
-                Bring in bills from your email, check your Shopify products, and upload bank and
-                marketplace files.
+                Connect Shopify, Razorpay, and Shiprocket for 1-click monthly sync, bring in bills
+                from email, or upload quick-commerce and invoice app files.
               </Text>
             </VStack>
 
+            <LiveStoreSyncSection
+              profile={profile}
+              activeReturnPeriod={activeReturnPeriod}
+              onSynced={onMutated}
+            />
             <GmailConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
             <ShopifyConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
             <BankingConnectSection profile={profile} isSampleMode={workspace.seeded} onUpdated={onMutated} />
@@ -847,6 +923,13 @@ export function SetupPage({
           description="Use dark neutral colors instead of the crisp light paper surface."
           value={colorMode === 'dark'}
           onChange={(checked) => onChangeColorMode(checked ? 'dark' : 'light')}
+        />
+
+        <Switch
+          label="Local desktop filing reminders"
+          description="Show a gentle local notification 5 days before the 7th (TDS), 11th (GSTR-1), 14th (GSTR-2B), and 20th (GSTR-3B) while Lemon is open."
+          value={desktopRemindersEnabled}
+          onChange={(checked) => void handleToggleDesktopReminders(checked)}
         />
 
         <Divider />

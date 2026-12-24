@@ -9,6 +9,7 @@ import hashlib
 import re
 import sqlite3
 
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -17,13 +18,116 @@ from src.db.base import ZERO, _new_uuid_id, _now_iso, _stored_draft
 from src.db.base import DatabaseCore
 from src.db.gstr2b_check import refresh_gstr2b_check
 from src.db.migrations import DEFAULT_COMPANY_ID, date_to_indian_fy, date_to_return_period, normalize_return_period, return_period_to_fy
+from src.db.productivity_repo import ProductivityRepository, _row_to_vendor_memory
 from src.db.sample_company import is_sample_company, move_sample_bill_aside
 from src.db.workspace_repo import WorkspaceRepository
-from src.engine.gst import _q
+from src.engine.gst import _q, format_inr
 from src.engine.gstr2b import _norm_relaxed_inv
-from src.engine.purchase_bills import reconcile_purchase_bill_batch
+from src.engine.purchase_bills import is_clean_bill_for_bulk_approval, reconcile_purchase_bill_batch
+from src.engine.vendor_memory import (
+    apply_vendor_memory_to_draft,
+    derive_memory_fields_from_bill,
+    match_vendor_memory,
+    should_learn_from_bill,
+)
 from src.ingest.gstr2b_json import parse_gstr2b_json
-from src.schemas import BrandProfile, ExpenseCategory, PurchaseBillDraft, PurchaseBillResult, SafeEndState, StoredPurchaseBill, WorkspaceBillApproveRequest, WorkspaceStateResponse, default_today_ist
+from src.schemas import AuditEventRecord, BrandProfile, ExpenseCategory, PurchaseBillDraft, PurchaseBillResult, ReverseChargeKind, SafeEndState, StoredPurchaseBill, WorkspaceBillApproveRequest, WorkspaceStateResponse, default_today_ist
+
+
+_CATEGORY_NAMES = {
+    ExpenseCategory.INVENTORY_GOODS: "Stock",
+    ExpenseCategory.PACKAGING_GOODS: "Packaging",
+    ExpenseCategory.META_ADS_SERVICE: "Meta ads",
+    ExpenseCategory.LOGISTICS_SERVICE: "Courier",
+    ExpenseCategory.PAYMENT_GATEWAY_SERVICE: "Payment gateway",
+    ExpenseCategory.FOREIGN_SAAS_RCM: "Foreign software",
+    ExpenseCategory.BLOCKED_SEC_17_5: "Meals or personal, no credit",
+    ExpenseCategory.OTHER_OVERHEAD: "Other expense",
+}
+_STATE_NAMES = {
+    SafeEndState.AUTO_VERIFIED: "Ready in your books",
+    SafeEndState.NEEDS_REVIEW: "Waiting in To-Do",
+    SafeEndState.HARD_INTEGRITY_BLOCK: "Not booked, a detail does not add up",
+}
+
+
+def _reverse_charge_name(kind: ReverseChargeKind | None) -> str:
+    if kind is None:
+        return ""
+    if kind == ReverseChargeKind.NONE:
+        return "No"
+    return kind.value.replace("_", " ").capitalize()
+
+
+def _yes_no(value: bool | None) -> str:
+    return "Not checked" if value is None else "Yes" if value else "No"
+
+
+def _bill_status_note(result: PurchaseBillResult) -> str:
+    """One plain line for the edit history: where the bill stands and what credit it gives."""
+    credit = _q(result.eligible_goods_itc + result.eligible_services_itc)
+    note = f"{_STATE_NAMES[result.safe_end_state]}."
+    if result.safe_end_state == SafeEndState.AUTO_VERIFIED:
+        note += f" GST credit {format_inr(credit)}." if credit else " No GST credit."
+    return note
+
+
+def _describe_bill_changes(before: PurchaseBillDraft, after: PurchaseBillDraft) -> str:
+    """Return a concise plain-English summary of fields changed during a bill edit."""
+    changes: list[str] = []
+    text_checks: tuple[tuple[str, str, str], ...] = (
+        ("Supplier", before.vendor_name.strip(), after.vendor_name.strip()),
+        ("Supplier GSTIN", before.vendor_gstin.strip(), after.vendor_gstin.strip()),
+        ("Invoice no.", before.invoice_no.strip(), after.invoice_no.strip()),
+        (
+            "Bill date",
+            before.invoice_date.isoformat() if before.invoice_date else "",
+            after.invoice_date.isoformat() if after.invoice_date else "",
+        ),
+        ("Place of supply", before.place_of_supply.strip(), after.place_of_supply.strip()),
+        ("HSN/SAC", before.hsn_or_sac.strip(), after.hsn_or_sac.strip()),
+        ("Description", before.description.strip(), after.description.strip()),
+        ("Currency", before.currency.strip().upper(), after.currency.strip().upper()),
+        (
+            "Category",
+            _CATEGORY_NAMES.get(before.founder_category, "") if before.founder_category else "",
+            _CATEGORY_NAMES.get(after.founder_category, "") if after.founder_category else "",
+        ),
+        (
+            "Reverse charge",
+            _reverse_charge_name(before.rcm_choice),
+            _reverse_charge_name(after.rcm_choice),
+        ),
+    )
+    for label, old_val, new_val in text_checks:
+        if old_val != new_val:
+            changes.append(f"{label} from {old_val or 'blank'} to {new_val or 'blank'}")
+
+    money_checks: tuple[tuple[str, Decimal, Decimal], ...] = (
+        ("Taxable value", _q(before.taxable_value), _q(after.taxable_value)),
+        ("CGST", _q(before.cgst), _q(after.cgst)),
+        ("SGST", _q(before.sgst), _q(after.sgst)),
+        ("IGST", _q(before.igst), _q(after.igst)),
+        ("Other charges", _q(before.other_charges), _q(after.other_charges)),
+        ("Round off", _q(before.round_off), _q(after.round_off)),
+        ("Total", _q(before.total_amount), _q(after.total_amount)),
+        ("Foreign amount", _q(before.usd_amount), _q(after.usd_amount)),
+        ("Exchange rate", _q(before.fx_rate), _q(after.fx_rate)),
+    )
+    for label, old_amt, new_amt in money_checks:
+        if old_amt != new_amt:
+            changes.append(f"{label} from {old_amt} to {new_amt}")
+
+    if before.claim_credit != after.claim_credit:
+        changes.append(
+            f"GST credit claimed from {_yes_no(before.claim_credit)} to {_yes_no(after.claim_credit)}"
+        )
+    if before.buyer_gstin_on_bill != after.buyer_gstin_on_bill:
+        changes.append(
+            f"Your GST number on the bill from {_yes_no(before.buyer_gstin_on_bill)} "
+            f"to {_yes_no(after.buyer_gstin_on_bill)}"
+        )
+    return ", ".join(changes)
 
 
 class BillsRepository:
@@ -201,6 +305,35 @@ class BillsRepository:
                 update={"received_on": resolved_received_on}
             )
 
+            # Smart Vendor Memory: automatically pre-fill new bills from last month's vendor rule
+            auto_approved_by_memory = False
+            if (
+                existing is None
+                and not normalized_draft.vendor_memory_id.strip()
+                and (normalized_draft.vendor_name.strip() or normalized_draft.vendor_gstin.strip())
+            ):
+                mem_rows = conn.execute(
+                    "SELECT * FROM vendor_memory WHERE company_id = ?",
+                    (cid,),
+                ).fetchall()
+                memories = [_row_to_vendor_memory(mr) for mr in mem_rows]
+                matched_mem, _reason = match_vendor_memory(
+                    normalized_draft.vendor_name,
+                    normalized_draft.vendor_gstin,
+                    memories,
+                )
+                if matched_mem is not None:
+                    was_approved = normalized_draft.founder_approved
+                    normalized_draft = apply_vendor_memory_to_draft(
+                        normalized_draft, matched_mem
+                    )
+                    auto_approved_by_memory = (not was_approved) and normalized_draft.founder_approved
+                    if normalized_draft.vendor_memory_id:
+                        conn.execute(
+                            "UPDATE vendor_memory SET times_applied = times_applied + 1 WHERE memory_id = ? AND company_id = ?",
+                            (matched_mem.memory_id, cid),
+                        )
+
             conflict_id = self.check_unique_vendor_invoice_conflict(
                 conn,
                 company_id=cid,
@@ -292,6 +425,27 @@ class BillsRepository:
             if row is None:
                 raise RuntimeError(f"Saved purchase bill row '{bill_id}' was not found.")
             result = PurchaseBillResult.model_validate_json(str(row["result_json"]))
+            if auto_approved_by_memory and result.safe_end_state != SafeEndState.AUTO_VERIFIED:
+                normalized_draft = normalized_draft.model_copy(
+                    update={"founder_approved": False}
+                )
+                conn.execute(
+                    "UPDATE purchase_bills SET draft_json = ?, founder_approved = 0 WHERE bill_id = ?",
+                    (normalized_draft.model_dump_json(), bill_id),
+                )
+                self.reconcile_and_sync_bills(
+                    conn,
+                    company_id=cid,
+                    profile=profile,
+                    booking_date=booking_date,
+                    now=now,
+                )
+                row = conn.execute(
+                    "SELECT result_json FROM purchase_bills WHERE bill_id = ?",
+                    (bill_id,),
+                ).fetchone()
+                if row is not None:
+                    result = PurchaseBillResult.model_validate_json(str(row["result_json"]))
             self._db._insert_audit(
                 conn,
                 company_id=cid,
@@ -300,8 +454,8 @@ class BillsRepository:
                 action="bill_saved",
                 actor=actor,
                 detail=(
-                    f"Saved bill {bill_id} [{bill_period}] ({result.vendor_name or 'Unknown'}, "
-                    f"Rs {result.total_amount}) -> {result.safe_end_state.value}."
+                    f"{result.vendor_name or 'Unknown supplier'}, "
+                    f"{format_inr(result.total_amount)}. {_bill_status_note(result)}"
                 ),
                 created_at=now,
             )
@@ -324,12 +478,13 @@ class BillsRepository:
             cid = self._db._resolve_company_id(conn, company_id)
             resolved_cid = cid
             row = conn.execute(
-                "SELECT draft_json, return_period, invoice_fy, updated_at FROM purchase_bills WHERE bill_id = ? AND company_id = ?",
+                "SELECT draft_json, return_period, invoice_fy, updated_at, safe_end_state FROM purchase_bills WHERE bill_id = ? AND company_id = ?",
                 (target_id, cid),
             ).fetchone()
             if row is None:
                 return None, self._workspace.read_workspace_state_conn(conn, company_id=cid), f"Bill '{target_id}' was not found."
 
+            prev_safe_state = str(row["safe_end_state"] or "")
             existing_draft = _stored_draft(
                 str(row["draft_json"]), str(row["updated_at"] or "")
             )
@@ -375,6 +530,8 @@ class BillsRepository:
                 updates["claim_credit"] = req.claim_credit
             if req.buyer_gstin_on_bill is not None:
                 updates["buyer_gstin_on_bill"] = req.buyer_gstin_on_bill
+            for choice in req.clear_choices:
+                updates[choice] = None
 
             if req.fx_rate is not None:
                 updates["fx_rate"] = _q(req.fx_rate)
@@ -507,11 +664,47 @@ class BillsRepository:
             if res_row is None:
                 raise RuntimeError(f"Updated purchase bill row '{target_id}' was not found.")
             result = PurchaseBillResult.model_validate_json(str(res_row["result_json"]))
-            action = (
-                "bill_approved"
-                if result.safe_end_state == SafeEndState.AUTO_VERIFIED
-                else "bill_updated_still_held"
-            )
+            if should_learn_from_bill(updated_draft, result):
+                mem_rows = conn.execute(
+                    "SELECT * FROM vendor_memory WHERE company_id = ?", (cid,)
+                ).fetchall()
+                existing_mem, _ = match_vendor_memory(
+                    updated_draft.vendor_name or result.vendor_name,
+                    updated_draft.vendor_gstin or result.vendor_gstin,
+                    [_row_to_vendor_memory(mr) for mr in mem_rows],
+                )
+                derived = derive_memory_fields_from_bill(
+                    updated_draft, result, existing=existing_mem
+                )
+                ProductivityRepository(self._db).learn_vendor_memory_conn(
+                    conn,
+                    company_id=cid,
+                    vendor_name=str(derived["vendor_name"]),
+                    vendor_gstin=str(derived["vendor_gstin"]),
+                    friendly_label=str(derived["friendly_label"]),
+                    expense_category=derived["expense_category"],  # type: ignore[arg-type]
+                    claim_credit=bool(derived["claim_credit"]),
+                    rcm_choice=derived["rcm_choice"],  # type: ignore[arg-type]
+                    default_hsn_or_sac=str(derived["default_hsn_or_sac"]),
+                    tds_applicable=bool(derived["tds_applicable"]),
+                    tds_section=derived["tds_section"],  # type: ignore[arg-type]
+                    tds_deductee_type=derived["tds_deductee_type"],  # type: ignore[arg-type]
+                    vendor_pan=str(derived["vendor_pan"]),
+                    last_bill_id=str(derived["last_bill_id"]),
+                    now=now,
+                )
+            change_summary = _describe_bill_changes(existing_draft, updated_draft)
+            if result.safe_end_state == SafeEndState.AUTO_VERIFIED:
+                action = (
+                    "bill_edited"
+                    if prev_safe_state == SafeEndState.AUTO_VERIFIED.value and change_summary
+                    else "bill_approved"
+                )
+            else:
+                action = "bill_updated_still_held"
+            detail_parts = [_bill_status_note(result)]
+            if change_summary:
+                detail_parts.append(f"Changed: {change_summary}.")
             self._db._insert_audit(
                 conn,
                 company_id=cid,
@@ -519,12 +712,7 @@ class BillsRepository:
                 entity_id=target_id,
                 action=action,
                 actor=actor,
-                detail=(
-                    f"{result.vendor_name or target_id} ({result.invoice_no or 'No Inv'}): "
-                    f"status is now {result.safe_end_state.value}; "
-                    f"Goods ITC Rs {result.eligible_goods_itc}, Services ITC Rs {result.eligible_services_itc}, "
-                    f"Blocked Rs {result.blocked_itc}."
-                ),
+                detail=" ".join(detail_parts),
                 created_at=now,
             )
         return result, self._workspace.get_workspace_state(company_id=resolved_cid), None
@@ -1048,3 +1236,216 @@ class BillsRepository:
                     created_at=now,
                 )
         return len(removed_ids), self._workspace.get_workspace_state(company_id=resolved_cid)
+
+    def list_bill_history(
+        self,
+        bill_id: str,
+        *,
+        company_id: str | None = None,
+        limit: int = 50,
+    ) -> list[AuditEventRecord] | None:
+        """Return newest-first audit history for one bill, or None if not found in company."""
+        target_id = bill_id.strip()
+        if not target_id:
+            return None
+        safe_limit = max(1, min(int(limit), 200))
+        with self._db._connect() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            exists = conn.execute(
+                "SELECT 1 FROM purchase_bills WHERE bill_id = ? AND company_id = ? LIMIT 1",
+                (target_id, cid),
+            ).fetchone()
+            if exists is None:
+                return None
+            rows = conn.execute(
+                """
+                SELECT event_id, entity_type, entity_id, action, actor, detail, created_at
+                FROM audit_events
+                WHERE company_id = ? AND entity_type = 'purchase_bill' AND entity_id = ?
+                ORDER BY seq_order DESC
+                LIMIT ?
+                """,
+                (cid, target_id, safe_limit),
+            ).fetchall()
+        return [
+            AuditEventRecord(
+                event_id=str(row["event_id"]),
+                entity_type=str(row["entity_type"]),
+                entity_id=str(row["entity_id"]),
+                action=str(row["action"]),
+                actor=str(row["actor"]),
+                detail=str(row["detail"]),
+                created_at=str(row["created_at"]),
+            )
+            for row in rows
+        ]
+
+    def approve_clean_bills(
+        self,
+        *,
+        bill_ids: Sequence[str] = (),
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> tuple[list[str], list[dict[str, str]], WorkspaceStateResponse]:
+        """Atomically approve only clean, safe-to-book pending bills and refresh GSTR-2B once."""
+        now = _now_iso()
+        requested_ids = {bid.strip() for bid in bill_ids if bid.strip()}
+        approved_ids: list[str] = []
+        skipped: list[dict[str, str]] = []
+        resolved_cid = DEFAULT_COMPANY_ID
+
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            resolved_cid = cid
+            profile = self._db._read_brand_profile(conn, company_id=cid)
+            rows = conn.execute(
+                """
+                SELECT bill_id, draft_json, result_json, safe_end_state, return_period, updated_at
+                FROM purchase_bills
+                WHERE company_id = ?
+                ORDER BY sort_order ASC
+                """,
+                (cid,),
+            ).fetchall()
+
+            affected_periods: set[str] = set()
+            eligible_rows: list[tuple[str, PurchaseBillDraft, str]] = []
+            for row in rows:
+                bid = str(row["bill_id"])
+                if requested_ids and bid not in requested_ids:
+                    continue
+                if str(row["safe_end_state"]) == SafeEndState.AUTO_VERIFIED.value:
+                    if requested_ids:
+                        skipped.append({"bill_id": bid, "reason": "Already saved and verified."})
+                    continue
+                draft = _stored_draft(str(row["draft_json"]), str(row["updated_at"] or ""))
+                raw_res = str(row["result_json"] or "").strip()
+                if not raw_res or raw_res == "{}":
+                    skipped.append({"bill_id": bid, "reason": "Bill has not been checked yet."})
+                    continue
+                result = PurchaseBillResult.model_validate_json(raw_res)
+                ok, reason = is_clean_bill_for_bulk_approval(
+                    draft,
+                    result,
+                    brand_state=profile.brand_state,
+                    brand_gstin=profile.brand_gstin,
+                )
+                if not ok:
+                    skipped.append({"bill_id": bid, "reason": reason})
+                    continue
+                eligible_rows.append((bid, draft, str(row["return_period"] or "")))
+
+            if eligible_rows:
+                for bid, draft, period in eligible_rows:
+                    updated_draft = draft.model_copy(update={"founder_approved": True})
+                    conn.execute(
+                        """
+                        UPDATE purchase_bills
+                        SET draft_json = ?, founder_approved = 1, updated_at = ?
+                        WHERE bill_id = ? AND company_id = ?
+                        """,
+                        (updated_draft.model_dump_json(), now, bid, cid),
+                    )
+                    if period:
+                        affected_periods.add(period)
+
+                all_drafts = self.reconcile_and_sync_bills(
+                    conn,
+                    company_id=cid,
+                    profile=profile,
+                    now=now,
+                )
+                for period in sorted(affected_periods) or [""]:
+                    refresh_gstr2b_check(
+                        conn,
+                        company_id=cid,
+                        profile=profile,
+                        drafts=all_drafts,
+                        return_period=period,
+                    )
+
+                still_held: list[tuple[str, PurchaseBillDraft]] = []
+                for bid, orig_draft, _ in eligible_rows:
+                    res_row = conn.execute(
+                        "SELECT safe_end_state, result_json FROM purchase_bills WHERE bill_id = ? AND company_id = ?",
+                        (bid, cid),
+                    ).fetchone()
+                    if res_row is None:
+                        continue
+                    final_res = PurchaseBillResult.model_validate_json(str(res_row["result_json"]))
+                    if final_res.safe_end_state == SafeEndState.AUTO_VERIFIED:
+                        approved_ids.append(bid)
+                        approved_draft = orig_draft.model_copy(update={"founder_approved": True})
+                        if should_learn_from_bill(approved_draft, final_res):
+                            mem_rows = conn.execute(
+                                "SELECT * FROM vendor_memory WHERE company_id = ?", (cid,)
+                            ).fetchall()
+                            existing_mem, _ = match_vendor_memory(
+                                approved_draft.vendor_name or final_res.vendor_name,
+                                approved_draft.vendor_gstin or final_res.vendor_gstin,
+                                [_row_to_vendor_memory(mr) for mr in mem_rows],
+                            )
+                            derived = derive_memory_fields_from_bill(
+                                approved_draft, final_res, existing=existing_mem
+                            )
+                            ProductivityRepository(self._db).learn_vendor_memory_conn(
+                                conn,
+                                company_id=cid,
+                                vendor_name=str(derived["vendor_name"]),
+                                vendor_gstin=str(derived["vendor_gstin"]),
+                                friendly_label=str(derived["friendly_label"]),
+                                expense_category=derived["expense_category"],  # type: ignore[arg-type]
+                                claim_credit=bool(derived["claim_credit"]),
+                                rcm_choice=derived["rcm_choice"],  # type: ignore[arg-type]
+                                default_hsn_or_sac=str(derived["default_hsn_or_sac"]),
+                                tds_applicable=bool(derived["tds_applicable"]),
+                                tds_section=derived["tds_section"],  # type: ignore[arg-type]
+                                tds_deductee_type=derived["tds_deductee_type"],  # type: ignore[arg-type]
+                                vendor_pan=str(derived["vendor_pan"]),
+                                last_bill_id=str(derived["last_bill_id"]),
+                                now=now,
+                            )
+                        self._db._insert_audit(
+                            conn,
+                            company_id=cid,
+                            entity_type="purchase_bill",
+                            entity_id=bid,
+                            action="bill_bulk_approved",
+                            actor=actor,
+                            detail=(
+                                f"{final_res.vendor_name or bid}, "
+                                f"{format_inr(final_res.total_amount)}. {_bill_status_note(final_res)}"
+                            ),
+                            created_at=now,
+                        )
+                    else:
+                        still_held.append((bid, orig_draft))
+                        skipped.append(
+                            {
+                                "bill_id": bid,
+                                "reason": "Lemon found a question in this bill. Check it on its own.",
+                            }
+                        )
+                if still_held:
+                    # The founder said yes to clean bills only, so take the yes back here.
+                    for bid, orig_draft in still_held:
+                        conn.execute(
+                            """
+                            UPDATE purchase_bills SET draft_json = ?, founder_approved = 0
+                            WHERE bill_id = ? AND company_id = ?
+                            """,
+                            (orig_draft.model_dump_json(), bid, cid),
+                        )
+                    all_drafts = self.reconcile_and_sync_bills(
+                        conn, company_id=cid, profile=profile, now=now
+                    )
+                    for period in sorted(affected_periods) or [""]:
+                        refresh_gstr2b_check(
+                            conn,
+                            company_id=cid,
+                            profile=profile,
+                            drafts=all_drafts,
+                            return_period=period,
+                        )
+
+        return approved_ids, skipped, self._workspace.get_workspace_state(company_id=resolved_cid)

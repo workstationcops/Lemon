@@ -11,6 +11,7 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {Layout, LayoutContent, VStack, HStack} from '@astryxdesign/core/Layout';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {SparklesIcon} from '@heroicons/react/24/outline';
+import {ACCEPTED_UPLOAD_EXTENSIONS} from '../lib/folderIntake';
 
 interface AskLemonLandingProps {
   brandName: string;
@@ -56,6 +57,7 @@ export function AskLemonLanding({
 }: AskLemonLandingProps) {
   const inputRef = useRef<ChatComposerInputHandle>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const folderRef = useRef<HTMLInputElement | null>(null);
 
   function handleTileClick(id: (typeof STARTER_TILES)[number]['id']) {
     if (id === 'upload') {
@@ -124,20 +126,48 @@ export function AskLemonLanding({
                 />
               }
               footerActions={
-                <Button
-                  label="Add bill or file"
-                  variant="ghost"
-                  size="sm"
-                  icon={<Icon icon="upload" size="sm" />}
-                  onClick={() => fileRef.current?.click()}
-                />
+                <HStack gap={1}>
+                  <Button
+                    label="Add files"
+                    variant="ghost"
+                    size="sm"
+                    icon={<Icon icon="upload" size="sm" />}
+                    onClick={() => fileRef.current?.click()}
+                  />
+                  <Button
+                    label="Upload folder"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => folderRef.current?.click()}
+                  />
+                </HStack>
               }
             />
 
             <input
               ref={fileRef}
               type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
+              multiple
+              accept={ACCEPTED_UPLOAD_EXTENSIONS}
+              hidden
+              onChange={(e) => {
+                const list = e.target.files ? Array.from(e.target.files) : [];
+                if (list.length > 0) {
+                  onDropFiles(list);
+                }
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={(el) => {
+                folderRef.current = el;
+                if (el) {
+                  el.setAttribute('webkitdirectory', '');
+                  el.setAttribute('directory', '');
+                }
+              }}
+              type="file"
+              multiple
               hidden
               onChange={(e) => {
                 const list = e.target.files ? Array.from(e.target.files) : [];

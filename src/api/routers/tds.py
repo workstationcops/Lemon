@@ -2,21 +2,34 @@
 from __future__ import annotations
 
 
+from datetime import date
+
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse, Response
 
-
 from src.engine.tds import (
+    ONE_CRORE_INR,
     calculate_tds,
     check_meta_ads_and_tds,
+    indian_fy_for_date,
     normalize_indian_fy,
     normalize_tds_quarter,
+    summarize_vendor_threshold_row,
 )
 from src.export.tds_register import build_tds_register_export
+from src.engine.tds_saved_bills import tds_check_candidates, unlogged_bills, vendor_years
 from src.schema import (
+    EntityType,
     SafeEndState,
     TDSCheckRequest,
     TDSRegisterCreateRequest,
+    default_return_period,
+    default_today_ist,
+)
+from src.schemas.tds import (
+    TDSOverviewResponse,
+    TDSPrePayCheckRequest,
+    TDSVendorOverviewRow,
 )
 
 
@@ -37,6 +50,143 @@ def check_tds_meta_endpoint(payload: TDSCheckRequest) -> JSONResponse:
 @router.post("/api/v1/tds/calculate")
 def calculate_tds_endpoint(payload: TDSCheckRequest) -> JSONResponse:
     return _safe_response(calculate_tds(payload))
+
+
+@router.post("/api/v1/tds/pre-pay-check")
+def pre_pay_tds_check_endpoint(payload: TDSPrePayCheckRequest) -> JSONResponse:
+    """Check whether a prospective vendor payment approaches or crosses a legal TDS limit."""
+    try:
+        res = get_workspace_store().tds.preview_tds_pre_pay(payload)
+    except ValueError as exc:
+        return _tds_validation_error(exc)
+    return JSONResponse(status_code=200, content=res.model_dump(mode="json"))
+
+
+@router.get("/api/v1/tds/overview")
+def tds_overview_endpoint(
+    company_id: str | None = None,
+    financial_year: str = "",
+    quarter: str = "",
+    return_period: str = "",
+) -> JSONResponse:
+    """Return FY vendor running totals, threshold warnings, bill candidates, and Challan 281."""
+    store = get_workspace_store()
+    try:
+        profile = store.get_brand_profile(company_id=company_id)
+        cid = (
+            company_id.strip()
+            if company_id and company_id.strip()
+            else store.get_active_company_id()
+        )
+        today = default_today_ist()
+        current_fy = indian_fy_for_date(today)
+        ws = store.get_workspace_state(company_id=cid)
+        all_saved_bills = [*ws.pending_bills, *ws.verified_bills]
+        saved_fys = {
+            indian_fy_for_date(bill.draft.invoice_date)
+            for bill in all_saved_bills
+            if bill.draft.invoice_date is not None
+        }
+        available_fys = sorted(
+            {*store.tds.list_tds_available_fys(company_id=cid), *saved_fys}, reverse=True
+        )
+        requested_fy = normalize_indian_fy(financial_year)
+        if requested_fy:
+            fy = requested_fy
+        elif available_fys and current_fy not in available_fys:
+            fy = available_fys[0]
+        else:
+            fy = current_fy
+        if current_fy not in available_fys:
+            available_fys = [current_fy, *available_fys]
+        q_label = normalize_tds_quarter(quarter)
+        totals = store.list_tds_vendor_fy_totals(company_id=cid, financial_year=fy)
+        entries = store.list_tds_entries(
+            company_id=cid,
+            financial_year=fy,
+            quarter=q_label,
+            return_period=return_period,
+        )
+        all_entries_for_fy = store.list_tds_entries(company_id=cid, financial_year=fy)
+        export_res = build_tds_register_export(
+            cid, fy, entries, totals, quarter=q_label
+        )
+    except ValueError as exc:
+        return _tds_validation_error(exc)
+
+    current_period = default_return_period()
+    if fy == current_fy:
+        fy_as_of = today
+    else:
+        try:
+            fy_as_of = date(int(fy[:4]) + 1, 3, 31)
+        except ValueError:
+            fy_as_of = today
+
+    unlogged = unlogged_bills(
+        all_saved_bills,
+        all_entries_for_fy,
+        vendor_memories=store.list_vendor_memory(company_id=cid),
+        financial_year=fy,
+    )
+    vendor_rows: list[TDSVendorOverviewRow] = [
+        summarize_vendor_threshold_row(
+            year.summary,
+            entity_type=profile.entity_type,
+            prior_fy_turnover_inr=profile.prior_fy_turnover_inr,
+            on_date=fy_as_of,
+            current_month_spend_inr=year.month_spend_inr,
+            largest_bill_inr=year.largest_bill_inr,
+            unlogged_bill_count=year.unlogged_count,
+            unlogged_taxable_inr=year.unlogged_inr,
+        )
+        for year in vendor_years(
+            totals,
+            all_entries_for_fy,
+            unlogged,
+            company_id=cid,
+            financial_year=fy,
+            month_period=current_period if fy == current_fy else "",
+        )
+    ]
+    level_order = {"crossed": 0, "approaching": 1, "safe": 2, "exempt": 3}
+    vendor_rows.sort(
+        key=lambda row: (
+            level_order.get(row.warning_level, 9),
+            -row.cumulative_taxable_inr,
+            row.vendor_name.lower(),
+        )
+    )
+
+    sole_prop_exempt = (
+        profile.entity_type == EntityType.PROPRIETORSHIP
+        and profile.prior_fy_turnover_inr <= ONE_CRORE_INR
+    )
+
+    overview = TDSOverviewResponse(
+        company_id=cid,
+        financial_year=fy,
+        quarter=q_label,
+        available_fys=tuple(dict.fromkeys(available_fys)),
+        entity_type=profile.entity_type,
+        prior_fy_turnover_inr=profile.prior_fy_turnover_inr,
+        sole_prop_exempt=sole_prop_exempt,
+        vendor_rows=tuple(vendor_rows),
+        entries=tuple(entries),
+        challan_281_rows=export_res.challan_281_rows,
+        candidate_bills=tds_check_candidates(unlogged),
+        total_taxable_inr=export_res.total_taxable_inr,
+        total_tds_payable_inr=export_res.total_tds_payable_inr,
+        vendors_approaching_count=sum(
+            1 for r in vendor_rows if r.warning_level == "approaching"
+        ),
+        vendors_crossed_count=sum(
+            1 for r in vendor_rows if r.warning_level == "crossed"
+        ),
+        sec_206aa_count=export_res.sec_206aa_count,
+        sec_195_review_count=export_res.sec_195_review_count,
+    )
+    return JSONResponse(status_code=200, content=overview.model_dump(mode="json"))
 
 
 def _tds_validation_error(exc: ValueError) -> JSONResponse:

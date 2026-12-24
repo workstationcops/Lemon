@@ -376,12 +376,13 @@ class TestScreensDoNotInventFacts(unittest.TestCase):
             self.assertNotIn(banned, sources, banned)
 
     def test_invoice_says_the_sale_is_not_in_the_return(self) -> None:
-        source = self._read("features", "helpers", "InvoiceHelper.tsx")
         self.assertIn(
-            "This sale is not in your monthly return. Lemon reads sales from your Shopify, "
-            "Amazon and Flipkart files. Enter it in Shopify too, or give this invoice to your CA.",
-            source,
+            "This sale is not in your monthly return. Lemon reads sales from your store and "
+            "marketplace files. Enter it there too, or give this invoice to your CA.",
+            self._read("features", "helpers", "shared.ts"),
         )
+        for screen in (("features", "helpers", "InvoiceHelper.tsx"), ("components", "ChatActionCards.tsx")):
+            self.assertIn("NOT_IN_RETURN", self._read(*screen))
 
     def test_invoice_preview_cannot_run_scripts(self) -> None:
         source = self._read("components", "InvoicePreviewFrame.tsx")

@@ -19,6 +19,7 @@ from src.engine.compliance_schemes import (
 )
 from src.engine.bank_text import day as _day
 from src.engine.gst import _q
+from src.engine.gstr2b import _norm_relaxed_inv
 from src.engine.inbox_sales import (
     MONTH_NAMES,
     month_label,
@@ -27,7 +28,12 @@ from src.engine.inbox_sales import (
     sales_risk,
 )
 from src.engine.inbox_sales import format_inr as _fmt_inr
-from src.engine.purchase_bills import BLOCKED_SAC_CODES
+from src.engine.purchase_bills import BLOCKED_SAC_CODES, is_clean_bill_for_bulk_approval
+from src.engine.vendor_reminders import (
+    build_invoice_email_template,
+    india_day,
+    nudge_status_for,
+)
 from src.schema import (
     ComplianceProfileRequest,
     DeadlineCategory,
@@ -45,6 +51,7 @@ from src.schema import (
     ReverseChargeKind,
     SafeEndState,
     StoredPurchaseBill,
+    VendorNudgeLogRecord,
     WorkspaceGSTR2BSnapshot,
     WorkspaceSalesMonth,
     WorkspaceStateResponse,
@@ -335,6 +342,7 @@ def build_founder_inbox(
     as_of: date | None = None,
     sales_months: Sequence[WorkspaceSalesMonth] | None = None,
     gstr2b_months: Sequence[WorkspaceGSTR2BSnapshot] | None = None,
+    nudge_logs: Sequence[VendorNudgeLogRecord] = (),
 ) -> FounderInboxResponse:
     """Build a calm, plain-English action inbox & monthly snapshot from SQLite state."""
     needs_onboarding = (
@@ -368,13 +376,23 @@ def build_founder_inbox(
             "extractor_mode": draft.extractor_mode,
             "safe_end_state": res.safe_end_state.value,
             "raw_excerpt": draft.raw_excerpt,
+            "vendor_memory_id": draft.vendor_memory_id,
+            "vendor_memory_label": draft.vendor_memory_label,
+            "vendor_memory_tds_section": draft.vendor_memory_tds_section,
         }
+        clean_ok, _clean_reason = is_clean_bill_for_bulk_approval(
+            draft,
+            res,
+            brand_state=ws.brand_profile.brand_state,
+            brand_gstin=ws.brand_profile.brand_gstin,
+        )
         payload_extras: dict[str, object] = {
             "bill_fields": _bill_fields(draft),
             "problems": _bill_problems(res),
             "choices": _bill_choices(stored),
             "read_category": res.category.value,
             "read_reverse_charge": res.rcm_kind.value,
+            "clean_approvable": clean_ok,
         }
         codes = {e.code for e in res.exceptions}
 
@@ -763,30 +781,147 @@ def build_founder_inbox(
         items.append(card)
     items.extend(_late_bill_cards(g2b_list))
 
-    # 3. GSTR-2B supplier nudges -> 1-click WhatsApp reminders
-    reminders = [(check, nudge) for check in g2b_list for nudge in check.whatsapp_nudges]
+    # 2b. GSTR-2B supplier typo near-match suggestions -> 1-click "Are these the same invoice?"
+    near_matches = [
+        (check, sug)
+        for check in g2b_list
+        for sug in check.near_match_suggestions
+    ]
+    near_match_books_keys: set[tuple[str, str]] = set()
+    for idx, (check, sug) in enumerate(near_matches, start=1):
+        supplier_label = sug.supplier_name or sug.supplier_gstin
+        near_match_books_keys.add(
+            (sug.supplier_gstin.strip().upper(), _norm_relaxed_inv(sug.books_invoice_no))
+        )
+        items.append(
+            FounderInboxItem(
+                id=f"g2b-near-{check.return_period}-{idx}-{sug.books_invoice_no}",
+                category=FounderInboxCategory.APPROVAL,
+                urgency=FounderInboxUrgency.HIGH,
+                title="Are these the same invoice?",
+                plain_reason=(
+                    f"{supplier_label} filed invoice {sug.gstr2b_invoice_no} on the GST portal. "
+                    f"Your bill says {sug.books_invoice_no}, and the totals "
+                    + (
+                        f"differ by {_fmt_inr(sug.total_diff)}."
+                        if sug.total_diff > ZERO
+                        else "are the same."
+                    )
+                    + " Compare the number on the bill before you say yes."
+                ),
+                rupee_impact=_q(sug.gstr2b_tax),
+                rupee_impact_label=f"Unlocks {_fmt_inr(sug.gstr2b_tax)} credit",
+                action_kind="confirm_gstr2b_near_match",
+                action_label="Yes, same invoice",
+                action_payload={
+                    "supplier_gstin": sug.supplier_gstin,
+                    "supplier_name": supplier_label,
+                    "books_invoice_no": sug.books_invoice_no,
+                    "gstr2b_invoice_no": sug.gstr2b_invoice_no,
+                    "books_invoice_date": sug.books_invoice_date.isoformat() if sug.books_invoice_date else "",
+                    "gstr2b_invoice_date": sug.gstr2b_invoice_date.isoformat() if sug.gstr2b_invoice_date else "",
+                    "books_tax": str(_q(sug.books_tax)),
+                    "gstr2b_tax": str(_q(sug.gstr2b_tax)),
+                    "probability": str(sug.probability),
+                    "reason": sug.reason,
+                    "return_period": check.return_period,
+                },
+                ca_technical_details=(
+                    f"GSTR-2B near-match ({check.return_period}) | GSTIN: {sug.supplier_gstin} | "
+                    f"Books: {sug.books_invoice_no} vs Portal: {sug.gstr2b_invoice_no} | "
+                    f"Confidence: {sug.probability} | {sug.reason}"
+                ),
+            )
+        )
+
+    # 3. GSTR-2B supplier nudges -> 1-click WhatsApp + Email reminders with nudge tracking
+    # Skip contradictory "not uploaded" nudge while an active typo near-match card is open;
+    # dismissing the near-match immediately restores the supplier nudge.
+    nudge_logs_by_key: dict[tuple[str, str], list[VendorNudgeLogRecord]] = {}
+    for nlog in nudge_logs:
+        skey = nlog.vendor_gstin.strip().upper() or nlog.vendor_name.strip().lower()
+        ikey = (skey, _norm_relaxed_inv(nlog.invoice_no))
+        nudge_logs_by_key.setdefault(ikey, []).append(nlog)
+    active_today = as_of or default_today_ist()
+
+    reminders = [
+        (check, nudge)
+        for check in g2b_list
+        for nudge in check.whatsapp_nudges
+        if (nudge.vendor_gstin.strip().upper(), _norm_relaxed_inv(nudge.invoice_no))
+        not in near_match_books_keys
+    ]
     for idx, (check, nudge) in enumerate(reminders, start=1):
         dated = f" of {_day(nudge.invoice_date)}" if nudge.invoice_date else ""
+        skey = nudge.vendor_gstin.strip().upper() or nudge.vendor_name.strip().lower()
+        inv_logs = sorted(
+            nudge_logs_by_key.get((skey, _norm_relaxed_inv(nudge.invoice_no)), []),
+            key=lambda r: r.nudged_at,
+            reverse=True,
+        )
+        nudge_count = len(inv_logs)
+        last_nudged_at = inv_logs[0].nudged_at if inv_logs else ""
+        last_channel = inv_logs[0].channel.value if inv_logs else ""
+        nudge_status = nudge_status_for(last_nudged_at, active_today)
+        nudged_day = india_day(last_nudged_at)
+        nudged_text = (
+            f"by {'email' if last_channel == 'email' else 'WhatsApp'} on {_day(nudged_day)}"
+            if nudged_day is not None
+            else "already"
+        )
+
+        email_subj, email_body, mailto_url = build_invoice_email_template(
+            vendor_name=nudge.vendor_name,
+            invoice_no=nudge.invoice_no,
+            invoice_date=nudge.invoice_date,
+            stuck_itc=_q(nudge.stuck_itc),
+            brand_name=ws.brand_profile.brand_name,
+            brand_gstin=ws.brand_profile.brand_gstin,
+            issue_status=nudge.issue_status.value,
+        )
+        nudge_note = {
+            "nudged": f" You reminded them {nudged_text}.",
+            "needs_followup": f" You last reminded them {nudged_text}. Time to ask again.",
+        }.get(nudge_status, "")
         items.append(
             FounderInboxItem(
                 id=f"nudge-{idx}-{nudge.invoice_no}",
                 category=FounderInboxCategory.MONEY_RECOVERY,
-                urgency=FounderInboxUrgency.HIGH,
+                urgency=(
+                    FounderInboxUrgency.NORMAL
+                    if nudge_status == "nudged"
+                    else FounderInboxUrgency.HIGH
+                ),
                 title=f"{nudge.vendor_name} hasn't uploaded your bill",
                 plain_reason=(
                     f"Your supplier hasn't reported invoice {nudge.invoice_no}{dated} to the GST "
                     "portal yet. "
                     f"Send them a quick WhatsApp message so you don't lose {_fmt_inr(nudge.stuck_itc)}."
+                    f"{nudge_note}"
                 ),
                 rupee_impact=_q(nudge.stuck_itc),
-                rupee_impact_label=f"{_fmt_inr(nudge.stuck_itc)} credit at risk",
+                rupee_impact_label=(
+                    f"{_fmt_inr(nudge.stuck_itc)} credit · nudged"
+                    if nudge_status == "nudged"
+                    else f"{_fmt_inr(nudge.stuck_itc)} credit at risk"
+                ),
                 action_kind="copy_whatsapp",
                 action_label="Copy WhatsApp reminder",
                 action_payload={
                     "vendor_name": nudge.vendor_name,
+                    "vendor_gstin": nudge.vendor_gstin,
                     "invoice_no": nudge.invoice_no,
+                    "return_period": check.return_period,
+                    "stuck_itc": str(_q(nudge.stuck_itc)),
                     "whatsapp_text": nudge.whatsapp_message,
                     "wa_me_url": nudge.wa_me_url,
+                    "email_subject": email_subj,
+                    "email_body": email_body,
+                    "mailto_url": mailto_url,
+                    "nudge_status": nudge_status,
+                    "nudge_count": nudge_count,
+                    "last_nudged_at": last_nudged_at,
+                    "last_channel": last_channel,
                 },
                 ca_technical_details=(
                     f"Supplier GSTIN: {nudge.vendor_gstin} | Invoice {nudge.invoice_no} | "

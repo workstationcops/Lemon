@@ -30,9 +30,10 @@ from src.db.filing_repo import FilingRepository, _format_cn_number, _normalize_c
 from src.db.gstr2b_check import list_gstr2b_months as _list_gstr2b_months
 from src.db.integrations_repo import IntegrationsRepository
 from src.db.migrations import DEFAULT_COMPANY_ID
+from src.db.productivity_repo import ProductivityRepository
 from src.db.tds_repo import TDSRepository, _row_to_tds_entry_record
 from src.db.workspace_repo import WorkspaceRepository
-from src.schemas import BankReconResult, BankReconRunRecord, BrandProfile, BrandProfileUpdateRequest, BrowserSessionState, ChatCitation, ChatMessageRecord, CompanyCreateRequest, CompanyGSTINCreateRequest, CompanyGSTINRecord, CompanyRecord, CreditNote, ExpectedBankFlow, GSPOutwardSupplyLine, GSTR2BReconResult, MarketplacePayout, MarketplaceSalesRunRecord, MultiChannelReconResult, OpeningCreditLedgerRecord, PurchaseBillDraft, PurchaseBillResult, RazorpaySettlement, ReconciliationException, SKUHsnOverrideRecord, SKUHsnOverrideUpsertRequest, SalesOrderFixRequest, SalesProduct, SalesReconSummary, ShiprocketShipment, ShopifyOrder, StoredPurchaseBill, TDSCheckResult, TDSRegisterCreateRequest, TDSRegisterEntryRecord, TDSSection, TDSVendorFYSummary, WorkspaceBillApproveRequest, WorkspaceGSTR2BSnapshot, WorkspaceSalesMonth, WorkspaceSalesSnapshot, WorkspaceStateResponse
+from src.schemas import AuditEventRecord, BankReconResult, BankReconRunRecord, BrandProfile, BrandProfileUpdateRequest, BrowserSessionState, ChatCitation, ChatMessageRecord, CompanyCreateRequest, CompanyGSTINCreateRequest, CompanyGSTINRecord, CompanyRecord, CreditNote, ExpectedBankFlow, ExternalInvoiceMapping, GSPOutwardSupplyLine, GSTR2BReconResult, MarketplacePayout, MarketplaceSalesRunRecord, MultiChannelReconResult, OpeningCreditLedgerRecord, PurchaseBillDraft, PurchaseBillResult, RazorpaySettlement, ReconciliationException, SKUHsnOverrideRecord, SKUHsnOverrideUpsertRequest, SalesOrderFixRequest, SalesProduct, SalesReconSummary, ShiprocketShipment, ShopifyOrder, StoredPurchaseBill, TDSCheckResult, TDSRegisterCreateRequest, TDSRegisterEntryRecord, TDSSection, TDSVendorFYSummary, VendorMemoryRecord, VendorMemoryUpsertRequest, VendorNudgeLogItemRequest, VendorNudgeLogRecord, WorkspaceBillApproveRequest, WorkspaceGSTR2BSnapshot, WorkspaceSalesMonth, WorkspaceSalesSnapshot, WorkspaceStateResponse
 from typing import Any
 
 __all__ = [
@@ -63,6 +64,7 @@ class WorkspaceStore:
         self.filing = FilingRepository(self._db)
         self.tds = TDSRepository(self._db)
         self.integrations = IntegrationsRepository(self._db)
+        self.productivity = ProductivityRepository(self._db)
 
     @property
     def db_path(self) -> Path:
@@ -274,6 +276,10 @@ class WorkspaceStore:
         return self.bills.find_existing_bill_by_sha256(content_sha256, company_id=company_id)
     def cleanup_invalid_bills(self, *, company_id: str | None=None, actor: str='founder') -> tuple[int, WorkspaceStateResponse]:
         return self.bills.cleanup_invalid_bills(company_id=company_id, actor=actor)
+    def list_bill_history(self, bill_id: str, *, company_id: str | None=None, limit: int=50) -> list[AuditEventRecord] | None:
+        return self.bills.list_bill_history(bill_id, company_id=company_id, limit=limit)
+    def approve_clean_bills(self, *, bill_ids: Sequence[str]=(), company_id: str | None=None, actor: str='founder') -> tuple[list[str], list[dict[str, str]], WorkspaceStateResponse]:
+        return self.bills.approve_clean_bills(bill_ids=bill_ids, company_id=company_id, actor=actor)
     def find_existing_bill_by_vendor_invoice(self, *, vendor_gstin: str, invoice_no: str, vendor_name: str='', invoice_fy: str='', company_id: str | None=None) -> str | None:
         return self.bills.find_existing_bill_by_vendor_invoice(vendor_gstin=vendor_gstin, invoice_no=invoice_no, vendor_name=vendor_name, invoice_fy=invoice_fy, company_id=company_id)
     def record_gmail_synced_attachment(self, *, gmail_message_id: str, gmail_attachment_id: str, sender: str, subject: str, filename: str, bill_id: str, account_id: str='', company_id: str | None=None, actor: str='gmail_connector') -> None:
@@ -300,3 +306,31 @@ class WorkspaceStore:
         return self.workspace.create_backup_zip(destination_zip, actor=actor)
     def restore_from_backup_zip(self, zip_bytes: bytes, *, expected_sha256: str='', actor: str='founder') -> dict[str, Any]:
         return self.workspace.restore_from_backup_zip(zip_bytes, expected_sha256=expected_sha256, actor=actor)
+    def upsert_sales_invoice_mappings(self, mappings: Sequence[ExternalInvoiceMapping], *, company_id: str | None=None, actor: str='founder') -> tuple[int, list[str]]:
+        return self.productivity.upsert_sales_invoice_mappings(mappings, company_id=company_id, actor=actor)
+    def list_sales_invoice_mappings(self, *, company_id: str | None=None, limit: int=500) -> list[ExternalInvoiceMapping]:
+        return self.productivity.list_sales_invoice_mappings(company_id=company_id, limit=limit)
+    def get_sales_invoice_mapping_map(self, *, company_id: str | None=None) -> dict[str, ExternalInvoiceMapping]:
+        return self.productivity.get_sales_invoice_mapping_map(company_id=company_id)
+    def delete_sales_invoice_mappings(self, *, source_app: str='', company_id: str | None=None, actor: str='founder') -> tuple[int, list[str]]:
+        return self.productivity.delete_sales_invoice_mappings(source_app=source_app, company_id=company_id, actor=actor)
+    def upsert_vendor_memory(self, req: VendorMemoryUpsertRequest, *, source: str='manual', last_bill_id: str='', actor: str='founder') -> VendorMemoryRecord:
+        return self.productivity.upsert_vendor_memory(req, source=source, last_bill_id=last_bill_id, actor=actor)
+    def list_vendor_memory(self, *, company_id: str | None=None, query: str='') -> list[VendorMemoryRecord]:
+        return self.productivity.list_vendor_memory(company_id=company_id, query=query)
+    def match_vendor_memory(self, *, vendor_name: str='', vendor_gstin: str='', company_id: str | None=None) -> tuple[VendorMemoryRecord | None, str]:
+        return self.productivity.match_vendor_memory(vendor_name=vendor_name, vendor_gstin=vendor_gstin, company_id=company_id)
+    def increment_vendor_memory_applied(self, memory_id: str, *, company_id: str | None=None) -> None:
+        return self.productivity.increment_vendor_memory_applied(memory_id, company_id=company_id)
+    def delete_vendor_memory(self, memory_id: str, *, company_id: str | None=None, actor: str='founder') -> bool:
+        return self.productivity.delete_vendor_memory(memory_id, company_id=company_id, actor=actor)
+    def record_vendor_nudges(self, items: Sequence[VendorNudgeLogItemRequest], *, company_id: str | None=None, actor: str='founder') -> list[VendorNudgeLogRecord]:
+        return self.productivity.record_vendor_nudges(items, company_id=company_id, actor=actor)
+    def list_vendor_nudge_logs(self, *, company_id: str | None=None, return_period: str='', limit: int=500) -> list[VendorNudgeLogRecord]:
+        return self.productivity.list_vendor_nudge_logs(company_id=company_id, return_period=return_period, limit=limit)
+    def delete_vendor_nudge_log(self, nudge_id: str, *, company_id: str | None=None) -> bool:
+        return self.productivity.delete_vendor_nudge_log(nudge_id, company_id=company_id)
+    def dismiss_deadline_nudge(self, nudge_key: str, *, mode: str='snooze_1d', as_of: date | None=None, company_id: str | None=None) -> str:
+        return self.productivity.dismiss_deadline_nudge(nudge_key, mode=mode, as_of=as_of, company_id=company_id)
+    def list_deadline_nudge_dismissals(self, *, company_id: str | None=None) -> dict[str, str]:
+        return self.productivity.list_deadline_nudge_dismissals(company_id=company_id)

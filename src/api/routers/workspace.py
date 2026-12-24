@@ -20,6 +20,7 @@ from src.api.security import (
 )
 
 from src import secrets as secret_store
+from src.ai.gstr2b_decisions import attach_gstr2b_near_match_suggestions
 from src.api.chat_facts import month_page_state
 from src.db.auto_backups import BackupFailedError, list_auto_backups
 from src.db.backup_crypto import (
@@ -29,11 +30,20 @@ from src.db.backup_crypto import (
     protect_backup,
 )
 from src.db.filing_repo import OldMonthWouldBeReplacedError
+from src.db.gstr2b_check import act_on_gstr2b_near_match
 from src.db.migrations import normalize_return_period
 from src.db.sample_company import sample_brand_profile
 from src.engine.gst import FIVE_CRORE_INR, GST_RATE_SLABS_PCT
 from src.engine.gstr2b import reconcile_gstr2b
+from src.engine.monthly_dashboard import build_monthly_dashboard
 from src.engine.reconcile_sales import reconcile_d2c_sales
+from src.ingest.excel_xlsx import (
+    ExcelParseError,
+    MAX_XLSX_BYTES,
+    is_legacy_xls_filename,
+    is_xlsx_filename,
+    spreadsheet_bytes_to_csv,
+)
 from src.ingest.gstr2b_json import (
     MAX_GSTR2B_BYTES,
     load_sample_gstr2b_json,
@@ -51,6 +61,7 @@ from src.schema import (
     BrandProfileUpdateRequest,
     CompanyCreateRequest,
     CompanyGSTINCreateRequest,
+    GSTR2BNearMatchActionRequest,
     default_today_ist,
     GSTR2BDocument,
     GSTR2BReconRequest,
@@ -63,6 +74,7 @@ from src.schema import (
     SecretUpdateRequest,
     WorkspaceBillApproveRequest,
     WorkspaceBillSaveRequest,
+    WorkspaceBulkApproveBillsRequest,
     WorkspaceConfirmRequest,
 )
 
@@ -692,6 +704,122 @@ def save_workspace_bill_endpoint(payload: WorkspaceBillSaveRequest) -> JSONRespo
     )
 
 
+@router.post("/api/v1/files/spreadsheet-to-csv")
+async def convert_spreadsheet_to_csv_endpoint(
+    file: Annotated[UploadFile, File()],
+    sheet_name: Annotated[str, Form()] = "",
+) -> JSONResponse:
+    """Convert an Excel workbook, or text a bank named .xls, into clean UTF-8 CSV text."""
+    filename = (file.filename or "sheet.xlsx").strip()
+    if not (is_xlsx_filename(filename) or is_legacy_xls_filename(filename)):
+        return _bill_upload_error(
+            f"Unsupported spreadsheet '{filename}'. Upload an .xlsx Excel file."
+        )
+    raw_bytes = await file.read(MAX_XLSX_BYTES + 1)
+    if not raw_bytes:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error_code": "EMPTY_FILE",
+                "error": "This Excel file is empty. Export it again and upload the new file.",
+            },
+        )
+    if len(raw_bytes) > MAX_XLSX_BYTES:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error_code": "FILE_TOO_LARGE",
+                "error": "This Excel file is larger than 15 MB. Export one month at a time as CSV.",
+            },
+        )
+    try:
+        converted = spreadsheet_bytes_to_csv(raw_bytes, sheet_name=sheet_name or None)
+    except ExcelParseError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error_code": exc.code,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ok",
+            "filename": filename,
+            "sheet_name": converted.sheet_name,
+            "sheet_names": list(converted.sheet_names),
+            "sheet_count": len(converted.sheet_names),
+            "row_count": converted.row_count,
+            "col_count": converted.col_count,
+            "csv_text": converted.csv_text,
+        },
+    )
+
+
+@router.post("/api/v1/workspace/bills/approve-clean")
+def approve_clean_bills_endpoint(
+    payload: Annotated[WorkspaceBulkApproveBillsRequest | None, Body()] = None,
+) -> JSONResponse:
+    """Bulk-approve only clean, safe pending bills in one atomic transaction."""
+    req = payload if payload is not None else WorkspaceBulkApproveBillsRequest()
+    try:
+        approved_ids, skipped, ws = get_workspace_store().approve_clean_bills(
+            bill_ids=req.bill_ids,
+            company_id=req.company_id,
+            actor="founder",
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ok",
+            "approved_count": len(approved_ids),
+            "skipped_count": len(skipped),
+            "approved_bill_ids": approved_ids,
+            "skipped": skipped,
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.get("/api/v1/workspace/bills/{bill_id}/history")
+def get_workspace_bill_history_endpoint(
+    bill_id: str,
+    company_id: str | None = None,
+    limit: int = 50,
+) -> JSONResponse:
+    """Return newest-first plain-English edit and approval history for one bill."""
+    try:
+        events = get_workspace_store().list_bill_history(
+            bill_id,
+            company_id=company_id,
+            limit=limit,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    if events is None:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": f"Bill '{bill_id}' was not found."},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "bill_id": bill_id.strip(),
+            "count": len(events),
+            "events": [ev.model_dump(mode="json") for ev in events],
+        },
+    )
+
+
 @router.post("/api/v1/workspace/bills/cleanup-invalid")
 def cleanup_invalid_bills_endpoint() -> JSONResponse:
     """Remove failed/unreadable zero-value bill imports cleanly while keeping valid bills and profile."""
@@ -917,7 +1045,15 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
     effective_recon_date = payload.recon_date or default_today_ist()
     try:
         normalize_return_period(payload.return_period)
-        orders = read_shopify_orders(payload.shopify_csv)
+        has_payout_file = bool(payload.shiprocket_csv.strip() or payload.razorpay_csv.strip())
+        if (
+            not payload.shopify_csv.strip()
+            and has_payout_file
+            and store.productivity.saved_sales_order_keys(company_id=payload.company_id)
+        ):
+            orders = []  # a courier or gateway file for orders that are already saved
+        else:
+            orders = read_shopify_orders(payload.shopify_csv)
         shipments = read_shiprocket_shipments(payload.shiprocket_csv)
         settlements = read_razorpay_settlements(payload.razorpay_csv)
     except SalesFileError as exc:
@@ -974,6 +1110,9 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
                 "error": str(exc),
             },
         )
+    if primary_period not in summaries and summaries:
+        # No new orders, so the month to show is the newest one the payouts belong to.
+        primary_period = max(summaries, key=lambda p: (p[2:], p[:2]))
     summary = summaries.get(primary_period)
     if summary is None:
         return JSONResponse(
@@ -1295,6 +1434,7 @@ def save_workspace_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
                 "workspace": unchanged.model_dump(mode="json"),
             },
         )
+    recon = attach_gstr2b_near_match_suggestions(recon)
     store.save_gstr2b_recon(
         payload.gstr2b_json,
         recon,
@@ -1321,4 +1461,55 @@ def save_workspace_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
             "workspace": ws.model_dump(mode="json"),
         },
     )
+
+
+@router.post("/api/v1/workspace/gstr2b/near-match/confirm")
+def confirm_workspace_gstr2b_near_match_endpoint(
+    payload: GSTR2BNearMatchActionRequest,
+) -> JSONResponse:
+    """Confirm a GSTR-2B typo near-match (links invoice number) or dismiss it cleanly."""
+    store = get_workspace_store()
+    try:
+        outcome = act_on_gstr2b_near_match(
+            store._db,
+            store.bills,
+            payload,
+            actor="founder",
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    ws = store.get_workspace_state(
+        company_id=payload.company_id,
+        return_period=normalize_return_period(payload.return_period) or None,
+    )
+    return JSONResponse(
+        status_code=200,
+        content={
+            **outcome,
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.get("/api/v1/workspace/monthly-dashboard")
+def monthly_dashboard_endpoint(
+    company_id: str | None = None,
+    return_period: str = "",
+    limit: int = 12,
+) -> JSONResponse:
+    """Return 5-step Monthly Close progress and multi-month Cash Dashboard series."""
+    from src.api.routers.filing import _compile_period_filing_context
+
+    store = get_workspace_store()
+    try:
+        res = build_monthly_dashboard(
+            store,
+            compile_context_fn=_compile_period_filing_context,
+            return_period=return_period,
+            company_id=company_id,
+            limit=max(1, min(int(limit), 24)),
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=res.model_dump(mode="json"))
 

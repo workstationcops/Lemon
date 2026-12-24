@@ -34,6 +34,7 @@ class PurchaseBillSource(str, Enum):
     TEXT_PASTE = "text_paste"
     SAMPLE_PACK = "sample_pack"
     GMAIL_SYNC = "gmail_sync"
+    MANUAL_ENTRY = "manual_entry"
 
 
 class ExpenseCategory(str, Enum):
@@ -107,6 +108,9 @@ class PurchaseBillDraft(BaseModel):
     tax_classifier_needs_review: bool = False
     tax_classifier_reason: str = ""
     ai_note: str = ""  # plain words when AI reading could not run for this bill
+    vendor_memory_id: str = ""
+    vendor_memory_label: str = ""
+    vendor_memory_tds_section: str = ""
     credit_choice: dict[str, str] = Field(default_factory=dict)
 
 

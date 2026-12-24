@@ -407,7 +407,7 @@ class TestC3Secrets(unittest.TestCase):
                 self.assertEqual(
                     listed_keys, set(secret_store.MANAGED_SECRET_KEYS)
                 )
-                self.assertEqual(len(listed_keys), 7)
+                self.assertEqual(len(listed_keys), len(secret_store.MANAGED_SECRET_KEYS))
                 self.assertNotIn("GSP_API_KEY", listed_keys)
                 self.assertNotIn("GSP_API_SECRET", listed_keys)
 

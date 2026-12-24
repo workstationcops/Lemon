@@ -8,7 +8,7 @@ export type EntityType =
   | 'opc';
 
 export type NavDestination = 'ask' | 'todo' | 'money' | 'setup';
-export type MoneyTab = 'this_month' | 'filing' | 'helpers';
+export type MoneyTab = 'this_month' | 'filing' | 'tds' | 'helpers';
 export type SetupSection = 'business' | 'connections' | 'ca' | 'preferences';
 export type HelperId =
   | 'price_check'
@@ -112,6 +112,8 @@ export interface PurchaseBillDraft {
   currency: string;
   usd_amount: string;
   fx_rate: string;
+  fx_rate_source?: string;
+  fx_rate_date?: string | null;
   taxable_value: string;
   cgst: string;
   sgst: string;
@@ -151,12 +153,15 @@ export interface PurchaseBillResult {
   currency: string;
   usd_amount: string;
   fx_rate: string;
+  fx_rate_source?: string;
+  fx_rate_date?: string | null;
   taxable_value: string;
   cgst: string;
   sgst: string;
   igst: string;
   total_amount: string;
   is_rcm: boolean;
+  rcm_kind?: string;
   rcm_igst_payable: string;
   sec_17_5_blocked: boolean;
   eligible_goods_itc: string;
@@ -459,6 +464,26 @@ export interface VendorWhatsAppNudge {
   wa_me_url: string;
 }
 
+export interface GSTR2BNearMatchSuggestion {
+  supplier_gstin: string;
+  supplier_name: string;
+  books_invoice_no: string;
+  gstr2b_invoice_no: string;
+  books_invoice_date?: string | null;
+  gstr2b_invoice_date?: string | null;
+  date_diff_days: number;
+  books_taxable: string;
+  gstr2b_taxable: string;
+  books_tax: string;
+  gstr2b_tax: string;
+  taxable_diff: string;
+  total_diff: string;
+  tax_diff: string;
+  probability: string;
+  reason: string;
+  source_note: string;
+}
+
 export interface WorkspaceGSTR2BSnapshot {
   run_id: string;
   return_period: string;
@@ -471,6 +496,7 @@ export interface WorkspaceGSTR2BSnapshot {
   ineligible_itc_table_4d1: string;
   unbooked_only_in_2b_itc: string;
   whatsapp_nudges: VendorWhatsAppNudge[];
+  near_match_suggestions?: GSTR2BNearMatchSuggestion[];
   plain_english_summary: string;
   created_at: string;
 }
@@ -836,8 +862,16 @@ export interface MonthOverview {
   marketplaces: MarketplaceRunRecord[];
 }
 
+export type MarketplaceChannelCode =
+  | 'amazon_in'
+  | 'flipkart'
+  | 'blinkit_b2b_po'
+  | 'zepto_b2b_po'
+  | 'meesho'
+  | 'nykaa';
+
 export interface MarketplaceImportPayload {
-  channel: 'amazon_in' | 'flipkart';
+  channel: MarketplaceChannelCode;
   tax_report_csv: string;
   settlement_csv?: string;
   brand_name?: string;
@@ -902,8 +936,507 @@ export interface WorkspaceSalesSaveResponse {
   return_period?: string;
   affected_periods?: string[];
   orders_merged_by_period?: Record<string, number>;
+  summaries_by_period?: Record<
+    string,
+    {
+      safe_end_state?: SafeEndState;
+      net_gst_sales_total?: string;
+      plain_english_summary?: string;
+      exceptions?: Array<{narration: string}>;
+    }
+  >;
   error?: string;
   error_code?: string;
   row?: number | null;
   column?: string;
+}
+
+export interface SpreadsheetConversionResponse {
+  status?: string;
+  filename?: string;
+  sheet_name?: string;
+  sheet_names?: string[];
+  sheet_count?: number;
+  row_count?: number;
+  col_count?: number;
+  csv_text?: string;
+  error_code?: string;
+  error?: string;
+}
+
+export interface BillHistoryEvent {
+  event_id: string;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  actor: string;
+  detail: string;
+  created_at: string;
+}
+
+export interface BillHistoryResponse {
+  bill_id?: string;
+  count?: number;
+  events?: BillHistoryEvent[];
+  error?: string;
+}
+
+export interface BulkApproveBillsResponse {
+  status?: string;
+  approved_count?: number;
+  skipped_count?: number;
+  approved_bill_ids?: string[];
+  skipped?: Array<{bill_id: string; reason: string}>;
+  workspace?: WorkspaceStateResponse;
+  error?: string;
+}
+
+export type BulkUploadCategory =
+  | 'Purchase bill'
+  | 'Shopify sales'
+  | 'Courier & payouts'
+  | 'Amazon sales'
+  | 'Flipkart sales'
+  | 'Blinkit sales'
+  | 'Zepto sales'
+  | 'Meesho sales'
+  | 'Nykaa sales'
+  | 'Invoice app file'
+  | 'Bank statement'
+  | 'GST credit file'
+  | 'Skipped';
+
+export type BulkUploadStatus = 'queued' | 'working' | 'success' | 'warning' | 'error';
+
+export interface BulkUploadItemState {
+  id: string;
+  filename: string;
+  category: BulkUploadCategory;
+  status: BulkUploadStatus;
+  summary: string;
+  sheetNote?: string;
+  isInTodo?: boolean;
+}
+
+export interface Gstr2bNearMatchConfirmPayload {
+  supplier_gstin: string;
+  books_invoice_no: string;
+  gstr2b_invoice_no: string;
+  decision: 'confirm' | 'dismiss';
+  return_period?: string;
+  company_id?: string;
+}
+
+export interface Gstr2bNearMatchConfirmResponse {
+  status?: string;
+  vendor_name?: string;
+  old_invoice_no?: string;
+  new_invoice_no?: string;
+  founder_approved?: boolean;
+  safe_claimable_itc_table_4a5?: string;
+  at_risk_itc_missing_or_mismatch?: string;
+  error?: string;
+}
+
+export type TdsSectionCode =
+  | '194C'
+  | '194O'
+  | '194H'
+  | '194J_TECH'
+  | '194J_PROF'
+  | '194J_DIRECTOR'
+  | '194I_PLANT'
+  | '194I_LAND'
+  | '194Q'
+  | '195';
+
+export type TDSVendorOverviewRow = {
+  vendor_key: string;
+  vendor_name: string;
+  vendor_pan: string;
+  pan_missing: boolean;
+  threshold_bucket: string;
+  section_label: string;
+  financial_year: string;
+  cumulative_taxable_inr: string;
+  cumulative_tds_deducted_inr: string;
+  entry_count: number;
+  last_invoice_date: string;
+  threshold_limit_inr: string;
+  threshold_period: 'fy' | 'monthly' | 'single_or_fy' | 'first_rupee' | 'exempt' | 'unsorted';
+  threshold_basis_label: string;
+  headroom_inr: string;
+  utilization_pct: string;
+  warning_level: 'safe' | 'approaching' | 'crossed' | 'exempt';
+  warning_message: string;
+  unlogged_bill_count: number;
+  unlogged_taxable_inr: string;
+};
+
+export interface TDSPendBillCandidate {
+  bill_id: string;
+  vendor_name: string;
+  vendor_pan: string;
+  vendor_gstin: string;
+  invoice_no: string;
+  invoice_date?: string | null;
+  taxable_value: string;
+  suggested_section: TdsSectionCode;
+  reason: string;
+}
+
+export type TDSRegisterEntryRecord = {
+  entry_id: string;
+  financial_year: string;
+  return_period: string;
+  quarter: string;
+  invoice_date: string;
+  invoice_no: string;
+  vendor_name: string;
+  vendor_pan: string;
+  section_enum: TdsSectionCode;
+  section_code: string;
+  tds_return_form: string;
+  applicable_form?: string;
+  applicable_section_label?: string;
+  invoice_taxable_inr: string;
+  tds_rate: string;
+  total_tds_payable_inr: string;
+  net_payable_to_vendor_inr: string;
+  sec_206aa_applied: boolean;
+  sec_195_dtaa_review_required: boolean;
+  tds_deposit_due_date?: string | null;
+  form_26q_due_date?: string | null;
+  plain_english_summary: string;
+};
+
+export type Challan281Row = {
+  financial_year: string;
+  deduction_month: string;
+  major_head_code: string;
+  major_head_label: string;
+  nature_of_payment_code: string;
+  section_code: string;
+  tds_return_form: string;
+  applicable_form?: string;
+  entry_count: number;
+  total_taxable_value_inr: string;
+  total_tds_payable_inr: string;
+  deposit_due_date: string;
+};
+
+export interface TDSOverviewResponse {
+  company_id: string;
+  financial_year: string;
+  quarter: string;
+  available_fys: string[];
+  entity_type: EntityType;
+  prior_fy_turnover_inr: string;
+  sole_prop_exempt: boolean;
+  vendor_rows: TDSVendorOverviewRow[];
+  entries: TDSRegisterEntryRecord[];
+  challan_281_rows: Challan281Row[];
+  candidate_bills: TDSPendBillCandidate[];
+  total_taxable_inr: string;
+  total_tds_payable_inr: string;
+  vendors_approaching_count: number;
+  vendors_crossed_count: number;
+  sec_206aa_count: number;
+  sec_195_review_count: number;
+  error?: string;
+}
+
+export interface TDSPrePayCheckPayload {
+  company_id?: string;
+  section: TdsSectionCode;
+  vendor_name: string;
+  vendor_pan?: string;
+  vendor_gstin?: string;
+  invoice_no?: string;
+  vendor_pan_available?: boolean;
+  deductee_type?: 'individual_huf' | 'firm_llp' | 'company' | 'foreign_non_resident';
+  invoice_date: string;
+  invoice_taxable_inr: string;
+  gst_rate?: string;
+  sec_195_treaty_rate?: string;
+}
+
+export interface TDSPrePayWarningResponse {
+  vendor_name: string;
+  section: TdsSectionCode;
+  financial_year: string;
+  prior_fy_spend_inr: string;
+  prior_month_spend_inr: string;
+  prior_tds_deducted_inr: string;
+  new_fy_spend_inr: string;
+  threshold_limit_inr: string;
+  threshold_basis_label: string;
+  headroom_before_inr: string;
+  headroom_after_inr: string;
+  crosses_threshold_now: boolean;
+  already_above_threshold: boolean;
+  approaching_threshold: boolean;
+  warning_level: 'safe' | 'approaching' | 'crossed' | 'exempt';
+  warning_headline: string;
+  warning_detail: string;
+  saved_bill_count: number;
+  saved_bills_inr: string;
+  missed_tds_inr: string;
+  calculation: {
+    safe_end_state: SafeEndState;
+    tds_applicable: boolean;
+    tds_section: string;
+    tds_rate: string;
+    tds_amount: string;
+    prior_spend_catchup_tds: string;
+    total_tds_payable: string;
+    gross_invoice_inr: string;
+    net_payable_to_vendor: string;
+    tds_deposit_due_date?: string | null;
+    applicable_form?: string;
+    applicable_section_label?: string;
+    sec_206aa_applied: boolean;
+    sec_195_dtaa_review_required: boolean;
+    plain_english_summary: string;
+    warnings: string[];
+  };
+  error?: string;
+}
+
+export interface MonthlyCloseStep {
+  step_index: number;
+  step_number: number;
+  key: 'bills' | 'sales' | 'bank' | 'portal_match' | 'ready_for_ca';
+  label: string;
+  status: 'done' | 'warning' | 'pending' | 'error';
+  detail: string;
+  action_target:
+    | 'money_bills'
+    | 'todo'
+    | 'setup_banking'
+    | 'setup_marketplaces'
+    | 'filing_step2'
+    | 'filing_step3'
+    | 'setup_ca';
+  count_pending: number;
+}
+
+export interface MonthlyCloseBarState {
+  return_period: string;
+  period_label: string;
+  active_step_index: number;
+  completed_steps: number;
+  total_steps: number;
+  percent_complete: number;
+  ready_for_ca: boolean;
+  summary_text: string;
+  steps: MonthlyCloseStep[];
+}
+
+export type MonthlyCashMetricPoint = {
+  return_period: string;
+  period_label: string;
+  short_label: string;
+  cash_received_inr: string;
+  stuck_cod_inr: string;
+  cash_gst_due_inr: string;
+  credit_left_inr: string;
+  safe_end_state: SafeEndState;
+  has_sales_data: boolean;
+  has_bank_recon: boolean;
+  has_gstr2b: boolean;
+};
+
+export interface MonthlyDashboardResponse {
+  company_id: string;
+  brand_name: string;
+  active_return_period: string;
+  active_period_label: string;
+  available_periods: string[];
+  close_bar: MonthlyCloseBarState;
+  current_metrics: MonthlyCashMetricPoint;
+  monthly_series: MonthlyCashMetricPoint[];
+  error?: string;
+}
+
+export type LiveProviderName = 'shopify' | 'razorpay' | 'shiprocket';
+
+export interface LiveProviderStatus {
+  provider: LiveProviderName;
+  connected: boolean;
+  label: string;
+  account_hint: string;
+  masked_secret: string;
+  auth_mode?: string;
+  api_version: string;
+  last_synced_at: string;
+  offline_blocked: boolean;
+}
+
+export interface LiveSyncStatusResponse {
+  offline_mode: boolean;
+  any_connected: boolean;
+  all_connected: boolean;
+  providers: LiveProviderStatus[];
+  last_sync_summary: string;
+  error?: string;
+}
+
+export interface LiveSyncProviderOutcome {
+  provider: LiveProviderName;
+  status: 'synced' | 'skipped_not_connected' | 'offline_blocked' | 'failed';
+  records_fetched: number;
+  detail: string;
+}
+
+export interface LiveSyncMonthResponse {
+  safe_end_state?: SafeEndState;
+  return_period?: string;
+  providers?: LiveSyncProviderOutcome[];
+  orders_pulled?: number;
+  shipments_pulled?: number;
+  settlements_pulled?: number;
+  affected_periods?: string[];
+  warnings?: string[];
+  plain_english_summary?: string;
+  error?: string;
+}
+
+export type ExternalInvoiceAppCode =
+  | 'unicommerce'
+  | 'easyecom'
+  | 'shopify_invoice_app'
+  | 'generic';
+
+export interface ExternalInvoiceMapping {
+  order_id: string;
+  order_key: string;
+  source_app: ExternalInvoiceAppCode;
+  invoice_number: string;
+  raw_invoice_number: string;
+  invoice_date?: string | null;
+  credit_note_no: string;
+  credit_note_date?: string | null;
+  buyer_gstin: string;
+  hsn_code: string;
+  channel: string;
+  invoice_total?: string | null;
+  updated_at?: string;
+}
+
+export interface ExternalInvoiceImportResponse {
+  safe_end_state?: SafeEndState;
+  detected_app?: ExternalInvoiceAppCode;
+  rows_parsed?: number;
+  mappings_saved?: number;
+  matched_orders_count?: number;
+  unmatched_orders_count?: number;
+  total_orders_in_affected_months?: number;
+  match_coverage_pct?: string;
+  affected_periods?: string[];
+  warnings?: string[];
+  exceptions?: Array<{code?: string; narration?: string}>;
+  plain_english_summary?: string;
+  error?: string;
+}
+
+export interface VendorMemoryRecord {
+  memory_id: string;
+  company_id: string;
+  vendor_key: string;
+  vendor_gstin: string;
+  vendor_name: string;
+  vendor_name_norm: string;
+  friendly_label: string;
+  expense_category: string | null;
+  claim_credit: boolean;
+  rcm_choice: string | null;
+  default_hsn_or_sac: string;
+  tds_applicable: boolean;
+  tds_section: TdsSectionCode | null;
+  tds_deductee_type: string | null;
+  vendor_pan: string;
+  auto_confirm: boolean;
+  times_applied: number;
+  last_bill_id: string;
+  source: 'learned' | 'manual';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VendorMemoryMatchResponse {
+  matched: boolean;
+  match_reason: string;
+  memory: VendorMemoryRecord | null;
+}
+
+export interface SupplierReminderInvoice {
+  return_period: string;
+  invoice_no: string;
+  invoice_date?: string | null;
+  issue_status: string;
+  stuck_itc: string;
+  nudge_count: number;
+  last_nudged_at: string;
+  last_channel: string;
+}
+
+export interface SupplierReminderGroup {
+  supplier_key: string;
+  vendor_name: string;
+  vendor_gstin: string;
+  return_periods: string[];
+  invoices: SupplierReminderInvoice[];
+  invoice_count: number;
+  total_stuck_itc: string;
+  nudge_status: 'not_nudged' | 'nudged' | 'needs_followup';
+  nudge_count: number;
+  last_nudged_at: string;
+  last_channel: string;
+  channels_used: string[];
+  whatsapp_message: string;
+  wa_me_url: string;
+  email_subject: string;
+  email_body: string;
+  mailto_url: string;
+}
+
+export interface BatchVendorRemindersResponse {
+  total_suppliers: number;
+  total_invoices: number;
+  not_nudged_count: number;
+  already_nudged_count: number;
+  followup_due_count: number;
+  total_stuck_itc_inr: string;
+  suppliers: SupplierReminderGroup[];
+  combined_batch_copy_text: string;
+  plain_english_summary: string;
+  error?: string;
+}
+
+export interface DeadlineNudgeItem {
+  nudge_key: string;
+  kind: 'tds_7th' | 'gstr1_11th' | 'gstr2b_14th' | 'gstr3b_20th';
+  title: string;
+  description: string;
+  due_date: string;
+  days_remaining: number;
+  return_period: string;
+  severity: 'info' | 'warning';
+  action_nav: 'money' | 'todo';
+  action_tab: string;
+  action_label: string;
+  is_dismissed: boolean;
+  dismissed_until: string;
+  ca_technical_details: string;
+}
+
+export interface DeadlineNudgesResponse {
+  as_of_date: string;
+  window_days: number;
+  active_count: number;
+  active_nudges: DeadlineNudgeItem[];
+  upcoming_schedule: DeadlineNudgeItem[];
+  plain_english_summary: string;
+  error?: string;
 }

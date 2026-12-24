@@ -29,6 +29,7 @@ from src.engine.marketplace_sales import (
     main_month_for_rows,
     marketplace_payouts,
     rows_from_amazon,
+    rows_from_channel_sales,
     rows_from_flipkart,
 )
 from src.engine.multichannel import (
@@ -52,6 +53,20 @@ from src.ingest.marketplace_csv import (
     parse_amazon_settlement_csv,
     parse_flipkart_sales_csv,
     parse_flipkart_settlement_csv,
+)
+from src.ingest.quick_commerce_csv import (
+    build_blinkit_multichannel_lines,
+    build_meesho_multichannel_lines,
+    build_nykaa_multichannel_lines,
+    build_zepto_multichannel_lines,
+    parse_blinkit_sales_csv,
+    parse_blinkit_settlement_csv,
+    parse_meesho_sales_csv,
+    parse_meesho_settlement_csv,
+    parse_nykaa_sales_csv,
+    parse_nykaa_settlement_csv,
+    parse_zepto_sales_csv,
+    parse_zepto_settlement_csv,
 )
 from src.ingest.razorpay_csv import read_razorpay_settlements
 from src.ingest.sales_files import SalesFileError
@@ -529,8 +544,16 @@ def multichannel_einvoice_irn_endpoint(payload: EInvoicePreFlightRequest) -> JSO
 def multichannel_import_csv_endpoint(
     payload: MarketplaceCSVImportRequest,
 ) -> JSONResponse:
-    """Import real Amazon/Flipkart tax & settlement CSVs and optionally reconcile 0.5% TCS."""
-    if payload.channel not in {SalesChannel.AMAZON_IN, SalesChannel.FLIPKART}:
+    """Import real Amazon/Flipkart/Blinkit/Zepto/Meesho/Nykaa sales & payout CSVs."""
+    supported_csv_channels = {
+        SalesChannel.AMAZON_IN,
+        SalesChannel.FLIPKART,
+        SalesChannel.BLINKIT_B2B_PO,
+        SalesChannel.ZEPTO_B2B_PO,
+        SalesChannel.MEESHO,
+        SalesChannel.NYKAA,
+    }
+    if payload.channel not in supported_csv_channels:
         ex = ReconciliationException(
             source="marketplace_csv_api",
             code="UNSUPPORTED_MARKETPLACE_CSV_CHANNEL",
@@ -538,8 +561,9 @@ def multichannel_import_csv_endpoint(
             bucket=TriageBucket.C,
             amount_diff=Decimal("0.00"),
             narration=(
-                "UNSUPPORTED_MARKETPLACE_CSV_CHANNEL: CSV import supports only "
-                f"amazon_in and flipkart, got '{payload.channel.value}'."
+                "UNSUPPORTED_MARKETPLACE_CSV_CHANNEL: CSV import supports "
+                "amazon_in, flipkart, blinkit_b2b_po, zepto_b2b_po, meesho, and nykaa; "
+                f"got '{payload.channel.value}'."
             ),
         )
         return _safe_response(
@@ -551,10 +575,19 @@ def multichannel_import_csv_endpoint(
             )
         )
 
-    channel_label = "Amazon" if payload.channel == SalesChannel.AMAZON_IN else "Flipkart"
+    channel_labels = {
+        SalesChannel.AMAZON_IN: "Amazon",
+        SalesChannel.FLIPKART: "Flipkart",
+        SalesChannel.BLINKIT_B2B_PO: "Blinkit",
+        SalesChannel.ZEPTO_B2B_PO: "Zepto",
+        SalesChannel.MEESHO: "Meesho",
+        SalesChannel.NYKAA: "Nykaa",
+    }
+    channel_label = channel_labels[payload.channel]
     settlement_given = bool(payload.settlement_csv.strip())
     mtr = None
     sales = None
+    channel_sales = None
     settlement: Any = None
     settlement_parse_error = ""
     warnings: list[str] = []
@@ -589,7 +622,7 @@ def multichannel_import_csv_endpoint(
                 "tcs_reported_in_mtr": str(mtr.tcs_reported_in_mtr),
                 "tax_report_safe_end_state": mtr.safe_end_state.value,
             }
-        else:
+        elif payload.channel == SalesChannel.FLIPKART:
             sales = parse_flipkart_sales_csv(payload.tax_report_csv)
             tax_report_exceptions.extend(sales.exceptions)
             warnings.extend(sales.warnings)
@@ -620,6 +653,43 @@ def multichannel_import_csv_endpoint(
                 "bank_settlement_total": str(sales.bank_settlement_total),
                 "has_settlement_columns": sales.has_settlement_columns,
                 "tax_report_safe_end_state": sales.safe_end_state.value,
+            }
+        else:
+            qc_parsers = {
+                SalesChannel.BLINKIT_B2B_PO: parse_blinkit_sales_csv,
+                SalesChannel.ZEPTO_B2B_PO: parse_zepto_sales_csv,
+                SalesChannel.MEESHO: parse_meesho_sales_csv,
+                SalesChannel.NYKAA: parse_nykaa_sales_csv,
+            }
+            channel_sales = qc_parsers[payload.channel](
+                payload.tax_report_csv,
+                seller_state=payload.default_dispatch_state
+                or get_workspace_store().get_brand_profile().brand_state,
+            )
+            tax_report_exceptions.extend(channel_sales.exceptions)
+            warnings.extend(channel_sales.warnings)
+            rows_parsed = len(channel_sales.rows)
+            parse_summary = {
+                "parser": f"{payload.channel.value}_sales",
+                "operating_model": channel_sales.operating_model.value,
+                "rows_parsed": rows_parsed,
+                "sale_rows": channel_sales.sale_rows,
+                "return_rows": channel_sales.return_rows,
+                "cancelled_rows_skipped": channel_sales.cancelled_rows_skipped,
+                "b2b_row_count": channel_sales.b2b_row_count,
+                "b2c_row_count": channel_sales.b2c_row_count,
+                "gross_taxable_value": str(channel_sales.gross_taxable_value),
+                "returns_taxable_value": str(channel_sales.returns_taxable_value),
+                "net_taxable_value": str(channel_sales.net_taxable_value),
+                "net_cgst": str(channel_sales.net_cgst),
+                "net_sgst": str(channel_sales.net_sgst),
+                "net_igst": str(channel_sales.net_igst),
+                "net_cess": str(channel_sales.net_cess),
+                "net_total_tax": str(channel_sales.net_total_tax),
+                "tcs_total": str(channel_sales.tcs_total),
+                "tds_194o_total": str(channel_sales.tds_194o_total),
+                "short_receipt_total": str(channel_sales.short_receipt_total),
+                "tax_report_safe_end_state": channel_sales.safe_end_state.value,
             }
     except ValueError as exc:
         ex = ReconciliationException(
@@ -682,7 +752,7 @@ def multichannel_import_csv_endpoint(
                         ),
                     }
                 )
-        else:
+        elif payload.channel == SalesChannel.FLIPKART:
             try:
                 fk_settlement = parse_flipkart_settlement_csv(payload.settlement_csv)
             except ValueError as exc:
@@ -708,6 +778,41 @@ def multichannel_import_csv_endpoint(
                         ),
                     }
                 )
+        else:
+            qc_settle_parsers = {
+                SalesChannel.BLINKIT_B2B_PO: parse_blinkit_settlement_csv,
+                SalesChannel.ZEPTO_B2B_PO: parse_zepto_settlement_csv,
+                SalesChannel.MEESHO: parse_meesho_settlement_csv,
+                SalesChannel.NYKAA: parse_nykaa_settlement_csv,
+            }
+            try:
+                qc_settlement = qc_settle_parsers[payload.channel](payload.settlement_csv)
+            except ValueError as exc:
+                settlement_parse_error = str(exc)
+            else:
+                settlement = qc_settlement
+                settlement_exceptions.extend(qc_settlement.exceptions)
+                warnings.extend(qc_settlement.warnings)
+                parse_summary.update(
+                    {
+                        "settlement_rows_parsed": len(qc_settlement.rows),
+                        "settlement_safe_end_state": qc_settlement.safe_end_state.value,
+                        "settlement_total_commission_fee": str(
+                            qc_settlement.total_commission_fee
+                        ),
+                        "settlement_total_commission_gst": str(
+                            qc_settlement.total_commission_gst
+                        ),
+                        "settlement_total_tcs": str(qc_settlement.total_tcs),
+                        "settlement_total_tds": str(qc_settlement.total_tds),
+                        "settlement_total_short_receipt": str(
+                            qc_settlement.total_short_receipt
+                        ),
+                        "settlement_total_bank_settlement": str(
+                            qc_settlement.total_bank_settlement
+                        ),
+                    }
+                )
 
     parse_exceptions: list[ReconciliationException] = list(tax_report_exceptions)
     gst_sales = None
@@ -720,8 +825,12 @@ def multichannel_import_csv_endpoint(
     if not tax_report_hard_block:
         if payload.channel == SalesChannel.AMAZON_IN:
             marketplace_rows = rows_from_amazon(mtr.rows if mtr is not None else ())
-        else:
+        elif payload.channel == SalesChannel.FLIPKART:
             marketplace_rows = rows_from_flipkart(sales.rows if sales is not None else ())
+        else:
+            marketplace_rows = rows_from_channel_sales(
+                channel_sales.rows if channel_sales is not None else ()
+            )
         main_month = main_month_for_rows(marketplace_rows)
         profile = get_workspace_store().get_brand_profile()
         gst_sales = build_marketplace_gst_sales(
@@ -781,6 +890,18 @@ def multichannel_import_csv_endpoint(
         elif payload.channel == SalesChannel.FLIPKART and sales is not None:
             lines, bridge_exceptions = build_flipkart_multichannel_lines(
                 sales,
+                settlement,
+                default_dispatch_state=payload.default_dispatch_state,
+            )
+        elif channel_sales is not None:
+            qc_builders = {
+                SalesChannel.BLINKIT_B2B_PO: build_blinkit_multichannel_lines,
+                SalesChannel.ZEPTO_B2B_PO: build_zepto_multichannel_lines,
+                SalesChannel.MEESHO: build_meesho_multichannel_lines,
+                SalesChannel.NYKAA: build_nykaa_multichannel_lines,
+            }
+            lines, bridge_exceptions = qc_builders[payload.channel](
+                channel_sales,
                 settlement,
                 default_dispatch_state=payload.default_dispatch_state,
             )

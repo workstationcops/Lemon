@@ -1,6 +1,17 @@
-import {apiPost, apiUpload, importMarketplaceCsv} from './api';
+import {
+  apiPost,
+  apiUpload,
+  convertExcelToCsv,
+  importExternalInvoices,
+  importMarketplaceCsv,
+} from './api';
 import {formatInr, plainText} from './constants';
-import type {BrandProfile, PurchaseBillDraft, PurchaseBillResult} from './types';
+import type {
+  BrandProfile,
+  MarketplaceChannelCode,
+  PurchaseBillDraft,
+  PurchaseBillResult,
+} from './types';
 
 export type RoutedFileOutcome =
   | {
@@ -79,21 +90,28 @@ export function describeUpload(outcome: RoutedFileOutcome): UploadNotice {
   };
 }
 
-interface GstCreditCheck {
+export interface GstCreditCheck {
   at_risk_itc_missing_or_mismatch?: string;
   unbooked_only_in_2b_itc?: string;
   whatsapp_nudges?: Array<unknown>;
+  near_match_suggestions?: Array<unknown>;
   exceptions?: Array<{code?: string}>;
 }
 
 /** What is still open after a GST credit file was checked; empty when all is matched. */
-function gstCreditOpenPoints(recon: GstCreditCheck): string {
+export function gstCreditOpenPoints(recon: GstCreditCheck): string {
   const problems = recon.exceptions ?? [];
   const count = (code: string) => problems.filter((item) => item.code === code).length;
+  const nearMatches = recon.near_match_suggestions?.length ?? 0;
   const reminders = recon.whatsapp_nudges?.length ?? 0;
   const toFix = count('BOOK_BILL_HARD_BLOCKED');
   const toConfirm = count('LATE_SUPPLIER_CREDIT_CONFIRM');
   const points: string[] = [];
+  if (nearMatches > 0) {
+    points.push(
+      `${nearMatches} possible invoice typo${nearMatches === 1 ? '' : 's'} to confirm`,
+    );
+  }
   if (reminders > 0) {
     points.push(
       `${reminders} supplier reminder${reminders === 1 ? '' : 's'} (${formatInr(
@@ -121,17 +139,38 @@ function gstCreditOpenPoints(recon: GstCreditCheck): string {
   return sentences.join(' ');
 }
 
-type CsvKind =
+export type CsvKind =
   | 'bank'
   | 'shopify'
   | 'shiprocket'
   | 'razorpay'
   | 'amazon_sales'
   | 'flipkart_sales'
+  | 'blinkit_sales'
+  | 'zepto_sales'
+  | 'meesho_sales'
+  | 'nykaa_sales'
+  | 'external_invoices'
   | 'marketplace_payout';
 
 const UNKNOWN_FILE_MESSAGE =
-  'Lemon does not know this file. It reads Shopify, Shiprocket, Razorpay, Amazon, Flipkart and bank CSV files, bills, and the GST credit file.';
+  'Lemon does not know this file. It reads Shopify, Shiprocket, Razorpay, Amazon, Flipkart, Blinkit, Zepto, Meesho, Nykaa, Unicommerce/EasyEcom invoice registers, bank CSV/Excel (.xlsx) files, bills, and GSTR-2B JSON.';
+
+export const GSTR2B_EXCEL_MESSAGE =
+  'This is the Excel copy of GSTR-2B. On the GST portal choose "Download GSTR-2B JSON" and add that file.';
+
+/** .xls too: many banks give plain text that name. The server reads it by what is inside. */
+export function isExcelFile(filename: string): boolean {
+  return /\.xlsx?$/i.test(filename.trim());
+}
+
+/** The Excel copy of GSTR-2B has a table of its own, which no reader here takes. */
+export function looksLikeGstr2bExcel(csvText: string, filename = ''): boolean {
+  const head = csvText.slice(0, 3000).toLowerCase();
+  return (
+    /gstr-?\s?2b/.test(`${filename.toLowerCase()} ${head}`) && /itc|supplier/.test(head)
+  );
+}
 
 function splitCells(line: string, delimiter: string): string[] {
   const cells: string[] = [];
@@ -167,6 +206,26 @@ function classifyHeader(cells: string[]): CsvKind | null {
   const keys = new Set(cells.map(normalizeHeader).filter(Boolean));
   const has = (...names: string[]) => names.some((name) => keys.has(name));
 
+  // A Meesho payment report: money paid per sub order, no taxable value.
+  if (
+    has('final settlement amount') &&
+    has('sub order no', 'sub order num', 'sub order number') &&
+    !has('taxable value', 'total taxable sale value')
+  ) {
+    return 'marketplace_payout';
+  }
+  if (
+    has('sub order num', 'end customer state new', 'total taxable sale value') ||
+    (has('sub order no', 'sub order number') && has('end customer state', 'taxable value'))
+  ) {
+    return 'meesho_sales';
+  }
+  if (
+    has('display order code', 'sale order code') &&
+    has('invoice code', 'invoice number', 'invoice no')
+  ) {
+    return 'external_invoices';
+  }
   if (
     has('entity id', 'settlement utr') ||
     (has('payment id') && has('amount', 'gross amount') && has('fee', 'gateway fee'))
@@ -182,6 +241,32 @@ function classifyHeader(cells: string[]): CsvKind | null {
       (has('taxes') && has('total') && has('created at', 'paid at', 'order date')))
   ) {
     return 'shopify';
+  }
+  if (
+    has('display order code', 'sale order code', 'reference code', 'marketplace order id') &&
+    has('invoice code', 'invoice number', 'invoice no', 'tax invoice no', 'gst invoice no') &&
+    !has('taxable value', 'total taxable sale value', 'tax exclusive gross')
+  ) {
+    return 'external_invoices';
+  }
+  if (
+    has('order name', 'shopify order id', 'shopify order name') &&
+    has('tax invoice no', 'gst invoice no', 'invoice code', 'invoice number') &&
+    !has('financial status', 'lineitem name')
+  ) {
+    return 'external_invoices';
+  }
+  if (has('sub order no', 'sub order number', 'end customer state')) {
+    return 'meesho_sales';
+  }
+  if (has('blinkit gstin', 'hands on trades gstin', 'blinkit po')) {
+    return 'blinkit_sales';
+  }
+  if (has('zepto gstin', 'kiranakart gstin', 'zepto po', 'dark store state')) {
+    return 'zepto_sales';
+  }
+  if (has('nykaa gstin', 'nykaa order no')) {
+    return 'nykaa_sales';
   }
   if (
     has('invoice date', 'buyer invoice date') &&
@@ -267,16 +352,71 @@ function classifyHeader(cells: string[]): CsvKind | null {
 }
 
 /** Bank and marketplace files start with title lines, so look further than line one. */
-function detectCsvKind(text: string): CsvKind | null {
+export function detectCsvKind(text: string, filename = ''): CsvKind | null {
+  const lowName = filename.toLowerCase();
   for (const line of text.split(/\r?\n/, 40)) {
     for (const delimiter of [',', '\t', ';']) {
-      const kind = classifyHeader(splitCells(line, delimiter));
+      const cells = splitCells(line, delimiter);
+      const kind = classifyHeader(cells);
       if (kind) {
         return kind;
+      }
+      const keys = new Set(cells.map(normalizeHeader).filter(Boolean));
+      const hasTax = keys.has('taxable value') || keys.has('invoice amount') || keys.has('invoice value');
+      const hasDate = keys.has('invoice date') || keys.has('order date') || keys.has('grn date');
+      if (hasTax && hasDate) {
+        if (lowName.includes('blinkit')) return 'blinkit_sales';
+        if (lowName.includes('zepto')) return 'zepto_sales';
+        if (lowName.includes('meesho')) return 'meesho_sales';
+        if (lowName.includes('nykaa')) return 'nykaa_sales';
+      }
+      if (
+        (lowName.includes('unicommerce') || lowName.includes('uniware') || lowName.includes('easyecom') || lowName.includes('gst_invoice')) &&
+        (keys.has('invoice number') || keys.has('invoice no') || keys.has('invoice code') || keys.has('tax invoice no')) &&
+        (keys.has('order id') || keys.has('order no') || keys.has('order name') || keys.has('display order code') || keys.has('sale order code') || keys.has('reference code'))
+      ) {
+        return 'external_invoices';
       }
     }
   }
   return null;
+}
+
+export async function readSpreadsheetAsCsv(file: File): Promise<{
+  ok: boolean;
+  csvText: string;
+  sheetName?: string;
+  sheetCount?: number;
+  error?: string;
+}> {
+  if (isExcelFile(file.name)) {
+    const res = await convertExcelToCsv(file);
+    if (!res.ok || !res.data.csv_text) {
+      return {
+        ok: false,
+        csvText: '',
+        error: res.data.error || res.error || 'Lemon could not read this Excel file.',
+      };
+    }
+    return {
+      ok: true,
+      csvText: res.data.csv_text,
+      sheetName: res.data.sheet_name,
+      sheetCount: res.data.sheet_count,
+    };
+  }
+  return {ok: true, csvText: await file.text()};
+}
+
+/** A .txt file is a bill unless its columns say otherwise. */
+export function txtTableKind(text: string, filename: string): CsvKind | null {
+  const kind = detectCsvKind(text, filename);
+  if (kind !== 'bank') return kind;
+  // A bill can have a date and an amount too. A statement also has a balance and a narration.
+  const head = text.slice(0, 6000).toLowerCase();
+  return /balance/.test(head) && /narration|description|particulars|remarks/.test(head)
+    ? 'bank'
+    : null;
 }
 
 async function routeTableFile(
@@ -289,10 +429,38 @@ async function routeTableFile(
     return {kind: 'sales_csv_pair_needed', slot: kind, filename: file.name, csvText: text};
   }
 
-  if (kind === 'amazon_sales' || kind === 'flipkart_sales') {
-    const channelName = kind === 'amazon_sales' ? 'Amazon' : 'Flipkart';
+  if (kind === 'external_invoices') {
+    const res = await importExternalInvoices({
+      csv_text: text,
+      filename: file.name,
+    });
+    const state = res.data.safe_end_state || res.safeEndState;
+    const failed = state === 'hard_integrity_block' || (!res.ok && !res.data.safe_end_state);
+    return {
+      kind: 'marketplace',
+      title: failed ? 'Could not apply invoice numbers' : 'Matched GST invoice numbers',
+      message:
+        plainText(res.data.plain_english_summary || res.error) ||
+        `Saved ${res.data.mappings_saved ?? 0} invoice mapping(s).`,
+      status: failed ? 'error' : state === 'auto_verified' ? 'success' : 'warning',
+      caDetails: `Matched ${res.data.matched_orders_count ?? 0} orders (${res.data.match_coverage_pct || '0'}% coverage).`,
+    };
+  }
+
+  const marketplaceMap: Partial<
+    Record<CsvKind, {code: MarketplaceChannelCode; label: string}>
+  > = {
+    amazon_sales: {code: 'amazon_in', label: 'Amazon'},
+    flipkart_sales: {code: 'flipkart', label: 'Flipkart'},
+    blinkit_sales: {code: 'blinkit_b2b_po', label: 'Blinkit'},
+    zepto_sales: {code: 'zepto_b2b_po', label: 'Zepto'},
+    meesho_sales: {code: 'meesho', label: 'Meesho'},
+    nykaa_sales: {code: 'nykaa', label: 'Nykaa'},
+  };
+  const matchedChannel = kind ? marketplaceMap[kind] : undefined;
+  if (matchedChannel) {
     const res = await importMarketplaceCsv({
-      channel: kind === 'amazon_sales' ? 'amazon_in' : 'flipkart',
+      channel: matchedChannel.code,
       tax_report_csv: text,
       brand_name: profile.brand_name || 'My Brand',
     });
@@ -300,10 +468,14 @@ async function routeTableFile(
     const failed = state === 'hard_integrity_block' || (!res.ok && !res.data.safe_end_state);
     const summary = plainText(res.data.plain_english_summary || res.error)
       .replace(/\bamazon_in\b/g, 'Amazon')
+      .replace(/\bblinkit_b2b_po\b/g, 'Blinkit')
+      .replace(/\bzepto_b2b_po\b/g, 'Zepto')
       .replace(' and Dr == Cr books balanced', '');
     return {
       kind: 'marketplace',
-      title: failed ? `Could not add your ${channelName} sales` : `Added your ${channelName} sales`,
+      title: failed
+        ? `Could not add your ${matchedChannel.label} sales`
+        : `Added your ${matchedChannel.label} sales`,
       message: summary || `Read ${res.data.rows_parsed ?? 0} rows.`,
       status: failed ? 'error' : state === 'auto_verified' ? 'success' : 'warning',
       caDetails: `Rows read: ${res.data.rows_parsed ?? 0}`,
@@ -364,13 +536,40 @@ export async function routeUploadedFile(
 ): Promise<RoutedFileOutcome> {
   const name = file.name.toLowerCase();
 
+  // 0. Excel spreadsheets: the server turns them into rows with exact amounts
+  if (isExcelFile(name)) {
+    const converted = await readSpreadsheetAsCsv(file);
+    if (!converted.ok) {
+      return {
+        kind: 'unsupported',
+        title: file.name,
+        message: converted.error || 'Lemon could not read this Excel file.',
+      };
+    }
+    const kind = detectCsvKind(converted.csvText, file.name);
+    if (looksLikeGstr2bExcel(converted.csvText, file.name) && kind !== 'bank') {
+      return {kind: 'unsupported', title: file.name, message: GSTR2B_EXCEL_MESSAGE};
+    }
+    const outcome = await routeTableFile(file, converted.csvText, kind, profile);
+    if (
+      outcome.kind !== 'sales_csv_pair_needed' &&
+      converted.sheetName &&
+      (converted.sheetCount ?? 1) > 1
+    ) {
+      return {
+        ...outcome,
+        message: `Used sheet "${converted.sheetName}". ${outcome.message}`,
+      };
+    }
+    return outcome;
+  }
+
   // 1. CSV / TSV tables, and marketplace reports saved as TXT
   if (/\.(csv|tsv|txt)$/.test(name)) {
     const text = await file.text();
-    const kind = detectCsvKind(text);
-    const isMarketplace =
-      kind === 'amazon_sales' || kind === 'flipkart_sales' || kind === 'marketplace_payout';
-    if (!name.endsWith('.txt') || isMarketplace) {
+    const isTxt = name.endsWith('.txt');
+    const kind = isTxt ? txtTableKind(text, file.name) : detectCsvKind(text, file.name);
+    if (!isTxt || kind) {
       return routeTableFile(file, text, kind, profile);
     }
   }
@@ -424,6 +623,7 @@ export async function routeUploadedFile(
         at_risk_itc_missing_or_mismatch?: string;
         unbooked_only_in_2b_itc?: string;
         whatsapp_nudges?: Array<unknown>;
+        near_match_suggestions?: Array<unknown>;
         exceptions?: Array<{code?: string}>;
         plain_english_summary?: string;
       };

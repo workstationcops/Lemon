@@ -23,6 +23,8 @@ from src.schema import (
     MAX_SAFE_MONEY,
     AmazonMTRRow,
     AmazonSettlementParseResult,
+    ChannelSalesRow,
+    ChannelSettlementParseResult,
     FlipkartSalesRow,
     FlipkartSettlementParseResult,
     GSPOutwardSupplyLine,
@@ -257,6 +259,37 @@ def rows_from_flipkart(rows: Sequence[FlipkartSalesRow]) -> list[MarketplaceSale
                 quantity=abs(row.quantity),
                 ship_from_state=(row.ship_from_state or "").strip(),
                 ship_to_state=(row.delivery_state or "").strip(),
+                buyer_gstin=(row.buyer_gstin or "").strip().upper(),
+                taxable_value=abs(row.taxable_value),
+                cgst=abs(row.cgst),
+                sgst=abs(row.sgst),
+                igst=abs(row.igst),
+                cess=abs(row.cess),
+            )
+        )
+    return converted
+
+
+def rows_from_channel_sales(
+    rows: Sequence[ChannelSalesRow],
+) -> list[MarketplaceSaleRow]:
+    """Convert Blinkit, Zepto, Meesho, or Nykaa rows into GSTR-1 MarketplaceSaleRow items."""
+    converted: list[MarketplaceSaleRow] = []
+    for row in rows:
+        converted.append(
+            MarketplaceSaleRow(
+                row_number=row.row_number,
+                seller_gstin=(row.seller_gstin or "").strip().upper(),
+                invoice_number=(row.invoice_number or "").strip(),
+                invoice_date=row.invoice_date,
+                is_return=bool(row.is_return),
+                credit_note_no=(row.credit_note_no or "").strip(),
+                credit_note_date=row.credit_note_date,
+                order_id=(row.order_id or row.po_number or "").strip(),
+                hsn_code=(row.hsn_code or "").strip(),
+                quantity=abs(row.quantity),
+                ship_from_state=(row.ship_from_state or "").strip(),
+                ship_to_state=(row.ship_to_state or "").strip(),
                 buyer_gstin=(row.buyer_gstin or "").strip().upper(),
                 taxable_value=abs(row.taxable_value),
                 cgst=abs(row.cgst),
@@ -878,7 +911,9 @@ def build_marketplace_gst_sales(
 
 
 def marketplace_payouts(
-    settlement: AmazonSettlementParseResult | FlipkartSettlementParseResult,
+    settlement: AmazonSettlementParseResult
+    | FlipkartSettlementParseResult
+    | ChannelSettlementParseResult,
 ) -> list[MarketplacePayout]:
     """The amounts a settlement file says were sent to the bank, one per transfer.
 
@@ -897,6 +932,20 @@ def marketplace_payouts(
                     settlement.net_payout_amount,
                 )
             )
+    elif isinstance(settlement, ChannelSettlementParseResult):
+        ch_totals: dict[str, Decimal] = {}
+        ch_paid_on: dict[str, date] = {}
+        for ch_row in settlement.rows:
+            ref = ch_row.utr_or_ref.strip().upper()
+            if not ref:
+                continue
+            ch_totals[ref] = ch_totals.get(ref, ZERO) + ch_row.net_payout_amount
+            if ch_row.payment_date is not None:
+                ch_paid_on[ref] = max(ch_row.payment_date, ch_paid_on.get(ref, ch_row.payment_date))
+        found.extend(
+            (settlement.channel.value, ref, ch_paid_on.get(ref), total)
+            for ref, total in ch_totals.items()
+        )
     else:
         totals: dict[str, Decimal] = {}
         paid_on: dict[str, date] = {}

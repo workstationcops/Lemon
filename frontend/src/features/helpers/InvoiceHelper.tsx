@@ -17,9 +17,11 @@ import type {BrandProfile} from '../../lib/types';
 import {ShownAnswer} from './HelperResult';
 import {
   cleanNumber,
+  invoiceMemoryKeys,
   isAboveZero,
   missingLine,
   nextInvoiceNumber,
+  NOT_IN_RETURN,
   numberStatus,
   totalReaches,
 } from './shared';
@@ -49,8 +51,6 @@ interface InvoiceHelperProps {
 const MAX_ROWS = 10;
 const ADDRESS_NEEDED_FROM = 50000;
 const SAMPLE_GSTIN = '27AABCL1234C1Z4';
-const NOT_IN_RETURN =
-  'This sale is not in your monthly return. Lemon reads sales from your Shopify, Amazon and Flipkart files. Enter it in Shopify too, or give this invoice to your CA.';
 
 const emptyRow = (id: number): InvoiceRow => ({
   id,
@@ -61,9 +61,7 @@ const emptyRow = (id: number): InvoiceRow => ({
 });
 
 export function InvoiceHelper({profile, isSampleMode, onOpenSetup}: InvoiceHelperProps) {
-  const brandKey = profile.brand_id || 'default';
-  const lastNumberKey = `lemon.invoice.last-number.${brandKey}`;
-  const addressKey = `lemon.invoice.address.${brandKey}`;
+  const {number: lastNumberKey, address: addressKey} = invoiceMemoryKeys(profile.brand_id);
   // The sample brand has example values and never reads or writes what a real brand typed.
   const remembered = (key: string) => (isSampleMode ? '' : window.localStorage.getItem(key) || '');
 

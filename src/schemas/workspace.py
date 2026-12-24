@@ -6,6 +6,7 @@ Floats are strictly forbidden in this module.
 
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 
 from src.schemas.common import EntityType, MAX_SAFE_MONEY, SafeEndState
@@ -16,7 +17,7 @@ from src.schemas.bills import (
     PurchaseBillResult,
     ReverseChargeKind,
 )
-from src.schemas.gstr2b import VendorWhatsAppNudge
+from src.schemas.gstr2b import GSTR2BNearMatchSuggestion, VendorWhatsAppNudge
 
 __all__ = [
     "CompanyRecord",
@@ -38,6 +39,7 @@ __all__ = [
     "BackupDownloadRequest",
     "WorkspaceBillSaveRequest",
     "WorkspaceBillApproveRequest",
+    "WorkspaceBulkApproveBillsRequest",
     "ChatAskRequest",
     "ChatAskResponse",
     "SecretUpdateRequest",
@@ -187,6 +189,7 @@ class WorkspaceGSTR2BSnapshot(BaseModel):
     unbooked_only_in_2b_itc: Decimal = Field(default=Decimal("0.00"))
     whatsapp_nudges: tuple[VendorWhatsAppNudge, ...] = ()
     late_bills: tuple[LateSupplierBill, ...] = ()
+    near_match_suggestions: tuple[GSTR2BNearMatchSuggestion, ...] = ()
     plain_english_summary: str = ""
     created_at: str = ""
     company_id: str = "default"
@@ -328,6 +331,10 @@ class WorkspaceBillApproveRequest(BaseModel):
     rcm_choice: ReverseChargeKind | None = None
     claim_credit: bool | None = None
     buyer_gstin_on_bill: bool | None = None
+    clear_choices: tuple[
+        Literal["founder_category", "rcm_choice", "buyer_gstin_on_bill"], ...
+    ] = ()
+    """Answers to take back, so Lemon decides again."""
     fx_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("100000.00"))
     fx_rate_source: str | None = None
     fx_rate_date: date | None = None
@@ -335,6 +342,13 @@ class WorkspaceBillApproveRequest(BaseModel):
     booking_date: date | None = Field(
         default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
+
+
+class WorkspaceBulkApproveBillsRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bill_ids: tuple[str, ...] = ()
+    company_id: str | None = None
 
 
 class ChatAskRequest(BaseModel):

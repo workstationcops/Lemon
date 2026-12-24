@@ -170,7 +170,16 @@ def founder_inbox_for(
             for month in gstr2b_months
             if month.return_period == ws.active_return_period
         ]
-    return build_founder_inbox(ws, sales_months=months, gstr2b_months=gstr2b_months)
+    nudge_logs = store.list_vendor_nudge_logs(
+        company_id=ws.active_company_id,
+        return_period=ws.active_return_period or "",
+    )
+    return build_founder_inbox(
+        ws,
+        sales_months=months,
+        gstr2b_months=gstr2b_months,
+        nudge_logs=nudge_logs,
+    )
 
 
 def month_page_state(

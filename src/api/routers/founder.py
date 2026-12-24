@@ -40,6 +40,7 @@ from src.ai.question_topics import (
     without_months,
     is_deadline_question,
 )
+from src.api.chat_actions import plan_chat_action
 from src.api.chat_facts import (
     collect_chat_facts,
     due_date,
@@ -520,6 +521,26 @@ def _execute_founder_assist(
             suggested_followups=DEFAULT_SUGGESTIONS[:3],
             pending_approval_count=ws.pending_approval_count,
         )
+
+    planned_action = plan_chat_action(
+        clean_q,
+        store=store,
+        ws=ws,
+        today=default_today_ist(),
+    )
+    if planned_action is not None:
+        _emit_step(
+            "action_plan",
+            "done" if planned_action.safe_end_state == SafeEndState.AUTO_VERIFIED else "warning",
+            "Prepared 1-click preview",
+            "Review and confirm below",
+        )
+        store.append_chat_exchange(
+            clean_q,
+            planned_action.reply,
+            mode=planned_action.mode,
+        )
+        return planned_action
 
     route = route_founder_intent(clean_q)
     advisory_text = _advisory_answer(clean_q)

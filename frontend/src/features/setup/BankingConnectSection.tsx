@@ -339,13 +339,13 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
     summary && summary !== latest?.result?.plain_english_summary ? summary : '';
 
   return (
-    <Card padding={4} variant="muted">
+    <Card id="banking" padding={4} variant="muted">
       <VStack gap={3}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
           <VStack gap={0.5}>
             <Heading level={4}>Bank statement</Heading>
             <Text type="supporting" color="secondary">
-              Upload a CSV from HDFC, ICICI, SBI, Axis, Kotak or IDFC FIRST. Lemon checks which
+              Upload a CSV or Excel (.xlsx) from HDFC, ICICI, SBI, Axis, Kotak or IDFC FIRST. Lemon checks which
               payouts and payments it knows.
             </Text>
           </VStack>
@@ -368,7 +368,7 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
             width={200}
           />
           <Button
-            label="Upload bank CSV"
+            label="Upload bank file"
             variant="secondary"
             size="sm"
             isLoading={isBusy}
@@ -386,7 +386,7 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
           <input
             ref={fileRef}
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             hidden
             onChange={(e) => {
               void handleBankCsv(e.target.files?.[0]);

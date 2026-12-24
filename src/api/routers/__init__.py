@@ -12,6 +12,8 @@ from src.api.routers.exports import router as exports_router
 from src.api.routers.filing import router as filing_router
 from src.api.routers.founder import router as founder_router
 from src.api.routers.gstr2b import router as gstr2b_router
+from src.api.routers.live_sync import router as live_sync_router
+from src.api.routers.productivity import router as productivity_router
 from src.api.routers.roc import router as roc_router
 from src.api.routers.sales import router as sales_router
 from src.api.routers.tds import router as tds_router
@@ -30,6 +32,8 @@ ALL_ROUTERS: tuple[APIRouter, ...] = (
     roc_router,
     browser_router,
     ai_settings_router,
+    live_sync_router,
+    productivity_router,
 )
 
 __all__ = ["ALL_ROUTERS"]

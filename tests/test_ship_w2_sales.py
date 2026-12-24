@@ -1313,8 +1313,8 @@ class TestW2MigrationV8(unittest.TestCase):
 
             store = WorkspaceStore(db)
             self.assertEqual(store.schema_version, LATEST_SCHEMA_VERSION)
-            self.assertEqual(LATEST_SCHEMA_VERSION, 9)
-            self.assertEqual(get_schema_version(db), 9)
+            self.assertGreaterEqual(LATEST_SCHEMA_VERSION, 9)
+            self.assertEqual(get_schema_version(db), LATEST_SCHEMA_VERSION)
             self.assertIsNotNone(store.last_migration_snapshot)
             assert store.last_migration_snapshot is not None
             self.assertEqual(get_schema_version(store.last_migration_snapshot), 7)
@@ -1343,7 +1343,7 @@ class TestW2MigrationV8(unittest.TestCase):
                 version_row = conn.execute(
                     "SELECT MAX(version) FROM schema_migrations"
                 ).fetchone()[0]
-                self.assertEqual(version_row, 9)
+                self.assertEqual(version_row, LATEST_SCHEMA_VERSION)
             finally:
                 conn.close()
 

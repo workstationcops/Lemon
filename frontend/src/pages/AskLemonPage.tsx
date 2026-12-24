@@ -48,6 +48,11 @@ const BrowserCopilotPanel = lazy(() =>
     default: m.BrowserCopilotPanel,
   })),
 );
+const ChatActionCards = lazy(() =>
+  import('../components/ChatActionCards').then((m) => ({
+    default: m.ChatActionCards,
+  })),
+);
 
 export interface AskTurn {
   id: string;
@@ -59,10 +64,13 @@ export interface AskTurn {
   cardData?: Record<string, unknown>;
   caDetails?: string;
   followups?: string[];
+  /** The question that made an action card, when the card itself was not kept. */
+  askAgain?: string;
 }
 
 interface AskLemonPageProps {
   profile: BrandProfile;
+  isSampleMode?: boolean;
   activeReturnPeriod: string;
   onChangeReturnPeriod: (period: string) => void;
   turns: AskTurn[];
@@ -70,6 +78,7 @@ interface AskLemonPageProps {
   onAsk: (question: string) => void;
   onDropFiles: (files: File[]) => void;
   onClearLocalChat: () => void;
+  onMutated?: () => Promise<void>;
   onJumpToNav: (dest: NavDestination) => void;
   onOpenFiling: () => void;
   onOpenHelper: (helper: HelperId) => void;
@@ -83,12 +92,14 @@ const ANSWER_COMPONENTS: MarkdownComponents = {
 
 export function AskLemonPage({
   profile,
+  isSampleMode = false,
   activeReturnPeriod,
   turns,
   isBusy,
   onAsk,
   onDropFiles,
   onClearLocalChat,
+  onMutated,
   onJumpToNav,
   onOpenFiling,
   onOpenHelper,
@@ -120,6 +131,26 @@ export function AskLemonPage({
     const data = turn.cardData || {};
     if (!type) {
       return null;
+    }
+
+    if (
+      type === 'action_approve_bills' ||
+      type === 'action_create_invoice' ||
+      type === 'action_whatsapp_reminders'
+    ) {
+      return (
+        <Suspense fallback={<RouteLoader label="Preparing action card…" />}>
+          <ChatActionCards
+            turnId={turn.id}
+            cardType={type}
+            cardData={data}
+            profile={profile}
+            isSampleMode={isSampleMode}
+            onMutated={onMutated ?? (async () => {})}
+            onJumpToNav={onJumpToNav}
+          />
+        </Suspense>
+      );
     }
 
     if (type === 'price_check') {
@@ -614,6 +645,17 @@ export function AskLemonPage({
                                 <Text>{turn.content}</Text>
                               ))}
                             {turn.role === 'assistant' && renderTurnCard(turn)}
+                            {turn.askAgain && (
+                              <HStack>
+                                <Button
+                                  label="Show the buttons again"
+                                  variant="secondary"
+                                  size="sm"
+                                  isDisabled={isBusy}
+                                  onClick={() => onAsk(turn.askAgain ?? '')}
+                                />
+                              </HStack>
+                            )}
                             {turn.role === 'assistant' && turn.caDetails && (
                               <CADetailsDisclosure details={turn.caDetails} />
                             )}
@@ -671,7 +713,8 @@ export function AskLemonPage({
             <input
               ref={fileRef}
               type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
+              multiple
+              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.xlsx,.xls,.json"
               hidden
               onChange={(e) => {
                 const list = e.target.files ? Array.from(e.target.files) : [];

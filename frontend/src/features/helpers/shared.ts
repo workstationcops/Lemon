@@ -65,3 +65,16 @@ export function missingLine(needs: Array<[boolean, string]>): string {
   const list = missing.length ? `${missing.join(', ')} and ${last}` : last;
   return `Still needed: ${list}.`;
 }
+
+/** An invoice made here is a document only. It never adds a sale to the books. */
+export const NOT_IN_RETURN =
+  'This sale is not in your monthly return. Lemon reads sales from your store and marketplace files. Enter it there too, or give this invoice to your CA.';
+
+/** Where the last invoice number and the business address of a brand are remembered. */
+export function invoiceMemoryKeys(brandId: string | undefined): {number: string; address: string} {
+  const brandKey = brandId || 'default';
+  return {
+    number: `lemon.invoice.last-number.${brandKey}`,
+    address: `lemon.invoice.address.${brandKey}`,
+  };
+}

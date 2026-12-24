@@ -22,6 +22,11 @@ __all__ = [
     "TDSVendorFYSummary",
     "Challan281Row",
     "TDSRegisterExportResult",
+    "TDSVendorOverviewRow",
+    "TDSPendBillCandidate",
+    "TDSOverviewResponse",
+    "TDSPrePayCheckRequest",
+    "TDSPrePayWarningResponse",
     "TDS_ACT_2025_EFFECTIVE_DATE",
     "tds_form_name",
     "tds_non_resident_form_text",
@@ -264,6 +269,7 @@ class TDSRegisterCreateRequest(BaseModel):
     dtaa_country: str = ""
     has_trc_and_form10f: bool = False
     apply_gst_rcm: bool = True
+    include_saved_bills: bool = False  # log this vendor's earlier saved bills first
 
 
 class TDSRegisterEntryRecord(BaseModel):
@@ -398,3 +404,111 @@ class TDSRegisterExportResult(BaseModel):
     form_144_csv: str = ""
     vendor_fy_totals: tuple[TDSVendorFYSummary, ...] = ()
     warnings: tuple[str, ...] = ()
+
+
+class TDSVendorOverviewRow(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    vendor_key: str
+    vendor_name: str
+    vendor_pan: str = ""
+    pan_missing: bool = False
+    threshold_bucket: str
+    section_label: str
+    financial_year: str
+    cumulative_taxable_inr: Decimal = Field(default=Decimal("0.00"))
+    cumulative_tds_deducted_inr: Decimal = Field(default=Decimal("0.00"))
+    entry_count: int = 0
+    last_invoice_date: str = ""
+    threshold_limit_inr: Decimal = Field(default=Decimal("0.00"))
+    threshold_period: str = "fy"  # "fy" | "monthly" | "single_or_fy" | "first_rupee" | "exempt"
+    threshold_basis_label: str = ""
+    headroom_inr: Decimal = Field(default=Decimal("0.00"))
+    utilization_pct: Decimal = Field(default=Decimal("0.00"))
+    warning_level: str = "safe"  # "safe" | "approaching" | "crossed" | "exempt"
+    warning_message: str = ""
+    unlogged_bill_count: int = 0  # saved bills counted here but not in the TDS register yet
+    unlogged_taxable_inr: Decimal = Field(default=Decimal("0.00"))
+
+
+class TDSPendBillCandidate(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bill_id: str
+    vendor_name: str
+    vendor_pan: str = ""
+    vendor_gstin: str = ""
+    invoice_no: str = ""
+    invoice_date: date | None = None
+    taxable_value: Decimal = Field(default=Decimal("0.00"))
+    suggested_section: TDSSection
+    deductee_type: TDSDeducteeType = TDSDeducteeType.COMPANY
+    reason: str = ""
+
+
+class TDSOverviewResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str
+    financial_year: str
+    quarter: str = ""
+    available_fys: tuple[str, ...] = ()
+    entity_type: EntityType
+    prior_fy_turnover_inr: Decimal = Field(default=Decimal("0.00"))
+    sole_prop_exempt: bool = False
+    vendor_rows: tuple[TDSVendorOverviewRow, ...] = ()
+    entries: tuple[TDSRegisterEntryRecord, ...] = ()
+    challan_281_rows: tuple[Challan281Row, ...] = ()
+    candidate_bills: tuple[TDSPendBillCandidate, ...] = ()
+    total_taxable_inr: Decimal = Field(default=Decimal("0.00"))
+    total_tds_payable_inr: Decimal = Field(default=Decimal("0.00"))
+    vendors_approaching_count: int = 0
+    vendors_crossed_count: int = 0
+    sec_206aa_count: int = 0
+    sec_195_review_count: int = 0
+
+
+class TDSPrePayCheckRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    company_id: str | None = None
+    section: TDSSection
+    vendor_name: str = Field(..., min_length=1, max_length=200)
+    vendor_pan: str = ""
+    vendor_gstin: str = ""
+    vendor_pan_available: bool = True
+    deductee_type: TDSDeducteeType = TDSDeducteeType.COMPANY
+    invoice_no: str = ""  # so the bill itself is not counted as an earlier one
+    invoice_date: date = Field(default_factory=default_today_ist, ge=date(2017, 7, 1), le=date(2100, 12, 31))
+    invoice_taxable_inr: Decimal = Field(..., gt=Decimal("0.00"), le=MAX_SAFE_MONEY)
+    gst_rate: Decimal = Field(default=Decimal("0.18"), ge=Decimal("0.00"), le=Decimal("0.40"))
+    vendor_kind: MetaTDSVendorKind | None = None
+    sec_195_treaty_rate: Decimal | None = Field(
+        default=None, ge=Decimal("0.00"), le=Decimal("0.40")
+    )
+
+
+class TDSPrePayWarningResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    vendor_name: str
+    section: TDSSection
+    financial_year: str
+    prior_fy_spend_inr: Decimal = Field(default=Decimal("0.00"))
+    prior_month_spend_inr: Decimal = Field(default=Decimal("0.00"))
+    prior_tds_deducted_inr: Decimal = Field(default=Decimal("0.00"))
+    new_fy_spend_inr: Decimal = Field(default=Decimal("0.00"))
+    threshold_limit_inr: Decimal = Field(default=Decimal("0.00"))
+    threshold_basis_label: str = ""
+    headroom_before_inr: Decimal = Field(default=Decimal("0.00"))
+    headroom_after_inr: Decimal = Field(default=Decimal("0.00"))
+    crosses_threshold_now: bool = False
+    already_above_threshold: bool = False
+    approaching_threshold: bool = False
+    warning_level: str = "safe"  # "safe" | "approaching" | "crossed" | "exempt"
+    warning_headline: str = ""
+    warning_detail: str = ""
+    saved_bill_count: int = 0  # earlier saved bills counted, not in the TDS register yet
+    saved_bills_inr: Decimal = Field(default=Decimal("0.00"))
+    missed_tds_inr: Decimal = Field(default=Decimal("0.00"))  # TDS that was due on those bills
+    calculation: TDSCheckResult

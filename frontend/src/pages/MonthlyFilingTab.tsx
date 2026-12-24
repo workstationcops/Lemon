@@ -20,12 +20,15 @@ import {DocumentTextIcon} from '@heroicons/react/24/outline';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
 import {
+  confirmGstr2bNearMatch,
   downloadCompleteCAAuditPack,
   getCreditChoices,
+  getLiveSyncStatus,
   getOpeningCreditLedger,
   prepareMonthlyFiling,
   saveCreditChoice,
   saveOpeningCreditLedger,
+  syncLiveMonth,
   triggerTextDownload,
 } from '../lib/api';
 import {downloadCaFile, TALLY_IMPORT_HINT, type CaFileFormat} from '../lib/caFiles';
@@ -43,6 +46,7 @@ import type {
   CreditChoice,
   CreditChoiceBill,
   CreditChoicesResponse,
+  LiveSyncStatusResponse,
   MonthOverview,
   NavDestination,
   UnifiedFilingPreparePayload,
@@ -56,6 +60,8 @@ interface MonthlyFilingTabProps {
   /** The selected month, or null while it loads. */
   month: MonthOverview | null;
   activeReturnPeriod: string;
+  requestedStep?: number | null;
+  onClearRequestedStep?: () => void;
   onJumpToNav: (dest: NavDestination) => void;
   onDropFiles: (files: File[]) => void;
   onMutated: () => Promise<void>;
@@ -171,6 +177,8 @@ export function MonthlyFilingTab({
   workspace,
   month,
   activeReturnPeriod,
+  requestedStep,
+  onClearRequestedStep,
   onJumpToNav,
   onDropFiles,
   onMutated,
@@ -179,12 +187,14 @@ export function MonthlyFilingTab({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const periodRef = useRef(activeReturnPeriod);
   periodRef.current = activeReturnPeriod;
+  const pendingAutoPrepareRef = useRef(false);
   const [activeStep, setActiveStep] = useState(0);
   const [step1Summary, setStep1Summary] = useState('');
   const [step2Summary, setStep2Summary] = useState('');
   const [credit, setCredit] = useState<CreditChoicesResponse | null>(null);
   const [creditError, setCreditError] = useState('');
   const [savingBillId, setSavingBillId] = useState('');
+  const [busyNearMatchKey, setBusyNearMatchKey] = useState('');
   const [compiledFiling, setCompiledFiling] = useState<UnifiedFilingPrepareResponse | null>(
     null,
   );
@@ -197,6 +207,35 @@ export function MonthlyFilingTab({
   const [openingCgst, setOpeningCgst] = useState('0.00');
   const [openingSgst, setOpeningSgst] = useState('0.00');
   const [openingLedgerDirty, setOpeningLedgerDirty] = useState(false);
+  const [liveSyncStatus, setLiveSyncStatus] = useState<LiveSyncStatusResponse | null>(null);
+  const [isLiveSyncing, setIsLiveSyncing] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getLiveSyncStatus().then((res) => {
+      if (!cancelled && res.ok) {
+        setLiveSyncStatus(res.data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [profile.brand_id]);
+
+  async function handleLiveSyncShortcut() {
+    setIsLiveSyncing(true);
+    const res = await syncLiveMonth({
+      return_period: activeReturnPeriod,
+      seller_state: profile.brand_state,
+    });
+    setIsLiveSyncing(false);
+    showToast({
+      body: res.data.plain_english_summary || res.error || 'Checked live store & payout accounts.',
+      type: res.safeEndState === 'hard_integrity_block' ? 'error' : 'info',
+      uniqueID: 'filing-live-sync',
+    });
+    await onMutated();
+  }
 
   const isSampleMode = workspace.seeded;
   const isCorp = isCorporateEntity(profile.entity_type);
@@ -213,11 +252,49 @@ export function MonthlyFilingTab({
     setStep1Summary('');
     setStep2Summary('');
     setConfirmStage(false);
-    setActiveStep(0);
+    setActiveStep(
+      requestedStep !== null && requestedStep !== undefined && requestedStep >= 0 && requestedStep <= 2
+        ? requestedStep
+        : 0,
+    );
     setNilReturnConfirmed(false);
     setCredit(null);
     setCreditError('');
   }, [activeReturnPeriod, profile.brand_id, workspace.seeded]);
+
+  useEffect(() => {
+    if (
+      requestedStep !== null &&
+      requestedStep !== undefined &&
+      requestedStep >= 0 &&
+      requestedStep <= 2
+    ) {
+      if (requestedStep === 2) {
+        pendingAutoPrepareRef.current = true;
+      }
+      setActiveStep(requestedStep);
+      onClearRequestedStep?.();
+    }
+  }, [requestedStep, onClearRequestedStep]);
+
+  useEffect(() => {
+    if (!pendingAutoPrepareRef.current || activeStep !== 2) {
+      return;
+    }
+    if (!activeGstin) {
+      pendingAutoPrepareRef.current = false;
+      return;
+    }
+    if (isLoading || compiledFiling) {
+      return;
+    }
+    pendingAutoPrepareRef.current = false;
+    void runPrepare({
+      sendOpening: false,
+      persistOpening: false,
+      normalizedOpening: null,
+    });
+  }, [activeStep, activeGstin, activeReturnPeriod, isLoading, compiledFiling]);
 
   useEffect(() => {
     setCompiledFiling(null);
@@ -610,7 +687,8 @@ export function MonthlyFilingTab({
       <input
         ref={fileRef}
         type="file"
-        accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
+        multiple
+        accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.xlsx,.xls,.json"
         hidden
         onChange={(e) => {
           const list = e.target.files ? Array.from(e.target.files) : [];
@@ -697,6 +775,14 @@ export function MonthlyFilingTab({
               <Text weight="medium">Month: {monthLabel}</Text>
 
               <HStack gap={2} wrap="wrap">
+                {liveSyncStatus?.any_connected && !liveSyncStatus.offline_mode && (
+                  <Button
+                    label={`Sync ${monthLabel} live (1 click)`}
+                    variant="secondary"
+                    isLoading={isLiveSyncing}
+                    onClick={() => void handleLiveSyncShortcut()}
+                  />
+                )}
                 {month && !hasSales && (
                   <Button
                     label="Upload sales or bills"
@@ -752,6 +838,96 @@ export function MonthlyFilingTab({
               )}
               {creditError && (
                 <Banner status="error" collapsible={false} title={creditError} />
+              )}
+              {(month?.workspace.latest_gstr2b_recon?.near_match_suggestions?.length ?? 0) > 0 && (
+                <VStack gap={2}>
+                  <Text weight="semibold">Are these the same invoice?</Text>
+                  <Text type="supporting" color="secondary">
+                    Confirming updates your saved bill&apos;s invoice number to match GSTR-2B and
+                    unlocks that GST credit immediately.
+                  </Text>
+                  <List density="compact" hasDividers>
+                    {(month?.workspace.latest_gstr2b_recon?.near_match_suggestions ?? []).map(
+                      (sug) => {
+                        const rowKey = `${sug.supplier_gstin}:${sug.books_invoice_no}:${sug.gstr2b_invoice_no}`;
+                        return (
+                          <ListItem
+                            key={rowKey}
+                            label={`${sug.supplier_name || sug.supplier_gstin}: Your bill "${sug.books_invoice_no}" vs Portal "${sug.gstr2b_invoice_no}"`}
+                            description={`${sug.reason} · Unlocks ${formatInr(sug.gstr2b_tax)} GST credit.`}
+                            endContent={
+                              <HStack gap={1.5}>
+                                <Button
+                                  label="Yes, same invoice"
+                                  variant="primary"
+                                  size="sm"
+                                  isLoading={busyNearMatchKey === rowKey}
+                                  isDisabled={busyNearMatchKey !== ''}
+                                  onClick={() => {
+                                    void (async () => {
+                                      setBusyNearMatchKey(rowKey);
+                                      const res = await confirmGstr2bNearMatch({
+                                        supplier_gstin: sug.supplier_gstin,
+                                        books_invoice_no: sug.books_invoice_no,
+                                        gstr2b_invoice_no: sug.gstr2b_invoice_no,
+                                        decision: 'confirm',
+                                        return_period: activeReturnPeriod,
+                                        company_id: profile.brand_id || undefined,
+                                      });
+                                      setBusyNearMatchKey('');
+                                      showToast({
+                                        body: res.ok
+                                          ? res.data.founder_approved === false
+                                            ? `Linked ${sug.gstr2b_invoice_no}. Approve the bill in To-Do to unlock its credit.`
+                                            : `Linked ${sug.gstr2b_invoice_no} and updated GST credit.`
+                                          : res.data.error || res.error || 'Could not confirm invoice match.',
+                                        type: res.ok ? 'info' : 'error',
+                                        uniqueID: `filing-nm-${rowKey}`,
+                                      });
+                                      if (res.ok) {
+                                        await onMutated();
+                                      }
+                                    })();
+                                  }}
+                                />
+                                <Button
+                                  label="No, keep separate"
+                                  variant="ghost"
+                                  size="sm"
+                                  isDisabled={busyNearMatchKey !== ''}
+                                  onClick={() => {
+                                    void (async () => {
+                                      setBusyNearMatchKey(rowKey);
+                                      const res = await confirmGstr2bNearMatch({
+                                        supplier_gstin: sug.supplier_gstin,
+                                        books_invoice_no: sug.books_invoice_no,
+                                        gstr2b_invoice_no: sug.gstr2b_invoice_no,
+                                        decision: 'dismiss',
+                                        return_period: activeReturnPeriod,
+                                        company_id: profile.brand_id || undefined,
+                                      });
+                                      setBusyNearMatchKey('');
+                                      showToast({
+                                        body: res.ok
+                                          ? 'Kept invoices separate — suggestion dismissed.'
+                                          : res.data.error || res.error || 'Could not dismiss invoice match.',
+                                        type: res.ok ? 'info' : 'error',
+                                        uniqueID: `filing-nm-dis-${rowKey}`,
+                                      });
+                                      if (res.ok) {
+                                        await onMutated();
+                                      }
+                                    })();
+                                  }}
+                                />
+                              </HStack>
+                            }
+                          />
+                        );
+                      },
+                    )}
+                  </List>
+                </VStack>
               )}
               {creditBills.length === 0 ? (
                 <EmptyState

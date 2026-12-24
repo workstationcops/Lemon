@@ -26,6 +26,7 @@ from src.engine.purchase_bills import (
     reconcile_purchase_bill_batch,
     verify_and_book_purchase_bill,
 )
+from src.engine.vendor_memory import apply_vendor_memory_to_draft
 from src.ingest.purchase_bills import (
     ALLOWED_UPLOAD_EXTS,
     ALLOWED_UPLOAD_MIMES,
@@ -316,6 +317,11 @@ def extract_purchase_bill_endpoint(payload: PurchaseBillExtractRequest) -> JSONR
         raw_text=raw_text,
         brand_gstin=payload.brand_gstin,
     )
+    matched_mem, _ = get_workspace_store().match_vendor_memory(
+        vendor_name=draft.vendor_name, vendor_gstin=draft.vendor_gstin
+    )
+    if matched_mem is not None:
+        draft = apply_vendor_memory_to_draft(draft, matched_mem)
     result = verify_and_book_purchase_bill(
         draft,
         brand_state=payload.brand_state,
@@ -412,6 +418,11 @@ async def upload_purchase_bill_endpoint(
             file_bytes=raw_bytes,
         )
     else:
+        matched_mem, _ = get_workspace_store().match_vendor_memory(
+            vendor_name=draft.vendor_name, vendor_gstin=draft.vendor_gstin
+        )
+        if matched_mem is not None:
+            draft = apply_vendor_memory_to_draft(draft, matched_mem)
         result = verify_and_book_purchase_bill(
             draft,
             brand_state=resolved_brand_state,

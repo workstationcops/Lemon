@@ -48,7 +48,7 @@ _PUT_IN = r"\b(?:upload|add|import|enter|attach|drop|put|load)\b"
 _CHANGE = r"\b(?:add|enter|change|update|edit|set(?!\s*off)|correct|put|switch\s+on|turn\s+on|enable|connect)\b"
 _UPLOAD_SALES = (
     'Open Money & Tax, then Monthly Filing, and press "Upload sales or bills". If that button is '
-    'not there, press "Add bill or CSV" in Money & Tax.'
+    'not there, press "Add bill or file" in Money & Tax.'
 )
 # (the verbs, the thing, the answer). The first thing named wins, so the exact ones come first.
 _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
@@ -78,7 +78,7 @@ _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
         (
             rf"{_PUT_IN}|\bconnect\b",
             r"\bbank\b",
-            'Open Setup, then Connected Accounts, and press "Upload bank CSV".',
+            'Open Setup, then Connected Accounts, and press "Upload bank file".',
         ),
         (
             _CHANGE,
@@ -104,15 +104,15 @@ _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
         (r"", r"back\s*-?\s*up|\brestore\b", 'Open Setup, then "Backup, Appearance & Sample".'),
         (
             _PUT_IN,
-            r"\b(?:amazon|flipkart|marketplace)\b",
-            'Open Setup, then Connected Accounts, and look for "Amazon and Flipkart".',
+            r"\b(?:amazon|flipkart|blinkit|zepto|meesho|nykaa|unicommerce|easyecom|marketplace)\b",
+            'Open Setup, then Connected Accounts, and look for "Marketplaces and invoice apps".',
         ),
         (_PUT_IN, r"\bshopify\b|\borders?\b|\bsales\b", _UPLOAD_SALES),
         (
             _PUT_IN,
             r"\b(?:bills?|invoices?)\b",
             'Press "Add bill or file" here in the chat, or open Money & Tax and press '
-            '"Add bill or CSV".',
+            '"Add bill or file".',
         ),
     )
 )

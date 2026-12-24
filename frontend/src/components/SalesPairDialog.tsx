@@ -4,8 +4,9 @@ import {Button} from '@astryxdesign/core/Button';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
-import {apiPost} from '../lib/api';
+import {apiPost, importExternalInvoices} from '../lib/api';
 import {formatInr, formatMonth, plainText} from '../lib/constants';
+import {readSpreadsheetAsCsv} from '../lib/fileRouter';
 import type {BrandProfile, WorkspaceSalesSaveResponse} from '../lib/types';
 import {AppDialog} from './AppDialog';
 
@@ -36,6 +37,8 @@ export function SalesPairDialog({
   const [shiprocketName, setShiprocketName] = useState('');
   const [razorpayCsv, setRazorpayCsv] = useState('');
   const [razorpayName, setRazorpayName] = useState('');
+  const [externalInvCsv, setExternalInvCsv] = useState('');
+  const [externalInvName, setExternalInvName] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
   const [canReplaceOldMonth, setCanReplaceOldMonth] = useState(false);
@@ -43,6 +46,7 @@ export function SalesPairDialog({
   const shopifyRef = useRef<HTMLInputElement | null>(null);
   const shiprocketRef = useRef<HTMLInputElement | null>(null);
   const razorpayRef = useRef<HTMLInputElement | null>(null);
+  const externalInvRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!initialSeed) {
@@ -62,11 +66,20 @@ export function SalesPairDialog({
     }
   }, [initialSeed]);
 
-  async function handleFilePick(slot: 'shopify' | 'shiprocket' | 'razorpay', file?: File) {
+  async function handleFilePick(
+    slot: 'shopify' | 'shiprocket' | 'razorpay' | 'external_inv',
+    file?: File,
+  ) {
     if (!file) {
       return;
     }
-    const text = await file.text();
+    const converted = await readSpreadsheetAsCsv(file);
+    if (!converted.ok) {
+      setError(converted.error || 'Could not read that spreadsheet.');
+      setCanReplaceOldMonth(false);
+      return;
+    }
+    const text = converted.csvText;
     setError('');
     setCanReplaceOldMonth(false);
     if (slot === 'shopify') {
@@ -75,9 +88,12 @@ export function SalesPairDialog({
     } else if (slot === 'shiprocket') {
       setShiprocketCsv(text);
       setShiprocketName(file.name);
-    } else {
+    } else if (slot === 'razorpay') {
       setRazorpayCsv(text);
       setRazorpayName(file.name);
+    } else {
+      setExternalInvCsv(text);
+      setExternalInvName(file.name);
     }
   }
 
@@ -96,6 +112,16 @@ export function SalesPairDialog({
       razorpay_csv: razorpayCsv,
       ...(replaceOldMonths ? {replace_old_months: true} : {}),
     });
+    let extNote = '';
+    if (externalInvCsv.trim() && res.data.summary) {
+      const extRes = await importExternalInvoices({
+        csv_text: externalInvCsv,
+        filename: externalInvName,
+      });
+      if (extRes.ok && extRes.data.plain_english_summary) {
+        extNote = ` ${plainText(extRes.data.plain_english_summary)}`;
+      }
+    }
     setIsSaving(false);
     const s = res.data.summary;
     if (!s && (!res.ok || res.error || res.safeEndState === 'hard_integrity_block')) {
@@ -125,7 +151,7 @@ export function SalesPairDialog({
       savedCount > 0 ? `${savedCount} order${savedCount === 1 ? '' : 's'}` : 'your orders';
     const savedNote = periodsText ? `Saved ${orders} in ${periodsText}. ` : '';
     const fallback = `Checked sales (${formatInr(s?.net_gst_sales_total)}) and bank payouts (${formatInr(s?.bank_received_total)}).`;
-    onCompleted(`${savedNote}${plainText(s?.plain_english_summary) || fallback}`);
+    onCompleted(`${savedNote}${plainText(s?.plain_english_summary) || fallback}${extNote}`);
     onClose();
   }
 
@@ -153,6 +179,14 @@ export function SalesPairDialog({
       fileName: razorpayName,
       isReady: Boolean(razorpayCsv),
       inputRef: razorpayRef,
+    },
+    {
+      kind: 'external_inv' as const,
+      title: '4. Invoice app file (Unicommerce / EasyEcom / GST app)',
+      hint: 'Optional — matches real invoice numbers 100%',
+      fileName: externalInvName,
+      isReady: Boolean(externalInvCsv),
+      inputRef: externalInvRef,
     },
   ];
 
@@ -195,7 +229,7 @@ export function SalesPairDialog({
             <input
               ref={row.inputRef}
               type="file"
-              accept=".csv,text/csv"
+              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               hidden
               onChange={(e) => void handleFilePick(row.kind, e.target.files?.[0])}
             />

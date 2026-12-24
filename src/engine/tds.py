@@ -22,6 +22,7 @@ import re
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
+from src.engine.gst import format_inr
 from src.schema import (
     MAX_SAFE_MONEY,
     EntityType,
@@ -31,9 +32,16 @@ from src.schema import (
     TDSCheckResult,
     TDSDeducteeType,
     TDSSection,
+    TDSVendorFYSummary,
     tds_statutory_regime_fields,
 )
-from src.schemas.tds import tds_form_name, tds_non_resident_form_text
+from src.schemas.tds import (
+    TDSPrePayCheckRequest,
+    TDSPrePayWarningResponse,
+    TDSVendorOverviewRow,
+    tds_form_name,
+    tds_non_resident_form_text,
+)
 
 ZERO = Decimal("0.00")
 PAISE = Decimal("0.01")
@@ -572,6 +580,9 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
         )
     gst_amt = _q(taxable * request.gst_rate)
     gross_invoice = _q(taxable + gst_amt)
+
+    def claim_note(words: str = "GST credit") -> str:
+        return f" and claim Rs {gst_amt} {words}" if gst_amt > ZERO else ""
     prior_fy = request.fy_cumulative_spend_inr
     prior_tds = request.prior_tds_deducted_inr
     prior_month = request.month_cumulative_spend_inr
@@ -663,7 +674,7 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             return _auto_result(
                 "Exempt u/s 194Q (Buyer prior-FY turnover <= Rs 10 Cr)",
                 "No TDS under Section 194Q: buyer's prior-FY turnover is <= Rs 10 Crore. "
-                f"Pay Rs {gross_invoice} and claim Rs {gst_amt} GST Input Tax Credit.",
+                f"Pay Rs {gross_invoice}{claim_note('GST Input Tax Credit')}.",
                 threshold_applied=SEC_194Q_LIMIT,
                 threshold_basis="exempt_buyer_turnover_le_10cr",
                 effective_rule_note="Sec 194Q applies only if buyer prior-FY turnover > Rs 10 Cr.",
@@ -834,7 +845,7 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             below_summary = (
                 f"Below Section 194C limit (this bill Rs {taxable} <= Rs 30,000 and yearly "
                 f"total Rs {new_fy_cum} <= Rs 1,00,000). No TDS due on this invoice yet — "
-                f"pay Rs {gross_invoice} and claim Rs {gst_amt} domestic GST credit."
+                f"pay Rs {gross_invoice}{claim_note('domestic GST credit')}."
             )
         elif section == TDSSection.SEC_194I_PLANT or section == TDSSection.SEC_194I_LAND:
             if request.invoice_date >= date(2025, 4, 1):
@@ -843,15 +854,13 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
                 )
                 below_summary = (
                     f"Below Section 194I monthly limit (this month Rs {new_month_cum} <= "
-                    f"Rs 50,000). No TDS due yet — pay Rs {gross_invoice} and claim "
-                    f"Rs {gst_amt} GST credit."
+                    f"Rs 50,000). No TDS due yet — pay Rs {gross_invoice}{claim_note()}."
                 )
             else:
                 below_section = "Below Sec 194I threshold (FY aggregate <= Rs 2,40,000)"
                 below_summary = (
                     f"Below Section 194I yearly limit (this FY Rs {new_fy_cum} <= "
-                    f"Rs 2,40,000). No TDS due yet — pay Rs {gross_invoice} and claim "
-                    f"Rs {gst_amt} GST credit."
+                    f"Rs 2,40,000). No TDS due yet — pay Rs {gross_invoice}{claim_note()}."
                 )
         else:
             below_section = (
@@ -861,7 +870,7 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
             below_summary = (
                 f"Below Section {section_code} threshold (aggregate Rs {new_fy_cum} <= "
                 f"Rs {threshold_applied}). No TDS due on this invoice yet — pay "
-                f"Rs {gross_invoice} and claim Rs {gst_amt} GST credit."
+                f"Rs {gross_invoice}{claim_note()}."
             )
         return _auto_result(
             below_section,
@@ -1094,3 +1103,409 @@ def calculate_tds(request: TDSCheckRequest) -> TDSCheckResult:
 def check_meta_ads_and_tds(request: TDSCheckRequest) -> TDSCheckResult:
     """Backward-compatible entrypoint delegating to the full multi-section TDS engine."""
     return calculate_tds(request)
+
+
+_APPROACHING_RATIO = Decimal("0.75")
+_BUCKET_LABELS: dict[str, str] = {
+    "194C": "Sec 194C (Contractors & Ads)",
+    "194O": "Sec 194O (E-Com Operator)",
+    "194H": "Sec 194H (Commission)",
+    "194J_TECH": "Sec 194J (Technical Fees)",
+    "194J_PROF": "Sec 194J (Professional Fees)",
+    "194J_DIRECTOR": "Sec 194J (Director Fees)",
+    "194I": "Sec 194I (Rent)",
+    "194Q": "Sec 194Q (Goods > ₹50L)",
+    "195": "Sec 195 (Foreign / DTAA)",
+    "UNSORTED": "Payment type not chosen yet",
+}
+_BUCKET_EXEMPT_SECTIONS = frozenset({"194C", "194H", "194J_TECH", "194J_PROF", "194J_DIRECTOR", "194I"})
+
+
+def section_for_threshold_bucket(bucket: str) -> TDSSection:
+    mapping = {
+        "194C": TDSSection.SEC_194C,
+        "194O": TDSSection.SEC_194O,
+        "194H": TDSSection.SEC_194H,
+        "194J_TECH": TDSSection.SEC_194J_TECH,
+        "194J_PROF": TDSSection.SEC_194J_PROF,
+        "194J_DIRECTOR": TDSSection.SEC_194J_DIRECTOR,
+        "194I": TDSSection.SEC_194I_LAND,
+        "194Q": TDSSection.SEC_194Q,
+        "195": TDSSection.SEC_195,
+    }
+    return mapping.get(bucket, TDSSection.SEC_194C)
+
+
+def vendor_threshold_profile(
+    bucket: str,
+    *,
+    entity_type: EntityType,
+    prior_fy_turnover_inr: Decimal,
+    on_date: date,
+    deductee_type: TDSDeducteeType = TDSDeducteeType.COMPANY,
+    pan_available: bool = True,
+) -> tuple[Decimal, str, str, bool]:
+    """Return (limit_inr, period_kind, basis_label, is_exempt) for a bucket on a date."""
+    if bucket == "UNSORTED":
+        return SEC_194C_SINGLE_LIMIT, "unsorted", "Choose what this payment is for", False
+    if bucket == "194Q" and prior_fy_turnover_inr <= TEN_CRORE_INR:
+        return SEC_194Q_LIMIT, "exempt", "Exempt (buyer turnover ≤ ₹10 Cr)", True
+    if bucket in _BUCKET_EXEMPT_SECTIONS and entity_type == EntityType.PROPRIETORSHIP and prior_fy_turnover_inr <= ONE_CRORE_INR:
+        return ZERO, "exempt", "Exempt (Sole Prop ≤ ₹1 Cr)", True
+    if bucket == "194C":
+        return SEC_194C_AGGREGATE_LIMIT, "single_or_fy", "₹30,000 single / ₹1,00,000 per FY", False
+    if bucket == "194O":
+        if deductee_type == TDSDeducteeType.INDIVIDUAL_HUF and pan_available:
+            return SEC_194O_INDIVIDUAL_LIMIT, "fy", "₹5,00,000 per FY (Ind/HUF)", False
+        return ZERO, "first_rupee", "From ₹1 (no threshold)", False
+    if bucket == "194H":
+        limit = SEC_194H_LIMIT_POST_2025 if on_date >= date(2025, 4, 1) else SEC_194H_LIMIT_PRE_2025
+        return limit, "fy", f"{format_inr(limit)} per FY", False
+    if bucket in {"194J_TECH", "194J_PROF"}:
+        limit = SEC_194J_LIMIT_POST_2025 if on_date >= date(2025, 4, 1) else SEC_194J_LIMIT_PRE_2025
+        return limit, "fy", f"{format_inr(limit)} per FY", False
+    if bucket == "194J_DIRECTOR":
+        return ZERO, "first_rupee", "From ₹1 (Director fees)", False
+    if bucket == "194I":
+        if on_date >= date(2025, 4, 1):
+            return SEC_194I_MONTHLY_LIMIT_2025, "monthly", "₹50,000 per month", False
+        return SEC_194I_FY_LIMIT_PRE_2025, "fy", "₹2,40,000 per FY", False
+    if bucket == "194Q":
+        return SEC_194Q_LIMIT, "fy", "₹50,00,000 per FY (>₹10 Cr buyer)", False
+    return ZERO, "first_rupee", "Foreign vendor (CA / DTAA review from ₹1)", False
+
+
+def summarize_vendor_threshold_row(
+    summary: TDSVendorFYSummary,
+    *,
+    entity_type: EntityType,
+    prior_fy_turnover_inr: Decimal,
+    on_date: date,
+    current_month_spend_inr: Decimal | None = None,
+    largest_bill_inr: Decimal = ZERO,
+    unlogged_bill_count: int = 0,
+    unlogged_taxable_inr: Decimal = ZERO,
+) -> TDSVendorOverviewRow:
+    """Enrich a FY vendor summary with exact Decimal legal limits, headroom, and warnings.
+
+    summary holds the whole year, saved bills included. unlogged_* says how much of it is
+    not in the TDS register yet.
+    """
+    pan_missing = not bool(summary.vendor_pan.strip())
+    pan_letter = summary.vendor_pan.strip().upper()[3:4]
+    deductee = (
+        TDSDeducteeType.FOREIGN_NON_RESIDENT
+        if summary.threshold_bucket == "195"
+        else TDSDeducteeType.INDIVIDUAL_HUF
+        if pan_letter in {"P", "H"}
+        else TDSDeducteeType.COMPANY
+    )
+    limit, period_kind, basis_label, is_exempt = vendor_threshold_profile(
+        summary.threshold_bucket,
+        entity_type=entity_type,
+        prior_fy_turnover_inr=prior_fy_turnover_inr,
+        on_date=on_date,
+        deductee_type=deductee,
+        pan_available=not pan_missing,
+    )
+    spend = (
+        _q(current_month_spend_inr)
+        if period_kind == "monthly" and current_month_spend_inr is not None
+        else _q(summary.cumulative_taxable_inr)
+    )
+    if is_exempt:
+        return TDSVendorOverviewRow(
+            vendor_key=summary.vendor_key,
+            vendor_name=summary.vendor_name,
+            vendor_pan=summary.vendor_pan,
+            pan_missing=pan_missing,
+            threshold_bucket=summary.threshold_bucket,
+            section_label=_BUCKET_LABELS.get(summary.threshold_bucket, f"Sec {summary.threshold_bucket}"),
+            financial_year=summary.financial_year,
+            cumulative_taxable_inr=_q(summary.cumulative_taxable_inr),
+            cumulative_tds_deducted_inr=_q(summary.cumulative_tds_deducted_inr),
+            entry_count=summary.entry_count,
+            last_invoice_date=summary.last_invoice_date,
+            threshold_limit_inr=limit,
+            threshold_period=period_kind,
+            threshold_basis_label=basis_label,
+            headroom_inr=ZERO,
+            utilization_pct=ZERO,
+            warning_level="exempt",
+            warning_message=basis_label,
+            unlogged_bill_count=unlogged_bill_count,
+            unlogged_taxable_inr=_q(unlogged_taxable_inr),
+        )
+
+    if limit > ZERO:
+        headroom = max(ZERO, _q(limit - spend))
+        util = min(Decimal("100.00"), _q((spend * HUNDRED) / limit))
+    else:
+        headroom = ZERO
+        util = Decimal("100.00") if spend > ZERO else ZERO
+
+    unsorted = summary.threshold_bucket == "UNSORTED"
+    over_limit = limit > ZERO and spend > limit
+    big_single_bill = (
+        summary.threshold_bucket == "194C" and largest_bill_inr > SEC_194C_SINGLE_LIMIT
+    )
+    crossed = (not unsorted) and (
+        summary.cumulative_tds_deducted_inr > ZERO
+        or over_limit
+        or big_single_bill
+        or (limit == ZERO and spend > ZERO)
+    )
+    approaching = (not crossed) and (
+        over_limit if unsorted else limit > ZERO and spend >= _q(limit * _APPROACHING_RATIO)
+    )
+    if unsorted:
+        headroom = ZERO
+        warning_level = "approaching" if approaching else "safe"
+        msg = (
+            "Tell Lemon what these payments are for. Contractors, fees and rent have TDS limits."
+        )
+    elif crossed:
+        warning_level = "crossed"
+        if summary.threshold_bucket == "195":
+            msg = "Foreign payment: deduct/review under Sec 195 + Form 144/27Q before remitting."
+        elif limit == ZERO:
+            msg = "TDS applies from ₹1 on every bill."
+        elif over_limit:
+            per = "monthly" if period_kind == "monthly" else "yearly"
+            msg = f"Crossed the {format_inr(limit)} {per} limit. Deduct TDS on every bill from this vendor."
+        elif big_single_bill:
+            msg = (
+                f"One bill was above {format_inr(SEC_194C_SINGLE_LIMIT)}, so TDS applies to that bill. "
+                f"{format_inr(headroom)} left before it applies to every bill."
+            )
+        else:
+            msg = f"TDS was already deducted for this vendor. {format_inr(headroom)} left on the limit."
+    elif approaching:
+        warning_level = "approaching"
+        msg = f"Close to the limit: only {format_inr(headroom)} left before TDS applies."
+    else:
+        warning_level = "safe"
+        if summary.threshold_bucket == "194C":
+            msg = (
+                f"{format_inr(headroom)} left this year. "
+                f"A single bill above {format_inr(SEC_194C_SINGLE_LIMIT)} also needs TDS."
+            )
+        else:
+            msg = f"{format_inr(headroom)} left before the TDS limit."
+    if unlogged_bill_count and crossed:
+        bills_word = "bill is" if unlogged_bill_count == 1 else "bills are"
+        msg = f"{msg} {unlogged_bill_count} saved {bills_word} not in the TDS register yet."
+
+    if pan_missing and summary.threshold_bucket not in {"195", "UNSORTED"}:
+        msg = f"{msg} No PAN saved: the TDS rate is much higher without it."
+
+    return TDSVendorOverviewRow(
+        vendor_key=summary.vendor_key,
+        vendor_name=summary.vendor_name,
+        vendor_pan=summary.vendor_pan,
+        pan_missing=pan_missing,
+        threshold_bucket=summary.threshold_bucket,
+        section_label=_BUCKET_LABELS.get(summary.threshold_bucket, f"Sec {summary.threshold_bucket}"),
+        financial_year=summary.financial_year,
+        cumulative_taxable_inr=_q(summary.cumulative_taxable_inr),
+        cumulative_tds_deducted_inr=_q(summary.cumulative_tds_deducted_inr),
+        entry_count=summary.entry_count,
+        last_invoice_date=summary.last_invoice_date,
+        threshold_limit_inr=limit,
+        threshold_period=period_kind,
+        threshold_basis_label=basis_label,
+        headroom_inr=headroom,
+        utilization_pct=util,
+        warning_level=warning_level,
+        warning_message=msg,
+        unlogged_bill_count=unlogged_bill_count,
+        unlogged_taxable_inr=_q(unlogged_taxable_inr),
+    )
+
+
+def pre_pay_tds_calculation(
+    request: TDSPrePayCheckRequest,
+    *,
+    entity_type: EntityType,
+    prior_fy_turnover_inr: Decimal,
+    prior_fy_spend_inr: Decimal,
+    prior_tds_deducted_inr: Decimal,
+    prior_month_spend_inr: Decimal,
+    prior_month_tds_deducted_inr: Decimal,
+    prior_194i_plant_spend_inr: Decimal,
+    prior_194i_land_spend_inr: Decimal,
+) -> TDSCheckResult:
+    """TDS on one payment, given what the vendor was billed and what was deducted before it."""
+    vendor_kind = request.vendor_kind
+    if vendor_kind is None:
+        vlow = request.vendor_name.strip().lower()
+        if request.section == TDSSection.SEC_195:
+            vendor_kind = MetaTDSVendorKind.FOREIGN_SAAS
+        elif request.section == TDSSection.SEC_194C and (
+            "meta india" in vlow or "facebook india" in vlow
+        ):
+            vendor_kind = MetaTDSVendorKind.META_INDIA
+        else:
+            vendor_kind = MetaTDSVendorKind.DOMESTIC_AGENCY
+    calc_req = TDSCheckRequest(
+        entity_type=entity_type,
+        prior_fy_turnover_inr=prior_fy_turnover_inr,
+        vendor_kind=vendor_kind,
+        vendor_name=request.vendor_name,
+        vendor_pan=request.vendor_pan,
+        vendor_gstin=request.vendor_gstin,
+        vendor_pan_available=request.vendor_pan_available,
+        section=request.section,
+        deductee_type=request.deductee_type,
+        invoice_no="",
+        invoice_date=request.invoice_date,
+        invoice_taxable_inr=request.invoice_taxable_inr,
+        fy_cumulative_spend_inr=prior_fy_spend_inr,
+        prior_tds_deducted_inr=prior_tds_deducted_inr,
+        month_cumulative_spend_inr=prior_month_spend_inr,
+        prior_month_tds_deducted_inr=prior_month_tds_deducted_inr,
+        prior_194i_plant_spend_inr=prior_194i_plant_spend_inr,
+        prior_194i_land_spend_inr=prior_194i_land_spend_inr,
+        gst_rate=request.gst_rate,
+        sec_195_treaty_rate=request.sec_195_treaty_rate,
+    )
+    return calculate_tds(calc_req)
+
+
+def build_tds_pre_pay_warning(
+    request: TDSPrePayCheckRequest,
+    *,
+    entity_type: EntityType,
+    prior_fy_turnover_inr: Decimal,
+    prior_fy_spend_inr: Decimal,
+    prior_tds_deducted_inr: Decimal,
+    prior_month_spend_inr: Decimal,
+    prior_month_tds_deducted_inr: Decimal,
+    prior_194i_plant_spend_inr: Decimal,
+    prior_194i_land_spend_inr: Decimal,
+    saved_bill_count: int = 0,
+    saved_bills_inr: Decimal = ZERO,
+    missed_tds_inr: Decimal = ZERO,
+) -> TDSPrePayWarningResponse:
+    """Evaluate a prospective vendor payment against real prior spend and return pre-pay warnings."""
+    calc = pre_pay_tds_calculation(
+        request,
+        entity_type=entity_type,
+        prior_fy_turnover_inr=prior_fy_turnover_inr,
+        prior_fy_spend_inr=prior_fy_spend_inr,
+        prior_tds_deducted_inr=prior_tds_deducted_inr,
+        prior_month_spend_inr=prior_month_spend_inr,
+        prior_month_tds_deducted_inr=prior_month_tds_deducted_inr,
+        prior_194i_plant_spend_inr=prior_194i_plant_spend_inr,
+        prior_194i_land_spend_inr=prior_194i_land_spend_inr,
+    )
+    bucket = threshold_bucket_for_section(request.section)
+    limit, period_kind, basis_label, is_exempt = vendor_threshold_profile(
+        bucket,
+        entity_type=entity_type,
+        prior_fy_turnover_inr=prior_fy_turnover_inr,
+        on_date=request.invoice_date,
+        deductee_type=request.deductee_type,
+        pan_available=request.vendor_pan_available,
+    )
+    spend_before = prior_month_spend_inr if period_kind == "monthly" else prior_fy_spend_inr
+    spend_after = (
+        calc.new_month_cumulative_spend_inr
+        if period_kind == "monthly"
+        else calc.new_fy_cumulative_spend_inr
+    )
+    headroom_before = max(ZERO, _q(limit - spend_before)) if (limit > ZERO and not is_exempt) else ZERO
+    headroom_after = max(ZERO, _q(limit - spend_after)) if (limit > ZERO and not is_exempt) else ZERO
+    already_above = (not is_exempt) and limit > ZERO and spend_before > limit
+    crosses_now = bool(calc.tds_applicable or calc.sec_195_dtaa_review_required) and (not already_above)
+    approaching = (
+        (not is_exempt)
+        and (not calc.tds_applicable)
+        and (not calc.sec_195_dtaa_review_required)
+        and limit > ZERO
+        and spend_after >= _q(limit * _APPROACHING_RATIO)
+    )
+
+    if is_exempt:
+        level = "exempt"
+        headline = f"No TDS required ({basis_label})"
+        detail = calc.plain_english_summary
+    elif calc.sec_195_dtaa_review_required:
+        level = "crossed"
+        headline = "Check DTAA & Form 144 / 15CA before paying this foreign vendor"
+        detail = calc.plain_english_summary
+    elif calc.tds_applicable and already_above:
+        level = "crossed"
+        headline = f"Deduct {format_inr(calc.total_tds_payable)} TDS before paying {request.vendor_name}"
+        detail = (
+            f"{request.vendor_name} already passed the {basis_label} limit (earlier bills {format_inr(spend_before)}). "
+            f"Pay {format_inr(calc.net_payable_to_vendor)} to the vendor and deposit {format_inr(calc.total_tds_payable)} TDS."
+        )
+    elif calc.tds_applicable:
+        level = "crossed"
+        catchup_note = (
+            f" (includes {format_inr(calc.prior_spend_catchup_tds)} TDS missed on {format_inr(prior_fy_spend_inr)} of earlier bills)"
+            if calc.prior_spend_catchup_tds > ZERO
+            else ""
+        )
+        headline = f"This payment crosses the TDS limit: deduct {format_inr(calc.total_tds_payable)} before paying"
+        detail = (
+            f"This bill brings {request.vendor_name} to {format_inr(spend_after)} (limit: {basis_label}){catchup_note}. "
+            f"Pay {format_inr(calc.net_payable_to_vendor)} to the vendor and keep {format_inr(calc.total_tds_payable)} for Challan 281."
+        )
+    elif approaching:
+        level = "approaching"
+        headline = f"Close to the limit: only {format_inr(headroom_after)} left after this payment"
+        detail = (
+            f"Total with {request.vendor_name} reaches {format_inr(spend_after)} (limit: {basis_label}). "
+            "No TDS is due on this bill yet. The next bill that goes past the limit needs TDS, and the earlier bills may need it too."
+        )
+    else:
+        level = "safe"
+        headline = f"No TDS due on this payment ({basis_label})"
+        detail = calc.plain_english_summary
+    if saved_bill_count and not is_exempt:
+        saved_word = "saved bill" if saved_bill_count == 1 else "saved bills"
+        detail = (
+            f"{detail} This counts {saved_bill_count} earlier {saved_word} "
+            f"({format_inr(saved_bills_inr)}) not in the TDS register yet."
+        )
+        if missed_tds_inr > ZERO:
+            level = "crossed"
+            headline = f"{headline}. {format_inr(missed_tds_inr)} more was due on earlier bills"
+            detail = (
+                f"{detail} TDS of {format_inr(missed_tds_inr)} was due on them. "
+                "Record this payment with the earlier bills, then deposit both amounts."
+            )
+
+    gst_on_top = calc.gst_forward_charge_18
+    gst_is_a_guess = "gst_rate" not in request.model_fields_set and gst_on_top > ZERO
+    if gst_is_a_guess:
+        detail = (
+            f"{detail} This counts {format_inr(gst_on_top)} GST on top. If the bill has no GST, "
+            f"pay {format_inr(calc.net_payable_to_vendor - gst_on_top)}."
+        )
+
+    return TDSPrePayWarningResponse(
+        vendor_name=request.vendor_name,
+        section=request.section,
+        financial_year=indian_fy_for_date(request.invoice_date),
+        prior_fy_spend_inr=_q(prior_fy_spend_inr),
+        prior_month_spend_inr=_q(prior_month_spend_inr),
+        prior_tds_deducted_inr=_q(prior_tds_deducted_inr),
+        new_fy_spend_inr=_q(calc.new_fy_cumulative_spend_inr),
+        threshold_limit_inr=_q(limit),
+        threshold_basis_label=basis_label,
+        headroom_before_inr=headroom_before,
+        headroom_after_inr=headroom_after,
+        crosses_threshold_now=crosses_now,
+        already_above_threshold=already_above,
+        approaching_threshold=approaching,
+        warning_level=level,
+        warning_headline=headline,
+        warning_detail=detail,
+        saved_bill_count=saved_bill_count,
+        saved_bills_inr=_q(saved_bills_inr),
+        missed_tds_inr=_q(missed_tds_inr),
+        calculation=calc,
+    )

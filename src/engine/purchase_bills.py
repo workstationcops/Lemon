@@ -1592,3 +1592,71 @@ def reconcile_purchase_bill_batch(
         vouchers=tuple(ledger.vouchers),
         trial_balance=ledger.trial_balance(),
     )
+
+
+SAFE_BULK_CONFIRM_CODES: frozenset[str] = frozenset(
+    {"UNREGISTERED_VENDOR_NO_ITC", "LOW_EXTRACTION_CONFIDENCE"}
+)
+MIN_BULK_APPROVE_CONFIDENCE = Decimal("0.70")
+
+
+def is_clean_bill_for_bulk_approval(
+    draft: PurchaseBillDraft,
+    result: PurchaseBillResult,
+    *,
+    brand_state: str,
+    brand_gstin: str,
+    booking_date: date | None = None,
+) -> tuple[bool, str]:
+    """Return (True, '') only when a held bill is safe to approve in a confirmed bulk batch.
+
+    Strictly rejects blocked bills, broken math, invalid/missing GSTIN when tax is charged,
+    RCM bills, Sec 17(5) meal/personal blocks, missing/smudged fields, foreign bills without
+    a confirmed rate, unusual GST slabs, prompt-injection cues, very low confidence (<0.70),
+    and any bill whose approved dry-run does not reach AUTO_VERIFIED.
+    """
+    if result.safe_end_state != SafeEndState.NEEDS_REVIEW:
+        return False, "Bill is not waiting for a simple approval."
+    if result.total_amount <= ZERO:
+        return False, "Bill total must be greater than zero."
+    if not draft.vendor_name.strip():
+        return False, "Supplier name is missing."
+    inv = draft.invoice_no.strip()
+    if not inv or "?" in inv or "UNCLEAR" in inv.upper():
+        return False, "Invoice number is missing or unclear."
+    if draft.invoice_date is None:
+        return False, "Invoice date is missing."
+    if draft.ai_note.strip():
+        return False, "Lemon had a note while reading this bill; please review it individually."
+    if draft.extractor_mode in {"gemini_error_fallback", "offline_vision_stub", "empty_input"}:
+        return False, "This bill was not read cleanly by AI and needs individual review."
+    if result.sec_17_5_blocked:
+        return False, "Blocked meal or personal expense needs individual review."
+    if result.is_rcm:
+        return False, "Reverse-charge bills need individual review."
+    if draft.tax_classifier_needs_review:
+        return False, "Tax category needs individual confirmation."
+    if "injection" in draft.tax_classifier_reason.lower():
+        return False, "Suspicious document text needs individual review."
+    cur = (draft.currency or "INR").strip().upper()
+    if cur not in {"", "INR"} and (draft.fx_rate <= ZERO or not draft.fx_rate_source.strip()):
+        return False, "Foreign currency bill needs a confirmed exchange rate."
+    if draft.confidence < MIN_BULK_APPROVE_CONFIDENCE:
+        return False, "Scan confidence is too low for bulk approval."
+
+    for exc in result.exceptions:
+        if exc.code not in SAFE_BULK_CONFIRM_CODES:
+            return False, f"Needs individual review ({exc.code})."
+
+    approved_draft = draft.model_copy(update={"founder_approved": True})
+    dry_run = verify_and_book_purchase_bill(
+        approved_draft,
+        brand_state=brand_state,
+        brand_gstin=brand_gstin,
+        booking_date=booking_date,
+        _skip_ledger_post=True,
+    )
+    if dry_run.safe_end_state != SafeEndState.AUTO_VERIFIED:
+        return False, "Bill still needs manual edits before it can be saved cleanly."
+    return True, ""
+

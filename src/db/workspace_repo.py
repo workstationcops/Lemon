@@ -346,6 +346,10 @@ class WorkspaceRepository:
                 "DELETE FROM tds_vendor_fy_totals WHERE company_id = ?",
                 "DELETE FROM sales_order_fixes WHERE company_id = ?",
                 "DELETE FROM sales_credit_note_numbers WHERE company_id = ?",
+                "DELETE FROM sales_invoice_mappings WHERE company_id = ?",
+                "DELETE FROM vendor_memory WHERE company_id = ?",
+                "DELETE FROM vendor_nudge_log WHERE company_id = ?",
+                "DELETE FROM deadline_nudge_dismissals WHERE company_id = ?",
             ):
                 conn.execute(sql, (cid,))
             self._db._set_sample_mode(conn, False, company_id=cid)
@@ -525,6 +529,10 @@ class WorkspaceRepository:
             "DELETE FROM sales_settlements WHERE company_id = ?",
             "DELETE FROM bank_recon_runs WHERE company_id = ?",
             "DELETE FROM marketplace_sales_runs WHERE company_id = ?",
+            "DELETE FROM sales_invoice_mappings WHERE company_id = ?",
+            "DELETE FROM vendor_memory WHERE company_id = ?",
+            "DELETE FROM vendor_nudge_log WHERE company_id = ?",
+            "DELETE FROM deadline_nudge_dismissals WHERE company_id = ?",
         ):
             conn.execute(sql, (cid,))
 
@@ -1077,6 +1085,10 @@ class WorkspaceRepository:
             "marketplace_sales_runs": "SELECT COUNT(*) FROM marketplace_sales_runs",
             "sales_order_fixes": "SELECT COUNT(*) FROM sales_order_fixes",
             "sales_credit_note_numbers": "SELECT COUNT(*) FROM sales_credit_note_numbers",
+            "sales_invoice_mappings": "SELECT COUNT(*) FROM sales_invoice_mappings",
+            "vendor_memory": "SELECT COUNT(*) FROM vendor_memory",
+            "vendor_nudge_log": "SELECT COUNT(*) FROM vendor_nudge_log",
+            "deadline_nudge_dismissals": "SELECT COUNT(*) FROM deadline_nudge_dismissals",
         }
         counts: dict[str, int] = {}
         for table, sql in count_queries.items():

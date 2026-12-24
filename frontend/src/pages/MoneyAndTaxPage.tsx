@@ -1,7 +1,8 @@
-import {Suspense, lazy, useEffect, useRef, useState} from 'react';
+import {Suspense, lazy, useEffect, useMemo, useRef, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Drawer} from '@astryxdesign/core/Drawer';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Grid} from '@astryxdesign/core/Grid';
@@ -13,6 +14,7 @@ import {
   LayoutHeader,
   VStack,
 } from '@astryxdesign/core/Layout';
+import {List, ListItem} from '@astryxdesign/core/List';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Selector} from '@astryxdesign/core/Selector';
@@ -23,30 +25,68 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
 import {DocumentTextIcon} from '@heroicons/react/24/outline';
+import {
+  BillEditForm,
+  billFieldsFromDraft,
+  buildBillApproveBody,
+  emptyBillEditFields,
+} from '../components/BillEditForm';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
-import {apiDelete, apiPost, loadMonthOverview} from '../lib/api';
-import {addMoneyStrings, formatDay, formatInr, formatMonth, monthOptions} from '../lib/constants';
+import {
+  apiDelete,
+  apiPost,
+  getBillHistory,
+  getMonthlyDashboard,
+  loadMonthOverview,
+  lookupFxRate,
+} from '../lib/api';
+import {
+  addMoneyStrings,
+  formatDay,
+  formatInr,
+  formatMonth,
+  monthOptions,
+  plainText,
+} from '../lib/constants';
+import {ACCEPTED_UPLOAD_EXTENSIONS} from '../lib/folderIntake';
 import {channelLabel} from '../lib/marketplaces';
-import type {
-  FounderInboxResponse,
-  HelperId,
-  MoneyTab,
-  MonthOverview,
-  NavDestination,
-  SetupSection,
-  StoredPurchaseBill,
-  WorkspaceStateResponse,
+import {
+  SETUP_ANCHOR_KEY,
+  type BillHistoryEvent,
+  type FounderInboxResponse,
+  type FxQuoteResponse,
+  type HelperId,
+  type MoneyTab,
+  type MonthOverview,
+  type MonthlyCloseStep,
+  type MonthlyDashboardResponse,
+  type NavDestination,
+  type SetupSection,
+  type StoredPurchaseBill,
+  type WorkspaceStateResponse,
 } from '../lib/types';
 
 const MonthlyFilingTab = lazy(() =>
   import('./MonthlyFilingTab').then((m) => ({default: m.MonthlyFilingTab})),
 );
+const TDSTab = lazy(() =>
+  import('./TDSTab').then((m) => ({default: m.TDSTab})),
+);
 const HelpersTab = lazy(() =>
   import('./HelpersTab').then((m) => ({default: m.HelpersTab})),
 );
+const MonthlyCloseBar = lazy(() =>
+  import('../components/MonthlyCloseBar').then((m) => ({default: m.MonthlyCloseBar})),
+);
+const CashDashboardSection = lazy(() =>
+  import('../components/CashDashboardSection').then((m) => ({default: m.CashDashboardSection})),
+);
 const BillDocumentViewer = lazy(() =>
   import('../components/BillDocumentViewer').then((m) => ({default: m.BillDocumentViewer})),
+);
+const ManualBillDialog = lazy(() =>
+  import('../components/ManualBillDialog').then((m) => ({default: m.ManualBillDialog})),
 );
 
 interface MoneyAndTaxPageProps {
@@ -80,53 +120,231 @@ export function MoneyAndTaxPage({
 }: MoneyAndTaxPageProps) {
   const showToast = useToast();
   const [selectedBill, setSelectedBill] = useState<StoredPurchaseBill | null>(null);
-  const [billInvoiceDraft, setBillInvoiceDraft] = useState('');
+  const [isEditingBill, setIsEditingBill] = useState(false);
+  const [billEditFields, setBillEditFields] = useState<Record<string, string>>(() =>
+    emptyBillEditFields(),
+  );
+  const [billEditError, setBillEditError] = useState('');
+  const [liveFxQuote, setLiveFxQuote] = useState<FxQuoteResponse | null>(null);
+  const fxRequestRef = useRef(0);
+  const [billHistory, setBillHistory] = useState<BillHistoryEvent[]>([]);
+  const [billHistoryLoading, setBillHistoryLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [loadedMonth, setLoadedMonth] = useState<MonthOverview | null>(null);
   const [monthError, setMonthError] = useState('');
+  const [manualBillOpen, setManualBillOpen] = useState(false);
+  const [billSearch, setBillSearch] = useState('');
+  const [billStatusFilter, setBillStatusFilter] = useState('all');
+  const [billVendorFilter, setBillVendorFilter] = useState('all');
+  const [billScope, setBillScope] = useState<'selected_month' | 'all_months'>('selected_month');
+  const [dashboard, setDashboard] = useState<MonthlyDashboardResponse | null>(null);
+  const [requestedFilingStep, setRequestedFilingStep] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const folderRef = useRef<HTMLInputElement | null>(null);
 
   // `workspace` is a new object after every change, so the month is read again then too.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const res = await loadMonthOverview(activeReturnPeriod);
+      const [overviewRes, dashRes] = await Promise.all([
+        loadMonthOverview(activeReturnPeriod),
+        getMonthlyDashboard(activeReturnPeriod, workspace.active_company_id || undefined),
+      ]);
       if (cancelled) {
         return;
       }
-      setLoadedMonth(res.month);
-      setMonthError(res.error);
+      setLoadedMonth(overviewRes.month);
+      setMonthError(overviewRes.error);
+      if (dashRes.ok) {
+        setDashboard(dashRes.data);
+      }
     })();
     return () => {
       cancelled = true;
     };
   }, [activeReturnPeriod, workspace]);
 
+  function handleSelectCloseStep(step: MonthlyCloseStep) {
+    if (step.action_target === 'todo') {
+      onJumpToNav('todo');
+      return;
+    }
+    if (step.action_target === 'setup_banking') {
+      window.sessionStorage.setItem(SETUP_ANCHOR_KEY, 'banking');
+      onOpenSetup('connections');
+      return;
+    }
+    if (step.action_target === 'setup_marketplaces') {
+      window.sessionStorage.setItem(SETUP_ANCHOR_KEY, 'marketplaces');
+      onOpenSetup('connections');
+      return;
+    }
+    if (step.action_target === 'setup_ca') {
+      onOpenSetup('ca');
+      return;
+    }
+    if (step.action_target === 'filing_step2') {
+      setRequestedFilingStep(1);
+      onChangeTab('filing');
+      return;
+    }
+    if (step.action_target === 'filing_step3') {
+      setRequestedFilingStep(2);
+      onChangeTab('filing');
+      return;
+    }
+    onChangeTab('this_month');
+  }
+
   const month = loadedMonth?.period === activeReturnPeriod ? loadedMonth : null;
   const monthLabel = formatMonth(activeReturnPeriod);
   const monthSales = month?.workspace.latest_sales_recon ?? null;
   type BillTableRow = {bill_id: string; bill: StoredPurchaseBill};
-  const billRows: BillTableRow[] = month
-    ? [...month.workspace.pending_bills, ...month.workspace.verified_bills].map((bill) => ({
-        bill_id: bill.bill_id,
-        bill,
-      }))
-    : [];
 
-  function openBillDetail(bill: StoredPurchaseBill) {
-    setSelectedBill(bill);
-    setBillInvoiceDraft(bill.draft.invoice_no || '');
+  const baseBills: StoredPurchaseBill[] = useMemo(() => {
+    if (billScope === 'all_months') {
+      return [...workspace.pending_bills, ...workspace.verified_bills];
+    }
+    return month ? [...month.workspace.pending_bills, ...month.workspace.verified_bills] : [];
+  }, [billScope, month, workspace.pending_bills, workspace.verified_bills]);
+
+  const vendorOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const bill of baseBills) {
+      const name = (bill.result.vendor_name || '').trim();
+      if (name) names.add(name);
+    }
+    return [
+      {value: 'all', label: 'All suppliers'},
+      ...Array.from(names)
+        .sort((a, b) => a.localeCompare(b))
+        .map((name) => ({value: name, label: name})),
+    ];
+  }, [baseBills]);
+
+  const billRows: BillTableRow[] = useMemo(() => {
+    const q = billSearch.trim().toLowerCase();
+    return baseBills
+      .filter((bill) => {
+        if (billStatusFilter === 'ready' && bill.result.safe_end_state !== 'auto_verified') {
+          return false;
+        }
+        if (
+          billStatusFilter === 'needs_check' &&
+          (bill.result.safe_end_state !== 'needs_review' || bill.result.sec_17_5_blocked)
+        ) {
+          return false;
+        }
+        if (billStatusFilter === 'normal_expense' && !bill.result.sec_17_5_blocked) {
+          return false;
+        }
+        if (
+          billStatusFilter === 'blocked' &&
+          bill.result.safe_end_state !== 'hard_integrity_block'
+        ) {
+          return false;
+        }
+        if (billVendorFilter !== 'all' && (bill.result.vendor_name || '').trim() !== billVendorFilter) {
+          return false;
+        }
+        if (q) {
+          const hay = [
+            bill.result.vendor_name,
+            bill.draft.invoice_no,
+            bill.result.vendor_gstin,
+            bill.result.total_amount,
+            bill.draft.description,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .map((bill) => ({bill_id: bill.bill_id, bill}));
+  }, [baseBills, billSearch, billStatusFilter, billVendorFilter]);
+
+  const hasActiveBillFilters =
+    billSearch.trim() !== '' ||
+    billStatusFilter !== 'all' ||
+    billVendorFilter !== 'all' ||
+    billScope !== 'selected_month';
+
+  function formatHistoryTimestamp(iso: string): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
   }
 
-  async function approveSelectedBill() {
+  function historyActionLabel(action: string): string {
+    if (action === 'bill_saved') return 'Added';
+    if (action === 'bill_approved') return 'Approved';
+    if (action === 'bill_edited') return 'Edited';
+    if (action === 'bill_bulk_approved') return 'Approved in bulk';
+    if (action === 'bill_updated_still_held') return 'Edited, still needs a check';
+    const words = action.replace(/^bill_/, '').replace(/_/g, ' ');
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+
+  function openBillDetail(bill: StoredPurchaseBill) {
+    fxRequestRef.current += 1;
+    setLiveFxQuote(null);
+    setSelectedBill(bill);
+    setBillEditFields(billFieldsFromDraft(bill.draft));
+    setBillEditError('');
+    setIsEditingBill(bill.result.safe_end_state !== 'auto_verified');
+    setBillHistory([]);
+    setBillHistoryLoading(true);
+    void getBillHistory(bill.bill_id).then((res) => {
+      setBillHistoryLoading(false);
+      if (res.ok && Array.isArray(res.data.events)) {
+        setBillHistory(res.data.events);
+      }
+    });
+  }
+
+  async function handleBillCurrencyChange(cur: string) {
+    const clean = cur.trim().toUpperCase() || 'INR';
+    const request = fxRequestRef.current + 1;
+    fxRequestRef.current = request;
+    setLiveFxQuote(null);
+    const originalCurrency = (selectedBill?.draft.currency || 'INR').toUpperCase();
+    const isOriginal = clean === originalCurrency;
+    const originalFxRate = selectedBill ? billFieldsFromDraft(selectedBill.draft).fx_rate : '';
+    setBillEditFields((prev) => ({
+      ...prev,
+      currency: clean,
+      fx_rate: isOriginal ? originalFxRate : '',
+    }));
+    if (clean !== 'INR') {
+      const res = await lookupFxRate(clean, billEditFields.invoice_date || undefined);
+      if (request !== fxRequestRef.current) return;
+      if (res.ok && res.data.is_live_reference && res.data.rate) {
+        setLiveFxQuote(res.data);
+        setBillEditFields((prev) => ({...prev, currency: clean, fx_rate: res.data.rate}));
+      }
+    }
+  }
+
+  async function saveSelectedBillChanges() {
     if (!selectedBill) {
       return;
     }
     setIsSaving(true);
-    const body: Record<string, unknown> = {founder_approved: true};
-    if (billInvoiceDraft.trim()) {
-      body.invoice_no = billInvoiceDraft.trim();
-    }
+    setBillEditError('');
+    const originalFields = billFieldsFromDraft(selectedBill.draft);
+    const body = buildBillApproveBody(originalFields, billEditFields, {
+      liveFxQuote,
+      fxRateSource: selectedBill.draft.fx_rate_source,
+      fxRateDate: selectedBill.draft.fx_rate_date || undefined,
+    });
     const res = await apiPost<{
       status?: string;
       bill?: {plain_english_summary?: string};
@@ -134,15 +352,31 @@ export function MoneyAndTaxPage({
     }>(`/api/v1/workspace/bills/${encodeURIComponent(selectedBill.bill_id)}/approve`, body);
     setIsSaving(false);
     if (res.status === 200) {
-      showToast({body: 'Bill saved to verified books.', type: 'info', uniqueID: 'bill-saved'});
+      showToast({
+        body:
+          selectedBill.result.safe_end_state === 'auto_verified'
+            ? 'Bill changes saved and edit history recorded.'
+            : 'Bill saved to verified books.',
+        type: 'info',
+        uniqueID: 'bill-saved',
+      });
+      setSelectedBill(null);
+      await onMutated();
+    } else if (res.data.bill) {
+      // The changes are saved, but the bill now has an open question and leaves the Ready list.
+      showToast({
+        body: `Changes saved. This bill now waits in To-Do: ${
+          plainText(res.data.bill.plain_english_summary) || 'one detail needs a check.'
+        }`,
+        type: 'info',
+        uniqueID: 'bill-saved-held',
+      });
       setSelectedBill(null);
       await onMutated();
     } else {
-      showToast({
-        body: res.data.bill?.plain_english_summary || res.error || 'Could not approve bill yet.',
-        type: 'error',
-        uniqueID: 'bill-err',
-      });
+      const msg = plainText(res.error) || 'Could not save bill changes yet.';
+      setBillEditError(msg);
+      showToast({body: msg, type: 'error', uniqueID: 'bill-err'});
     }
   }
 
@@ -259,7 +493,19 @@ export function MoneyAndTaxPage({
                   onChange={(value) => value && onChangeReturnPeriod(value)}
                 />
                 <Button
-                  label="Add bill or CSV"
+                  label="Type a bill"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setManualBillOpen(true)}
+                />
+                <Button
+                  label="Upload folder"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => folderRef.current?.click()}
+                />
+                <Button
+                  label="Add bill or file"
                   variant="primary"
                   size="sm"
                   icon={<Icon icon="upload" size="sm" />}
@@ -268,7 +514,27 @@ export function MoneyAndTaxPage({
                 <input
                   ref={fileRef}
                   type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
+                  multiple
+                  accept={ACCEPTED_UPLOAD_EXTENSIONS}
+                  hidden
+                  onChange={(e) => {
+                    const list = e.target.files ? Array.from(e.target.files) : [];
+                    if (list.length > 0) {
+                      onDropFiles(list);
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={(el) => {
+                    folderRef.current = el;
+                    if (el) {
+                      el.setAttribute('webkitdirectory', '');
+                      el.setAttribute('directory', '');
+                    }
+                  }}
+                  type="file"
+                  multiple
                   hidden
                   onChange={(e) => {
                     const list = e.target.files ? Array.from(e.target.files) : [];
@@ -288,6 +554,7 @@ export function MoneyAndTaxPage({
                 onChange={(v) => onChangeTab(v as MoneyTab)}>
                 <Tab value="this_month" label="This Month" />
                 <Tab value="filing" label="Monthly Filing" />
+                <Tab value="tds" label="TDS" />
                 <Tab value="helpers" label="Helpers" />
               </TabList>
             </VStack>
@@ -308,6 +575,15 @@ export function MoneyAndTaxPage({
 
           {activeTab === 'this_month' && month && (
             <VStack gap={6} maxWidth={960}>
+              {dashboard && (
+                <Suspense fallback={null}>
+                  <MonthlyCloseBar
+                    closeBar={dashboard.close_bar}
+                    onSelectStep={handleSelectCloseStep}
+                  />
+                </Suspense>
+              )}
+
               {/* 3 restrained summary figures */}
               <Grid
                 columns={{minWidth: 180, max: 3, repeat: 'fit'}}
@@ -361,15 +637,92 @@ export function MoneyAndTaxPage({
                 </Card>
               </Grid>
 
+              {dashboard && dashboard.monthly_series.length > 0 && (
+                <Suspense fallback={null}>
+                  <CashDashboardSection
+                    activePeriod={activeReturnPeriod}
+                    current={dashboard.current_metrics}
+                    series={dashboard.monthly_series}
+                    onSelectPeriod={(period) => onChangeReturnPeriod(period)}
+                  />
+                </Suspense>
+              )}
+
               <VStack gap={3}>
-                <HStack hAlign="between" vAlign="center">
-                  <Heading level={3}>Purchase bills ({billRows.length})</Heading>
-                  {month.inbox.snapshot.pending_count > 0 && (
-                    <Button
-                      label="Open To-Do"
-                      variant="ghost"
+                <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                  <Heading level={3}>
+                    Purchase bills ({billRows.length}
+                    {billRows.length !== baseBills.length ? ` of ${baseBills.length}` : ''})
+                  </Heading>
+                  <HStack gap={2}>
+                    {month.inbox.snapshot.pending_count > 0 && (
+                      <Button
+                        label="Open To-Do"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onJumpToNav('todo')}
+                      />
+                    )}
+                    {hasActiveBillFilters && (
+                      <Button
+                        label="Clear filters"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setBillSearch('');
+                          setBillStatusFilter('all');
+                          setBillVendorFilter('all');
+                          setBillScope('selected_month');
+                        }}
+                      />
+                    )}
+                  </HStack>
+                </HStack>
+
+                <HStack gap={2} wrap="wrap" vAlign="end">
+                  <TextInput
+                    label="Search bills"
+                    isLabelHidden
+                    placeholder="Search supplier, invoice no., GSTIN, or amount…"
+                    value={billSearch}
+                    onChange={setBillSearch}
+                    width={280}
+                  />
+                  <Selector
+                    label="Status"
+                    isLabelHidden
+                    size="sm"
+                    options={[
+                      {value: 'all', label: 'All statuses'},
+                      {value: 'ready', label: 'Ready'},
+                      {value: 'needs_check', label: 'Needs check'},
+                      {value: 'normal_expense', label: 'Normal expense'},
+                      {value: 'blocked', label: 'Blocked'},
+                    ]}
+                    value={billStatusFilter}
+                    onChange={(v) => v && setBillStatusFilter(v)}
+                  />
+                  <Selector
+                    label="Month scope"
+                    isLabelHidden
+                    size="sm"
+                    options={[
+                      {value: 'selected_month', label: `Only ${monthLabel}`},
+                      {value: 'all_months', label: 'All months'},
+                    ]}
+                    value={billScope}
+                    onChange={(v) =>
+                      v && setBillScope(v as 'selected_month' | 'all_months')
+                    }
+                  />
+                  {vendorOptions.length > 2 && (
+                    <Selector
+                      label="Supplier"
+                      isLabelHidden
                       size="sm"
-                      onClick={() => onJumpToNav('todo')}
+                      options={vendorOptions}
+                      value={billVendorFilter}
+                      onChange={(v) => v && setBillVendorFilter(v)}
                     />
                   )}
                 </HStack>
@@ -381,16 +734,44 @@ export function MoneyAndTaxPage({
                   hasHover
                   emptyState={
                     <EmptyState
-                      title={`No bills for ${monthLabel} yet`}
-                      description="Drop a PDF bill, photo, or GST portal file to see it here."
+                      title={
+                        hasActiveBillFilters
+                          ? 'No matching bills'
+                          : `No bills for ${monthLabel} yet`
+                      }
+                      description={
+                        hasActiveBillFilters
+                          ? 'Try clearing a filter or switching to All months.'
+                          : 'Drop PDF bills, photos, Excel/CSV files, or type a bill by hand.'
+                      }
                       icon={<Icon icon={DocumentTextIcon} size="lg" />}
                       isCompact
                       actions={
-                        <Button
-                          label="Add a bill"
-                          variant="secondary"
-                          onClick={() => fileRef.current?.click()}
-                        />
+                        hasActiveBillFilters ? (
+                          <Button
+                            label="Clear filters"
+                            variant="secondary"
+                            onClick={() => {
+                              setBillSearch('');
+                              setBillStatusFilter('all');
+                              setBillVendorFilter('all');
+                              setBillScope('selected_month');
+                            }}
+                          />
+                        ) : (
+                          <HStack gap={2}>
+                            <Button
+                              label="Add a bill"
+                              variant="secondary"
+                              onClick={() => fileRef.current?.click()}
+                            />
+                            <Button
+                              label="Type a bill"
+                              variant="ghost"
+                              onClick={() => setManualBillOpen(true)}
+                            />
+                          </HStack>
+                        )
                       }
                     />
                   }
@@ -437,10 +818,18 @@ export function MoneyAndTaxPage({
                 workspace={workspace}
                 month={month}
                 activeReturnPeriod={activeReturnPeriod}
+                requestedStep={requestedFilingStep}
+                onClearRequestedStep={() => setRequestedFilingStep(null)}
                 onJumpToNav={onJumpToNav}
                 onDropFiles={onDropFiles}
                 onMutated={onMutated}
               />
+            </Suspense>
+          )}
+
+          {activeTab === 'tds' && (
+            <Suspense fallback={<RouteLoader label="Loading TDS tab…" />}>
+              <TDSTab profile={inbox.brand_profile} onMutated={onMutated} />
             </Suspense>
           )}
 
@@ -491,25 +880,90 @@ export function MoneyAndTaxPage({
                     {selectedBill.draft.invoice_no || 'Missing'}
                   </MetadataListItem>
                   <MetadataListItem label="Date">
-                    {selectedBill.result.invoice_date || '—'}
+                    {formatDay(selectedBill.result.invoice_date) || '—'}
                   </MetadataListItem>
                 </MetadataList>
 
-                {selectedBill.result.safe_end_state !== 'auto_verified' && (
+                {billEditError && (
+                  <Banner
+                    status="error"
+                    collapsible={false}
+                    title="Could not save changes"
+                    description={billEditError}
+                  />
+                )}
+
+                <HStack gap={2} wrap="wrap">
+                  <Button
+                    label={isEditingBill ? 'Hide editor' : 'Edit details'}
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setIsEditingBill((prev) => !prev)}
+                  />
+                </HStack>
+
+                {isEditingBill && (
                   <VStack gap={3}>
-                    <TextInput
-                      label="Confirm invoice number"
-                      value={billInvoiceDraft}
-                      onChange={setBillInvoiceDraft}
+                    <BillEditForm
+                      fields={billEditFields}
+                      readCategory={selectedBill.result.category}
+                      readReverseCharge={selectedBill.result.rcm_kind}
+                      onChangeField={(key, val) =>
+                        setBillEditFields((prev) => ({...prev, [key]: val}))
+                      }
+                      onChangeCurrency={(cur) => void handleBillCurrencyChange(cur)}
                     />
-                    <Button
-                      label="Approve & Save"
-                      variant="primary"
-                      isLoading={isSaving}
-                      onClick={() => void approveSelectedBill()}
-                    />
+                    <HStack gap={2}>
+                      <Button
+                        label={
+                          selectedBill.result.safe_end_state === 'auto_verified'
+                            ? 'Save changes'
+                            : 'Approve & Save'
+                        }
+                        variant="primary"
+                        isLoading={isSaving}
+                        onClick={() => void saveSelectedBillChanges()}
+                      />
+                    </HStack>
                   </VStack>
                 )}
+
+                <Collapsible
+                  defaultIsOpen={false}
+                  trigger={
+                    <Text type="supporting" color="secondary" weight="medium">
+                      {`Edit history (${billHistoryLoading ? '…' : billHistory.length})`}
+                    </Text>
+                  }>
+                  {billHistoryLoading ? (
+                    <Text type="supporting" color="secondary">
+                      Loading history…
+                    </Text>
+                  ) : billHistory.length === 0 ? (
+                    <Text type="supporting" color="secondary">
+                      No changes recorded yet.
+                    </Text>
+                  ) : (
+                    <List density="compact" hasDividers edge="flush">
+                      {billHistory.map((ev) => (
+                        <ListItem
+                          key={ev.event_id}
+                          label={historyActionLabel(ev.action)}
+                          description={
+                            <VStack gap={0.5}>
+                              <Text type="supporting" color="secondary">
+                                {formatHistoryTimestamp(ev.created_at)}
+                              </Text>
+                              <Text type="supporting" color="secondary">
+                                {ev.detail}
+                              </Text>
+                            </VStack>
+                          }
+                        />
+                      ))}
+                    </List>
+                  )}
+                </Collapsible>
 
                 <CADetailsDisclosure
                   details={`Bill ID: ${selectedBill.bill_id} | GSTIN: ${selectedBill.draft.vendor_gstin || 'None'} | Goods ITC: ${formatInr(selectedBill.result.eligible_goods_itc)} | Services ITC: ${formatInr(selectedBill.result.eligible_services_itc)} | Blocked: ${formatInr(selectedBill.result.blocked_itc)}`}
@@ -527,6 +981,16 @@ export function MoneyAndTaxPage({
               </VStack>
             )}
           </Drawer>
+
+          {manualBillOpen && (
+            <Suspense fallback={null}>
+              <ManualBillDialog
+                isOpen={manualBillOpen}
+                onClose={() => setManualBillOpen(false)}
+                onSaved={onMutated}
+              />
+            </Suspense>
+          )}
         </LayoutContent>
       }
     />

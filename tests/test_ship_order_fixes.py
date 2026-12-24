@@ -917,8 +917,8 @@ class TestCreditNotesAndMonths(_BaseCase):
 
         store = WorkspaceStore(db)
         set_workspace_store(store)
-        self.assertEqual(LATEST_SCHEMA_VERSION, 9)
-        self.assertEqual(store.schema_version, 9)
+        self.assertGreaterEqual(LATEST_SCHEMA_VERSION, 9)
+        self.assertEqual(store.schema_version, LATEST_SCHEMA_VERSION)
         notes, _ = store.list_credit_notes_for_month("122026")
         self.assertEqual(
             [n.credit_note_no for n in notes], ["CN-2627-0007", "CN-2627-0008"]
@@ -1349,7 +1349,7 @@ class TestMigrationResetBackupRestoreAndPrivacy(_BaseCase):
         finally:
             conn.close()
         store = WorkspaceStore(db)
-        self.assertEqual(store.schema_version, 9)
+        self.assertEqual(store.schema_version, LATEST_SCHEMA_VERSION)
         conn = sqlite3.connect(str(db))
         try:
             rows = conn.execute(

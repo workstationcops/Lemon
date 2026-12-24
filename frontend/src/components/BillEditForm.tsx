@@ -1,0 +1,303 @@
+import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
+import {DateInput} from '@astryxdesign/core/DateInput';
+import {FormLayout} from '@astryxdesign/core/FormLayout';
+import {Selector} from '@astryxdesign/core/Selector';
+import {Text} from '@astryxdesign/core/Text';
+import {TextInput} from '@astryxdesign/core/TextInput';
+import type {ISODateString} from '@astryxdesign/core/utils';
+import type {PurchaseBillDraft} from '../lib/types';
+
+export const TEXT_BILL_FIELDS: Array<{key: string; label: string}> = [
+  {key: 'vendor_name', label: 'Vendor name'},
+  {key: 'vendor_gstin', label: 'Vendor GST number'},
+  {key: 'invoice_no', label: 'Invoice number'},
+  {key: 'invoice_date', label: 'Invoice date'},
+  {key: 'place_of_supply', label: 'Place of supply (state code)'},
+  {key: 'hsn_or_sac', label: 'HSN or SAC code'},
+  {key: 'description', label: 'Description'},
+  {key: 'currency', label: 'Currency'},
+  {key: 'usd_amount', label: 'Amount in foreign currency'},
+  {key: 'fx_rate', label: 'Exchange rate to rupees'},
+  {key: 'taxable_value', label: 'Taxable value (₹)'},
+  {key: 'cgst', label: 'CGST (₹)'},
+  {key: 'sgst', label: 'SGST (₹)'},
+  {key: 'igst', label: 'IGST (₹)'},
+  {key: 'other_charges', label: 'Other charges (₹)'},
+  {key: 'round_off', label: 'Round off (₹)'},
+  {key: 'total_amount', label: 'Invoice total (₹)'},
+];
+
+export const BILL_EDIT_KEYS = [
+  ...TEXT_BILL_FIELDS.map((field) => field.key),
+  'founder_category',
+  'rcm_choice',
+  'claim_credit',
+  'buyer_gstin_on_bill',
+];
+
+export const FOUNDER_CATEGORY_OPTIONS = [
+  {value: 'inventory_goods', label: 'Stock / inventory goods'},
+  {value: 'packaging_goods', label: 'Packaging goods'},
+  {value: 'meta_ads_service', label: 'Meta ads service'},
+  {value: 'logistics_service', label: 'Logistics service'},
+  {value: 'payment_gateway_service', label: 'Payment gateway service'},
+  {value: 'foreign_saas_rcm', label: 'Foreign software (reverse charge)'},
+  {value: 'blocked_sec_17_5', label: 'Meals / blocked expense'},
+  {value: 'other_overhead', label: 'Other business expense'},
+];
+
+export const RCM_CHOICE_OPTIONS = [
+  {value: 'none', label: 'No reverse charge'},
+  {value: 'import_of_services', label: 'Foreign software / import of services'},
+  {value: 'legal_services', label: 'Legal services'},
+  {value: 'goods_transport', label: 'Goods transport'},
+  {value: 'commercial_rent', label: 'Commercial rent'},
+  {value: 'residential_rent', label: 'Residential rent'},
+  {value: 'security_services', label: 'Security services'},
+  {value: 'sponsorship', label: 'Sponsorship'},
+  {value: 'director_fees', label: 'Director fees'},
+  {value: 'other_reverse_charge', label: 'Other reverse charge'},
+];
+
+export const BUYER_GSTIN_ON_BILL_OPTIONS = [
+  {value: 'true', label: 'Yes, my GST number is printed'},
+  {value: 'false', label: 'No, my GST number is not printed'},
+];
+
+export const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD', 'AED'];
+
+export const FOREIGN_BILL_FIELDS = ['usd_amount', 'fx_rate'];
+
+export function lemonChose(
+  options: Array<{value: string; label: string}>,
+  value: unknown,
+): string {
+  const label = options.find((option) => option.value === value)?.label;
+  return label ? `Lemon chose: ${label}` : 'Select…';
+}
+
+export function emptyBillEditFields(): Record<string, string> {
+  const fields: Record<string, string> = {};
+  for (const key of BILL_EDIT_KEYS) {
+    fields[key] = '';
+  }
+  fields.currency = 'INR';
+  fields.claim_credit = 'true';
+  return fields;
+}
+
+function toEditString(value: unknown): string {
+  if (value === null || value === undefined) {
+    return '';
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  return String(value);
+}
+
+export function billFieldsFromPayload(rawBillFields: unknown): Record<string, string> {
+  const fields = emptyBillEditFields();
+  if (!rawBillFields || typeof rawBillFields !== 'object') {
+    return fields;
+  }
+  const source = rawBillFields as Record<string, unknown>;
+  for (const key of BILL_EDIT_KEYS) {
+    if (key in source) {
+      fields[key] = toEditString(source[key]);
+    }
+  }
+  return fields;
+}
+
+export function billFieldsFromDraft(draft: PurchaseBillDraft): Record<string, string> {
+  const raw = draft as unknown as Record<string, unknown>;
+  return billFieldsFromPayload({
+    ...raw,
+    invoice_date: draft.invoice_date || '',
+    claim_credit: draft.claim_credit ?? true,
+  });
+}
+
+/** "₹1,25,000.50" and "1,25,000.50" are both 125000.50 to the server. */
+export function cleanAmount(raw: string | undefined): string {
+  return (raw || '').replace(/[₹,\s]/g, '');
+}
+
+export function buildBillApproveBody(
+  originalFields: Record<string, string>,
+  fields: Record<string, string>,
+  meta?: {
+    liveFxQuote?: {rate: string; source_label: string; effective_date: string} | null;
+    fxRateSource?: string;
+    fxRateDate?: string;
+  },
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {founder_approved: true};
+  for (const key of [
+    'vendor_name',
+    'vendor_gstin',
+    'invoice_no',
+    'place_of_supply',
+    'hsn_or_sac',
+    'description',
+    'currency',
+  ]) {
+    body[key] = (fields[key] || '').trim();
+  }
+  const invoiceDate = (fields.invoice_date || '').trim();
+  if (invoiceDate) {
+    body.invoice_date = invoiceDate;
+  } else if (originalFields.invoice_date) {
+    body.clear_invoice_date = true;
+  }
+  for (const key of [
+    'usd_amount',
+    'fx_rate',
+    'taxable_value',
+    'cgst',
+    'sgst',
+    'igst',
+    'other_charges',
+    'round_off',
+    'total_amount',
+  ]) {
+    const value = cleanAmount(fields[key]);
+    if (value !== '') {
+      body[key] = value;
+    } else if (originalFields[key] !== '') {
+      body[key] = '0.00';
+    }
+  }
+  // An answer the founder took back has to be sent, or the old one stays saved.
+  const cleared = ['founder_category', 'rcm_choice', 'buyer_gstin_on_bill'].filter(
+    (key) => originalFields[key] && !(fields[key] || '').trim(),
+  );
+  if (cleared.length > 0) {
+    body.clear_choices = cleared;
+  }
+  const founderCategory = (fields.founder_category || '').trim();
+  if (founderCategory) {
+    body.founder_category = founderCategory;
+  }
+  const rcmChoice = (fields.rcm_choice || '').trim();
+  if (rcmChoice) {
+    body.rcm_choice = rcmChoice;
+  }
+  body.claim_credit = fields.claim_credit !== 'false';
+  const buyerGstinFlag = (fields.buyer_gstin_on_bill || '').trim();
+  if (buyerGstinFlag === 'true') {
+    body.buyer_gstin_on_bill = true;
+  } else if (buyerGstinFlag === 'false') {
+    body.buyer_gstin_on_bill = false;
+  }
+  const fxRate = (fields.fx_rate || '').trim();
+  if (fxRate && meta?.liveFxQuote && fxRate === meta.liveFxQuote.rate) {
+    body.fx_rate_source = meta.liveFxQuote.source_label;
+    body.fx_rate_date = meta.liveFxQuote.effective_date;
+  } else if (fxRate && meta?.fxRateSource && fxRate === originalFields.fx_rate) {
+    body.fx_rate_source = meta.fxRateSource;
+    if (meta.fxRateDate) {
+      body.fx_rate_date = meta.fxRateDate;
+    }
+  }
+  return body;
+}
+
+interface BillEditFormProps {
+  fields: Record<string, string>;
+  readCategory?: unknown;
+  readReverseCharge?: unknown;
+  onChangeField: (key: string, value: string) => void;
+  onChangeCurrency: (currency: string) => void;
+}
+
+export function BillEditForm({
+  fields,
+  readCategory,
+  readReverseCharge,
+  onChangeField,
+  onChangeCurrency,
+}: BillEditFormProps) {
+  const currency = (fields.currency || 'INR').trim().toUpperCase() || 'INR';
+  const isForeign = currency !== 'INR';
+  // Lemon's own reading counts until the founder answers "Who pays the GST?" differently.
+  const reverseCharge = (fields.rcm_choice || String(readReverseCharge ?? '')).trim();
+  const paysGstYourself = reverseCharge !== '' && reverseCharge !== 'none';
+  const rateLabel = isForeign ? `1 ${currency} in rupees` : 'Exchange rate to rupees';
+
+  return (
+    <FormLayout>
+      {TEXT_BILL_FIELDS.filter(
+        (field) => isForeign || !FOREIGN_BILL_FIELDS.includes(field.key),
+      ).map((field) =>
+        field.key === 'currency' ? (
+          <Selector
+            key={field.key}
+            label={field.label}
+            options={CURRENCIES.includes(currency) ? CURRENCIES : [...CURRENCIES, currency]}
+            value={currency}
+            onChange={(value) => value && onChangeCurrency(value)}
+          />
+        ) : field.key === 'invoice_date' ? (
+          <DateInput
+            key={field.key}
+            label={field.label}
+            value={(fields.invoice_date || undefined) as ISODateString | undefined}
+            hasClear
+            onChange={(value) => onChangeField('invoice_date', value ?? '')}
+          />
+        ) : (
+          <TextInput
+            key={field.key}
+            label={
+              field.key === 'fx_rate'
+                ? rateLabel
+                : field.key === 'usd_amount' && isForeign
+                  ? `Amount in ${currency}`
+                  : field.label
+            }
+            value={fields[field.key] || ''}
+            onChange={(value) => onChangeField(field.key, value)}
+          />
+        ),
+      )}
+      <Selector
+        label="Expense category"
+        options={FOUNDER_CATEGORY_OPTIONS}
+        placeholder={lemonChose(FOUNDER_CATEGORY_OPTIONS, readCategory)}
+        value={fields.founder_category || null}
+        hasClear
+        onChange={(value) => onChangeField('founder_category', value ?? '')}
+      />
+      <Selector
+        label="Who pays the GST?"
+        options={RCM_CHOICE_OPTIONS}
+        placeholder={lemonChose(RCM_CHOICE_OPTIONS, readReverseCharge)}
+        value={fields.rcm_choice || null}
+        hasClear
+        onChange={(value) => onChangeField('rcm_choice', value ?? '')}
+      />
+      <Selector
+        label="Is your GST number printed on this bill?"
+        options={BUYER_GSTIN_ON_BILL_OPTIONS}
+        placeholder="Not checked"
+        value={fields.buyer_gstin_on_bill || null}
+        hasClear
+        onChange={(value) => onChangeField('buyer_gstin_on_bill', value ?? '')}
+      />
+      {paysGstYourself ? (
+        <Text type="supporting" color="secondary">
+          You pay the GST on this bill to the government yourself, and Lemon claims the same amount
+          back.
+        </Text>
+      ) : (
+        <CheckboxInput
+          label="Claim GST credit on this bill"
+          value={fields.claim_credit !== 'false'}
+          onChange={(checked) => onChangeField('claim_credit', checked ? 'true' : 'false')}
+        />
+      )}
+    </FormLayout>
+  );
+}

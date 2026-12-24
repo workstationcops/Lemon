@@ -34,6 +34,11 @@ MANAGED_SECRET_KEYS: frozenset[str] = frozenset(  # noqa: S105
         "COMPOSIO_API_KEY",
         "LEMON_IMAP_APP_PASSWORD",
         "SHOPIFY_ADMIN_TOKEN",
+        "SHOPIFY_CLIENT_ID",
+        "SHOPIFY_CLIENT_SECRET",
+        "RAZORPAY_KEY_ID",
+        "RAZORPAY_KEY_SECRET",
+        "SHIPROCKET_PASSWORD",
         "LEMON_BANKING_API_KEY",
         "LEMON_BANKING_API_SECRET",
     }
@@ -61,6 +66,9 @@ MANAGED_CONFIG_KEYS: frozenset[str] = frozenset(
         "LEMON_IMAP_HOST",
         "LEMON_IMAP_PORT",
         "LEMON_IMAP_FOLDER",
+        "SHOPIFY_SHOP_DOMAIN",
+        "SHOPIFY_API_VERSION",
+        "SHIPROCKET_EMAIL",
         "GSP_BASE_URL",
         "LEMON_BANKING_BASE_URL",
         "LEMON_DB_PATH",
@@ -431,6 +439,51 @@ def delete_secret(
                 _write_local_config(data, path)
 
     return removed
+
+
+def set_config_value(
+    key: str,
+    value: str,
+    *,
+    config_path: Path | None = None,
+) -> str:
+    """Store one non-secret allowlisted configuration value in out-of-repo config.json."""
+    clean_key = (key or "").strip()
+    if clean_key not in MANAGED_CONFIG_KEYS:
+        raise ValueError(f"Unsupported config key '{clean_key}'.")
+    cleaned = (value or "").strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("Config value cannot contain control characters.")
+    path = config_path or resolve_user_config_path()
+    with _CONFIG_LOCK:
+        data = load_local_config(path)
+        if cleaned:
+            data["config"][clean_key] = cleaned
+        else:
+            data["config"].pop(clean_key, None)
+        _write_local_config(data, path)
+    return cleaned
+
+
+def delete_config_value(
+    key: str,
+    *,
+    config_path: Path | None = None,
+) -> bool:
+    """Remove one non-secret allowlisted configuration value from local config.json."""
+    clean_key = (key or "").strip()
+    if clean_key not in MANAGED_CONFIG_KEYS:
+        raise ValueError(f"Unsupported config key '{clean_key}'.")
+    path = config_path or resolve_user_config_path()
+    with _CONFIG_LOCK:
+        if not path.exists():
+            return False
+        data = load_local_config(path)
+        if clean_key not in data["config"]:
+            return False
+        del data["config"][clean_key]
+        _write_local_config(data, path)
+    return True
 
 
 def list_secret_statuses(

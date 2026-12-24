@@ -259,11 +259,15 @@ def _marketplace_summary_is_legacy(summary_obj: Any) -> bool:
 
 
 def _channel_display_name(channel_name: str) -> str:
-    if channel_name == "amazon_in":
-        return "Amazon"
-    if channel_name == "flipkart":
-        return "Flipkart"
-    return channel_name
+    labels = {
+        "amazon_in": "Amazon",
+        "flipkart": "Flipkart",
+        "blinkit_b2b_po": "Blinkit",
+        "zepto_b2b_po": "Zepto",
+        "meesho": "Meesho",
+        "nykaa": "Nykaa",
+    }
+    return labels.get(channel_name, channel_name)
 
 
 def _month_label(period: str) -> str:
@@ -861,6 +865,12 @@ class FilingRepository:
         fix_rows = conn.execute(
             "SELECT * FROM sales_order_fixes WHERE company_id = ?", (cid,)
         ).fetchall()
+        ext_inv_rows = conn.execute(
+            "SELECT * FROM sales_invoice_mappings WHERE company_id = ?", (cid,)
+        ).fetchall()
+        ext_inv_by_key: dict[str, sqlite3.Row] = {
+            str(row["order_key"]).upper(): row for row in ext_inv_rows
+        }
         fixes_by_key: dict[str, sqlite3.Row] = {}
         wildcard_row: sqlite3.Row | None = None
         for row in fix_rows:
@@ -900,6 +910,31 @@ class FilingRepository:
             for row in order_rows:
                 order = read_saved(ShopifyOrder, str(row["order_json"]), "order")
                 key = normalize_order_id(order.order_id)
+                ext_row = ext_inv_by_key.get(key)
+                if ext_row is not None:
+                    ext_updates: dict[str, Any] = {
+                        "external_invoice_no": str(ext_row["invoice_number"] or "").strip(),
+                        "external_invoice_source": str(ext_row["source_app"] or "").strip(),
+                    }
+                    raw_ext_dt = str(ext_row["invoice_date"] or "").strip()
+                    if raw_ext_dt:
+                        try:
+                            ext_updates["external_invoice_date"] = date.fromisoformat(raw_ext_dt[:10])
+                        except ValueError:
+                            pass
+                    raw_ext_cn = str(ext_row["credit_note_no"] or "").strip()
+                    if raw_ext_cn:
+                        ext_updates["external_credit_note_no"] = raw_ext_cn
+                    raw_ext_cn_dt = str(ext_row["credit_note_date"] or "").strip()
+                    if raw_ext_cn_dt:
+                        try:
+                            ext_updates["external_credit_note_date"] = date.fromisoformat(raw_ext_cn_dt[:10])
+                        except ValueError:
+                            pass
+                    ext_gstin = str(ext_row["buyer_gstin"] or "").strip().upper()
+                    if ext_gstin and not order.buyer_gstin.strip():
+                        ext_updates["buyer_gstin"] = ext_gstin
+                    order = order.model_copy(update=ext_updates)
                 order = self._apply_order_fix(
                     order, fixes_by_key.get(key), wildcard_export
                 )
@@ -1756,6 +1791,12 @@ class FilingRepository:
                 if not key:
                     awb_key = ship.awb.strip().upper()
                     key = awb_key or f"AWB-{idx:04d}"
+                # The parcel a customer sends back must not wipe the delivery and its COD payout.
+                if ship.is_customer_return and conn.execute(
+                    "SELECT 1 FROM sales_shipments WHERE company_id = ? AND order_key = ?",
+                    (cid, key),
+                ).fetchone():
+                    continue
                 ship_period: str | None = order_period_by_key.get(key)
                 if ship_period is None:
                     dates = [
@@ -1772,7 +1813,49 @@ class FilingRepository:
                         if dates
                         else uploaded_primary
                     )
-                store_sales_shipment(conn, cid, ship_period, key, ship, now)
+                # Live API order lists omit COD remittance & freight unless enriched; never erase
+                # previously saved COD payouts or freight charges when live_sync re-syncs the parcel.
+                merged_ship = ship
+                if actor == "live_sync":
+                    prev_ship_row = conn.execute(
+                        """
+                        SELECT shipment_json FROM sales_shipments
+                        WHERE company_id = ? AND return_period = ? AND order_key = ?
+                        """,
+                        (cid, ship_period, key),
+                    ).fetchone()
+                    if prev_ship_row is not None:
+                        prev_ship = read_saved(
+                            ShiprocketShipment, str(prev_ship_row["shipment_json"]), "shipment"
+                        )
+                        ship_updates: dict[str, object] = {}
+                        if (
+                            merged_ship.cod_remitted_amount == ZERO
+                            and prev_ship.cod_remitted_amount > ZERO
+                        ):
+                            ship_updates["cod_remitted_amount"] = prev_ship.cod_remitted_amount
+                        if not merged_ship.remittance_utr.strip() and prev_ship.remittance_utr.strip():
+                            ship_updates["remittance_utr"] = prev_ship.remittance_utr
+                        if merged_ship.remittance_date is None and prev_ship.remittance_date is not None:
+                            ship_updates["remittance_date"] = prev_ship.remittance_date
+                        if merged_ship.forward_freight == ZERO and prev_ship.forward_freight > ZERO:
+                            ship_updates["forward_freight"] = prev_ship.forward_freight
+                        if merged_ship.rto_freight == ZERO and prev_ship.rto_freight > ZERO:
+                            ship_updates["rto_freight"] = prev_ship.rto_freight
+                        if (
+                            merged_ship.weight_discrepancy_charge == ZERO
+                            and prev_ship.weight_discrepancy_charge > ZERO
+                        ):
+                            ship_updates["weight_discrepancy_charge"] = (
+                                prev_ship.weight_discrepancy_charge
+                            )
+                        if not merged_ship.courier_name.strip() and prev_ship.courier_name.strip():
+                            ship_updates["courier_name"] = prev_ship.courier_name
+                        if not merged_ship.awb.strip() and prev_ship.awb.strip():
+                            ship_updates["awb"] = prev_ship.awb
+                        if ship_updates:
+                            merged_ship = merged_ship.model_copy(update=ship_updates)
+                store_sales_shipment(conn, cid, ship_period, key, merged_ship, now)
                 affected_periods.add(ship_period)
 
             for idx, settlement in enumerate(settlements, start=1):
@@ -2604,6 +2687,7 @@ class FilingRepository:
             ineligible_itc_table_4d1=_q(recon.ineligible_itc_table_4d1),
             unbooked_only_in_2b_itc=_q(recon.unbooked_only_in_2b_itc),
             whatsapp_nudges=recon.whatsapp_nudges,
+            near_match_suggestions=recon.near_match_suggestions,
             plain_english_summary=recon.plain_english_summary,
             created_at=now,
             company_id=cid,

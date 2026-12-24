@@ -1,4 +1,5 @@
 import {Suspense, lazy, useCallback, useEffect, useRef, useState} from 'react';
+import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Center} from '@astryxdesign/core/Center';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
@@ -8,12 +9,15 @@ import {VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
 import {ExclamationTriangleIcon} from '@heroicons/react/24/outline';
+import {DeadlineNudgeBanner} from './components/DeadlineNudgeBanner';
 import {RouteLoader} from './components/RouteLoader';
 import {SampleModeBanner} from './components/SampleModeBanner';
 import {LemonShell} from './layout/LemonShell';
 import {
   apiGet,
   apiPostStream,
+  dismissDeadlineNudge,
+  getDeadlineNudges,
   leaveSample,
   listWorkspaceCompanies,
   removeSampleEntries,
@@ -24,8 +28,11 @@ import {
   isValidReturnPeriod,
 } from './lib/constants';
 import {describeUpload, routeUploadedFile} from './lib/fileRouter';
+import {runBulkUploadBatch, type BulkUploadSummary} from './lib/bulkUpload';
+import {extractDroppedFiles} from './lib/folderIntake';
 import type {
   AgentTraceStep,
+  DeadlineNudgeItem,
   FounderAssistResponse,
   FounderInboxResponse,
   HelperId,
@@ -64,6 +71,9 @@ const CompanySwitcherDialog = lazy(() =>
 const SalesPairDialog = lazy(() =>
   import('./components/SalesPairDialog').then((m) => ({default: m.SalesPairDialog})),
 );
+const BulkUploadDialog = lazy(() =>
+  import('./components/BulkUploadDialog').then((m) => ({default: m.BulkUploadDialog})),
+);
 
 interface AppProps {
   colorMode: 'light' | 'dark';
@@ -71,7 +81,7 @@ interface AppProps {
 }
 
 const NAV_DESTINATIONS: NavDestination[] = ['ask', 'todo', 'money', 'setup'];
-const MONEY_TABS: MoneyTab[] = ['this_month', 'filing', 'helpers'];
+const MONEY_TABS: MoneyTab[] = ['this_month', 'filing', 'tds', 'helpers'];
 const SETUP_SECTIONS: SetupSection[] = ['business', 'connections', 'ca', 'preferences'];
 
 function readLemonUrlState(): {
@@ -150,17 +160,26 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   const [isBusy, setIsBusy] = useState(false);
   const [isLeavingSample, setIsLeavingSample] = useState(false);
   const [isRemovingSampleEntries, setIsRemovingSampleEntries] = useState(false);
+  const [deadlineNudges, setDeadlineNudges] = useState<DeadlineNudgeItem[]>([]);
+  const [isDismissingNudge, setIsDismissingNudge] = useState(false);
   const [salesSeed, setSalesSeed] = useState<SalesPairSeed | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkRunning, setBulkRunning] = useState(false);
+  const bulkRunningRef = useRef(false);
+  const [bulkSummary, setBulkSummary] = useState<BulkUploadSummary | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const dragDepthRef = useRef(0);
 
   const refreshState = useCallback(async () => {
     if (!hasLoadedRef.current) {
       setIsBootLoading(true);
       setBootError(null);
     }
-    const [inboxRes, wsRes, compRes] = await Promise.all([
+    const [inboxRes, wsRes, compRes, nudgeRes] = await Promise.all([
       apiGet<FounderInboxResponse>('/api/v1/founder/inbox'),
       apiGet<WorkspaceStateResponse>('/api/v1/workspace/state'),
       listWorkspaceCompanies(),
+      getDeadlineNudges(),
     ]);
     if (!inboxRes.ok || !wsRes.ok) {
       const errMsg =
@@ -180,18 +199,26 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     if (compRes.ok) {
       setCompaniesData(compRes.data);
     }
+    if (nudgeRes.ok && Array.isArray(nudgeRes.data.active_nudges)) {
+      setDeadlineNudges(nudgeRes.data.active_nudges);
+    }
     hasLoadedRef.current = true;
     setBootError(null);
     setIsBootLoading(false);
     if (!chatHydratedRef.current) {
       setTurns(
-        wsRes.data.chat_messages.map((m) => ({
+        wsRes.data.chat_messages.map((m, i, all) => ({
           id: m.msg_id,
           role: m.role,
           content: m.content,
           caDetails:
             m.citations && m.citations.length > 0
               ? m.citations.map((c) => `${c.label}: ${c.value} (${c.source})`).join(' | ')
+              : undefined,
+          // The buttons of an action card are not saved. Asking again makes them with today's figures.
+          askAgain:
+            m.mode === 'deterministic_action_preview' && all[i - 1]?.role === 'user'
+              ? all[i - 1].content
               : undefined,
         })),
       );
@@ -208,6 +235,81 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
       }
     }
   }, [showToast]);
+
+  useEffect(() => {
+    if (deadlineNudges.length === 0) return;
+    try {
+      if (window.localStorage.getItem('lemon_desktop_deadline_notifications') !== '1') {
+        return;
+      }
+      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+        return;
+      }
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const raw = window.localStorage.getItem('lemon_notified_nudges');
+      const sentMap: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+      let changed = false;
+      for (const nudge of deadlineNudges) {
+        if (sentMap[nudge.nudge_key] === todayKey) continue;
+        new Notification(nudge.title, {body: nudge.description});
+        sentMap[nudge.nudge_key] = todayKey;
+        changed = true;
+      }
+      if (changed) {
+        window.localStorage.setItem('lemon_notified_nudges', JSON.stringify(sentMap));
+      }
+    } catch {
+      // Ignore notification / localStorage failures silently
+    }
+  }, [deadlineNudges]);
+
+  function handleDeadlineNudgeAction(nudge: DeadlineNudgeItem) {
+    if (nudge.return_period && isValidReturnPeriod(nudge.return_period)) {
+      handleChangeReturnPeriod(nudge.return_period);
+    }
+    if (nudge.action_nav === 'todo') {
+      setActiveNav('todo');
+      return;
+    }
+    if (nudge.action_tab === 'tds') {
+      setMoneyTab('tds');
+      setActiveNav('money');
+      return;
+    }
+    if (nudge.action_tab === 'filing') {
+      setMoneyTab('filing');
+      setActiveNav('money');
+      return;
+    }
+    setMoneyTab('this_month');
+    setActiveNav('money');
+  }
+
+  async function handleDismissDeadlineNudge(
+    nudgeKey: string,
+    mode: 'snooze_1d' | 'done_for_month',
+  ) {
+    setIsDismissingNudge(true);
+    const res = await dismissDeadlineNudge(nudgeKey, mode);
+    setIsDismissingNudge(false);
+    if (!res.ok) {
+      showToast({
+        body: res.data.error || res.error || 'Could not update reminder right now.',
+        type: 'error',
+        uniqueID: 'nudge-dismiss-err',
+      });
+      return;
+    }
+    setDeadlineNudges((prev) => prev.filter((n) => n.nudge_key !== nudgeKey));
+    showToast({
+      body:
+        mode === 'done_for_month'
+          ? 'Marked done for this month.'
+          : 'Snoozed reminder until tomorrow.',
+      type: 'info',
+      uniqueID: `nudge-dismiss-${nudgeKey}`,
+    });
+  }
 
   useEffect(() => {
     if (initialLoadStartedRef.current) {
@@ -346,8 +448,65 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     );
   }
 
+  async function runBulkFiles(files: File[]) {
+    if (!inbox || files.length === 0) {
+      return;
+    }
+    if (bulkRunningRef.current) {
+      showToast({
+        body: 'Lemon is still reading the last files. Add these when it is done.',
+        type: 'info',
+        uniqueID: 'bulk-busy',
+      });
+      return;
+    }
+    bulkRunningRef.current = true;
+    setBulkOpen(true);
+    setBulkRunning(true);
+    setBulkSummary(null);
+    setIsBusy(true);
+    let finalSummary: BulkUploadSummary;
+    try {
+      finalSummary = await runBulkUploadBatch(files, inbox.brand_profile, (snapshot) =>
+        setBulkSummary(snapshot),
+      );
+    } finally {
+      bulkRunningRef.current = false;
+      setBulkRunning(false);
+      setIsBusy(false);
+    }
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: `u-bulk-${Date.now()}`,
+        role: 'user',
+        content: `Uploaded ${files.length} file${files.length === 1 ? '' : 's'} together`,
+      },
+      {
+        id: `a-bulk-${Date.now()}`,
+        role: 'assistant',
+        content: `Read ${finalSummary.totalCount} files: ${finalSummary.successCount} done, ${finalSummary.warningCount} to check, ${finalSummary.errorCount} not added.`,
+        cardType: 'file_result',
+        cardData: {
+          status:
+            finalSummary.errorCount > 0 && finalSummary.successCount === 0
+              ? 'error'
+              : finalSummary.warningCount > 0 || finalSummary.errorCount > 0
+                ? 'warning'
+                : 'success',
+          is_in_todo: finalSummary.todoCount > 0,
+        },
+      },
+    ]);
+    await refreshState();
+  }
+
   async function handleDropFiles(files: File[]) {
     if (!inbox || files.length === 0) {
+      return;
+    }
+    if (files.length >= 2) {
+      await runBulkFiles(files);
       return;
     }
     setIsBusy(true);
@@ -472,6 +631,53 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     await refreshState();
   }
 
+  const handleDropFilesRef = useRef(handleDropFiles);
+  handleDropFilesRef.current = handleDropFiles;
+
+  useEffect(() => {
+    const isFileDrag = (e: DragEvent) =>
+      Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      dragDepthRef.current += 1;
+      setIsDraggingFiles(true);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setIsDraggingFiles(false);
+      }
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+      if (e.defaultPrevented || !e.dataTransfer) return;
+      e.preventDefault();
+      void extractDroppedFiles(e.dataTransfer).then((dropped) => {
+        if (dropped.length > 0) {
+          void handleDropFilesRef.current(dropped);
+        }
+      });
+    };
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
+
   if (!inbox || !workspace) {
     if (!bootError && isBootLoading) {
       return (
@@ -552,14 +758,32 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         onChangeReturnPeriod={handleChangeReturnPeriod}
         onOpenCompanySwitcher={() => setCompanySwitcherOpen(true)}
         banner={
-          <SampleModeBanner
-            isSampleCompany={isSampleMode}
-            sampleEntriesCount={workspace.sample_entries_count ?? 0}
-            isLeavingSample={isLeavingSample}
-            isRemovingSampleEntries={isRemovingSampleEntries}
-            onLeaveSample={() => void handleLeaveSample()}
-            onRemoveSampleEntries={() => void handleRemoveSampleEntries()}
-          />
+          <VStack gap={0}>
+            <SampleModeBanner
+              isSampleCompany={isSampleMode}
+              sampleEntriesCount={workspace.sample_entries_count ?? 0}
+              isLeavingSample={isLeavingSample}
+              isRemovingSampleEntries={isRemovingSampleEntries}
+              onLeaveSample={() => void handleLeaveSample()}
+              onRemoveSampleEntries={() => void handleRemoveSampleEntries()}
+            />
+            {!isSampleMode && deadlineNudges.length > 0 && (
+              <DeadlineNudgeBanner
+                nudges={deadlineNudges}
+                isDismissing={isDismissingNudge}
+                onAction={handleDeadlineNudgeAction}
+                onDismiss={(key, mode) => void handleDismissDeadlineNudge(key, mode)}
+              />
+            )}
+            {isDraggingFiles && (
+              <Banner
+                status="info"
+                collapsible={false}
+                title="Drop bills, Excel/CSV files, or a whole folder"
+                description="Lemon will sort each file automatically and match payouts and tax credits in the right order."
+              />
+            )}
+          </VStack>
         }
         onSelectNav={(dest) => setActiveNav(dest)}>
         <Suspense fallback={<RouteLoader label="Opening view…" />}>
@@ -580,6 +804,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
           ) : (
             <AskLemonPage
               profile={inbox.brand_profile}
+              isSampleMode={workspace.seeded}
               activeReturnPeriod={activeReturnPeriod}
               onChangeReturnPeriod={handleChangeReturnPeriod}
               turns={turns}
@@ -587,6 +812,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
               onAsk={(q) => void handleAsk(q)}
               onDropFiles={(files) => void handleDropFiles(files)}
               onClearLocalChat={() => setTurns([])}
+              onMutated={refreshState}
               onJumpToNav={(dest) => setActiveNav(dest)}
               onOpenFiling={() => {
                 setMoneyTab('filing');
@@ -690,6 +916,19 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
               ]);
               void refreshState();
             }}
+          />
+        </Suspense>
+      )}
+      {bulkOpen && (
+        <Suspense fallback={null}>
+          <BulkUploadDialog
+            isOpen={bulkOpen}
+            isRunning={bulkRunning}
+            summary={bulkSummary}
+            onAddMoreFiles={(more) => void runBulkFiles(more)}
+            onOpenTodo={() => setActiveNav('todo')}
+            onOpenMoney={() => setActiveNav('money')}
+            onClose={() => setBulkOpen(false)}
           />
         </Suspense>
       )}

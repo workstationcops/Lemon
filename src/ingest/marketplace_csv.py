@@ -159,6 +159,27 @@ def _map_headers(keys: list[str], alias_groups: dict[str, frozenset[str]]) -> di
     return mapping
 
 
+def _names(*names: str) -> tuple[str, ...]:
+    """Header names for one field, best first."""
+    return tuple(_normalize_header(name) for name in names)
+
+
+def _map_headers_best_first(
+    keys: list[str], name_groups: dict[str, tuple[str, ...]]
+) -> dict[str, int]:
+    """Like _map_headers, but a file with two usable columns gives the better one, not the first."""
+    mapping: dict[str, int] = {}
+    used: set[int] = set()
+    for field, names in name_groups.items():
+        for name in names:
+            idx = next((i for i, key in enumerate(keys) if key == name and i not in used), None)
+            if idx is not None:
+                mapping[field] = idx
+                used.add(idx)
+                break
+    return mapping
+
+
 def _is_empty_row(row: list[str]) -> bool:
     return not any((c or "").strip() for c in row)
 

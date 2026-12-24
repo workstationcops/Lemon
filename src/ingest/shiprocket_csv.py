@@ -130,12 +130,26 @@ def _row_number(
         ) from exc
 
 
+def _plain_status(raw_status: str) -> str:
+    return " ".join(raw_status.strip().lower().replace("_", " ").replace("-", " ").split())
+
+
+def _is_rto(plain_status: str) -> bool:
+    return "rto" in plain_status or "to origin" in plain_status
+
+
+def is_customer_return(raw_status: str) -> bool:
+    """Whether the status is of the parcel a customer sends back, like 'RETURN DELIVERED'."""
+    norm = _plain_status(raw_status)
+    return norm.startswith("return") and not _is_rto(norm)
+
+
 def _parse_shipment_status(raw_status: str) -> ShipmentStatus:
     """Map courier status strings strictly — never classify 'RTO Undelivered' as RTO_DELIVERED."""
-    norm = " ".join(raw_status.strip().lower().replace("_", " ").replace("-", " ").split())
+    norm = _plain_status(raw_status)
     is_undelivered = bool(UNDELIVERED_PATTERN.search(norm))
 
-    if "rto" in norm:
+    if _is_rto(norm):
         if is_undelivered:
             return ShipmentStatus.RTO_IN_TRANSIT
         if (
@@ -278,6 +292,7 @@ def _shipments_from_rows(
                 awb=awb,
                 courier_name=_first_present(raw, "Courier Company", "Courier Name", "Courier"),
                 status=_parse_shipment_status(status_raw),
+                is_customer_return=is_customer_return(status_raw),
                 payment_mode=payment_mode,
                 order_amount=order_amount,
                 cod_amount=cod_amount,

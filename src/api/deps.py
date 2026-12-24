@@ -18,6 +18,9 @@ from src.ai.browser_copilot import BrowserCopilotRuntime, get_default_browser_ru
 from src.ai.gateway import AIGateway
 from src.ai.gmail_connector import ComposioGmailClient
 from src.ai.imap_connector import LocalIMAPClient
+from src.ai.razorpay_client import RazorpayClient
+from src.ai.shiprocket_client import ShiprocketClient
+from src.ai.shopify_graphql import ShopifyGraphQLClient
 from src.db.store import WorkspaceStore, resolve_default_db_path
 from src.ingest.purchase_bills import load_sample_purchase_bill_texts
 from src.paths import get_resource_root
@@ -42,6 +45,9 @@ _WORKSPACE_STORE_LOCK = threading.Lock()
 _GMAIL_CLIENT_OVERRIDE: ComposioGmailClient | None = None
 _IMAP_CLIENT_OVERRIDE: LocalIMAPClient | None = None
 _BROWSER_RUNTIME_OVERRIDE: Any = None
+_SHOPIFY_CLIENT_OVERRIDE: ShopifyGraphQLClient | None = None
+_RAZORPAY_CLIENT_OVERRIDE: RazorpayClient | None = None
+_SHIPROCKET_CLIENT_OVERRIDE: ShiprocketClient | None = None
 
 
 def register_app(application: FastAPI) -> None:
@@ -96,6 +102,45 @@ def get_imap_client() -> LocalIMAPClient:
     if _IMAP_CLIENT_OVERRIDE is not None:
         return _IMAP_CLIENT_OVERRIDE
     return LocalIMAPClient()
+
+
+def set_shopify_client(client: ShopifyGraphQLClient | None) -> None:
+    """Override the live Shopify GraphQL client (used by isolated tests)."""
+    global _SHOPIFY_CLIENT_OVERRIDE
+    _SHOPIFY_CLIENT_OVERRIDE = client
+
+
+def get_shopify_client(**login: str) -> ShopifyGraphQLClient:
+    """Return the Shopify client for the saved login, or for ``login`` before it is saved."""
+    if _SHOPIFY_CLIENT_OVERRIDE is not None:
+        return _SHOPIFY_CLIENT_OVERRIDE
+    return ShopifyGraphQLClient(**login)  # type: ignore[arg-type]
+
+
+def set_razorpay_client(client: RazorpayClient | None) -> None:
+    """Override the live Razorpay REST client (used by isolated tests)."""
+    global _RAZORPAY_CLIENT_OVERRIDE
+    _RAZORPAY_CLIENT_OVERRIDE = client
+
+
+def get_razorpay_client(**login: str) -> RazorpayClient:
+    """Return the Razorpay client for the saved login, or for ``login`` before it is saved."""
+    if _RAZORPAY_CLIENT_OVERRIDE is not None:
+        return _RAZORPAY_CLIENT_OVERRIDE
+    return RazorpayClient(**login)  # type: ignore[arg-type]
+
+
+def set_shiprocket_client(client: ShiprocketClient | None) -> None:
+    """Override the live Shiprocket REST client (used by isolated tests)."""
+    global _SHIPROCKET_CLIENT_OVERRIDE
+    _SHIPROCKET_CLIENT_OVERRIDE = client
+
+
+def get_shiprocket_client(**login: str) -> ShiprocketClient:
+    """Return the Shiprocket client for the saved login, or for ``login`` before it is saved."""
+    if _SHIPROCKET_CLIENT_OVERRIDE is not None:
+        return _SHIPROCKET_CLIENT_OVERRIDE
+    return ShiprocketClient(**login)  # type: ignore[arg-type]
 
 
 def clear_workspace_store_cache() -> None:

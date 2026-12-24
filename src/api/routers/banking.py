@@ -19,6 +19,11 @@ from src.ingest.bank_csv import (
     load_sample_bank_bundle,
     parse_bank_statement_csv,
 )
+from src.ingest.excel_xlsx import (
+    ExcelParseError,
+    MAX_XLSX_BYTES,
+    spreadsheet_bytes_to_csv,
+)
 from src.schema import (
     BankMatchStatus,
     BankRailType,
@@ -151,26 +156,45 @@ async def banking_upload_csv_endpoint(
     brand_name: Annotated[str, Form()] = "Lemon Apparel Studio Pvt. Ltd.",
     bank_name: Annotated[str, Form()] = "HDFC Bank",
 ) -> JSONResponse:
-    """Upload a Top-6 Indian bank statement .csv file and verify exact balances & UTRs."""
+    """Upload a Top-6 Indian bank statement (.csv or .xlsx) and verify exact balances & UTRs."""
     filename = (file.filename or "statement.csv").strip()
     ext = Path(filename).suffix.lower()
     ct = (file.content_type or "").split(";", 1)[0].strip().lower()
-    if ext != ".csv":
+    if ext not in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}:
         return _bill_upload_error(
-            f"Unsupported bank file extension '{ext or filename}'. Upload a .csv statement."
+            f"Unsupported bank file extension '{ext or filename}'. Upload a .csv or .xlsx statement."
         )
-    if ct and ct not in {"text/csv", "application/csv", "text/plain", "application/vnd.ms-excel", "application/octet-stream"}:
+    allowed_mimes = {
+        "text/csv",
+        "text/tab-separated-values",
+        "application/csv",
+        "text/plain",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/octet-stream",
+    }
+    if ct and ct not in allowed_mimes:
         return _bill_upload_error(
-            f"Unsupported MIME type '{ct}'. Upload a valid .csv bank statement."
+            f"Unsupported MIME type '{ct}'. Upload a valid .csv or .xlsx bank statement."
         )
 
-    raw_bytes = await file.read(MAX_BANK_CSV_BYTES + 1)
+    is_excel = ext in {".xls", ".xlsx"}
+    size_limit = MAX_XLSX_BYTES if is_excel else MAX_BANK_CSV_BYTES
+    raw_bytes = await file.read(size_limit + 1)
     if not raw_bytes:
-        return _bill_upload_error("Uploaded bank statement CSV is empty.")
-    if len(raw_bytes) > MAX_BANK_CSV_BYTES:
-        return _bill_upload_error("Uploaded bank statement CSV exceeds 5 MB limit.")
+        return _bill_upload_error("Uploaded bank statement file is empty.")
+    if len(raw_bytes) > size_limit:
+        limit_mb = "15 MB" if is_excel else "5 MB"
+        return _bill_upload_error(f"Uploaded bank statement exceeds {limit_mb} limit.")
 
-    csv_text = raw_bytes.decode("utf-8-sig", errors="replace")
+    if is_excel:
+        try:
+            converted = spreadsheet_bytes_to_csv(raw_bytes)
+        except ExcelParseError as exc:
+            return _bill_upload_error(str(exc))
+        csv_text = converted.csv_text
+    else:
+        csv_text = raw_bytes.decode("utf-8-sig", errors="replace")
     rows, errs = parse_bank_statement_csv(csv_text)
     if not rows:
         return _bill_upload_error(

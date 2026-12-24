@@ -23,6 +23,7 @@ from src.engine.tds import (
     indian_fy_for_date,
     indian_quarter_for_date,
 )
+from src.engine.bank_month import read_month_bank_status
 from src.export.ca_audit_pack import (
     CAAuditPackError,
     build_complete_ca_audit_pack_zip,
@@ -641,6 +642,9 @@ def _execute_ca_audit_pack_export(
             practitioner_name=req.practitioner_name,
             period_credit_notes=ctx["period_credit_notes"],
             marketplace_sales=ctx["marketplace_sales"],
+            bank_lines_to_sort=read_month_bank_status(
+                store.list_bank_recon_runs(company_id=cid, return_period=period, limit=20)
+            ).lines_to_sort,
         )
     except CAAuditPackError as exc:
         return _audit_pack_blocked_response(exc.code, exc.message)

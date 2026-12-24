@@ -25,6 +25,7 @@ __all__ = [
     "VendorWhatsAppNudge",
     "GSTR2BMatchItem",
     "GSTR2BNearMatchSuggestion",
+    "GSTR2BNearMatchActionRequest",
     "GSTR2BReconRequest",
     "GSTR2BReconResult",
     "CAPackFormat",
@@ -219,6 +220,17 @@ class GSTR2BNearMatchSuggestion(BaseModel):
         return self
 
 
+class GSTR2BNearMatchActionRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    supplier_gstin: str = Field(..., min_length=15, max_length=15)
+    books_invoice_no: str = Field(..., min_length=1, max_length=80)
+    gstr2b_invoice_no: str = Field(..., min_length=1, max_length=80)
+    decision: Literal["confirm", "dismiss"] = "confirm"
+    return_period: str = ""
+    company_id: str | None = None
+
+
 class GSTR2BReconRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -269,6 +281,7 @@ class GSTR2BReconResult(BaseModel):
     gstr3b_table_totals: dict[str, Decimal] = Field(default_factory=dict)
     gstr3b_table_heads: dict[str, GSTR2BTaxHeads] = Field(default_factory=dict)
     near_match_suggestions: tuple[GSTR2BNearMatchSuggestion, ...] = ()
+    dismissed_near_matches: tuple[str, ...] = ()
     credit_choice_notes: tuple[str, ...] = ()
     bills_signature: str = ""
 
