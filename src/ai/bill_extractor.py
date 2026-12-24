@@ -24,7 +24,11 @@ from src.ai.bill_decisions import (
 )
 from src.ai import datalab_reader, guard
 from src.ai.gateway import AIGateway
-from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES, is_credit_note_title
+from src.schemas.bills import (
+    PRINTED_FX_RATE,
+    SUPPORTED_FOREIGN_CURRENCIES,
+    is_credit_note_title,
+)
 from src.schema import MAX_SAFE_MONEY, PurchaseBillDraft, PurchaseBillSource
 
 ZERO = Decimal("0.00")
@@ -1320,7 +1324,7 @@ def extract_bill_fields_from_text(
         if fields.get("fx_rate"):
             fx_ok = False
     fx_rate_source = (
-        "Printed on invoice" if (currency != "INR" and fx_rate > ZERO) else ""
+        PRINTED_FX_RATE if (currency != "INR" and fx_rate > ZERO) else ""
     )
 
     taxable_value, tax_ok = _safe_decimal(fields.get("taxable_value"), ZERO)
@@ -1616,7 +1620,7 @@ def _draft_from_gemini_json(
         if payload.get("fx_rate") not in (None, "", "0", "0.00", "0.0000"):
             f_ok = False
     fx_rate_source = (
-        "Printed on invoice" if (currency != "INR" and fx_rate > ZERO) else ""
+        PRINTED_FX_RATE if (currency != "INR" and fx_rate > ZERO) else ""
     )
 
     conf = _parse_confidence(payload.get("confidence"))

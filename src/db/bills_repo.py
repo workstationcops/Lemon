@@ -538,14 +538,18 @@ class BillsRepository:
             existing_currency = (existing_draft.currency or "INR").strip().upper() or "INR"
             effective_currency = str(updates.get("currency", existing_currency)).strip().upper() or "INR"
             effective_usd = updates.get("usd_amount", _q(existing_draft.usd_amount))
-            effective_fx = updates.get("fx_rate", _q_fx(existing_draft.fx_rate))
-            fx_changed = (
-                "fx_rate" in updates
-                and updates["fx_rate"] != _q_fx(existing_draft.fx_rate)
-            )
+            existing_fx = _q_fx(existing_draft.fx_rate)
+            is_foreign = effective_currency not in {"INR", ""}
             currency_changed = (
                 "currency" in updates and updates["currency"] != existing_currency
             )
+            if currency_changed and is_foreign and (
+                "fx_rate" not in updates
+                or (existing_currency != "INR" and updates["fx_rate"] == existing_fx)
+            ):
+                updates["fx_rate"] = ZERO  # the saved rate is the old currency's
+            effective_fx = updates.get("fx_rate", existing_fx)
+            fx_changed = effective_fx != existing_fx
             usd_changed = (
                 "usd_amount" in updates
                 and updates["usd_amount"] != _q(existing_draft.usd_amount)
@@ -558,12 +562,19 @@ class BillsRepository:
                     (req.total_amount, existing_draft.total_amount),
                 )
             )
+            # Rupees worked out from the saved rate say nothing about another currency or rate.
+            rupees_from_old_rate = (
+                rupees_untouched
+                and existing_currency not in {"INR", ""}
+                and existing_fx > ZERO
+                and abs(
+                    _q(existing_draft.total_amount) - _q(existing_draft.usd_amount * existing_fx)
+                )
+                <= Decimal("1.00")
+            )
             rupees_recomputed = (
                 (fx_changed or currency_changed or usd_changed)
-                and (
-                    effective_currency not in {"INR", ""}
-                    or existing_currency not in {"INR", ""}
-                )
+                and (is_foreign or existing_currency not in {"INR", ""})
                 and effective_usd > ZERO
                 and effective_fx > ZERO
                 and rupees_untouched
@@ -572,10 +583,15 @@ class BillsRepository:
                 recomputed_inr = _q(effective_usd * effective_fx)
                 updates["taxable_value"] = recomputed_inr
                 updates["total_amount"] = recomputed_inr
+            elif is_foreign and effective_usd > ZERO and effective_fx <= ZERO and rupees_from_old_rate:
+                rupees_recomputed = True
+                updates["taxable_value"] = ZERO
+                updates["total_amount"] = ZERO
             elif (
-                effective_currency not in {"INR", ""}
+                is_foreign
                 and effective_usd > ZERO
                 and effective_fx <= ZERO
+                and not (currency_changed and rupees_untouched)
                 and req.total_amount is not None
                 and _q(req.total_amount) > ZERO
             ):
@@ -583,17 +599,22 @@ class BillsRepository:
                 if Decimal("10.00") <= derived_fx <= Decimal("1000.00"):
                     updates["fx_rate"] = derived_fx
                     effective_fx = derived_fx
+                    fx_changed = False  # worked out, not typed: keep the label below
                     if req.fx_rate_source is None:
                         updates["fx_rate_source"] = (
                             "Derived from rupee total (founder confirmed)"
                         )
-            if req.fx_rate_source is not None:
+            rate_removed = is_foreign and fx_changed and effective_fx <= ZERO
+            if rate_removed:
+                updates["fx_rate_source"] = ""
+                updates["fx_rate_date"] = None
+            elif req.fx_rate_source is not None:
                 updates["fx_rate_source"] = req.fx_rate_source.strip()
             elif fx_changed and effective_usd > ZERO:
                 updates["fx_rate_source"] = (
                     "Founder-confirmed GAAP / bank rate (CGST Rule 34(2))"
                 )
-            if req.fx_rate_date is not None:
+            if req.fx_rate_date is not None and not rate_removed:
                 updates["fx_rate_date"] = req.fx_rate_date
 
             if req.taxable_value is not None and not rupees_recomputed:

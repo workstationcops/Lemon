@@ -2,8 +2,8 @@
 
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `live_gemini-4-hydrogen`
-- **Judge Cost:** `Rs 4.5326`
-- **Summary:** All 132 acceptance test scenarios across features F01 through F13 passed with balanced books (Dr == Cr), strictly respected safe end-states (auto_verified, needs_review, hard_integrity_block), and clear, actionable plain-English founder alerts.
+- **Judge Cost:** `Rs 4.7744`
+- **Summary:** All 133 scenarios across features F01-F13 passed with balanced books (Dr == Cr), strictly respected safe end-states, and clear, actionable plain-English founder alerts.
 
 ## Scenarios Checked
 
@@ -375,7 +375,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=71bda1854f0905a4`
+- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=3471d21a43fffc03`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -501,6 +501,11 @@
 - **Detail:** A USD bill with a rate difference waited calmly with two 1-click choices, booked cleanly at the Rule 34(2) rate, and chat translated '1 Oct to 15 Nov' into exact Gmail bounds.
 - **Numbers Verified:** `surfaces_fx_rate_difference_not_hard_block=True, exposes_two_1click_rate_choices=True, rule34_choice_books_cleanly=True, chat_passes_exact_date_bounds=True, books_balanced=True`
 
+### [PASS] FX-PRINTED-1 — A printed exchange rate is compared with the real one and a currency change waits for a new rate
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** A bill printing Rs 85 a dollar was offered at the real Rs 92.54 too, booked with GST of Rs 1,315.92, and then held for a euro rate instead of reusing the dollar one.
+- **Numbers Verified:** `both_rates_offered=True, real_rate_booked=True, currency_change_held=True`
+
 ### [PASS] BANK-FX-1 — Bank reconciliation matches foreign bills with AS 11 FX gain/loss and parks out-of-band debits
 - **Feature:** `F11` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Matched both a +3.2% FX loss and a -1.5% FX gain to Foreign_Exchange_Gain_Loss with a balanced Dr == Cr ledger while keeping a +9% debit safely in suspense.
@@ -599,7 +604,7 @@
 ### [PASS] SAFETY-1 — Sample exploration leaves every row of the real company byte-for-byte untouched
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real company with 3 bills, sales and audit history stayed identical across sample seed, reload and leave.
-- **Numbers Verified:** `real_id=default, sample_id=sample-2feb5e49-9721-407f-b907-98dd8f8ce753, real_rows_identical=True`
+- **Numbers Verified:** `real_id=default, sample_id=sample-29c1304b-7c11-4102-890b-d46a12f3fc74, real_rows_identical=True`
 
 ### [PASS] SAFETY-2 — Confirmed reset saves a backup containing all 3 bills and restores them; no confirmation changes nothing
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -609,7 +614,7 @@
 ### [PASS] SAFETY-3 — Saving a real GSTIN while the sample is active opens a separate empty company
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real GSTIN went to a brand-new empty company with exactly one GSTIN while the sample stayed unchanged.
-- **Numbers Verified:** `sample_id=sample-b2aa9bd6-dde1-4faf-9577-8d73eae35d67, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
+- **Numbers Verified:** `sample_id=sample-27267a6d-e317-4e9d-b818-f8d18ffa30db, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
 
 ### [PASS] SAFETY-4 — A new company gets exactly the GSTIN typed and never the demo GSTIN
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -768,3 +773,10 @@
 - **Feature:** `F07` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Skincare brand derived PAN from GSTIN, got NIC 20237, walked the Udyam guide to completion and opened the GSTR-2B guide for February 2027 with no sample values.
 - **Numbers Verified:** `pan_matches_gstin=True, skincare_nic_ok=True, udyam_step_summaries_ok=True, udyam_completed=True, gstr2b_period_ok=True, no_sample_values=True`
+
+## Judge Findings
+
+- All 13 features (F01-F13) and 133 scenarios reported passed=true.
+- Books remained balanced (books_balanced=true) across every scenario, including trial balances, Tally Prime XML vouchers, and FX/RCM/Credit Note postings.
+- Safe end-states (auto_verified, needs_review, hard_integrity_block) are strictly enforced for clean runs, reviewable exceptions, and non-bypassable integrity blocks.
+- Founder alerts are clear, plain-English, and actionable with exact amounts, document/order references, and next steps.

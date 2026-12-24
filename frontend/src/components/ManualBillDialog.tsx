@@ -204,6 +204,10 @@ export function ManualBillDialog({isOpen, onClose, onSaved}: ManualBillDialogPro
       ...prev,
       currency: clean,
       fx_rate: clean === 'INR' ? '0.00' : '',
+      // Rupees worked out from the last currency's rate do not carry over.
+      ...(clean !== 'INR' && (prev.currency || 'INR').trim().toUpperCase() !== 'INR'
+        ? {taxable_value: '', total_amount: ''}
+        : {}),
     }));
     if (clean !== 'INR') {
       await refreshForeignQuote(clean, fieldsRef.current.invoice_date || '');

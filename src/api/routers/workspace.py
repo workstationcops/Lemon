@@ -944,6 +944,7 @@ def approve_workspace_bill_endpoint(
             (payload.currency if payload.currency is not None else existing.currency)
             or "INR"
         ).strip().upper()
+        currency_changed = effective_currency != (existing.currency or "INR").strip().upper()
         date_changed = (
             not payload.clear_invoice_date
             and payload.invoice_date is not None
@@ -993,8 +994,8 @@ def approve_workspace_bill_endpoint(
                     date_updates["taxable_value"] = recomputed
                     date_updates["total_amount"] = recomputed
                 payload = payload.model_copy(update=date_updates)
-        elif payload.fx_rate is None:
-            candidate_updates: dict[str, Any] = {}
+        elif payload.fx_rate is None or payload.fx_rate <= Decimal("0.00"):
+            candidate_updates: dict[str, Any] = {"founder_approved": payload.founder_approved}
             if payload.currency is not None:
                 candidate_updates["currency"] = payload.currency.strip().upper()
             if payload.clear_invoice_date:
@@ -1005,11 +1006,14 @@ def approve_workspace_bill_endpoint(
                 candidate_updates["usd_amount"] = payload.usd_amount
             if payload.fx_rate_source is not None:
                 candidate_updates["fx_rate_source"] = payload.fx_rate_source
-            candidate = (
-                existing.model_copy(update=candidate_updates)
-                if candidate_updates
-                else existing
-            )
+            if currency_changed or payload.fx_rate is not None:
+                # The saved rate is another currency's, or the founder took it out.
+                candidate_updates |= {
+                    "fx_rate": Decimal("0.00"),
+                    "fx_rate_source": "",
+                    "fx_rate_date": None,
+                }
+            candidate = existing.model_copy(update=candidate_updates)
             fx_candidate = with_live_rupee_rate(candidate)
             if fx_candidate is not candidate:
                 payload_updates: dict[str, Any] = {
@@ -1017,9 +1021,9 @@ def approve_workspace_bill_endpoint(
                     "fx_rate_source": fx_candidate.fx_rate_source,
                     "fx_rate_date": fx_candidate.fx_rate_date,
                 }
-                if payload.taxable_value is None:
+                if not payload.taxable_value:
                     payload_updates["taxable_value"] = fx_candidate.taxable_value
-                if payload.total_amount is None:
+                if not payload.total_amount:
                     payload_updates["total_amount"] = fx_candidate.total_amount
                 payload = payload.model_copy(update=payload_updates)
     try:

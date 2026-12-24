@@ -15,6 +15,7 @@ from src.schemas.gst import Posting, ReconciliationException, Voucher
 
 __all__ = [
     "SUPPORTED_FOREIGN_CURRENCIES",
+    "PRINTED_FX_RATE",
     "PurchaseBillSource",
     "ExpenseCategory",
     "ReverseChargeKind",
@@ -27,6 +28,8 @@ __all__ = [
 ]
 
 SUPPORTED_FOREIGN_CURRENCIES = ("USD", "EUR", "GBP", "AUD", "CAD", "SGD", "AED")
+# Where the rate came from when the supplier printed it. Nobody has compared it with the real one.
+PRINTED_FX_RATE = "Printed on invoice"
 
 
 class PurchaseBillSource(str, Enum):

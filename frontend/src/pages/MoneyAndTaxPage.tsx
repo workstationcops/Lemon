@@ -31,6 +31,7 @@ import {
   buildBillApproveBody,
   computeInrPreview,
   emptyBillEditFields,
+  fieldsForCurrency,
 } from '../components/BillEditForm';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
@@ -359,14 +360,10 @@ export function MoneyAndTaxPage({
     const clean = cur.trim().toUpperCase() || 'INR';
     fxRequestRef.current += 1;
     setLiveFxQuote(null);
-    const originalCurrency = (selectedBill?.draft.currency || 'INR').toUpperCase();
-    const isOriginal = clean === originalCurrency;
-    const originalFxRate = selectedBill ? billFieldsFromDraft(selectedBill.draft).fx_rate : '';
-    setBillEditFields((prev) => ({
-      ...prev,
-      currency: clean,
-      fx_rate: isOriginal ? originalFxRate : '',
-    }));
+    const original = selectedBill
+      ? billFieldsFromDraft(selectedBill.draft)
+      : emptyBillEditFields();
+    setBillEditFields((prev) => fieldsForCurrency(prev, original, clean));
     if (clean !== 'INR') {
       await refreshBillFxQuote(clean, billEditFields.invoice_date || '');
     }

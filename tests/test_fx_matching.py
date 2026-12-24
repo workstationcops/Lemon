@@ -26,12 +26,15 @@ from src.schema import (
     BankMatchStatus,
     BankReconRequest,
     BankStatementRow,
+    FounderInboxItem,
     PurchaseBillDraft,
+    PurchaseBillResult,
     PurchaseBillSource,
     SafeEndState,
     StoredPurchaseBill,
     WorkspaceBillApproveRequest,
 )
+from src.schemas.bills import PRINTED_FX_RATE
 
 D = Decimal
 BRAND_GSTIN = "27AABCL1234C1Z4"
@@ -286,6 +289,203 @@ class TestFxRateDifferenceFlow(unittest.TestCase):
                 self.assertEqual(bill["total_amount"], "8412.34")
             finally:
                 set_workspace_store(None)
+
+
+ECB = "ECB Daily Reference Rate (Rule 34(2) GAAP)"
+PRINTED_RATE_BILL = """Shopify International Limited
+Invoice No: SHP-2026-88412
+Invoice Date: 2026-12-08
+Currency: USD
+Bill To: Verve Apparel Pvt. Ltd.
+Shopify Monthly Store Subscription
+USD Amount: $79.00
+FX Rate: {rate}
+Taxable Value: INR {rupees}
+Grand Total: INR {rupees}
+"""
+
+
+class TestPrintedRateAndCurrencyChange(unittest.TestCase):
+    """A printed rate is compared with the real one, and old rupees never become a new rate."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = WorkspaceStore(Path(folder.name) / "fx.db")
+        set_workspace_store(self.store)
+        self.addCleanup(set_workspace_store, None)
+        self.client = TestClient(app)
+        self.rates = {"USD": D("92.54"), "EUR": D("100.369")}
+        looked_up = patch("src.api.routers.bills.lookup_usd_inr_rate", side_effect=self._quote)
+        looked_up.start()
+        self.addCleanup(looked_up.stop)
+        self.client.post(
+            "/api/v1/workspace/profile",
+            json={"brand_name": "Verve", "brand_gstin": BRAND_GSTIN, "brand_state": "MH"},
+        )
+
+    def _quote(self, as_of: date | None = None, *, currency: str = "USD") -> FxRateQuote:
+        on = as_of or date(2026, 12, 8)
+        rate = self.rates.get(currency, D("0.00"))
+        return FxRateQuote(
+            rate=rate,
+            requested_date=on,
+            effective_date=on,
+            source_label=ECB if rate else "No live rate",
+            is_live_reference=rate > 0,
+        )
+
+    def _upload(self, rate: str, rupees: str) -> PurchaseBillResult:
+        text = PRINTED_RATE_BILL.format(rate=rate, rupees=rupees)
+        self.client.post(
+            "/api/v1/bills/upload",
+            files={"file": ("shopify.txt", text.encode(), "text/plain")},
+            data={"save_to_workspace": "true"},
+        )
+        return self.store.get_workspace_state().pending_bills[0].result
+
+    def _card(self, bill_id: str) -> FounderInboxItem:
+        inbox = build_founder_inbox(self.store.get_workspace_state())
+        return next(item for item in inbox.items if item.id == f"bill-{bill_id}")
+
+    def _save(self, **over: object) -> None:
+        fields: dict[str, object] = {
+            "bill_id": "FX-1",
+            "vendor_name": "Notion Labs Inc",
+            "invoice_no": "NTN-1",
+            "invoice_date": date(2026, 12, 8),
+            "currency": "USD",
+            "usd_amount": D("79.00"),
+            "fx_rate": D("92.54"),
+            "fx_rate_source": ECB,
+            "taxable_value": D("7310.66"),
+            "total_amount": D("7310.66"),
+            "founder_approved": True,
+        }
+        self.store.save_purchase_bill(
+            PurchaseBillDraft.model_validate(fields | over), booking_date=date(2026, 12, 24)
+        )
+
+    def _edit(self, **body: object) -> dict[str, str]:
+        answer = self.client.post(
+            "/api/v1/workspace/bills/FX-1/approve", json={"founder_approved": True, **body}
+        )
+        return answer.json()["bill"]
+
+    # What Money & Tax sends after a currency change without a new rate.
+    _EUROS_NO_RATE = {
+        "currency": "EUR",
+        "invoice_date": "2026-12-08",
+        "usd_amount": "79.00",
+        "fx_rate": "0.00",
+        "taxable_value": "7310.66",
+        "total_amount": "7310.66",
+    }
+
+    def test_printed_rate_is_compared_with_the_real_rate(self) -> None:
+        bill = self._upload("85.00", "6715.00")
+        self.assertEqual([e.code for e in bill.exceptions], ["FX_RATE_DIFFERENCE"])
+        choices = self._card(bill.bill_id).action_payload["choices"]
+        self.assertIn("92.54", choices[0]["label"])
+        self.assertIn("85.00", choices[1]["label"])
+        for choice, total in ((choices[0], "7310.66"), (choices[1], "6715.00")):
+            answer = self.client.post(
+                f"/api/v1/workspace/bills/{bill.bill_id}/approve", json=choice["body"]
+            )
+            self.assertEqual(answer.status_code, 200, answer.text)
+            self.assertEqual(answer.json()["bill"]["total_amount"], total)
+
+    def test_printed_rate_that_agrees_asks_no_extra_question(self) -> None:
+        bill = self._upload("92.54", "7310.66")
+        self.assertEqual([e.code for e in bill.exceptions], ["FOREIGN_SAAS_RCM_REQUIRED"])
+        self.assertEqual(bill.fx_rate_source, ECB)
+
+    def test_printed_rate_stays_when_no_real_rate_is_known(self) -> None:
+        self.rates.clear()
+        bill = self._upload("85.00", "6715.00")
+        self.assertEqual(bill.fx_rate, D("85.00"))
+        self.assertEqual(bill.fx_rate_source, PRINTED_FX_RATE)
+        self.assertEqual([e.code for e in bill.exceptions], ["FOREIGN_SAAS_RCM_REQUIRED"])
+        # The founder saw Rs 85 on the card and said yes, so that yes counts later too.
+        self.rates["USD"] = D("92.54")
+        answer = self.client.post(
+            f"/api/v1/workspace/bills/{bill.bill_id}/approve", json={"founder_approved": True}
+        )
+        self.assertEqual(answer.status_code, 200, answer.text)
+        self.assertEqual(answer.json()["bill"]["total_amount"], "6715.00")
+
+    def test_a_bill_that_disagrees_with_its_own_rate_is_judged_by_its_rupees(self) -> None:
+        bill = self._upload("85.00", "7100.00")
+        self.assertEqual([e.code for e in bill.exceptions], ["FX_RATE_DIFFERENCE"])
+        choices = self._card(bill.bill_id).action_payload["choices"]
+        self.assertIn("92.54", choices[0]["label"])
+        self.assertIn("89.8734", choices[1]["label"])
+
+    def test_printed_rate_far_from_the_real_one_is_blocked(self) -> None:
+        bill = self._upload("60.00", "4740.00")
+        self.assertEqual(bill.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
+
+    def test_currency_change_without_a_rate_waits_for_one(self) -> None:
+        self.rates.clear()
+        self._save()
+        bill = self._edit(**self._EUROS_NO_RATE)
+        self.assertEqual(bill["safe_end_state"], "needs_review")
+        self.assertEqual([e["code"] for e in bill["exceptions"]], ["FX_RATE_NEEDED"])
+        self.assertEqual((bill["fx_rate"], bill["fx_rate_source"]), ("0.00", ""))
+        # Saving the same form again must not turn the dollar rupees into a euro rate either.
+        again = self._edit(**self._EUROS_NO_RATE | {"total_amount": "0.00", "taxable_value": "0.00"})
+        self.assertEqual(again["safe_end_state"], "needs_review")
+        typed = self._edit(fx_rate="100.50")
+        self.assertEqual((typed["safe_end_state"], typed["total_amount"]), ("auto_verified", "7939.50"))
+
+    def test_currency_change_looks_up_the_new_rate(self) -> None:
+        blank = self._EUROS_NO_RATE | {"taxable_value": "0.00", "total_amount": "0.00"}
+        for sent in (self._EUROS_NO_RATE, blank, {"currency": "EUR"}):
+            with self.subTest(sent=sent):
+                self._save()
+                bill = self._edit(**sent)
+                self.assertEqual((bill["fx_rate"], bill["total_amount"]), ("100.369", "7929.15"))
+                self.assertEqual(bill["fx_rate_source"], ECB)
+
+    def test_currency_change_never_keeps_the_old_currencys_rate(self) -> None:
+        self.rates.clear()
+        self._save()
+        bill = self._edit(currency="EUR")
+        self.assertEqual((bill["safe_end_state"], bill["fx_rate"]), ("needs_review", "0.00"))
+
+    def test_rupee_bill_turned_into_dollars_ignores_the_old_hidden_rate(self) -> None:
+        self.rates.clear()
+        self._save(
+            currency="INR",
+            usd_amount=D("0.00"),
+            fx_rate=D("85.00"),
+            fx_rate_source="",
+            taxable_value=D("1180.00"),
+            total_amount=D("1180.00"),
+        )
+        bill = self._edit(currency="USD", usd_amount="100.00")
+        self.assertEqual((bill["safe_end_state"], bill["fx_rate"]), ("needs_review", "0.00"))
+
+    def test_rate_details_sent_before_the_rate_are_kept(self) -> None:
+        self.rates.clear()
+        self._save(fx_rate=D("0.00"), fx_rate_source="", founder_approved=False)
+        self._edit(fx_rate_source="RBI Reference Rate", fx_rate_date="2026-12-07")
+        bill = self._edit(fx_rate="92.00", fx_rate_source="RBI Reference Rate")
+        self.assertEqual(
+            (bill["fx_rate_source"], bill["fx_rate_date"]), ("RBI Reference Rate", "2026-12-07")
+        )
+
+    def test_a_typed_rupee_total_still_gives_the_rate(self) -> None:
+        self.rates.clear()
+        self._save(
+            fx_rate=D("0.00"),
+            fx_rate_source="",
+            taxable_value=D("0.00"),
+            total_amount=D("0.00"),
+            founder_approved=False,
+        )
+        bill = self._edit(taxable_value="7347.00", total_amount="7347.00")
+        self.assertEqual((bill["safe_end_state"], bill["fx_rate"]), ("auto_verified", "93.00"))
 
 
 class TestBankReconForeignCurrencyMatching(unittest.TestCase):

@@ -33,6 +33,8 @@ import {
   buildBillApproveBody,
   computeInrPreview,
   emptyBillEditFields,
+  fieldsForCurrency,
+  PRINTED_FX_RATE,
 } from '../components/BillEditForm';
 import {StatusText} from '../components/StatusText';
 import {BatchVendorRemindersDialog} from '../components/BatchVendorRemindersDialog';
@@ -390,7 +392,7 @@ export function TodoInboxPage({
     if (
       selectedItem.action_kind === 'fix_bill_field' &&
       missingField === 'fx_rate' &&
-      !payload.fx_rate_source &&
+      (!payload.fx_rate_source || payload.fx_rate_source === PRINTED_FX_RATE) &&
       currency !== 'INR'
     ) {
       void lookupRate(
@@ -436,8 +438,10 @@ export function TodoInboxPage({
     const isOriginal = currency === (original.currency || 'INR').toUpperCase();
     // A rate typed for one currency is wrong for another one.
     resetRateLookup();
-    updateBillField('currency', currency);
-    updateBillField('fx_rate', isOriginal ? original.fx_rate : '');
+    setEditFields((prev) => fieldsForCurrency(prev, original, currency));
+    if (payload.missing_field === 'fx_rate') {
+      setFieldDraft(isOriginal ? original.fx_rate : '');
+    }
     if (currency !== 'INR' && !(isOriginal && payload.fx_rate_source)) {
       void lookupRate(
         currency,
@@ -689,7 +693,11 @@ export function TodoInboxPage({
         ).trim();
         if (!fieldValue) {
           showToast({
-            body: `Please enter ${(p.field_label as string) || 'the missing detail'} first.`,
+            body: `Please enter ${
+              p.missing_field === 'fx_rate'
+                ? `1 ${editFields.currency || 'USD'} in rupees`
+                : (p.field_label as string) || 'the missing detail'
+            } first.`,
             type: 'error',
             uniqueID: 'todo-field-required',
           });

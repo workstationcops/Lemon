@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from checks.sandbox import sandbox
 from checks.scenario_types import ScenarioOutcome
+from src.ai.fx_rates import FxRateQuote
 from src.ai.gmail_connector import ComposioGmailClient
 from src.api.deps import set_gmail_client
 from src.api.main import app, set_workspace_store
@@ -233,7 +234,85 @@ def scenario_foreign_bill_bank_fx_gain_loss() -> ScenarioOutcome:
     )
 
 
+def scenario_printed_rate_and_currency_change() -> ScenarioOutcome:
+    """A supplier's printed rate is compared with the real one; old rupees never become a new rate."""
+    rates = {"USD": D("92.54")}  # no euro rate, as when the rate service is down
+
+    def quote(as_of: date | None = None, *, currency: str = "USD") -> FxRateQuote:
+        on = as_of or date(2026, 12, 8)
+        rate = rates.get(currency, D("0.00"))
+        return FxRateQuote(
+            rate=rate,
+            requested_date=on,
+            effective_date=on,
+            source_label="ECB Daily Reference Rate (Rule 34(2) GAAP)" if rate else "No live rate",
+            is_live_reference=rate > 0,
+        )
+
+    bill_text = (
+        "Shopify International Limited\nInvoice No: SHP-2026-88412\nInvoice Date: 2026-12-08\n"
+        "Currency: USD\nShopify Monthly Store Subscription\nUSD Amount: $79.00\n"
+        "FX Rate: 85.00\nTaxable Value: INR 6715.00\nGrand Total: INR 6715.00\n"
+    )
+    with sandbox() as folder, patch("src.api.routers.bills.lookup_usd_inr_rate", side_effect=quote):
+        store = WorkspaceStore(Path(folder) / "printed_rate.db")
+        set_workspace_store(store)
+        try:
+            client = TestClient(app)
+            client.post(
+                "/api/v1/workspace/profile",
+                json={"brand_name": "Verve", "brand_gstin": BRAND_GSTIN, "brand_state": "MH"},
+            )
+            client.post(
+                "/api/v1/bills/upload",
+                files={"file": ("shopify.txt", bill_text.encode(), "text/plain")},
+                data={"save_to_workspace": "true"},
+            )
+            items = build_founder_inbox(store.get_workspace_state()).items
+            card = next(item for item in items if item.id.startswith("bill-"))
+            choices = card.action_payload.get("choices") or [{"label": "", "body": {}}]
+            url = f"/api/v1/workspace/bills/{card.action_payload['bill_id']}/approve"
+            legal = client.post(url, json=choices[0]["body"]).json()["bill"]
+            euros = client.post(
+                url,
+                json={
+                    "founder_approved": True,
+                    "currency": "EUR",
+                    "usd_amount": "79.00",
+                    "fx_rate": "0.00",
+                    "taxable_value": legal["taxable_value"],
+                    "total_amount": legal["total_amount"],
+                },
+            ).json()["bill"]
+        finally:
+            set_workspace_store(None)
+
+    return _outcome(
+        "F04",
+        "FX-PRINTED-1",
+        "A printed exchange rate is compared with the real one and a currency change waits for a new rate",
+        {
+            "both_rates_offered": (
+                len(choices) == 2
+                and "92.54" in choices[0]["label"]
+                and "85.00" in choices[1]["label"]
+            ),
+            "real_rate_booked": (
+                legal["safe_end_state"] == SafeEndState.AUTO_VERIFIED.value
+                and legal["rcm_igst_payable"] == "1315.92"
+            ),
+            "currency_change_held": (
+                euros["safe_end_state"] == SafeEndState.NEEDS_REVIEW.value
+                and [exc["code"] for exc in euros["exceptions"]] == ["FX_RATE_NEEDED"]
+            ),
+        },
+        "A bill printing Rs 85 a dollar was offered at the real Rs 92.54 too, booked with GST of "
+        "Rs 1,315.92, and then held for a euro rate instead of reusing the dollar one.",
+    )
+
+
 SCENARIOS = [
     ("F04", scenario_fx_rate_difference_and_chat_date_range),
+    ("F04", scenario_printed_rate_and_currency_change),
     ("F11", scenario_foreign_bill_bank_fx_gain_loss),
 ]

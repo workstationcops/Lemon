@@ -62,7 +62,7 @@ from src.schema import (
     PurchaseBillVerifyRequest,
     SafeEndState,
 )
-from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES
+from src.schemas.bills import PRINTED_FX_RATE, SUPPORTED_FOREIGN_CURRENCIES
 
 
 
@@ -241,22 +241,30 @@ def look_up_rupee_rate(as_of: date | None, currency: str) -> FxRateQuote:
 
 
 def with_live_rupee_rate(draft: PurchaseBillDraft) -> PurchaseBillDraft:
-    """Fill in the real CGST Rule 34(2) rate on a foreign bill that has none yet."""
+    """Fill in the real CGST Rule 34(2) rate on a foreign bill that has none, or only a printed one.
+
+    A printed rate is the supplier's own. Its rupees stay on the bill, so the engine sees the
+    difference to the real rate and asks which one to use.
+    """
     currency = draft.currency.strip().upper()
+    printed = (
+        draft.fx_rate_source == PRINTED_FX_RATE
+        and draft.fx_rate > ZERO
+        and not draft.founder_approved
+    )
     if (
         not currency
         or currency == "INR"
         or currency not in SUPPORTED_FOREIGN_CURRENCIES
         or draft.invoice_date is None
         or draft.usd_amount <= ZERO
-        or draft.fx_rate > ZERO
-        or draft.fx_rate_source.strip()
+        or (not printed and (draft.fx_rate > ZERO or draft.fx_rate_source.strip()))
     ):
         return draft
     quote = look_up_rupee_rate(draft.invoice_date, currency)
     if not quote.is_live_reference or quote.rate <= ZERO:
         return draft
-    inr_val = (draft.usd_amount * quote.rate).quantize(
+    inr_val = (draft.usd_amount * (draft.fx_rate if printed else quote.rate)).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
     )
     updates: dict[str, Any] = {

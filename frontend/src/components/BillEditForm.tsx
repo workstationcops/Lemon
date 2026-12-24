@@ -68,6 +68,9 @@ export const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD', 'AED
 
 export const FOREIGN_BILL_FIELDS = ['usd_amount', 'fx_rate'];
 
+/** The supplier's own rate (PRINTED_FX_RATE in src/schemas/bills.py). Nobody has checked it. */
+export const PRINTED_FX_RATE = 'Printed on invoice';
+
 export function lemonChose(
   options: Array<{value: string; label: string}>,
   value: unknown,
@@ -142,6 +145,27 @@ export function computeInrPreview(
   const whole = paise / 100n;
   const frac = String(paise % 100n).padStart(2, '0');
   return `${whole}.${frac}`;
+}
+
+/** Fields after a currency change. The old rate, and rupees worked out from it, do not carry over. */
+export function fieldsForCurrency(
+  prev: Record<string, string>,
+  original: Record<string, string>,
+  currency: string,
+): Record<string, string> {
+  const from = (original.currency || 'INR').toUpperCase();
+  const {fx_rate, taxable_value, total_amount} = original;
+  if (currency === from) {
+    return {...prev, currency, fx_rate, taxable_value, total_amount};
+  }
+  const next = {...prev, currency, fx_rate: ''};
+  if (currency === 'INR' || (prev.currency || 'INR').toUpperCase() === 'INR') {
+    return next;
+  }
+  // A rupee bill's own figures stay true. Those of a foreign bill were converted.
+  return from === 'INR'
+    ? {...next, taxable_value, total_amount}
+    : {...next, taxable_value: '', total_amount: ''};
 }
 
 export function buildBillApproveBody(

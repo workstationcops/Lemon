@@ -1305,6 +1305,7 @@ def verify_and_book_purchase_bill(
             existing_codes
             & {
                 "FOREIGN_SAAS_RCM_REQUIRED",
+                "FX_RATE_DIFFERENCE",
                 "FX_RATE_NEEDED",
                 "UNSUPPORTED_CURRENCY",
             }
