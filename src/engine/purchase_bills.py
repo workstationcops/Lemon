@@ -43,7 +43,11 @@ from src.engine.reverse_charge import (
     reverse_charge_tax,
 )
 from src.ingest.shopify_csv import normalize_state_code
-from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES, is_credit_note_title
+from src.schemas.bills import (
+    STANDARD_GST_SLABS_PCT,
+    SUPPORTED_FOREIGN_CURRENCIES,
+    is_credit_note_title,
+)
 from src.schema import (
     ExpenseCategory,
     MAX_SAFE_MONEY,
@@ -73,16 +77,6 @@ MAX_PLAUSIBLE_FX_RATE = Decimal("1000.00")
 
 MIN_GST_DATE = date(2017, 7, 1)
 MAX_GST_DATE = date(2100, 12, 31)
-
-STANDARD_GST_SLABS_PCT = (
-    Decimal("0"),
-    Decimal("3"),
-    Decimal("5"),
-    Decimal("12"),
-    Decimal("18"),
-    Decimal("28"),
-    Decimal("40"),
-)
 
 BLOCKED_SAC_CODES = frozenset(
     {"996331", "996332", "996333", "996334", "996339", "999722"}
@@ -159,6 +153,9 @@ SELF_INVOICE_RCM_KINDS = frozenset(
         ReverseChargeKind.SECURITY,
     }
 )
+PACKAGING_HSN_PREFIXES = ("4819", "4808", "3923", "3919", "4821")
+# Machines, computers, cameras and furniture: bought to use, not to sell or to pack with.
+EQUIPMENT_HSN_PREFIXES = ("84", "85", "90", "94")
 GOODS_HSN_PREFIXES = (
     "19",
     "21",
@@ -274,8 +271,10 @@ def _classify_bill(
         return ExpenseCategory.LOGISTICS_SERVICE, False
     if hsn.startswith(("997159", "997158", "9971")):
         return ExpenseCategory.PAYMENT_GATEWAY_SERVICE, False
-    if hsn.startswith(("4819", "3923", "3919", "4821")):
+    if hsn.startswith(PACKAGING_HSN_PREFIXES):
         return ExpenseCategory.PACKAGING_GOODS, False
+    if hsn.startswith("4820"):
+        return ExpenseCategory.OTHER_OVERHEAD, False  # registers and notebooks, not stock
     if hsn.startswith(GOODS_HSN_PREFIXES):
         return ExpenseCategory.INVENTORY_GOODS, False
 
@@ -307,6 +306,9 @@ def _classify_bill(
         return ExpenseCategory.LOGISTICS_SERVICE, False
     if GATEWAY_RE.search(haystack):
         return ExpenseCategory.PAYMENT_GATEWAY_SERVICE, False
+    if hsn.startswith(EQUIPMENT_HSN_PREFIXES):
+        # A "label printer" is a machine, not packaging. The printed code beats the words.
+        return ExpenseCategory.OTHER_OVERHEAD, False
     if PACKAGING_RE.search(haystack):
         return ExpenseCategory.PACKAGING_GOODS, False
     if INVENTORY_RE.search(haystack):
@@ -1403,13 +1405,20 @@ def _verify_bill(
                 amount_diff=tax_total,
                 narration=(
                     draft.tax_classifier_reason
-                    or "Expense category or tax treatment needs CA/founder confirmation before claiming ITC."
+                    or "Lemon cannot tell what this bill is for. Choose it once, and Lemon remembers it "
+                    "for this supplier."
                 ),
                 bill_id=bill_id,
             )
 
     # Effective GST slab sanity check on non-RCM taxed bills
-    if not is_rcm and taxable_value > ZERO and tax_total > ZERO and not draft.founder_approved:
+    if (
+        not is_rcm
+        and taxable_value > ZERO
+        and tax_total > ZERO
+        and not draft.founder_approved
+        and not draft.rates_proven
+    ):
         eff_pct = (tax_total * HUNDRED) / taxable_value
         min_diff = min(abs(eff_pct - slab) for slab in STANDARD_GST_SLABS_PCT)
         if min_diff > RATE_TOLERANCE_PCT:

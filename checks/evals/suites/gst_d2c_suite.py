@@ -9,6 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from checks.evals.base import EvalCase, TrialResult
+from checks.evals.suites.thousand_bills import run_many_bills
 from checks.evals.suites.whole_month import RUNS as WHOLE_MONTHS
 from src.ai.founder_chat import answer_founder_question
 from src.ai.gateway import AIGateway
@@ -155,7 +156,8 @@ def grade_case(case: EvalCase, trial_idx: int) -> TrialResult:
             reason = "ok" if passed else "; ".join(mismatches)
 
         elif case.kind == "whole_month":
-            _figures, mistakes = WHOLE_MONTHS[str(case.payload["run"])]()
+            runs = {**WHOLE_MONTHS, "many_bills": run_many_bills}
+            _figures, mistakes = runs[str(case.payload["run"])]()
             passed = not mistakes
             state = (
                 SafeEndState.AUTO_VERIFIED if passed else SafeEndState.HARD_INTEGRITY_BLOCK

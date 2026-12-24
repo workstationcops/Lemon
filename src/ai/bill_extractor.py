@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
@@ -22,6 +22,12 @@ from src.ai.bill_decisions import (
 )
 from src.ai import datalab_reader, guard
 from src.ai.gateway import AIGateway
+from src.ingest.bill_layout import (
+    PrintedBill,
+    gst_fits_printed_rates,
+    parse_printed_date,
+    read_pdf_bill,
+)
 from src.ingest.document_screen import (
     GSTIN_CANDIDATE_RE,
     BillScreeningDecision,
@@ -36,6 +42,7 @@ from src.ingest.document_screen import (
 )
 from src.schemas.bills import (
     PRINTED_FX_RATE,
+    STANDARD_GST_SLABS_PCT,
     SUPPORTED_FOREIGN_CURRENCIES,
     is_credit_note_title,
 )
@@ -246,6 +253,7 @@ UNPROVEN_CONFIDENCE = Decimal("0.55")
 # Datalab gives no confidence of its own. Lemon's checks on the reading decide it.
 PROVEN_CONFIDENCE = Decimal("0.95")
 SURE_TAMPERED = Decimal("0.90")
+SURE_READING = Decimal("0.98")  # read from the page itself, and every check passed
 SURE_ENOUGH = Decimal("0.90")  # the rules read a bill this well: no AI is asked
 MIN_SCAN_QUALITY = Decimal("3")  # Datalab's score, 0 to 5
 FOUNDER_NO_COMPANY_DETAILS_REASON = (
@@ -253,8 +261,6 @@ FOUNDER_NO_COMPANY_DETAILS_REASON = (
     "Save it only if it was for the business."
 )
 
-MIN_VALID_DATE = date(2017, 7, 1)
-MAX_VALID_DATE = date(2100, 12, 31)
 HIGH_VALUE_AI_REVIEW_THRESHOLD = Decimal("50000.00")
 
 PROMPT_INJECTION_RE = re.compile(
@@ -575,60 +581,6 @@ def _parse_confidence(raw: Any) -> Decimal | None:
     return val.quantize(PAISE, rounding=ROUND_HALF_UP)
 
 
-def _parse_date_strict(raw: Any) -> tuple[date | None, bool]:
-    """Parse YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, or DD Mon YYYY within GST era."""
-    if raw is None:
-        return None, True
-    text = str(raw).strip()
-    if not text or text.lower() in {"null", "none", "n/a", "-"}:
-        return None, True
-
-    token = text.split("T", 1)[0].strip()
-    token = token.replace(",", " ")
-    token = re.sub(r"\b([A-Za-z]{3,9})\.", r"\1", token)
-    token = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", token, flags=re.IGNORECASE)
-    token = " ".join(token.split()).strip(" .")
-    parsed: date | None = None
-    if len(token) == 10 and token[4] == "-" and token[7] == "-":
-        try:
-            parsed = date.fromisoformat(token)
-        except ValueError:
-            parsed = None
-
-    if parsed is None:
-        for fmt in (
-            "%d-%m-%Y",
-            "%d/%m/%Y",
-            "%d.%m.%Y",
-            "%d-%m-%y",
-            "%d/%m/%y",
-            "%d.%m.%y",
-            "%d-%b-%Y",
-            "%d-%B-%Y",
-            "%d %b %Y",
-            "%d %B %Y",
-            "%b %d %Y",
-            "%B %d %Y",
-            "%d-%b-%y",
-            "%d/%b/%Y",
-            "%d/%b/%y",
-            "%d %b %y",
-            "%b %d %y",
-            "%B %d %y",
-        ):
-            try:
-                parsed = datetime.strptime(token, fmt).date()
-                break
-            except ValueError:
-                continue
-
-    if parsed is None:
-        return None, False
-    if parsed < MIN_VALID_DATE or parsed > MAX_VALID_DATE:
-        return None, False
-    return parsed, True
-
-
 def _extract_last_amount_with_currency(line: str) -> str:
     matches = list(_LINE_AMOUNT_RE.finditer(line))
     chosen: re.Match[str] | None = None
@@ -681,7 +633,7 @@ def _find_date_after_word_date(text: str) -> date | None:
             for match in pattern.finditer(window):
                 candidates.append((match.start(), match.group(0)))
         for _, candidate in sorted(candidates, key=lambda item: item[0]):
-            parsed, ok = _parse_date_strict(candidate)
+            parsed, ok = parse_printed_date(candidate)
             if ok and parsed is not None:
                 return parsed
     return None
@@ -890,7 +842,7 @@ def extract_bill_fields_from_text(
             if any(ch.isdigit() for ch in candidate):
                 invoice_no = candidate
                 break
-    invoice_date, date_ok = _parse_date_strict(fields.get("invoice_date"))
+    invoice_date, date_ok = parse_printed_date(fields.get("invoice_date"))
     if invoice_date is None:
         fallback_date = _find_date_after_word_date(text)
         if fallback_date is not None:
@@ -1061,6 +1013,49 @@ def extract_bill_fields_from_text(
     )
 
 
+def _with_layout(rules: PurchaseBillDraft, seen: PrintedBill, text: str) -> PurchaseBillDraft:
+    """The reading by place on the page, on top of the one by lines.
+
+    Only a proven reading is sure. Anything else goes to the paid reader or to the founder, with
+    the best figures found so far.
+    """
+    updates: dict[str, Any] = {
+        "vendor_gstin": seen.vendor_gstin,
+        "is_credit_note": seen.is_credit_note or rules.is_credit_note,
+        "against_invoice_no": seen.against[:40],
+        "rates_proven": seen.rates_proven,
+        "confidence": SURE_READING if seen.proven else min(rules.confidence, UNPROVEN_CONFIDENCE),
+    }
+    for name, value in (
+        ("vendor_name", seen.vendor_name[:120]),
+        ("invoice_no", seen.invoice_no),
+        ("invoice_date", seen.invoice_date),
+        ("hsn_or_sac", seen.hsn_or_sac),
+        ("description", seen.description[:200]),
+        ("reverse_charge_printed", seen.reverse_charge),
+    ):
+        if value not in {"", None}:
+            updates[name] = value
+    if seen.currency != "INR" and seen.foreign_amount > ZERO:
+        updates |= {"currency": seen.currency, "usd_amount": seen.foreign_amount}
+        if rules.currency == "INR" or rules.fx_rate <= ZERO:
+            updates |= dict.fromkeys(("taxable_value", "cgst", "sgst", "igst", "total_amount"), ZERO)
+    elif seen.total > ZERO:
+        updates |= {
+            "currency": "INR",
+            "usd_amount": ZERO,
+            "taxable_value": seen.taxable,
+            "cgst": seen.cgst,
+            "sgst": seen.sgst,
+            "igst": seen.igst,
+            "round_off": seen.round_off,
+            "total_amount": seen.total,
+        }
+    if PROMPT_INJECTION_RE.search(text):
+        updates["confidence"] = min(updates["confidence"], Decimal("0.50"))
+    return rules.model_copy(update=updates)
+
+
 def _safe_model_slug(raw: str) -> str:
     """Return a safe metadata slug for the actual model used (never a hardcoded name)."""
     cleaned = re.sub(r"[^a-z0-9._-]+", "_", (raw or "").strip().lower()).strip("_")
@@ -1107,6 +1102,24 @@ def _adds_up(
     return abs(total - parts) <= Decimal("0.05")
 
 
+def _gst_is_possible(
+    page_text: str, *, taxable: Decimal, cgst: Decimal, sgst: Decimal, igst: Decimal
+) -> bool:
+    """True when the GST is a legal rate of the value, or fits the rates printed for each item.
+
+    Two misread numbers can still add up to the right total. They hardly ever make a legal rate.
+    """
+    tax = cgst + sgst + igst
+    if tax == ZERO:
+        return True
+    if cgst != sgst or (igst > ZERO and cgst > ZERO):
+        return False
+    far_off = Decimal("0.55")  # some shops round the GST itself to a rupee
+    return any(
+        abs(tax - taxable * rate / 100) <= far_off for rate in STANDARD_GST_SLABS_PCT if rate
+    ) or gst_fits_printed_rates(page_text, taxable, cgst=cgst, igst=igst)
+
+
 def _is_sound_reading(
     reading: datalab_reader.BillReading, page_text: str, *, is_known_bill: bool
 ) -> bool:
@@ -1139,7 +1152,7 @@ def _is_sound_reading(
     in_rupees = (_normalize_currency_code(str(fields.get("currency") or "INR")) or "INR") == "INR"
     total = money["total_amount"] if in_rupees else money["foreign_amount"] or money["total_amount"]
     invoice_no = str(fields.get("invoice_no") or "").strip()
-    invoice_date, _ = _parse_date_strict(fields.get("invoice_date"))
+    invoice_date, _ = parse_printed_date(fields.get("invoice_date"))
     if (
         not str(fields.get("vendor_name") or "").strip()
         or not invoice_no
@@ -1155,6 +1168,14 @@ def _is_sound_reading(
         igst=money["igst"],
         other_charges=money["other_charges"],
         round_off=money["round_off"],
+    ):
+        return False
+    if in_rupees and not _gst_is_possible(
+        page_text,
+        taxable=money["taxable_value"],
+        cgst=money["cgst"],
+        sgst=money["sgst"],
+        igst=money["igst"],
     ):
         return False
     vendor_gstin = str(fields.get("vendor_gstin") or "") if in_rupees else ""
@@ -1200,11 +1221,20 @@ def _read_with_datalab(
         if answer is None:
             break  # no key, or no answer from Datalab: the dearer mode would fail as well
         reading, paid = answer
+        reading = replace(
+            reading, fields=_plain_receipt(reading.fields, printed_text or reading.text)
+        )
         cost += paid
         is_sound = _is_sound_reading(
             reading, printed_text or reading.text, is_known_bill=is_known_bill
         )
         second = ""
+        if first and reading.fields and best is not None and best.is_sound and not is_sound:
+            # The first reading passed every check and this one contradicts itself.
+            is_same = _readings_agree(reading.fields, first, printed_text or best.text)
+            second = "agreed" if is_same else "differed"
+            best = replace(best, is_sound=is_same, second_reading=second)
+            break
         if first and reading.fields:
             second = (
                 "agreed"
@@ -1221,6 +1251,23 @@ def _read_with_datalab(
     return replace(best, cost_inr=cost) if best is not None else None
 
 
+_SPEAKS_OF_GST_RE = re.compile(r"\b(?:[cs]?gst|igst|utgst|gstin|tax(?:es)?)\b|%", re.IGNORECASE)
+
+
+def _plain_receipt(fields: dict[str, Any], page_text: str) -> dict[str, Any]:
+    """A slip that prints only its total, without any word about GST: the total is the value."""
+    others = ("taxable_value", "cgst", "sgst", "igst", "other_charges", "round_off")
+    if (
+        not page_text
+        or _SPEAKS_OF_GST_RE.search(page_text)
+        or str(fields.get("vendor_gstin") or "").strip()
+        or any(_safe_decimal(fields.get(name))[0] != ZERO for name in others)
+        or _safe_decimal(fields.get("total_amount"))[0] <= ZERO
+    ):
+        return fields
+    return {**fields, "taxable_value": fields["total_amount"]}
+
+
 def _is_large(fields: dict[str, Any]) -> bool:
     return any(
         _safe_decimal(fields.get(name))[0] >= HIGH_VALUE_AI_REVIEW_THRESHOLD
@@ -1231,8 +1278,8 @@ def _is_large(fields: dict[str, Any]) -> bool:
 def _readings_agree(first: dict[str, Any], second: dict[str, Any], page_text: str) -> bool:
     """True when two readings of one page say the same, wherever the first said anything usable.
 
-    A number that is nowhere on the page, or amounts that do not add up, were misread. They say
-    nothing against a second reading that passes those checks.
+    A number that is nowhere on the page, or amounts that do not add up to a possible bill, were
+    misread. They say nothing against a second reading that passes those checks.
     """
 
     def compact(value: object) -> str:
@@ -1243,8 +1290,8 @@ def _readings_agree(first: dict[str, Any], second: dict[str, Any], page_text: st
         one, two = compact(first.get(name)), compact(second.get(name))
         if one and one in page and one != two:
             return False
-    day, _ = _parse_date_strict(first.get("invoice_date"))
-    if day is not None and day != _parse_date_strict(second.get("invoice_date"))[0]:
+    day, _ = parse_printed_date(first.get("invoice_date"))
+    if day is not None and day != parse_printed_date(second.get("invoice_date"))[0]:
         return False
 
     def money(fields: dict[str, Any], name: str) -> Decimal:
@@ -1257,6 +1304,11 @@ def _readings_agree(first: dict[str, Any], second: dict[str, Any], page_text: st
             name: money(first, name)
             for name in ("cgst", "sgst", "igst", "other_charges", "round_off")
         },
+    )
+    adds_up = adds_up and _gst_is_possible(
+        page_text,
+        taxable=money(first, "taxable_value"),
+        **{name: money(first, name) for name in ("cgst", "sgst", "igst")},
     )
     return not adds_up or all(
         abs(money(first, name) - money(second, name)) <= ONE
@@ -1277,7 +1329,7 @@ def _draft_from_gemini_json(
     read_twice: bool = False,
 ) -> PurchaseBillDraft:
     currency = _normalize_currency_code(str(payload.get("currency") or "INR")) or "INR"
-    inv_date, date_ok = _parse_date_strict(payload.get("invoice_date"))
+    inv_date, date_ok = parse_printed_date(payload.get("invoice_date"))
     taxable, t_ok = _safe_decimal(payload.get("taxable_value"), ZERO)
     cgst, c_ok = _safe_decimal(payload.get("cgst"), ZERO)
     sgst, s_ok = _safe_decimal(payload.get("sgst"), ZERO)
@@ -1452,6 +1504,7 @@ def _draft_from_gemini_json(
             str(payload.get("document_type") or "").strip().lower() == "credit_note"
             or is_credit_note_title(source_text)
         ),
+        rates_proven=gst_fits_printed_rates(source_text, taxable, cgst=cgst, igst=igst),
         extractor_mode=f"live_{_safe_model_slug(model_name)}",
         ai_cost_inr=ai_cost_inr.quantize(FOUR_DP, rounding=ROUND_HALF_UP),
         raw_excerpt=raw_excerpt[:280],
@@ -1649,7 +1702,7 @@ _CODE_AND_WORDS: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
                    r"shirts?|kurtas?|garments?|apparel|interlock|jersey|fleece)\b", re.IGNORECASE),
     ),
     (
-        ("4819", "3923", "3919", "4821"),
+        ("4819", "4808", "3923", "3919", "4821"),
         re.compile(r"\b(?:cartons?|corrugated|box(?:es)?|mailers?|polybags?|packaging|packing|"
                    r"tapes?|labels?|bubble wrap|pouch(?:es)?|bags?)\b", re.IGNORECASE),
     ),
@@ -1736,6 +1789,28 @@ def _extract_purchase_bill_core(
             bill_id=bill_id,
             brand_gstin=brand_gstin,
         )
+        if file_bytes and mime_type == "application/pdf":
+            seen = read_pdf_bill(file_bytes, own_name=brand_name, own_gstin=brand_gstin)
+            if seen is not None:
+                rules_draft = _with_layout(rules_draft, seen, clean_text)
+                if (
+                    run_screening
+                    and seen.other_buyer
+                    and seen.other_buyer != seen.vendor_gstin
+                    and not has_prompt_injection_pattern(clean_text)
+                ):
+                    reason = (
+                        f"This bill is made out to GST number {seen.other_buyer}, not yours. "
+                        "Ask the supplier to correct it."
+                    )
+                    return PurchaseBillDraft(
+                        bill_id=bill_id or filename or "BILL-FILTERED",
+                        source=source,
+                        filename=filename,
+                        confidence=ZERO,
+                        extractor_mode="screened_out",
+                        raw_excerpt=reason,
+                    ), BillScreeningDecision(False, "other_non_invoice", "mismatch", reason)
     gate = screen_bill_document_with_decisions(
         read_by_rules=run_screening
         and rules_draft is not None
@@ -1827,13 +1902,17 @@ def _extract_purchase_bill_core(
                 extractor_mode="screened_out", reason=not_ours.skip_reason, cost_inr=gate_cost
             )
         if effective_text:
-            quarantined = extract_bill_fields_from_text(
-                effective_text,
-                source=source,
-                filename=filename,
-                bill_id=bill_id or filename or "BILL-REVIEW",
-                brand_gstin=brand_gstin,
-            )
+            quarantined = (
+                rules_draft
+                if rules_draft is not None
+                else extract_bill_fields_from_text(
+                    effective_text,
+                    source=source,
+                    filename=filename,
+                    bill_id=bill_id,
+                    brand_gstin=brand_gstin,
+                )
+            ).model_copy(update={"bill_id": bill_id or filename or "BILL-REVIEW"})
             quarantined_cost = (
                 (quarantined.ai_cost_inr + gate_cost).quantize(
                     FOUR_DP, rounding=ROUND_HALF_UP
@@ -2006,8 +2085,6 @@ def _extract_purchase_bill_core(
                 sender=sender,
                 raw_text=clean_text,
             )
-            if str(gemini_payload.get("document_type") or "").strip().lower() == "personal_consumer_receipt":
-                personal_matched = True
             if clean_text:
                 brand_present = _names_company(
                     clean_text, brand_name=brand_name, brand_gstin=brand_gstin
@@ -2022,6 +2099,12 @@ def _extract_purchase_bill_core(
                 )
             else:
                 brand_present = False
+            if not brand_present and (
+                str(gemini_payload.get("document_type") or "").strip().lower()
+                == "personal_consumer_receipt"
+            ):
+                # A tea stall's slip made out to your company is a company cost.
+                personal_matched = True
             if brand_configured and (clean_text or gemini_answered):
                 draft_obj = draft_obj.model_copy(update={"company_on_bill": brand_present})
             is_indian_bill = (draft_obj.currency or "INR").strip().upper() in {"", "INR"}
@@ -2052,7 +2135,10 @@ def _extract_purchase_bill_core(
             )
         if draft_obj.is_credit_note and clean_text:
             draft_obj = draft_obj.model_copy(
-                update={"against_invoice_no": find_original_invoice_no(clean_text)}
+                update={
+                    "against_invoice_no": draft_obj.against_invoice_no
+                    or find_original_invoice_no(clean_text)
+                }
             )
         if gate.ai_note and not draft_obj.ai_note:
             draft_obj = draft_obj.model_copy(update={"ai_note": gate.ai_note})

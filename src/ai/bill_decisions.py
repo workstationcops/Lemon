@@ -898,7 +898,7 @@ _LOGISTICS_PREFIXES: tuple[str, ...] = (
     "996813",
     "9968",
 )
-_PACKAGING_PREFIXES: tuple[str, ...] = ("4819", "3923", "4821")
+_PACKAGING_PREFIXES: tuple[str, ...] = ("4819", "4808", "3923", "3919", "4821")
 _INVENTORY_PREFIXES: tuple[str, ...] = (
     "19",
     "21",
@@ -926,6 +926,17 @@ _PROFESSIONAL_PREFIXES: tuple[str, ...] = (
     "998211",
     "998212",
     "998213",
+)
+# Phone and internet, cleaning, photography, pens and office files. The code says it all.
+_RUNNING_COST_PREFIXES: tuple[str, ...] = (
+    "99841",
+    "99842",
+    "99853",
+    "99838",
+    "4820",
+    "8305",
+    "9608",
+    "9609",
 )
 _DOMESTIC_SAAS_PREFIXES: tuple[str, ...] = ("998314", "998315", "998316", "998431")
 
@@ -1101,6 +1112,8 @@ def _match_authoritative_hsn(
         return "packaging_and_shipping", ExpenseCategory.LOGISTICS_SERVICE
     if clean_hsn.startswith(_PACKAGING_PREFIXES):
         return "packaging_and_shipping", ExpenseCategory.PACKAGING_GOODS
+    if clean_hsn.startswith(_RUNNING_COST_PREFIXES):
+        return "office_and_running_costs", ExpenseCategory.OTHER_OVERHEAD
     if clean_hsn.startswith(_RENT_PREFIXES):
         return "warehouse_or_office_rent", ExpenseCategory.OTHER_OVERHEAD
     if clean_hsn.startswith(_PROFESSIONAL_PREFIXES):
@@ -1810,8 +1823,8 @@ def classify_bill_tax_with_decisions(
             is_rcm_hint=False,
             reason_code="AMBIGUOUS_EXPENSE_BUCKET",
             reason=(
-                "Vendor description is too generic, vague, mixed, or ambiguous for safe "
-                "automatic expense classification; CA/founder confirmation required."
+                "Lemon cannot tell what this bill is for. Choose it once, and Lemon remembers it "
+                "for this supplier."
             ),
             warnings=("MANUAL_CA_REVIEW",),
         )
@@ -1849,6 +1862,9 @@ def classify_bill_tax_with_decisions(
     )
 
 
+_ASKED_BEFORE: dict[tuple[str, ...], BillTaxClassificationDecision] = {}
+
+
 def classify_draft_tax_with_decisions(
     draft: PurchaseBillDraft,
     *,
@@ -1860,9 +1876,31 @@ def classify_draft_tax_with_decisions(
     decisions_client: DecisionsClient | None = None,
     gateway: Any | None = None,
 ) -> BillTaxClassificationDecision:
-    """Convenience wrapper to classify a PurchaseBillDraft before deterministic booking."""
+    """What a bill is for. The same item of the same supplier is asked about only once."""
     effective_raw_text = raw_text if raw_text else draft.raw_excerpt
-    return classify_bill_tax_with_decisions(
+    text = f"{draft.vendor_name}\n{draft.description}\n{effective_raw_text}"
+    # Words that can change the answer are always looked at again.
+    is_plain = (
+        len(draft.description.strip()) >= 4
+        and not no_cache
+        and not has_tax_prompt_injection_pattern(text)
+        and not has_prompt_injection_pattern(text)
+        and _EXPLICIT_SEC_17_5_RE.search(text) is None
+    )
+    client = decisions_client or getattr(gateway, "_decisions", None)
+    key = (
+        str(getattr(client, "cache_dir", "")),
+        brand_gstin.strip().upper(),
+        draft.vendor_gstin.strip().upper(),
+        " ".join(draft.vendor_name.lower().split()),
+        draft.hsn_or_sac.strip(),
+        " ".join(draft.description.lower().split()),
+        draft.currency.strip().upper(),
+    )
+    known = _ASKED_BEFORE.get(key) if is_plain else None
+    if known is not None:
+        return replace(known, inr_cost=ZERO, cache_hit=True)
+    decision = classify_bill_tax_with_decisions(
         vendor_name=draft.vendor_name,
         vendor_gstin=draft.vendor_gstin,
         hsn_or_sac=draft.hsn_or_sac,
@@ -1885,6 +1923,11 @@ def classify_draft_tax_with_decisions(
         decisions_client=decisions_client,
         gateway=gateway,
     )
+    if is_plain and decision.used_decisions and decision.reason_code != "MALFORMED_DECISIONS_RESPONSE":
+        if len(_ASKED_BEFORE) >= 2000:
+            _ASKED_BEFORE.clear()
+        _ASKED_BEFORE[key] = decision
+    return decision
 
 
 def _reason_requires_tax_classifier_review(decision: BillTaxClassificationDecision) -> bool:
@@ -1918,9 +1961,15 @@ def apply_tax_classification_to_draft(
         return draft
 
     updates: dict[str, Any] = {}
+    # No answer, for example because the monthly AI budget is used up. A bill that the free rules
+    # read completely is then treated as with AI switched off, never worse.
+    is_unanswered = decision.reason_code == "DECISIONS_CALL_FAILED"
+    is_read_free = draft.extractor_mode.startswith("deterministic_")
+    if is_unanswered and is_read_free and draft.confidence >= Decimal("0.90"):
+        offline_mode = True
     offline_clean_fallback = (
         offline_mode
-        and decision.reason_code == "DECISIONS_OFFLINE_FAIL_CLOSED"
+        and (is_unanswered or decision.reason_code == "DECISIONS_OFFLINE_FAIL_CLOSED")
         and not decision.sec_17_5_blocked_hint
         and not decision.is_rcm_hint
         and "PROMPT_INJECTION_SUSPECTED" not in decision.warnings

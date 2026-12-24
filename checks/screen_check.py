@@ -2,6 +2,7 @@
 
     uv run python -m checks.screen_check                    # prints the problems, fails when any
     uv run python -m checks.screen_check --pictures FOLDER  # also saves a picture of every page
+    uv run python -m checks.screen_check --bills 1000       # the same pages in a very full Lemon
 
 It runs on a throwaway folder with the made-up brand's month, never on real books. It looks for
 text that is cut off, buttons that something covers, a month that is shown twice and pages with
@@ -28,6 +29,7 @@ from typing import Any
 from checks.sandbox import enter
 
 MONTH = "December 2026"
+SLOW = 3.0  # seconds a page may take to open
 SIZES = {"wide": (1440, 900), "laptop": (1211, 800), "narrow": (1100, 760), "small": (720, 900)}
 PAGES = {
     "home": "/",
@@ -200,6 +202,20 @@ def made_up_lemon(files: Path) -> Iterator[str]:
             thread.join(timeout=10)
 
 
+def _add_many_bills(count: int) -> None:
+    """Fill the open Lemon with a year of made-up bills, with every kind of trouble among them."""
+    from fastapi.testclient import TestClient
+
+    from checks.evals.suites.thousand_bills import same_dollar_rate, stand_in_reader
+    from checks.evals.suites.whole_month import add_folder
+    from checks.made_up_bills import thousand_bills
+    from src.api.main import app
+
+    bills = thousand_bills(count)
+    with stand_in_reader(bills), same_dollar_rate():
+        add_folder(TestClient(app), {one.name: one.data for one in bills})
+
+
 def _settle(page: Any) -> None:
     page.wait_for_load_state("networkidle")
     page.wait_for_timeout(500)
@@ -353,7 +369,7 @@ def try_it(page: Any, base: str, pictures: Path | None = None) -> list[str]:
     return problems
 
 
-def look(pictures: Path | None, *, only_try: bool = False) -> list[str]:
+def look(pictures: Path | None, *, only_try: bool = False, bills: int = 0) -> list[str]:
     from playwright.sync_api import sync_playwright
 
     problems: list[str] = []
@@ -365,11 +381,19 @@ def look(pictures: Path | None, *, only_try: bool = False) -> list[str]:
         browser = pw.chromium.launch(channel="chrome")
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         _add_the_folder(page, base, Path(folder))
+        if bills:
+            _add_many_bills(bills)
+        slowest: dict[str, float] = {}
         for size, (width, height) in ({} if only_try else SIZES).items():
             page.set_viewport_size({"width": width, "height": height})
             page.evaluate("localStorage.clear()")
             for name, path in PAGES.items():
+                start = time.perf_counter()
                 page.goto(base + path)
+                page.wait_for_load_state("networkidle")
+                # The browser calls a page quiet after half a second without any request.
+                taken = time.perf_counter() - start - 0.5
+                slowest[name] = max(taken, slowest.get(name, 0.0))
                 _settle(page)
                 if pictures:
                     page.screenshot(path=str(pictures / f"{name}-{size}.png"))
@@ -391,7 +415,11 @@ def look(pictures: Path | None, *, only_try: bool = False) -> list[str]:
                 seen = page.evaluate(LOOK, [MONTH, only_window])
                 # The month of a page is looked at above, without anything on top of it.
                 problems.extend(_problems(f"{name}, {size}", {**seen, "months": []}, size))
-        problems.extend(try_it(page, base, pictures))
+        if slowest:
+            print("Slowest opening:", ", ".join(f"{k} {v:.1f} s" for k, v in slowest.items()))
+        problems += [f"{name}: took {taken:.1f} s to open" for name, taken in slowest.items() if taken > SLOW]
+        if not bills:
+            problems.extend(try_it(page, base, pictures))
         browser.close()
     return problems
 
@@ -414,10 +442,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pictures", type=Path)
     parser.add_argument("--only-try", action="store_true", help="skip the pages")
+    parser.add_argument("--bills", type=int, default=0, help="add this many made-up bills first")
     args = parser.parse_args(argv)
     if args.pictures:
         args.pictures.mkdir(parents=True, exist_ok=True)
-    problems = look(args.pictures, only_try=args.only_try)
+    problems = look(args.pictures, only_try=args.only_try, bills=args.bills)
     print("\n".join(problems) or "No problems on any page.")
     if args.only_try:
         return 1 if problems else 0

@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from difflib import SequenceMatcher
 from typing import Any
 
 from src.db.base import ZERO, _new_uuid_id, _now_iso, _stored_draft
@@ -239,6 +240,29 @@ class BillsRepository:
 
 
 
+    def _name_on_digital_bills(
+        self, conn: sqlite3.Connection, company_id: str, draft: PurchaseBillDraft
+    ) -> str:
+        """A photo can lose a letter of a name. The same GST number on a digital bill has it right."""
+        name = draft.vendor_name
+        gstin = draft.vendor_gstin.strip().upper()
+        if not gstin or not name.strip() or draft.extractor_mode.startswith("deterministic_"):
+            return name
+        rows = conn.execute(
+            """
+            SELECT vendor_name FROM purchase_bills
+            WHERE company_id = ? AND vendor_gstin = ?
+              AND json_extract(draft_json, '$.extractor_mode') LIKE 'deterministic#_%' ESCAPE '#'
+            ORDER BY updated_at DESC LIMIT 1
+            """,
+            (company_id, gstin),
+        ).fetchall()
+        for row in rows:
+            known = str(row["vendor_name"])
+            if SequenceMatcher(None, known.lower(), name.lower()).ratio() * 10 >= 8:
+                return known
+        return name
+
     def check_unique_vendor_invoice_conflict(
         self,
         conn: sqlite3.Connection,
@@ -258,6 +282,7 @@ class BillsRepository:
             or not norm_inv
             or "?" in norm_inv
             or "UNCLEAR" in norm_inv
+            or total_amount == ZERO  # not read yet, so nobody can say that it is the same bill
         ):
             return False
         rows = conn.execute(
@@ -400,6 +425,7 @@ class BillsRepository:
         if existing is None:
             normalized_draft = normalized_draft.model_copy(
                 update={
+                    "vendor_name": self._name_on_digital_bills(conn, cid, normalized_draft),
                     "autopilot": profile.autonomy_mode is AutonomyMode.AUTOPILOT,
                     "fx_rule": profile.fx_rule.value,
                 }

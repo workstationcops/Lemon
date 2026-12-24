@@ -7,9 +7,11 @@ from decimal import Decimal
 
 from checks.evals.suites.whole_month import add_folder, empty_lemon, run_email_month, run_messy_folder
 from checks.fixed_day import today_is
+from checks.made_up_bills import BRAND, BRAND_GSTIN, thousand_bills
 from checks.made_up_month import ANSWERS, pages, recorded_answers
 from checks.scenario_types import ScenarioOutcome
 from src.api.books_mark import BOOKS_MARK_HEADER
+from src.ingest.bill_layout import read_pdf_bill
 from src.schema import PurchaseBillDraft
 
 
@@ -135,7 +137,32 @@ def scenario_one_answer_for_several_bills() -> ScenarioOutcome:
     )  # fmt: skip
 
 
+def scenario_digital_bills_read_free() -> ScenarioOutcome:
+    """Every invoice design is read without AI, and a bill whose sums are wrong is not trusted."""
+    wrong: list[str] = []
+    bills = [one for one in thousand_bills(400) if not one.is_scan and not one.paper.in_dollars]
+    count = 0
+    for bill in bills:
+        if bill.kind not in {"digital", "credit note", "sums that do not add up"}:
+            continue
+        count += 1
+        want = bill.answer
+        seen = read_pdf_bill(bill.data, own_name=BRAND, own_gstin=BRAND_GSTIN)
+        if seen is None or seen.proven != (bill.kind != "sums that do not add up"):
+            wrong.append(f"{bill.name}: {seen.doubts if seen else 'not read'}")
+        elif seen.proven and (
+            (seen.vendor_gstin, seen.invoice_no, seen.invoice_date, seen.taxable, seen.total)
+            != (want.vendor_gstin, want.number, want.day, want.taxable, want.total)
+        ):
+            wrong.append(f"{bill.name}: read wrong but trusted")
+    return _outcome(
+        "F04", "INTAKE-4", "Digital bills in 17 designs are read for free, or not trusted", wrong,
+        f"{count} bills were read without AI. Every trusted one was right to the paisa.",
+    )  # fmt: skip
+
+
 SCENARIOS = [
+    ("F04", scenario_digital_bills_read_free),
     ("F04", scenario_messy_folder),
     ("F04", scenario_email_months),
     ("F03", scenario_live_tds_and_undo),

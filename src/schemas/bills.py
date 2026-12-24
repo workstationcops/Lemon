@@ -16,6 +16,7 @@ from src.schemas.gst import Posting, ReconciliationException, Voucher
 __all__ = [
     "SUPPORTED_FOREIGN_CURRENCIES",
     "PRINTED_FX_RATE",
+    "STANDARD_GST_SLABS_PCT",
     "PurchaseBillSource",
     "ExpenseCategory",
     "ReverseChargeKind",
@@ -30,6 +31,15 @@ __all__ = [
 SUPPORTED_FOREIGN_CURRENCIES = ("USD", "EUR", "GBP", "AUD", "CAD", "SGD", "AED")
 # Where the rate came from when the supplier printed it. Nobody has compared it with the real one.
 PRINTED_FX_RATE = "Printed on invoice"
+STANDARD_GST_SLABS_PCT = (
+    Decimal("0"),
+    Decimal("3"),
+    Decimal("5"),
+    Decimal("12"),
+    Decimal("18"),
+    Decimal("28"),
+    Decimal("40"),
+)
 
 
 class PurchaseBillSource(str, Enum):
@@ -125,6 +135,7 @@ class PurchaseBillDraft(BaseModel):
     vendor_memory_id: str = ""
     vendor_memory_label: str = ""
     vendor_memory_tds_section: str = ""
+    rates_proven: bool = False  # each GST line fits the rate printed next to it
     credit_choice: dict[str, str] = Field(default_factory=dict)
     against_invoice_no: str = ""  # the bill a credit note corrects, as printed on the note
     # Whether your company's name or GST number is printed on the bill. None: nobody looked.

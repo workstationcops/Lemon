@@ -329,7 +329,9 @@ class _Run:
     # --- bills -------------------------------------------------------------------------------
 
     def _read_bills(self, bills: list[IntakeFile]) -> None:
-        """Read several at once, save them in groups. The order stays the order of the files."""
+        """Read several at once, save them in groups. Digital bills first: they are free and
+        quick, and their supplier names help with the photos that come after them."""
+        bills = sorted(bills, key=lambda one: not _sorted(one).text)
         waiting: list[_ReadBill] = []
         with ThreadPoolExecutor(max_workers=READERS_AT_ONCE) as pool:
             for job in [pool.submit(self._read_bill, one) for one in bills]:
@@ -402,6 +404,8 @@ class _Run:
                 _finish(one, ADDED, f"{who}. {result.auto_booked_reason}", bill_id=result.bill_id)
             else:
                 why = result.exceptions[0].narration if result.exceptions else "Check this bill."
+                if draft.ai_note:  # for example: this month's AI budget is used up
+                    why = f"{draft.ai_note} {why}"
                 _finish(one, CHECK, f"{who}. {why}", in_todo=True, bill_id=result.bill_id)
 
     # --- sales -------------------------------------------------------------------------------

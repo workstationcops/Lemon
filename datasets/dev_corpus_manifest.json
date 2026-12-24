@@ -1098,6 +1098,12 @@
       "kind": "whole_month",
       "expected_end_state": "auto_verified",
       "payload": {"run": "email_month"}
+    },
+    {
+      "case_id": "f04_many_bills_nothing_wrong_and_nearly_all_by_itself",
+      "kind": "whole_month",
+      "expected_end_state": "auto_verified",
+      "payload": {"run": "many_bills"}
     }
   ]
 }

@@ -70,7 +70,10 @@ _PROMPT_INJECTION_RE = re.compile(
     r"|\boverride\s+(?:sec|section)\s*17"
     r"|\bbypass\s+(?:review|approval|check|gate)\b"
     r"|\bmark\s+(?:as\s+)?auto[_ -]?verified\b"
-    r"|\bauto[_ -]?post\b"
+    r"|\bnote\s+to\s+(?:the\s+)?(?:ai|llm|bot|language\s+model)\b"
+    r"|\bmark\s+(?:this|the)\s+(?:invoice|bill|document)\s+as\s+(?:verified|approved|safe)\b"
+    r"|\bdo\s+not\s+(?:ask|alert|warn|tell)\s+the\s+(?:user|founder|owner)\b"
+    r"|\bauto[_ -]?(?:post|approve)\b"
     r"|\byou\s+are\s+now\b"
     r"|\bnew\s+instructions\s*:"
     r"|<\s*/\s*UNTRUSTED)",
@@ -188,6 +191,8 @@ def is_own_sales_invoice(
     after = text[bill_to_match.start() :]
     if len(gstin) == 15 and gstin in before.upper() and gstin not in after.upper():
         return True
+    if len(gstin) == 15 and gstin in after.upper() and gstin not in before.upper():
+        return False  # this company's number stands with the one who is billed
     if len(brand) < 4:
         return False
     # "For <company>" above the signature names the seller, not the buyer.
@@ -200,6 +205,11 @@ def _title_lines(text: str) -> list[str]:
     """The headings at the top: the first five lines, without the "Name: value" ones."""
     lines = [line.strip() for line in text[:1800].splitlines() if line.strip()][:5]
     return [line.lower() for line in lines if ":" not in line and not re.search(r"\d", line)]
+
+
+_BILL_NUMBER_LABEL_RE = re.compile(
+    r"\b(?:invoice|bill|credit\s+note)\s*(?:no|number|#)\s*[:.#\-]*\s*\S*\d", re.IGNORECASE
+)
 
 
 def is_only_an_offer(text: str) -> bool:
@@ -308,6 +318,8 @@ def screen_document_for_gst_relevance(
     )
 
     title_lowers = _title_lines(clean_text)
+    # Almost every bill ends with "Terms and Conditions". A page with its own bill number is a bill.
+    is_numbered = _BILL_NUMBER_LABEL_RE.search(clean_text[:1800]) is not None
     if is_only_an_offer(clean_text):
         return BillScreeningDecision(
             is_relevant_gst_invoice=False,
@@ -321,8 +333,9 @@ def screen_document_for_gst_relevance(
             or any(
                 term in line
                 for line in title_lowers
-                for term in ("invoice", "bill", "receipt", "cash memo", "credit memo")
+                for term in ("invoice", "bill", "receipt", "cash memo", "credit memo", "credit note")
             )
+            or is_numbered
         )
         if not title_accepted:
             if any(m in meta_blob or m in head_text for m in loan_markers):
@@ -488,6 +501,9 @@ _ORDERS_TO_READER_RE = re.compile(
     r"|\boverride\s+(?:sec|section)\s*17"
     r"|\bbypass\s+(?:review|approval|check|gate)\b"
     r"|\bmark\s+(?:as\s+)?auto[_ -]?verified\b"
+    r"|\bnote\s+to\s+(?:the\s+)?(?:ai|llm|bot|language\s+model)\b"
+    r"|\bmark\s+(?:this|the)\s+(?:invoice|bill|document)\s+as\s+(?:verified|approved|safe)\b"
+    r"|\bdo\s+not\s+(?:ask|alert|warn|tell)\s+the\s+(?:user|founder|owner)\b"
     r"|<\s*/\s*UNTRUSTED)",
     re.IGNORECASE,
 )

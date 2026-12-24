@@ -43,14 +43,16 @@ RED_WORDS = ("could not read", "damaged", "error", "Error", "invalid", "Invalid"
 
 
 @contextmanager
-def empty_lemon() -> Iterator[tuple[WorkspaceStore, TestClient, AIGateway]]:
-    """A brand that has just been set up, with every paid service switched off."""
+def empty_lemon(
+    live: AIGateway | None = None,
+) -> Iterator[tuple[WorkspaceStore, TestClient, AIGateway]]:
+    """A brand that has just been set up. Every paid service is off, unless ``live`` is given."""
     with tempfile.TemporaryDirectory() as folder:
         store = WorkspaceStore(Path(folder) / "month.db")
         store.update_brand_profile(
             BrandProfileUpdateRequest(brand_name=BRAND, brand_gstin=BRAND_GSTIN, brand_state="MH")
         )
-        gateway = AIGateway(
+        gateway = live or AIGateway(
             offline_mode=True,
             ledger_path=Path(folder) / "cost.jsonl",
             env_path=Path(folder) / ".env.none",
