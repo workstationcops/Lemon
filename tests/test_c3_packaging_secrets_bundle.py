@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -636,6 +637,21 @@ class TestC3BundleAndPackaging(unittest.TestCase):
         self.assertIn("lemon.db", readme_text)
         self.assertIn("Monthly Close Checklist", readme_text)
         self.assertIn("build_windows.ps1", readme_text)
+
+    def test_lemon_opens_without_a_time_zone_list(self) -> None:
+        """Windows has no time zone list of its own, so looking up Asia/Kolkata fails there."""
+        code = "import sys; sys.modules['tzdata'] = None; import src.api.main"
+        done = subprocess.run(  # noqa: S603  # fixed command, no outside input
+            [sys.executable, "-c", code],
+            cwd=ROOT,
+            env={**os.environ, "PYTHONTZPATH": ""},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
 
 
 if __name__ == "__main__":

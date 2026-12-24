@@ -14,7 +14,6 @@ import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
@@ -42,7 +41,6 @@ from src.schema import (
 )
 
 ZERO = Decimal("0.00")
-_IST = ZoneInfo("Asia/Kolkata")
 
 _POLITE_ACTION_PREFIX_RE = re.compile(
     r"^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)",
