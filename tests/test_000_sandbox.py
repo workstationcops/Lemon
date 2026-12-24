@@ -7,10 +7,14 @@ import socket
 import unittest
 from pathlib import Path
 
+import keyring
+from keyring.backend import KeyringBackend
+
 import tests  # noqa: F401  # importing the package enters the sandbox
 from checks import sandbox
 from src import secrets as secret_store
 from src.ai import guard
+from src.api.routers.live_sync import forget_business_logins
 from src.db.store import resolve_default_db_path
 
 
@@ -36,6 +40,32 @@ class TestSandbox(unittest.TestCase):
         with sandbox.sandbox() as folder:
             self.assertEqual(os.environ["LEMON_DATA_DIR"], str(folder))
         self.assertEqual(dict(os.environ), before)
+
+    def test_erasing_everything_in_a_block_leaves_the_saved_keys_alone(self) -> None:
+        """The quality gate once deleted the founder's real Gmail connection this way."""
+        saved = {(secret_store.KEYRING_SERVICE_NAME, "COMPOSIO_API_KEY"): "the-founders-key"}
+
+        class ComputerKeys(KeyringBackend):
+            priority = 9  # type: ignore[assignment]
+
+            def get_password(self, service: str, username: str) -> str | None:
+                return saved.get((service, username))
+
+            def set_password(self, service: str, username: str, password: str) -> None:
+                saved[(service, username)] = password
+
+            def delete_password(self, service: str, username: str) -> None:
+                del saved[(service, username)]
+
+        before = keyring.get_keyring()
+        self.addCleanup(keyring.set_keyring, before)
+        keyring.set_keyring(ComputerKeys())
+        with sandbox.sandbox():
+            self.assertFalse(secret_store.is_keyring_available())
+            secret_store.set_secret("COMPOSIO_API_KEY", "a-test-key-of-some-length")
+            forget_business_logins()
+        self.assertEqual(list(saved.values()), ["the-founders-key"])
+        self.assertEqual(secret_store.get_secret("COMPOSIO_API_KEY")[0], "the-founders-key")
 
 
 if __name__ == "__main__":

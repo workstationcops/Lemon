@@ -565,7 +565,8 @@ class TestComposioGmailConnector(unittest.TestCase):
 
         self.assertEqual(
             ComposioGmailClient.build_invoice_query(days_back=90, custom_query="Amazon"),
-            "has:attachment newer_than:90d (Amazon)",
+            "has:attachment newer_than:90d (Amazon) "
+            "-category:promotions -category:social -category:forums -in:spam -in:trash",
         )
         self.assertEqual(
             ComposioGmailClient.build_invoice_query(custom_query="from:billing@vendor.com"),
@@ -945,7 +946,9 @@ class TestComposioGmailConnector(unittest.TestCase):
                 self.assertEqual(r.status_code, 200)
                 body = r.json()
                 self.assertEqual(body["imported_count"], 1)
-                self.assertEqual(body["duplicate_skipped_count"], 1)
+                # The receipt is left out. It was never saved, so it is no "already saved" file.
+                self.assertEqual(body["filtered_out_count"], 1)
+                self.assertEqual(body["duplicate_skipped_count"], 0)
             finally:
                 set_gmail_client(None)
                 set_workspace_store(None)

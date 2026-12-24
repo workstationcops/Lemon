@@ -550,7 +550,15 @@ class BillsRepository:
                 "usd_amount" in updates
                 and updates["usd_amount"] != _q(existing_draft.usd_amount)
             )
-            if (
+            # The edit form sends every amount back, so an unchanged rupee figure is not an edit.
+            rupees_untouched = all(
+                sent is None or _q(sent) == _q(saved)
+                for sent, saved in (
+                    (req.taxable_value, existing_draft.taxable_value),
+                    (req.total_amount, existing_draft.total_amount),
+                )
+            )
+            rupees_recomputed = (
                 (fx_changed or currency_changed or usd_changed)
                 and (
                     effective_currency not in {"INR", ""}
@@ -558,9 +566,9 @@ class BillsRepository:
                 )
                 and effective_usd > ZERO
                 and effective_fx > ZERO
-                and req.taxable_value is None
-                and req.total_amount is None
-            ):
+                and rupees_untouched
+            )
+            if rupees_recomputed:
                 recomputed_inr = _q(effective_usd * effective_fx)
                 updates["taxable_value"] = recomputed_inr
                 updates["total_amount"] = recomputed_inr
@@ -573,7 +581,7 @@ class BillsRepository:
             if req.fx_rate_date is not None:
                 updates["fx_rate_date"] = req.fx_rate_date
 
-            if req.taxable_value is not None:
+            if req.taxable_value is not None and not rupees_recomputed:
                 updates["taxable_value"] = _q(req.taxable_value)
             if req.cgst is not None:
                 updates["cgst"] = _q(req.cgst)
@@ -581,7 +589,7 @@ class BillsRepository:
                 updates["sgst"] = _q(req.sgst)
             if req.igst is not None:
                 updates["igst"] = _q(req.igst)
-            if req.total_amount is not None:
+            if req.total_amount is not None and not rupees_recomputed:
                 updates["total_amount"] = _q(req.total_amount)
 
             updated_draft = existing_draft.model_copy(update=updates)

@@ -461,6 +461,7 @@ class ApiTests(AICase):
                 "model_label", "monthly_budget_inr", "spent_this_month_inr",
                 "remaining_inr", "month_label", "calls_this_month", "paused",
                 "pause_reason", "managed_by_environment", "what_is_sent", "consent_outdated",
+                "datalab_key_saved",
             },
         )
         self.assertFalse(body["enabled"])
@@ -519,6 +520,33 @@ class ApiTests(AICase):
         bad = self.client.post("/api/v1/ai/check-key").json()
         self.assertFalse(bad["ok"])
         self.assertEqual(bad["reason"], "wrong_key")
+
+    def test_datalab_key_is_tried_first_and_kept_only_when_accepted(self) -> None:
+        def save(value: str) -> dict[str, Any]:
+            return self.client.post("/api/v1/ai/datalab-key", json={"value": value}).json()
+
+        def is_saved() -> bool:
+            return self.client.get("/api/v1/ai/status").json()["datalab_key_saved"]
+
+        for answer, reason in ((httpx.Response(401), "wrong_key"), (httpx.Response(404), "failed")):
+            with self.subTest(reason=reason):
+                self.check_transport = self.transport(answer)
+                body = save("dl-key-123456")
+                self.assertEqual((body["ok"], body["reason"], is_saved()), (False, reason, False))
+        self.assertFalse(save("two words")["ok"])
+
+        self.requests.clear()
+        self.check_transport = self.transport(httpx.Response(200, json={"status": "ok"}))
+        good = save("  dl-key-123456 ")
+        self.assertTrue(good["ok"] and is_saved())
+        self.assertNotIn("dl-key-123456", json.dumps(good))
+        self.assertEqual(
+            [(r.method, str(r.url), r.headers["X-API-Key"]) for r in self.requests],
+            [("GET", "https://www.datalab.to/api/v1/user_health", "dl-key-123456")],
+        )
+        sent = " ".join(self.client.get("/api/v1/ai/status").json()["what_is_sent"])
+        self.assertIn("go to Datalab", sent)
+        self.assertIn("first words and file names of emails", sent)
 
 
 class CliTests(AICase):

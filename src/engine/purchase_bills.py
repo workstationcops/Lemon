@@ -32,7 +32,7 @@ from src.engine.reverse_charge import (
     reverse_charge_tax,
 )
 from src.ingest.shopify_csv import normalize_state_code
-from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES
+from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES, is_credit_note_title
 from src.schema import (
     ExpenseCategory,
     MAX_SAFE_MONEY,
@@ -375,6 +375,53 @@ def verify_and_book_purchase_bill(
             plain_english_summary=(
                 "Blocked: bill amounts or confidence are invalid. Enter valid positive numbers."
             ),
+            exceptions=tuple(exceptions),
+            vouchers_posted=0,
+            trial_balance=active_ledger.trial_balance(),
+        )
+
+    # A supplier's credit note takes GST credit away. GSTR-2B lowers the credit, so booking the
+    # note here as a bill would claim it instead, and approving it must not do that either.
+    if draft.is_credit_note or is_credit_note_title(draft.raw_excerpt):
+        note_tax = _q(draft.cgst + draft.sgst + draft.igst)
+        narration = (
+            f"This is a credit note, not a bill. It lowers your GST credit by Rs {note_tax}. "
+            "Lemon takes that off when you add the month's GSTR-2B, so nothing is claimed here. "
+            "Show it to your CA, then delete it."
+        )
+        _add_ex(
+            exceptions,
+            code="SUPPLIER_CREDIT_NOTE",
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=note_tax,
+            narration=narration,
+            bill_id=bill_id,
+        )
+        return PurchaseBillResult(
+            bill_id=bill_id,
+            safe_end_state=SafeEndState.NEEDS_REVIEW,
+            posted_to_ledger=False,
+            founder_approved=draft.founder_approved,
+            source=draft.source,
+            filename=draft.filename,
+            extractor_mode=draft.extractor_mode,
+            confidence=_q(draft.confidence),
+            ai_cost_inr=draft.ai_cost_inr,
+            vendor_name=draft.vendor_name.strip(),
+            vendor_gstin=norm_vendor_gstin,
+            vendor_gstin_valid=validate_gstin(norm_vendor_gstin).valid,
+            invoice_no=norm_invoice_no,
+            invoice_date=draft.invoice_date,
+            hsn_or_sac=clean_hsn,
+            description=draft.description.strip(),
+            category=ExpenseCategory.OTHER_OVERHEAD,
+            taxable_value=_q(draft.taxable_value),
+            cgst=_q(draft.cgst),
+            sgst=_q(draft.sgst),
+            igst=_q(draft.igst),
+            total_amount=_q(draft.total_amount),
+            plain_english_summary=f"Needs your check: {narration}",
             exceptions=tuple(exceptions),
             vouchers_posted=0,
             trial_balance=active_ledger.trial_balance(),

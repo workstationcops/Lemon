@@ -889,6 +889,15 @@ export async function deleteGeminiKey(): Promise<ApiResult<SecretDeleteResponse>
   return apiDelete<SecretDeleteResponse>('/api/v1/workspace/secrets/GEMINI_API_KEY');
 }
 
+/** Tries the key with Datalab first. It is saved only when `ok` is true in the answer. */
+export async function saveDatalabKey(value: string): Promise<ApiResult<AIKeyCheckResponse>> {
+  return apiPost<AIKeyCheckResponse>('/api/v1/ai/datalab-key', {value});
+}
+
+export async function deleteDatalabKey(): Promise<ApiResult<SecretDeleteResponse>> {
+  return apiDelete<SecretDeleteResponse>('/api/v1/workspace/secrets/DATALAB_API_KEY');
+}
+
 export async function listHsnOverrides(
   companyId?: string,
 ): Promise<ApiResult<HsnOverridesListResponse>> {

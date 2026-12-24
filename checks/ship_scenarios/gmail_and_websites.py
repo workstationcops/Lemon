@@ -21,6 +21,8 @@ from src.ai.gmail_signin import GmailSignIn
 from src.api.deps import set_browser_agent, set_gmail_sign_in
 from src.api.main import app, set_workspace_store
 from src.db.store import WorkspaceStore
+from src.schema import BrandProfileUpdateRequest
+from tests.test_gmail_intake import BRAND, GSTIN, FakeGmail, attached, bill_text, mail, picture
 from tests.test_ship_browser_agent import FakeGateway, FakeWindow
 from tests.test_ship_gmail_signin import KEY, FakeComposio
 
@@ -175,7 +177,56 @@ def scenario_website_task_asks_before_it_sends() -> ScenarioOutcome:
     )
 
 
+def scenario_only_real_bills_enter_the_books() -> ScenarioOutcome:
+    """Bills, logos, a newsletter banner, an unread photo, another company and another month."""
+    gmail = FakeGmail(
+        mail(
+            1,
+            attached("logo.png", picture(380, 120), "image/png"),
+            attached("banner.png", picture(1072, 376), "image/png"),
+            subject="GST made easy",
+        ),
+        mail(2, attached("photo.jpg", picture(940, 1256, "JPEG"), "image/jpeg")),
+        mail(3, attached("other.txt", bill_text("OTH/1", buyer="29AABCA1122K1ZZ").encode())),
+        mail(4, attached("november.txt", bill_text("SGP/NOV", "2026-11-20").encode())),
+        *(mail(10 + n, attached(f"{n}.txt", bill_text(f"SGP/{n}").encode())) for n in range(30)),
+    )
+    with sandbox() as folder:
+        store = WorkspaceStore(Path(folder) / "intake.db")
+        store.update_brand_profile(
+            BrandProfileUpdateRequest(brand_name=BRAND, brand_gstin=GSTIN, brand_state="MH")
+        )
+        client = ComposioGmailClient(api_key="test", transport=httpx.MockTransport(gmail))
+        set_workspace_store(store)
+        try:
+            with patch("src.api.routers.bills.get_gmail_client", lambda: client):
+                answer = TestClient(app).post(
+                    "/api/v1/gmail/sync", json={"days_back": 90, "return_period": "122026"}
+                )
+            body = answer.json().get("result") or answer.json()
+            state = store.get_workspace_state()
+        finally:
+            set_workspace_store(None)
+    return _outcome(
+        "F04",
+        "GMAIL-2",
+        "A Gmail fetch adds only this company's bills of the month asked for",
+        {
+            "all_30_bills_over_two_pages_added": body["imported_count"] == state.total_bills == 30,
+            "logos_and_banners_ignored": body["pictures_left_out_count"] == 2,
+            "unread_photo_not_saved_as_a_zero_bill": body["not_read_count"] == 1,
+            "other_company_left_out": body["filtered_out_count"] == 1,
+            "other_month_left_out": body["other_month_count"] == 1,
+            "says_that_ai_is_off": "AI reading is off" in body["plain_english_summary"],
+            "books_balance": state.books_balanced,
+        },
+        "30 bills were added. Two logos, a photo nobody had read, another company's bill and a "
+        "November bill stayed out of the December books, each with its reason.",
+    )
+
+
 SCENARIOS = [
     ("F04", scenario_two_gmail_inboxes_with_one_button),
+    ("F04", scenario_only_real_bills_enter_the_books),
     ("F07", scenario_website_task_asks_before_it_sends),
 ]

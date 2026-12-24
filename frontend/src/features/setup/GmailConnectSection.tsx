@@ -13,6 +13,7 @@ import {StatusText} from '../../components/StatusText';
 import {CADetailsDisclosure} from '../../components/CADetailsDisclosure';
 import {apiDelete, apiGet, apiPost} from '../../lib/api';
 import {formatInr} from '../../lib/constants';
+import {billsFirst, gmailOutcome} from '../../lib/gmailItems';
 import type {
   BrandProfile,
   GmailAccountInfo,
@@ -164,7 +165,6 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
       items?: GmailSyncItemPreview[];
     }>('/api/v1/gmail/sync', {
       days_back: Number(daysBack) || 30,
-      max_emails: 15,
       custom_query: demoMode ? '' : searchKeyword.trim(),
       demo_mode: demoMode,
       provider: demoMode ? 'auto' : 'composio',
@@ -242,7 +242,6 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
       items?: GmailSyncItemPreview[];
     }>('/api/v1/gmail/imap/sync', {
       days_back: Number(imapDaysBack) || 30,
-      max_emails: 15,
       custom_query: imapKeyword.trim(),
       save_to_workspace: true,
       brand_state: profile.brand_state,
@@ -515,7 +514,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
 
         {syncedItems.length > 0 && (
           <List density="compact" hasDividers>
-            {syncedItems.slice(0, 6).map((item, idx) => (
+            {billsFirst(syncedItems).slice(0, 20).map((item, idx) => (
               <ListItem
                 key={`${item.bill_id || item.filename || 'att'}-${idx}`}
                 label={item.vendor_name || item.filename || 'Invoice attachment'}
@@ -525,11 +524,11 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
                     : item.plain_english_note || item.filename || ''
                 }
                 endContent={
-                  item.total_amount && item.total_amount !== '0.00' ? (
+                  item.status === 'imported' ? (
                     <Text weight="medium">{formatInr(item.total_amount)}</Text>
                   ) : (
                     <Text type="supporting" color="secondary">
-                      {item.status === 'skipped_duplicate' ? 'Already saved' : 'Left out'}
+                      {gmailOutcome(item.status)}
                     </Text>
                   )
                 }

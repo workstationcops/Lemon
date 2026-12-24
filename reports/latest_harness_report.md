@@ -1,9 +1,9 @@
 # Lemon Automated Feature Acceptance & Judge Report
 
 - **Overall Judge Verdict:** `PASS`
-- **Judge Mode:** `live_gemini-helium`
-- **Judge Cost:** `Rs 19.1449`
-- **Summary:** All 129/129 acceptance scenarios across F01-F13 passed with books_balanced=true, exact paisa-level GST/TDS/ITC/bank reconciliations, and strict enforcement of core safe end-states (auto_verified, needs_review, hard_integrity_block). No accounting, tax-math, or safety-block failures were found. The verdict carries non-blocking findings focused on one inverted bill-mismatch hint (F04-S2), dense statutory alert copy (F03-S2/F03-A6/F13-S1), test-vs-runtime end-state labeling (F02-S3 and composite API tests), a legacy metric key name (F05-S1), internal test notes inside alert arrays, and minor currency/comma formatting inconsistencies.
+- **Judge Mode:** `offline_rubric_judge`
+- **Judge Cost:** `Rs 0.0000`
+- **Summary:** Offline rubric audit verified 130 end-to-end feature scenario(s) with 0 defects (the live Gemini judge runs automatically once AI is switched on with `lemon ai on`).
 
 ## Scenarios Checked
 
@@ -117,7 +117,7 @@
 - **Detail:** Confirmed broken math/GSTIN never bypassable, other-state CGST blocked, and duplicate bills never double-posted.
 - **Numbers Verified:** `broken_posted=False, other_state_blocked_itc=50.00, dup_batch_goods_itc=50.00`
 - **Alerts Verified:**
-  - Taxable Rs 10000.00 + GST Rs 500.00 + other charges Rs 0.00 = Rs 10500.00, but the bill total is Rs 9000.00. Rs 1500.00 is unexplained. If the bill has charges without GST (insurance, TCS), enter them as other charges.
+  - Taxable Rs 10000.00 + GST Rs 500.00 + other charges Rs 0.00 = Rs 10500.00, but the bill total is Rs 9000.00. Rs 1500.00 is unexplained. Check that the total was read correctly, and that the taxable amount is the one after any discount.
 
 ### [PASS] F04-S3 — F04 API Endpoints, Disallowed File & Overflow Guards & Cockpit UI Presence
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -375,7 +375,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=bcbcc7062e9afe09`
+- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=bb9673b5f0aecc9d`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -390,7 +390,7 @@
 ### [PASS] C3-PACKAGING-SECURITY — Lazy Frontend Bundle (<400 KB), Keyring Secrets, and Windows Desktop Packaging
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified lazy-split entry JS 73 KB (< 400 KB, 52 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
-- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=73911, lazy_js_chunks=52, secrets_ok=True, env_example_ok=True, packaging_ok=True`
+- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=74069, lazy_js_chunks=52, secrets_ok=True, env_example_ok=True, packaging_ok=True`
 
 ### [PASS] D1-DECISIONS-GATEWAY — Calibrated Gemini Decisions Gateway: Validators, Untrusted Framing, Cache, Budget & Dual Gate
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -501,6 +501,11 @@
 - **Detail:** One approval in Composio, then each inbox took one button and Google's own page. Both inboxes are listed, and the access key never reached the screen.
 - **Numbers Verified:** `approval_page_only_the_first_time=True, google_page_follows_the_approval=True, both_sign_ins_finished=True, both_inboxes_listed=True, no_key_on_any_screen=True`
 
+### [PASS] GMAIL-2 — A Gmail fetch adds only this company's bills of the month asked for
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** 30 bills were added. Two logos, a photo nobody had read, another company's bill and a November bill stayed out of the December books, each with its reason.
+- **Numbers Verified:** `all_30_bills_over_two_pages_added=True, logos_and_banners_ignored=True, unread_photo_not_saved_as_a_zero_bill=True, other_company_left_out=True, other_month_left_out=True, says_that_ai_is_off=True, books_balance=True`
+
 ### [PASS] WEB-1 — Ask Lemon uses a website, and asks before it sends anything
 - **Feature:** `F07` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** The request started from Ask Lemon, waited for a yes before pressing Send enquiry, then reported the reference and kept the answer in the chat.
@@ -584,7 +589,7 @@
 ### [PASS] SAFETY-1 — Sample exploration leaves every row of the real company byte-for-byte untouched
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real company with 3 bills, sales and audit history stayed identical across sample seed, reload and leave.
-- **Numbers Verified:** `real_id=default, sample_id=sample-75638ede-6731-4420-9f50-6d4e7558283d, real_rows_identical=True`
+- **Numbers Verified:** `real_id=default, sample_id=sample-368e5a0f-2229-4fc8-a72e-33b2caaa98ab, real_rows_identical=True`
 
 ### [PASS] SAFETY-2 — Confirmed reset saves a backup containing all 3 bills and restores them; no confirmation changes nothing
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -594,7 +599,7 @@
 ### [PASS] SAFETY-3 — Saving a real GSTIN while the sample is active opens a separate empty company
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real GSTIN went to a brand-new empty company with exactly one GSTIN while the sample stayed unchanged.
-- **Numbers Verified:** `sample_id=sample-d8337d13-3b55-489e-892f-d8c60eee8526, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
+- **Numbers Verified:** `sample_id=sample-9e5a2d88-6217-4814-b753-7fc60467e696, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
 
 ### [PASS] SAFETY-4 — A new company gets exactly the GSTIN typed and never the demo GSTIN
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -753,16 +758,3 @@
 - **Feature:** `F07` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Skincare brand derived PAN from GSTIN, got NIC 20237, walked the Udyam guide to completion and opened the GSTR-2B guide for February 2027 with no sample values.
 - **Numbers Verified:** `pan_matches_gstin=True, skincare_nic_ok=True, udyam_step_summaries_ok=True, udyam_completed=True, gstr2b_period_ok=True, no_sample_values=True`
-
-## Judge Findings
-
-- PASS - Criterion 1 (Scenario Pass Rate): All 129 scenarios listed in scenario_count=129 across features F01-F13 report passed=true.
-- PASS - Criterion 2 (Books Balanced & Arithmetic): All 129 scenarios report books_balanced=true. Verified printed balances and cross-feature links reconcile exactly: F02-S1 trial_balance_dr=11431.23 == trial_balance_cr=11431.23 (CGST=83.29 == SGST=83.29, IGST=268.90, sum=435.48 matching W2-CHAT-UI-ASK-LEMON); F02-S2 trial_balance_dr=11313.23 == cr=11313.23 (-118.00 weight dispute resolved) and bank rose 7524.41+1499.00=9023.41; F02-S4 Dr=3100.00 == Cr=3100.00; F04-S1 cleared ITC 4600.00+8426.70 less 596.70 RCM less 1500.00 F05 gap = F05-S1 Table 4(A)(5) 10930.00; CA-BOOKS return == trial balance == Tally for 102026 and 122026; F11-S1 130520.41 - 1499.00 = FIX-BANK-SAMPLE 129021.41; F13-S1 4600.00+1600.00=6200.00; AI-HELIUM-EXACT-COST Rs 4.4625 (Rs 4.46).
-- MEDIUM - End-State Labeling (F02-S3): Title reads '422 needs_review, 200 auto_verified & 422 needs_review math error' while detail claims it 'verified all 3 safe end-states'. Confirm that the API math-error path returns hard_integrity_block (consistent with F04-S2) rather than needs_review, and correct the test label.
-- MEDIUM - Copy Bug / Inverted Action Hint (F04-S2): The math-mismatch alert says 'Taxable Rs 10000.00 + GST Rs 500.00 + other charges Rs 0.00 = Rs 10500.00, but the bill total is Rs 9000.00. Rs 1500.00 is unexplained. If the bill has charges without GST (insurance, TCS), enter them as other charges.' Because the bill total is lower than taxable+GST, adding positive other charges worsens the mismatch; branch the guidance when total < sum to prompt checking for discounts, credits, or misread amounts.
-- MEDIUM - Founder Plain-English Readability (F03-S2, F03-A6): The Section 195 alert condenses dense statutory jargon (DTAA Art. 7 vs Art. 12, FTS, TRC, No-PE, Form 41/10F, Form 145/15CA, repeated Form 146/15CB, Form 144/27Q vs Form 140/26Q) into one sentence. Add a plain-English founder lead-in (e.g., 'Ask your CA to check withholding before paying this foreign vendor') and tuck statute/form mappings into details. Also deduplicate the repeated Income-tax Act, 2025 alert line in F03-S2 and align 'Section 194C' with 'Section 393 (formerly 194C)'.
-- LOW - Actionability & Jargon (F13-S1, F02-S1, F04-S1, F03-S1): F13-S1 alerts (AOC-4, MGT-7A, MSME-1) cite penalties and sections (Sec 403/446B/405/43B(h)) without a direct action verb (e.g., 'Ask your CA to file Form AOC-4 immediately to stop Rs 100/day fees'); F02-S1 pending COD alert lacks a suggested next step; F04-S1 uses technical wording ('Prompt-injection instructions detected inside untrusted bill evidence'); F03-S1 has a minor grammar error ('a 18% item').
-- LOW - Composite Test End-States (F01-S1, F07-S1, F09-A5b, D5-HSN-MATCHER, F11-S3, UX-EXCEL-DIRECT, W2-BANK-MARKETPLACE-PERSIST): These scenarios set safe_end_state='auto_verified' while simultaneously validating expected warning alerts (including F07-S1's REG-03 rejection alert) or HTTP 422 assertions. Separating asserted runtime end-state from overall scenario pass status would improve audit clarity.
-- LOW - Metric Key Consistency (F05-S1): Metric key 'sec17_5_blocked_4d1' conflicts with its alert text referencing Circular 170 'Table 4(B)(1)' (and F09-S1's 'sec17_5_4b1_reversal'). Rename the key to 'sec17_5_blocked_4b1'.
-- LOW - Dossier Hygiene & Formatting: Scenarios F02-A3b, F08-S1, F08-S2, F09-S1, F09-S2, F09-A5a, and F09-A5b place internal QA/dev summary strings (e.g., 'without outward_lines/rcm_taxable_value payload hacks', 'Persistent SQLite v4 CN sequence') inside the alerts field instead of founder-facing alerts. Standardize currency symbol and Indian comma grouping across alerts (currently mixing '₹2,427.76', 'Rs 1,00,000', and ungrouped 'Rs 1499.00', 'Rs 26746.00', 'Rs 110000.00', 'Rs 120000.00', 'Rs 185000.00').
-- LOW - Self-Contained Trial Balance Evidence (F13-B2): Metrics include trial_balance_dr='146761.23' without a paired trial_balance_cr field (though books_balanced=true). Emit both Dr and Cr totals explicitly.

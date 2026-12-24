@@ -31,6 +31,7 @@ MANAGED_SECRET_KEYS: frozenset[str] = frozenset(  # noqa: S105
     {
         "GEMINI_API_KEY",
         "AI_FALLBACK_API_KEY",
+        "DATALAB_API_KEY",
         "COMPOSIO_API_KEY",
         "LEMON_IMAP_APP_PASSWORD",
         "SHOPIFY_ADMIN_TOKEN",
@@ -594,13 +595,15 @@ def migrate_dotenv_secrets(
 # ---------------------------------------------------------------------------
 
 # Change it whenever the list below says more than before: then everyone is asked again.
-AI_CONSENT_VERSION = "2026-12-24"
+AI_CONSENT_VERSION = "2026-12-24.2"
 AI_DEFAULT_MONTHLY_BUDGET_INR = Decimal("1000")
 AI_MAX_MONTHLY_BUDGET_INR = Decimal("1000000")
 
 _WHAT_IS_SENT: tuple[str, ...] = (
     "Bills you give Lemon (photos, PDFs and text, including ones synced from email), with "
     "supplier names, GSTINs and amounts, plus your business name and GSTIN.",
+    "When Lemon looks for bills in your email: the sender, subject, first words and file names of "
+    "emails that may hold one, so that it can leave the others alone.",
     "Questions you type, with a summary of your books: your business name and GST number, totals "
     "of sales, GST and bills, names of suppliers with their invoice numbers and amounts, and "
     "numbers of orders with a refund or an open point. It has no names or addresses of your "
@@ -651,9 +654,16 @@ def what_is_sent() -> list[str]:
     if base and get_setting("AI_FALLBACK_API_KEY", "", dotenv):
         host = base.split("//", 1)[-1].split("/", 1)[0]
         sentences.insert(
-            5,
+            -2,
             "If Google is unavailable, typed text also goes to the backup service set up on "
             f"this computer ({host}).",
+        )
+    if get_setting("DATALAB_API_KEY", "", dotenv):
+        sentences.insert(
+            -2,
+            "Photos, scans and PDF bills that Lemon cannot read by itself go to Datalab, the "
+            "reading service you added with your own key. Lemon asks Datalab to delete its copy "
+            "after reading.",
         )
     return sentences
 

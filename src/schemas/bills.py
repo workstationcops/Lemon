@@ -4,6 +4,7 @@ All monetary values, tax rates, and quantities use exact Decimal precision.
 Floats are strictly forbidden in this module.
 """
 
+import re
 from datetime import date
 from decimal import Decimal
 from enum import Enum
@@ -61,6 +62,15 @@ class ReverseChargeKind(str, Enum):
     OTHER = "other_reverse_charge"
 
 
+_CREDIT_NOTE_RE = re.compile(r"\bcredit\s+note\b", re.IGNORECASE)
+
+
+def is_credit_note_title(text: str) -> bool:
+    """True when the heading of a document says it is a credit note."""
+    lines = [line for line in (text or "").replace(" | ", "\n").splitlines() if line.strip()]
+    return _CREDIT_NOTE_RE.search("\n".join(lines[:4])[:160]) is not None
+
+
 class PurchaseBillDraft(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -95,6 +105,7 @@ class PurchaseBillDraft(BaseModel):
     received_on: date | None = None
     is_rcm_hint: bool = False
     sec_17_5_hint: bool = False
+    is_credit_note: bool = False  # lowers your GST credit, so it is never booked as a bill
     confidence: Decimal = Field(
         default=Decimal("1.00"), ge=Decimal("0.00"), le=Decimal("1.00")
     )

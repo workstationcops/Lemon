@@ -19,6 +19,7 @@ import {
   updateAISettings,
 } from '../../lib/api';
 import {AppDialog} from '../../components/AppDialog';
+import {ScanReaderKey} from './ScanReaderKey';
 import {StatusText} from '../../components/StatusText';
 import {formatInr} from '../../lib/constants';
 import type {AIStatusResponse} from '../../lib/types';
@@ -442,6 +443,10 @@ export function AISection() {
             />
           )}
         </VStack>
+
+        <Divider />
+
+        <ScanReaderKey isSaved={status.datalab_key_saved} onChanged={refreshStatus} />
 
         <Divider />
 

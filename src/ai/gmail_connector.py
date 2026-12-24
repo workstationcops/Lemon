@@ -15,7 +15,10 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
+from itertools import repeat
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -24,9 +27,16 @@ import httpx
 
 from src.ai.bill_decisions import (
     BillGatekeeperDecision,
+    email_holds_no_bill,
     screen_bill_document_with_decisions,
 )
-from src.ai.gateway import _get_setting, _load_dotenv_values
+from src.ai.gateway import AIGateway, _get_setting, _load_dotenv_values
+from src.ingest.document_gate import (
+    NOT_A_BILL_TERMS,
+    is_small_picture,
+    names_a_bill,
+    why_not_a_bill,
+)
 from src.ingest.purchase_bills import (
     ALLOWED_UPLOAD_EXTS,
     ALLOWED_UPLOAD_MIMES,
@@ -40,6 +50,7 @@ from src.schema import (
     GmailDisconnectResponse,
     SafeEndState,
 )
+from src.schemas.gmail import DEFAULT_MAX_EMAILS, MAX_EMAILS_LIMIT
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +72,20 @@ ALLOWED_ATTACHMENT_DOWNLOAD_SUFFIXES = (
     ".googleusercontent.com",
     ".r2.cloudflarestorage.com",
 )
+GMAIL_PAGE_SIZE = 25
+DOWNLOADS_AT_ONCE = 8
+CHECKS_AT_ONCE = 4
+# Bills of a month are often emailed early in the next one.
+ARRIVAL_DAYS = 10
+_FILE_TYPES = "(filename:pdf OR filename:jpg OR filename:jpeg OR filename:png OR filename:webp)"
+# A platform's name alone brings its newsletters, payout notes and tracking mails.
+_BILL_WORDS = (
+    '("tax invoice" OR "GST invoice" OR GSTIN OR invoice OR "debit note" OR "credit note" OR '
+    "((Shopify OR Meta OR Shiprocket OR Razorpay OR AWS) "
+    "(invoice OR billing OR statement OR receipt)))"
+)
+_NO_NOISE = "-category:promotions -category:social -category:forums -in:spam -in:trash"
+_DATE_WORD_RE = re.compile(r"\b(?:after|before|newer|older|newer_than|older_than):", re.IGNORECASE)
 ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,80}$")
 
 GMAIL_SETUP_STEPS: tuple[str, ...] = (
@@ -82,6 +107,10 @@ _EMAIL_BY_ACCOUNT: dict[str, tuple[str, float]] = {}
 _EMAIL_LOCK = threading.Lock()
 
 
+class FileTooLargeError(ValueError):
+    """One attachment is over the upload limit."""
+
+
 @dataclass(frozen=True)
 class FetchedGmailAttachment:
     """In-memory attachment payload downloaded from Gmail or demo preview."""
@@ -96,6 +125,67 @@ class FetchedGmailAttachment:
     file_bytes: bytes
     account_id: str = ""
     account_label: str = ""
+    snippet: str = ""  # the first words of the email
+
+
+def mail_days(bill_dates: tuple[date, date]) -> tuple[date, date]:
+    """The first day to search, and the day to stop before, for bills dated in this window.
+
+    It starts a day early: Gmail counts days in US Pacific time, so an email from the morning of
+    the 1st in India belongs to the day before. The date on the bill decides in the end.
+    """
+    first, last = bill_dates
+    return first - timedelta(days=1), last + timedelta(days=ARRIVAL_DAYS + 1)
+
+
+def search_words(days_back: int, bill_dates: tuple[date, date] | None) -> str:
+    """Which emails are searched, for the progress list."""
+    if bill_dates is None:
+        return f"Looking through the last {max(1, min(int(days_back), 365))} days"
+    first, stop = mail_days(bill_dates)
+    last = stop - timedelta(days=1)
+    return f"Emails from {first.day} {first:%b %Y} to {last.day} {last:%b %Y}"
+
+
+def keep_likely_bills(
+    files: list[FetchedGmailAttachment], gateway: AIGateway | None
+) -> tuple[list[FetchedGmailAttachment], list[tuple[FetchedGmailAttachment, str]]]:
+    """Split files by the words of their email: worth reading, or left out and why.
+
+    Free rules first. An email they are unsure about goes to the decision model, words only.
+    """
+    reasons = {
+        file: why_not_a_bill(
+            sender=file.sender, subject=file.subject, snippet=file.snippet, filename=file.filename
+        )
+        for file in files
+    }
+    unsure: dict[str, list[FetchedGmailAttachment]] = {}
+    if gateway is not None and not gateway.offline_mode:
+        for file, reason in reasons.items():
+            if not reason and not names_a_bill(file.subject, file.filename):
+                unsure.setdefault(file.gmail_message_id, []).append(file)
+
+    def _refused(group: list[FetchedGmailAttachment]) -> bool:
+        return email_holds_no_bill(
+            gateway,
+            sender=group[0].sender,
+            subject=group[0].subject,
+            snippet=group[0].snippet,
+            filenames=tuple(file.filename for file in group),
+        )
+
+    if unsure:
+        with ThreadPoolExecutor(max_workers=CHECKS_AT_ONCE) as pool:
+            for group, refused in zip(
+                unsure.values(), pool.map(_refused, unsure.values()), strict=True
+            ):
+                if refused:
+                    reasons.update(dict.fromkeys(group, "The email does not look like it has a bill"))
+    return (
+        [file for file, reason in reasons.items() if not reason],
+        [(file, reason) for file, reason in reasons.items() if reason],
+    )
 
 
 def screen_attachment_for_bill_gatekeeper(
@@ -183,12 +273,55 @@ def _decode_base64_bytes(raw_b64: str) -> bytes:
         return base64.b64decode(cleaned)
 
 
-def _collect_message_attachments(msg: dict[str, Any]) -> list[dict[str, Any]]:
-    """Collect attachment descriptors from Composio v3 attachmentList, attachments, or payload parts."""
-    raw = msg.get("attachmentList") or msg.get("attachments")
-    if isinstance(raw, list) and len(raw) > 0:
-        return [a for a in raw if isinstance(a, dict)]
+def _is_embedded(part: dict[str, Any]) -> bool:
+    """True when the file is shown inside the text of the email instead of being attached."""
+    headers = part.get("headers")
+    for header in headers if isinstance(headers, list) else ():
+        if not isinstance(header, dict):
+            continue
+        name = str(header.get("name") or "").strip().lower()
+        value = str(header.get("value") or "").strip().lower()
+        if name == "content-id" or (name == "content-disposition" and value.startswith("inline")):
+            return True
+    return False
 
+
+def _first_words(msg: dict[str, Any]) -> str:
+    """The first words of an email, from whichever field Composio put them in."""
+    preview = msg.get("preview")
+    for words in (
+        msg.get("snippet"),
+        preview.get("body") if isinstance(preview, dict) else None,
+        msg.get("messageText"),
+    ):
+        if isinstance(words, str) and words.strip():
+            return " ".join(words[:2000].split())[:500]
+    return ""
+
+
+def _collect_message_attachments(msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """The files of one email. The email's own parts add the size and "embedded" to Composio's list."""
+    parts = _payload_files(msg)
+    raw = msg.get("attachmentList") or msg.get("attachments")
+    if not isinstance(raw, list) or not raw:
+        return parts
+    by_id = {str(part["attachmentId"]): part for part in parts}
+    by_name = {str(part["filename"]): part for part in parts}
+    return [
+        {
+            **(
+                by_id.get(str(item.get("attachmentId") or item.get("id") or ""))
+                or by_name.get(str(item.get("filename") or item.get("name") or ""))
+                or {}
+            ),
+            **item,
+        }
+        for item in raw
+        if isinstance(item, dict)
+    ]
+
+
+def _payload_files(msg: dict[str, Any]) -> list[dict[str, Any]]:
     payload = msg.get("payload")
     if not isinstance(payload, dict):
         return []
@@ -213,6 +346,8 @@ def _collect_message_attachments(msg: dict[str, Any]) -> list[dict[str, Any]]:
                     "attachmentId": att_id,
                     "filename": fn,
                     "mimeType": str(part.get("mimeType") or part.get("mime_type") or ""),
+                    "size": body.get("size") if isinstance(body, dict) else None,
+                    "embedded": _is_embedded(part),
                 }
             )
     return collected
@@ -312,8 +447,13 @@ class ComposioGmailClient:
         )
         self.base_url = _validate_composio_base_url(raw_base or DEFAULT_COMPOSIO_BASE_URL)
         self._transport = transport
-        # Inboxes the last fetch could not read, by name.
+        # What the last fetch left behind: inboxes it could not read, inboxes with more emails
+        # than it looks at in one go, and the logos and icons it did not download.
         self.unread_inboxes: tuple[str, ...] = ()
+        self.unfinished_inboxes: tuple[str, ...] = ()
+        self.pictures_left_out = 0
+        # Files whose email showed that they are no bills, and why. They are not downloaded.
+        self.left_out: list[tuple[FetchedGmailAttachment, str]] = []
 
     @property
     def is_configured(self) -> bool:
@@ -346,27 +486,27 @@ class ComposioGmailClient:
         return httpx.Client(timeout=timeout_s)
 
     @staticmethod
-    def build_invoice_query(days_back: int = 30, custom_query: str = "") -> str:
-        """Build a clean read-only Gmail search query for vendor/platform invoices."""
-        safe_days = max(1, min(int(days_back), 365))
-        default_query = (
-            f"has:attachment newer_than:{safe_days}d "
-            "(filename:pdf OR filename:jpg OR filename:jpeg OR filename:png OR filename:webp) "
-            '("tax invoice" OR "GST invoice" OR GSTIN OR invoice OR "debit note" OR "credit note" '
-            "OR Shopify OR Meta OR Shiprocket OR Runway OR AWS) "
-            '-"credit card statement" -"bank statement" -"weekly funds statement" '
-            '-"securities balance" -"sanction letter" -"loan offer" -"loan agreement" '
-            '-"fixed deposit" -"credit report" -"cam demand" -"prepaid meter"'
-        )
+    def build_invoice_query(
+        days_back: int = 30,
+        custom_query: str = "",
+        bill_dates: tuple[date, date] | None = None,
+    ) -> str:
+        """The read-only Gmail search for bills, of the last days or of exact bill dates."""
+        if bill_dates is None:
+            when = f"newer_than:{max(1, min(int(days_back), 365))}d"
+        else:
+            first, stop = mail_days(bill_dates)
+            when = f"after:{first:%Y/%m/%d} before:{stop:%Y/%m/%d}"
         cleaned = custom_query.strip()
-        if not cleaned:
-            return default_query
         if ":" in cleaned:
-            return cleaned
-        sanitized = re.sub(r'[\r\n"]+', " ", cleaned).strip()
-        if not sanitized:
-            return default_query
-        return f"has:attachment newer_than:{safe_days}d ({sanitized})"
+            # The founder's own Gmail search stays as typed. Only the dates asked for are added.
+            has_dates = bill_dates is None or _DATE_WORD_RE.search(cleaned)
+            return cleaned if has_dates else f"{cleaned} {when}"
+        named = re.sub(r'[\r\n"]+', " ", cleaned).strip()
+        if named:
+            return f"has:attachment {when} ({named}) {_NO_NOISE}"
+        not_bills = " ".join(f'-"{term}"' for term in NOT_A_BILL_TERMS)
+        return f"has:attachment {when} {_FILE_TYPES} {_BILL_WORDS} {_NO_NOISE} {not_bills}"
 
     def _execute_tool(
         self,
@@ -969,6 +1109,41 @@ class ComposioGmailClient:
             ),
         ]
 
+    def _search_emails(
+        self, *, user_id: str, connected_account_id: str, query: str, max_emails: int
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Every matching email up to the limit, page by page, and whether more are left."""
+        found: dict[str, dict[str, Any]] = {}
+        page_token = ""
+        while True:
+            arguments: dict[str, Any] = {
+                "query": query,
+                "max_results": min(max_emails - len(found), GMAIL_PAGE_SIZE),
+                "include_payload": True,
+            }
+            if page_token:
+                arguments["page_token"] = page_token
+            result = self._execute_tool(
+                "GMAIL_FETCH_EMAILS",
+                user_id=user_id,
+                connected_account_id=connected_account_id,
+                arguments=arguments,
+            )
+            if result.get("successful") is False:
+                raise RuntimeError(str(result.get("error") or "GMAIL_FETCH_FAILED"))
+            data = result.get("data") if isinstance(result.get("data"), dict) else result
+            raw = (data.get("messages") or data.get("items")) if isinstance(data, dict) else None
+            before = len(found)
+            for position, msg in enumerate(raw if isinstance(raw, list) else ()):
+                if isinstance(msg, dict):
+                    key = str(msg.get("messageId") or msg.get("id") or f"{before}:{position}")
+                    found.setdefault(key, msg)
+            page_token = str(data.get("nextPageToken") or "") if isinstance(data, dict) else ""
+            # A page with nothing new would repeat for ever.
+            if not page_token or len(found) == before or len(found) >= max_emails:
+                more_left = bool(page_token) and len(found) >= max_emails
+                return list(found.values())[:max_emails], more_left
+
     def _download_attachment_bytes(
         self,
         *,
@@ -1013,7 +1188,7 @@ class ComposioGmailClient:
                 dl.raise_for_status()
                 content = dl.content
             if len(content) > MAX_UPLOAD_BYTES:
-                raise ValueError("Gmail attachment exceeds 10 MB upload limit.")
+                raise FileTooLargeError("Gmail attachment exceeds 10 MB upload limit.")
             return content
 
         for container in (file_obj, data):
@@ -1022,20 +1197,50 @@ class ComposioGmailClient:
                 if isinstance(val, str) and val.strip():
                     decoded = _decode_base64_bytes(val)
                     if len(decoded) > MAX_UPLOAD_BYTES:
-                        raise ValueError("Gmail attachment exceeds 10 MB upload limit.")
+                        raise FileTooLargeError("Gmail attachment exceeds 10 MB upload limit.")
                     return decoded
         return b""
+
+    def _read_file(
+        self, user_id: str, file: FetchedGmailAttachment, inline_base64: str
+    ) -> tuple[bytes, str]:
+        """The bytes of one file, or why there are none. One bad file never stops the others.
+
+        An unsafe download address is no bad file: that error stops the whole fetch.
+        """
+        try:
+            data = (
+                _decode_base64_bytes(inline_base64)
+                if inline_base64
+                else self._download_attachment_bytes(
+                    user_id=user_id,
+                    connected_account_id=file.account_id,
+                    message_id=file.gmail_message_id,
+                    attachment_id=file.gmail_attachment_id,
+                    filename=file.filename,
+                )
+            )
+        except httpx.HTTPError:
+            return b"", "Could not download it. Try again in a few minutes"
+        except (FileTooLargeError, binascii.Error) as exc:
+            logger.warning("Left out an email attachment: %s", exc)
+            return b"", "The file is damaged or larger than 10 MB"
+        if not data or len(data) > MAX_UPLOAD_BYTES:
+            return b"", "The file is empty or larger than 10 MB"
+        return data, ""
 
     def fetch_invoice_attachments(
         self,
         *,
         user_id: str | None = None,
         days_back: int = 30,
-        max_emails: int = 15,
+        max_emails: int = DEFAULT_MAX_EMAILS,
         custom_query: str = "",
         connected_account_ids: list[str] | None = None,
         demo_mode: bool = False,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        bill_dates: tuple[date, date] | None = None,
+        gateway: AIGateway | None = None,
     ) -> tuple[
         str,
         str,
@@ -1057,7 +1262,7 @@ class ComposioGmailClient:
                     }
                 )
 
-        query_used = self.build_invoice_query(days_back=days_back, custom_query=custom_query)
+        query_used = self.build_invoice_query(days_back, custom_query, bill_dates)
         selected_filter = {
             cid.strip() for cid in (connected_account_ids or []) if cid.strip()
         }
@@ -1102,7 +1307,11 @@ class ComposioGmailClient:
         skipped_unsupported: list[tuple[str, str, str, str, str, str]] = []
         total_emails_scanned = 0
         unread: list[str] = []
+        unfinished: list[str] = []
         self.unread_inboxes = ()
+        self.unfinished_inboxes = ()
+        self.pictures_left_out = 0
+        self.left_out = []
 
         for acct in target_accounts:
             acct_label = (
@@ -1112,21 +1321,15 @@ class ComposioGmailClient:
                 f"search_{acct.connected_account_id}",
                 "running",
                 f"Searching {acct_label}",
-                f"Looking through the last {max(1, min(int(days_back), 365))} days",
+                search_words(days_back, bill_dates),
             )
             try:
-                fetch_res = self._execute_tool(
-                    "GMAIL_FETCH_EMAILS",
+                messages, more_left = self._search_emails(
                     user_id=uid,
                     connected_account_id=acct.connected_account_id,
-                    arguments={
-                        "query": query_used,
-                        "max_results": max(1, min(int(max_emails), 25)),
-                        "include_payload": True,
-                    },
+                    query=query_used,
+                    max_emails=max(1, min(int(max_emails), MAX_EMAILS_LIMIT)),
                 )
-                if fetch_res.get("successful") is False:
-                    raise RuntimeError(str(fetch_res.get("error") or "GMAIL_FETCH_FAILED"))
             except (httpx.HTTPError, RuntimeError):
                 unread.append(acct_label)
                 # One inbox that cannot be read must not hide the bills in the others.
@@ -1139,13 +1342,8 @@ class ComposioGmailClient:
                     "Sign in to it again in Setup, Connected Accounts",
                 )
                 continue
-            data = fetch_res.get("data") if isinstance(fetch_res.get("data"), dict) else fetch_res
-            messages: list[dict[str, Any]] = []
-            if isinstance(data, dict):
-                raw_msgs = data.get("messages") or data.get("items") or []
-                if isinstance(raw_msgs, list):
-                    messages = [m for m in raw_msgs if isinstance(m, dict)]
-
+            if more_left:
+                unfinished.append(acct_label)
             total_emails_scanned += len(messages)
             _emit(
                 f"search_{acct.connected_account_id}",
@@ -1154,15 +1352,15 @@ class ComposioGmailClient:
                 f"Emails found: {len(messages)}",
             )
 
+            # Each file, with its content when Composio sent that along.
+            found: dict[FetchedGmailAttachment, str] = {}
             for msg in messages:
                 msg_id = str(msg.get("messageId") or msg.get("id") or "").strip()
                 sender = str(msg.get("sender") or msg.get("from") or "Unknown sender").strip()
                 subject = str(msg.get("subject") or "(No Subject)").strip()
                 received_at = str(msg.get("messageTimestamp") or msg.get("date") or "").strip()
-                att_list = _collect_message_attachments(msg)
-                for att in att_list:
-                    if not isinstance(att, dict):
-                        continue
+                snippet = _first_words(msg)
+                for att in _collect_message_attachments(msg):
                     att_id = str(att.get("attachmentId") or att.get("id") or "").strip()
                     filename = str(att.get("filename") or att.get("name") or "attachment").strip()
                     raw_mime = str(att.get("mimeType") or att.get("mime_type") or "").strip()
@@ -1183,71 +1381,57 @@ class ComposioGmailClient:
                             (msg_id, att_id, sender, subject, filename, acct_label)
                         )
                         continue
-
-                    _emit(
-                        f"dl_{msg_id}_{att_id}",
-                        "running",
-                        f"Downloading {filename}",
-                        f"From {sender}",
-                    )
-                    raw_inline = att.get("base64") or att.get("data")
-                    if isinstance(raw_inline, str) and raw_inline.strip():
-                        file_bytes = _decode_base64_bytes(raw_inline)
-                    else:
-                        try:
-                            file_bytes = self._download_attachment_bytes(
-                                user_id=uid,
-                                connected_account_id=acct.connected_account_id,
-                                message_id=msg_id,
-                                attachment_id=att_id,
-                                filename=filename,
-                            )
-                        except httpx.HTTPError:
-                            _emit(
-                                f"dl_{msg_id}_{att_id}",
-                                "skipped",
-                                f"Could not download {filename}",
-                                "Try again in a few minutes",
-                            )
-                            skipped_unsupported.append(
-                                (msg_id, att_id, sender, subject, filename, acct_label)
-                            )
-                            continue
-                    if not file_bytes or len(file_bytes) > MAX_UPLOAD_BYTES:
-                        _emit(
-                            f"dl_{msg_id}_{att_id}",
-                            "skipped",
-                            f"Left out {filename}",
-                            "The file is empty or larger than 10 MB",
-                        )
-                        skipped_unsupported.append(
-                            (msg_id, att_id, sender, subject, filename, acct_label)
-                        )
+                    size = att.get("size")
+                    if is_small_picture(
+                        filename=filename,
+                        mime_type=mime_type,
+                        embedded=att.get("embedded") is True,
+                        size=size if isinstance(size, int) else None,
+                    ):
+                        self.pictures_left_out += 1
                         continue
 
-                    _emit(
-                        f"dl_{msg_id}_{att_id}",
-                        "done",
-                        f"Downloaded {filename}",
-                        f"From {sender}",
+                    raw_inline = att.get("base64") or att.get("data")
+                    file = FetchedGmailAttachment(
+                        gmail_message_id=msg_id,
+                        gmail_attachment_id=att_id,
+                        sender=sender,
+                        subject=subject,
+                        received_at=received_at,
+                        filename=filename,
+                        mime_type=mime_type,
+                        file_bytes=b"",
+                        account_id=acct.connected_account_id,
+                        account_label=acct_label,
+                        snippet=snippet,
                     )
+                    found[file] = raw_inline.strip() if isinstance(raw_inline, str) else ""
 
-                    attachments.append(
-                        FetchedGmailAttachment(
-                            gmail_message_id=msg_id,
-                            gmail_attachment_id=att_id,
-                            sender=sender,
-                            subject=subject,
-                            received_at=received_at,
-                            filename=filename,
-                            mime_type=mime_type,
-                            file_bytes=file_bytes,
-                            account_id=acct.connected_account_id,
-                            account_label=acct_label,
+            wanted, left_out = keep_likely_bills(list(found), gateway)
+            self.left_out += left_out
+            with ThreadPoolExecutor(max_workers=DOWNLOADS_AT_ONCE) as pool:
+                contents = [found[file] for file in wanted]
+                results = pool.map(self._read_file, repeat(uid), wanted, contents)
+                for file, (file_bytes, problem) in zip(wanted, results, strict=True):
+                    step_id = f"dl_{file.gmail_message_id}_{file.gmail_attachment_id}"
+                    if problem:
+                        _emit(step_id, "skipped", f"Left out {file.filename}", problem)
+                        skipped_unsupported.append(
+                            (
+                                file.gmail_message_id,
+                                file.gmail_attachment_id,
+                                file.sender,
+                                file.subject,
+                                file.filename,
+                                acct_label,
+                            )
                         )
-                    )
+                        continue
+                    _emit(step_id, "done", f"Downloaded {file.filename}", f"From {file.sender}")
+                    attachments.append(replace(file, file_bytes=file_bytes))
 
         self.unread_inboxes = tuple(unread)
+        self.unfinished_inboxes = tuple(unfinished)
         return (
             "live_composio",
             query_used,

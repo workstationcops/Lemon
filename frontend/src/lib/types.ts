@@ -695,6 +695,7 @@ export interface AIStatusResponse {
   pause_reason: string;
   managed_by_environment: boolean;
   what_is_sent: string[];
+  datalab_key_saved: boolean;
 }
 
 export interface AISettingsUpdatePayload {

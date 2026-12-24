@@ -428,6 +428,9 @@ def ai_status(now: datetime | None = None) -> dict[str, Any]:
         "pause_reason": founder_message(BUDGET_REACHED, "bill", budget=budget) if paused else "",
         "managed_by_environment": state.managed_by_environment,
         "what_is_sent": secret_store.what_is_sent(),
+        "datalab_key_saved": bool(
+            secret_store.get_setting("DATALAB_API_KEY", "", secret_store.load_dotenv())
+        ),
     }
 
 

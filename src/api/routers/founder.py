@@ -82,6 +82,7 @@ _NON_PRODUCT_ADVISORY_RE = re.compile(
 
 
 
+from src.schemas.gmail import InvoiceKind
 from src.api.deps import (
     get_workspace_store,
 )
@@ -334,6 +335,7 @@ def _extract_price_and_discount(text: str) -> tuple[Decimal, Decimal, Decimal] |
     return mrp, Decimal("0.00"), Decimal("0.00")
 
 
+_GMAIL_CARD_ORDER = {"imported": 0, "sales_found": 1, "not_read": 2, "skipped_other_month": 3}
 _GMAIL_SEARCH_STOPWORDS = frozenset(
     {
         "fetch",
@@ -405,9 +407,49 @@ _GMAIL_SEARCH_STOPWORDS = frozenset(
         "photos",
         "attachment",
         "attachments",
+        "connected",
+        "mails",
+        "mailbox",
+        "every",
+        "each",
+        "both",
+        "only",
+        "just",
+        "give",
+        "bring",
+        "need",
+        "want",
+        "gst",
+        "tax",
+        "file",
+        "files",
+        "filing",
+        "return",
+        "related",
+        "regarding",
+        "applicable",
+        "regardless",
+        "company",
+        "business",
+        "is",
+        "are",
+        "was",
+        "were",
+        "dated",
+        "current",
+        "previous",
+        "quarter",
         "purchase",
         "purchases",
+        "expense",
+        "expenses",
+        "sale",
         "sales",
+        "outward",
+        "inward",
+        "customer",
+        "customers",
+        "vendors",
         "vendor",
         "supplier",
         "suppliers",
@@ -444,11 +486,23 @@ def _extract_gmail_days_back(q_lower: str) -> int:
     return 30
 
 
+_ASKS_FOR_SALES_RE = re.compile(r"\b(?:sales?|outward|customers?)\s+(?:gst\s+|tax\s+)*(?:invoices?|bills?)\b")
+_ASKS_FOR_PURCHASES_RE = re.compile(r"\b(?:purchases?|suppliers?|vendors?|expenses?|inward)\b")
+
+
+def _asked_invoice_kind(q_lower: str) -> InvoiceKind:
+    """Purchase bills unless the question names sales invoices, or both."""
+    both = re.search(r"\bsales?\s*(?:and|or|&|,|/|\+)\s*purchases?\b", q_lower)
+    if both or (_ASKS_FOR_SALES_RE.search(q_lower) and _ASKS_FOR_PURCHASES_RE.search(q_lower)):
+        return "any"
+    return "sales" if _ASKS_FOR_SALES_RE.search(q_lower) else "purchase"
+
+
 def _extract_gmail_search_keyword(clean_q: str) -> str:
     stripped = re.sub(
         r"\b(?:last|past|for|in)?\s*\d+\s*(?:days?|d|weeks?|months?|years?)\b",
         " ",
-        clean_q,
+        without_months(clean_q),
         flags=re.I,
     )
     cleaned = re.sub(r"[^a-zA-Z0-9\s._@-]+", " ", stripped)
@@ -1308,6 +1362,7 @@ def _execute_founder_assist(
         if g_status.connected and not wants_manage:
             days_back = _extract_gmail_days_back(q_lower)
             search_kw = _extract_gmail_search_keyword(clean_q)
+            asked_month = asked_return_period(clean_q, today=default_today_ist(), default="")
             _emit_step(
                 "gmail_conn",
                 "done",
@@ -1321,14 +1376,18 @@ def _execute_founder_assist(
             sync_res = _run_gmail_sync(
                 GmailSyncRequest(
                     days_back=days_back,
-                    max_emails=15,
                     custom_query=search_kw,
+                    invoice_kind=_asked_invoice_kind(q_lower),
+                    return_period=asked_month,
                     demo_mode=False,
                     save_to_workspace=True,
                     provider="imap" if g_status.provider == "imap" else "auto",
                 ),
                 on_progress=on_progress,
             )
+            sync_reply = sync_res.plain_english_summary
+            if search_kw and sync_res.emails_scanned == 0:
+                sync_reply = f"No email with a file mentions \"{search_kw}\". {sync_reply}"
             ws = _chat_workspace(store)
             if sync_res.imported_count == 0 and days_back < 90:
                 followups: tuple[str, ...] = (
@@ -1348,12 +1407,12 @@ def _execute_founder_assist(
 
             store.append_chat_exchange(
                 clean_q,
-                sync_res.plain_english_summary,
+                sync_reply,
                 mode="deterministic_gmail_sync",
             )
             return FounderAssistResponse(
                 safe_end_state=sync_res.safe_end_state,
-                reply=sync_res.plain_english_summary,
+                reply=sync_reply,
                 mode="deterministic_gmail_sync",
                 card_type="gmail_sync_result",
                 card_data={
@@ -1366,7 +1425,7 @@ def _execute_founder_assist(
                     "needs_review_count": sync_res.needs_review_count,
                     "auto_verified_count": sync_res.auto_verified_count,
                     "hard_blocked_count": sync_res.hard_blocked_count,
-                    "days_back": days_back,
+                    "days_back": sync_res.days_back,
                     "search_filter": search_kw,
                     "query_used": sync_res.query_used,
                     "items": [
@@ -1381,7 +1440,11 @@ def _execute_founder_assist(
                             "total_amount": str(it.total_amount),
                             "plain_english_note": it.plain_english_note,
                         }
-                        for it in sync_res.items[:15]
+                        # The bills first: they are what was asked for.
+                        for it in sorted(
+                            sync_res.items,
+                            key=lambda it: _GMAIL_CARD_ORDER.get(it.status, len(_GMAIL_CARD_ORDER)),
+                        )[:30]
                     ],
                 },
                 ca_details=(

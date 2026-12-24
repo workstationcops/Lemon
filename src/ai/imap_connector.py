@@ -22,8 +22,14 @@ from email.policy import default as default_email_policy
 from pathlib import Path
 from typing import Any
 
-from src.ai.gateway import _get_setting, _load_dotenv_values
-from src.ai.gmail_connector import FetchedGmailAttachment
+from src.ai.gateway import AIGateway, _get_setting, _load_dotenv_values
+from src.ai.gmail_connector import (
+    FetchedGmailAttachment,
+    keep_likely_bills,
+    mail_days,
+    search_words,
+)
+from src.ingest.document_gate import NOT_A_BILL_TERMS, is_small_picture
 from src.ingest.purchase_bills import (
     ALLOWED_UPLOAD_EXTS,
     ALLOWED_UPLOAD_MIMES,
@@ -35,12 +41,14 @@ from src.schema import (
     IMAPTestResponse,
     SafeEndState,
 )
+from src.schemas.gmail import DEFAULT_MAX_EMAILS, MAX_EMAILS_LIMIT
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_IMAP_HOST = "imap.gmail.com"
 DEFAULT_IMAP_PORT = 993
 DEFAULT_IMAP_FOLDER = "INBOX"
+MAX_IMAP_CANDIDATES = 400  # emails opened to find the ones with files
 ALLOWED_IMAP_HOSTS = frozenset(
     {
         "imap.gmail.com",
@@ -77,19 +85,6 @@ _IMAP_MONTHS = (
     "Oct",
     "Nov",
     "Dec",
-)
-_EXCLUDED_SUBJECT_TERMS: tuple[str, ...] = (
-    "credit card statement",
-    "bank statement",
-    "weekly funds statement",
-    "securities balance",
-    "sanction letter",
-    "loan offer",
-    "loan agreement",
-    "fixed deposit",
-    "credit report",
-    "cam demand",
-    "prepaid meter",
 )
 _FOLDER_RE = re.compile(r"^[A-Za-z0-9 _/\[\]\.-]{1,80}$")
 _EMAIL_RE = re.compile(r"^[^@\s\r\n]+@[^@\s\r\n]+\.[^@\s\r\n]+$")
@@ -216,11 +211,29 @@ def _sanitize_attachment_filename(raw_filename: str) -> str:
     return text[:200]
 
 
-def _format_imap_since(days_back: int, today: date | None = None) -> str:
-    """Format a locale-independent IMAP SINCE date as DD-Mon-YYYY."""
-    safe_days = max(0, min(int(days_back), 365))
-    target = (today or date.today()) - timedelta(days=safe_days)
-    return f"{target.day:02d}-{_IMAP_MONTHS[target.month - 1]}-{target.year}"
+def _imap_day(day: date) -> str:
+    """DD-Mon-YYYY in English, whatever language this computer uses."""
+    return f"{day.day:02d}-{_IMAP_MONTHS[day.month - 1]}-{day.year}"
+
+
+def _imap_window(
+    days_back: int, bill_dates: tuple[date, date] | None, today: date | None = None
+) -> tuple[str, str]:
+    """The IMAP days to search from and to stop before. The second is "" for "until now"."""
+    if bill_dates is not None:
+        first, stop = mail_days(bill_dates)
+        return _imap_day(first), _imap_day(stop)
+    safe_days = max(1, min(int(days_back), 365))
+    return _imap_day((today or date.today()) - timedelta(days=safe_days)), ""
+
+
+def _first_words(msg: Any) -> str:
+    """The first words of an email, or "" when it has no plain text."""
+    try:
+        body = msg.get_body(preferencelist=("plain",))
+        return " ".join(body.get_content()[:2000].split())[:500] if body is not None else ""
+    except (LookupError, ValueError, AttributeError):
+        return ""
 
 
 def _extract_fetch_bytes(fetch_data: Any) -> bytes:
@@ -319,6 +332,11 @@ class LocalIMAPClient:
 
         self.timeout_s = timeout_s
         self._imap_factory = imap_factory
+        # Set by a fetch when the inbox has more emails than it looks at in one go.
+        self.unfinished_inboxes: tuple[str, ...] = ()
+        # Small pictures, and files whose email showed that they are no bills, and why.
+        self.pictures_left_out = 0
+        self.left_out: list[tuple[FetchedGmailAttachment, str]] = []
 
     @property
     def is_configured(self) -> bool:
@@ -415,10 +433,14 @@ class LocalIMAPClient:
                 except Exception as exc:
                     logger.debug("IMAP logout cleanup skipped: %s", type(exc).__name__)
 
-    def build_search_label(self, days_back: int = 30, custom_query: str = "") -> str:
-        safe_days = max(1, min(int(days_back), 365))
-        since_str = _format_imap_since(safe_days)
-        label = f"IMAP SINCE {since_str} ({self.folder})"
+    def build_search_label(
+        self,
+        days_back: int = 30,
+        custom_query: str = "",
+        bill_dates: tuple[date, date] | None = None,
+    ) -> str:
+        since, before = _imap_window(days_back, bill_dates)
+        label = f"IMAP SINCE {since}{f' BEFORE {before}' if before else ''} ({self.folder})"
         cleaned_query = re.sub(r'[\r\n"]+', " ", custom_query or "").strip()
         if cleaned_query:
             label += f" filter: {cleaned_query[:80]}"
@@ -428,9 +450,11 @@ class LocalIMAPClient:
         self,
         *,
         days_back: int = 30,
-        max_emails: int = 15,
+        max_emails: int = DEFAULT_MAX_EMAILS,
         custom_query: str = "",
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        bill_dates: tuple[date, date] | None = None,
+        gateway: AIGateway | None = None,
     ) -> tuple[
         str,
         str,
@@ -454,10 +478,17 @@ class LocalIMAPClient:
                     }
                 )
 
-        safe_days = max(1, min(int(days_back), 365))
-        safe_max = max(1, min(int(max_emails), 25))
-        since_str = _format_imap_since(safe_days)
-        query_used = self.build_search_label(days_back=safe_days, custom_query=custom_query)
+        safe_max = max(1, min(int(max_emails), MAX_EMAILS_LIMIT))
+        candidate_limit = min(max(safe_max * 4, 40), MAX_IMAP_CANDIDATES)
+        self.unfinished_inboxes = ()
+        self.pictures_left_out = 0
+        self.left_out = []
+        since, before = _imap_window(days_back, bill_dates)
+        query_used = self.build_search_label(days_back, custom_query, bill_dates)
+        # The mail server leaves statements out itself, so they are never downloaded.
+        search_terms = ["SINCE", since, *(["BEFORE", before] if before else [])]
+        for term in NOT_A_BILL_TERMS:
+            search_terms += ["NOT", "SUBJECT", f'"{term}"']
         cleaned_query = (custom_query or "").strip().lower()
         acct_label = self.email_address
         attachments: list[FetchedGmailAttachment] = []
@@ -481,10 +512,10 @@ class LocalIMAPClient:
             _emit(
                 "search_imap",
                 "running",
-                f"Looking through the last {safe_days} days",
-                f"Since {since_str}",
+                search_words(days_back, bill_dates),
+                f"Since {since}",
             )
-            search_typ, search_data = conn.uid("SEARCH", None, "SINCE", since_str)
+            search_typ, search_data = conn.uid("SEARCH", None, *search_terms)
             if search_typ != "OK":
                 raise imaplib.IMAP4.error("IMAP SEARCH failed.")
             raw_search = b""
@@ -504,12 +535,14 @@ class LocalIMAPClient:
                 "search_imap",
                 "done",
                 f"Emails found: {len(uids)}",
-                f"Checking the newest {min(len(uids), min(max(safe_max * 4, 40), 100))}",
+                f"Checking the newest {min(len(uids), candidate_limit)}",
             )
 
-            candidate_limit = min(max(safe_max * 4, 40), 100)
+            if len(uids) > candidate_limit:
+                self.unfinished_inboxes = (acct_label,)
             for uid_str in uids[:candidate_limit]:
                 if emails_scanned >= safe_max:
+                    self.unfinished_inboxes = (acct_label,)
                     break
                 fetch_typ, fetch_data = conn.uid("FETCH", uid_str, "(BODY.PEEK[])")
                 if fetch_typ != "OK":
@@ -523,7 +556,7 @@ class LocalIMAPClient:
                 received_at = str(msg.get("Date") or "").strip()
 
                 subject_lower = subject.lower()
-                if any(term in subject_lower for term in _EXCLUDED_SUBJECT_TERMS):
+                if any(term in subject_lower for term in NOT_A_BILL_TERMS):
                     _emit(
                         f"filter_{uid_str}",
                         "skipped",
@@ -554,6 +587,7 @@ class LocalIMAPClient:
 
                 emails_scanned += 1
                 msg_id = f"imap:{uid_str}"
+                snippet = _first_words(msg)
 
                 for part_idx, (part, filename) in enumerate(attachment_parts):
                     raw_payload = part.get_payload(decode=True)
@@ -579,6 +613,15 @@ class LocalIMAPClient:
                         skipped_unsupported.append(
                             (msg_id, att_id, sender, subject, filename, acct_label)
                         )
+                        continue
+                    if is_small_picture(
+                        filename=filename,
+                        mime_type=mime_type,
+                        embedded=bool(part.get("Content-ID"))
+                        or part.get_content_disposition() == "inline",
+                        size=len(file_bytes),
+                    ):
+                        self.pictures_left_out += 1
                         continue
                     if not file_bytes or len(file_bytes) > MAX_UPLOAD_BYTES:
                         _emit(
@@ -610,6 +653,7 @@ class LocalIMAPClient:
                             file_bytes=file_bytes,
                             account_id=self.account_id,
                             account_label=acct_label,
+                            snippet=snippet,
                         )
                     )
         finally:
@@ -619,6 +663,8 @@ class LocalIMAPClient:
                 except Exception as exc:
                     logger.debug("IMAP logout cleanup skipped: %s", type(exc).__name__)
 
+        # IMAP sends an email whole, so here the check saves the reading, not the download.
+        attachments, self.left_out = keep_likely_bills(attachments, gateway)
         return (
             "live_imap",
             query_used,

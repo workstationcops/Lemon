@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import random
 import re
@@ -23,7 +24,7 @@ from typing import Any
 import httpx
 
 from src import secrets as secret_store
-from src.ai import guard
+from src.ai import datalab_reader, guard
 from src.ai.decisions import (
     DEFAULT_DECISIONS_MODEL,
     DecisionsClient,
@@ -43,6 +44,8 @@ from src.ai.models import (
     thinking_level_for,
     uses_temperature_zero,
 )
+
+logger = logging.getLogger(__name__)
 
 GEMINI_ENDPOINT_TEMPLATE = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -297,6 +300,10 @@ class AIGateway:
         self._usd_to_inr_rate = _parse_positive_rate(
             raw_usd_to_inr, DEFAULT_USD_TO_INR_RATE
         )
+        self._datalab_key = _get_setting(
+            "DATALAB_API_KEY", "", dotenv, explicit_env_path=explicit_env
+        ).strip()
+        self.reader_failed = False  # Datalab is set up but did not read a file
         self.usd_to_inr = float(self._usd_to_inr_rate)
         self._http_transport = http_transport
 
@@ -615,6 +622,57 @@ class AIGateway:
                 feature=feature,
                 start=start,
             )
+
+    def read_bill_file(
+        self, file_bytes: bytes, *, mode: str, filename: str, mime_type: str
+    ) -> tuple[datalab_reader.BillReading, Decimal] | None:
+        """One Datalab reading of a bill and its cost in rupees. None without Datalab."""
+        if (
+            self.offline_mode
+            or not self._datalab_key
+            or mime_type not in datalab_reader.READABLE_MIMES
+        ):
+            return None
+        start = time.perf_counter()
+        page_inr = datalab_reader.USD_PER_PAGE[mode] * self._usd_to_inr_rate
+        budget = secret_store.read_ai_budget(
+            self._dotenv, explicit_env_path=self._explicit_env
+        )
+        most_pages = datalab_reader.MAX_PAGES if mime_type == "application/pdf" else 1
+        try:
+            with guard.reserve(
+                (self.ledger_path, self._decisions.ledger_path), budget, page_inr * most_pages
+            ):
+                reading = datalab_reader.read_bill(
+                    file_bytes,
+                    mode=mode,
+                    filename=filename,
+                    mime_type=mime_type,
+                    api_key=self._datalab_key,
+                    transport=self._http_transport,
+                    sleep_fn=self._sleep,
+                )
+                cost = page_inr * reading.pages
+                guard.append_row(
+                    self.ledger_path,
+                    {
+                        "ts": datetime.now(timezone.utc).isoformat(),
+                        "feature": "bill_reading",
+                        "status": "ok" if reading.fields else "empty",
+                        "model": datalab_reader.reader_name(mode),
+                        "pages": reading.pages,
+                        "cost_inr": str(cost),
+                        "latency_s": round(time.perf_counter() - start, 6),
+                        "offline": False,
+                    },
+                )
+        except guard.AIError as exc:
+            if exc.reason == guard.BUDGET_REACHED:
+                raise
+            logger.warning("Datalab did not read a file: %s", exc.reason)
+            self.reader_failed = True
+            return None
+        return reading, cost
 
     def review_harness_dossier(self, dossier: dict[str, Any]) -> HarnessJudgeVerdict:
         """Audit a feature acceptance dossier using live Gemini Flash or offline rubric fallback.

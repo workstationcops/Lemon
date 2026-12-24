@@ -33,6 +33,7 @@ import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {GmailConnectCard} from '../components/GmailConnectCard';
 import {RouteLoader} from '../components/RouteLoader';
 import {downloadCaFile, type CaFileFormat} from '../lib/caFiles';
+import {gmailOutcome} from '../lib/gmailItems';
 import {
   answerMarkdown,
   formatInr,
@@ -414,7 +415,7 @@ export function AskLemonPage({
 
             {items.length > 0 && (
               <List density="compact" hasDividers>
-                {items.slice(0, 10).map((item, idx) => (
+                {items.slice(0, 20).map((item, idx) => (
                   <ListItem
                     key={`${item.bill_id || item.filename || 'att'}-${idx}`}
                     label={item.vendor_name || item.filename || item.subject || 'Invoice attachment'}
@@ -424,11 +425,11 @@ export function AskLemonPage({
                         : item.plain_english_note || item.filename || ''
                     }
                     endContent={
-                      item.total_amount && item.total_amount !== '0.00' ? (
+                      item.status === 'imported' ? (
                         <Text weight="medium">{formatInr(item.total_amount)}</Text>
                       ) : (
                         <Text type="supporting" color="secondary">
-                          {item.status === 'skipped_duplicate' ? 'Already saved' : 'Left out'}
+                          {gmailOutcome(item.status)}
                         </Text>
                       )
                     }

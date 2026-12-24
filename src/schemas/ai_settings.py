@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AIStatusResponse(BaseModel):
@@ -26,6 +26,7 @@ class AIStatusResponse(BaseModel):
     pause_reason: str
     managed_by_environment: bool
     what_is_sent: list[str]
+    datalab_key_saved: bool = False
 
 
 class AISettingsUpdateRequest(BaseModel):
@@ -35,6 +36,12 @@ class AISettingsUpdateRequest(BaseModel):
     consent: bool | None = None
     # Checked by hand so a bad value gets a plain sentence, not a schema error.
     monthly_budget_inr: Any = None
+
+
+class DatalabKeyRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    value: str = Field(max_length=4096)
 
 
 class AIKeyCheckResponse(BaseModel):

@@ -13,6 +13,7 @@ src/
 │   ├── gateway.py, models.py, guard.py         # model calls, prices, monthly budget, consent
 │   ├── decisions.py, *_decisions.py, bank_triage.py   # Decision 2 suggestions (advice, never booked alone)
 │   ├── bill_extractor.py, browser_copilot.py, fx_rates.py
+│   ├── datalab_reader.py      # Optional: bill fields from scans and PDFs (fast; balanced only if fast fails)
 │   ├── browser_agent.py, browser_window.py, browser_rules.py   # Ask Lemon on websites: the task, the window, what needs a yes
 │   ├── founder_chat.py, question_topics.py, *_answers.py, answer_parts.py   # Ask Lemon: what is asked, answers from the books
 │   └── gmail_connector.py, gmail_signin.py, imap_connector.py, shopify_graphql.py, local_client.py
@@ -31,6 +32,7 @@ src/
 │   └── invoices.py, launch_toolkit.py, browser_playbooks.py, shopify_sync.py, gstp_pod.py
 ├── db/                        # SQLite: base.py (read_saved, _write_tx), migrations.py, *_repo.py, store.py, backups
 ├── ingest/                    # Shopify, Razorpay, Shiprocket, marketplace, bank and GSTR-2B files
+│                              # (document_gate.py: free checks on every email and file, before the download and before AI)
 └── export/                    # GSTN JSON (gstn_gstr1.py, gstn_gstr3b.py), Tally and CA packs, TDS register
                                # (month_books.py: the month's sales entries, same GST as the return)
 frontend/src/                  # React 19 + TypeScript on Astryx: pages/, components/, features/, lib/

@@ -18,12 +18,16 @@ next free loopback port in `8001–8020`). Lemon only binds to loopback
   - your questions, with a summary of your books: your business name and GSTIN, totals, supplier
     names with their invoice numbers and amounts, and numbers of orders with a refund or an open
     point, but no names or addresses of your customers;
+  - the sender, subject, first words and file names of emails that may hold a bill, so that Lemon
+    can leave the others alone;
   - bank statement lines Lemon could not match, product names that need an HSN code, and
     supplier invoices that nearly match your GST records;
   - in the government website helper, your question and the visible text of the page.
 
   On Google's free tier, Google may use what you send to improve its products. On the paid
   tier it does not. Your passwords, logins and the books database itself are never sent.
+- **Datalab (optional).** If you add a Datalab key and AI is on, photos, scans and PDF bills that
+  Lemon cannot read by itself go to Datalab. Lemon asks Datalab to delete its copy after reading.
 - **Exchange rates.** For a bill in a foreign currency, Lemon asks two public rate services
   (`api.frankfurter.dev` and `cdn.jsdelivr.net`) for the rate of that day. They see the
   currency and the date, nothing else about the bill.
@@ -122,6 +126,16 @@ Google and switch AI on. A saved key alone does not switch it on. You set a mont
 there and see what you have spent. From a terminal: `lemon-cli.exe ai on`,
 `lemon-cli.exe ai budget`.
 
+**Photos and scans:** Gemini reads them. For cheaper and more exact reading, add a Datalab key in
+the same place, or with `lemon-cli.exe secrets set DATALAB_API_KEY`. Lemon uses Datalab's fast mode
+(about ₹0.20 a page), and its balanced mode (about ₹0.65 more) only when a figure is missing, does
+not add up or is not printed on the page. Both count in the same monthly budget.
+
+**Bills from Gmail:** ask for a kind and a month, for example "fetch purchase invoices for
+December from my Gmail". Lemon adds only bills with your company's name or GST number on them.
+Logos, other companies, other months and files it could not read stay out of the books, and
+the answer says how many and why.
+
 Never keep live keys in a plaintext `.env` file or commit them to git. Store them safely:
 
 ```powershell
@@ -141,7 +155,7 @@ From a source checkout, `lemon ...` works the same way as `lemon-cli.exe ...`.
 - After running `migrate-env --scrub`, your old `.env` secret lines are blanked while
   comments and non-secret settings are kept.
 
-Supported secret keys: `GEMINI_API_KEY`, `AI_FALLBACK_API_KEY`, `COMPOSIO_API_KEY`,
+Supported secret keys: `GEMINI_API_KEY`, `AI_FALLBACK_API_KEY`, `DATALAB_API_KEY`, `COMPOSIO_API_KEY`,
 `LEMON_IMAP_APP_PASSWORD`, `SHOPIFY_ADMIN_TOKEN`, `LEMON_BANKING_API_KEY`, and
 `LEMON_BANKING_API_SECRET`.
 

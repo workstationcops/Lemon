@@ -1,4 +1,4 @@
-"""Domain FastAPI router: switching AI on or off, its consent, budget and key check."""
+"""Domain FastAPI router: switching AI on or off, its consent, budget and keys."""
 
 from __future__ import annotations
 
@@ -8,13 +8,14 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from src import secrets as secret_store
-from src.ai import guard
+from src.ai import datalab_reader, guard
 from src.schema import (
     AIKeyCheckResponse,
     AISettingsUpdateRequest,
     AIStatusResponse,
     SafeEndState,
 )
+from src.schemas.ai_settings import DatalabKeyRequest
 
 router = APIRouter()
 
@@ -63,3 +64,34 @@ def ai_check_key_endpoint(
 ) -> JSONResponse:
     body = AIKeyCheckResponse.model_validate(guard.check_key(transport))
     return JSONResponse(content=body.model_dump(mode="json"), headers=_NO_STORE)
+
+
+@router.post("/api/v1/ai/datalab-key", response_model=AIKeyCheckResponse)
+def ai_save_datalab_key_endpoint(
+    payload: DatalabKeyRequest, transport: Annotated[Any, Depends(get_ai_transport)]
+) -> JSONResponse:
+    """Try the key with Datalab, for free, and save it only when Datalab accepts it."""
+    key = payload.value.strip()
+
+    def outcome(ok: bool, reason: str, message: str) -> JSONResponse:
+        body = AIKeyCheckResponse(ok=ok, reason=reason, message=message, model_label="Datalab")
+        return JSONResponse(content=body.model_dump(mode="json"), headers=_NO_STORE)
+
+    refused = "Datalab did not accept this key, so Lemon did not save it. Copy the whole key again."
+    if not key or not key.isascii() or not key.isprintable() or " " in key:
+        return outcome(False, guard.WRONG_KEY, refused)
+    try:
+        datalab_reader.check_key(key, transport)
+        secret_store.set_secret("DATALAB_API_KEY", key)
+    except guard.AIError as exc:
+        if exc.reason == guard.WRONG_KEY:
+            return outcome(False, exc.reason, refused)
+        return outcome(
+            False,
+            exc.reason,
+            "Lemon could not check this key with Datalab, so it did not save it. Check your "
+            "internet and try again in a few minutes.",
+        )
+    except ValueError as exc:
+        return outcome(False, guard.FAILED, str(exc))
+    return outcome(True, "", "Datalab accepted your key. Lemon uses it while AI is on.")
