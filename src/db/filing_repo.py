@@ -26,7 +26,9 @@ from src.db.migrations import (
 )
 from src.engine.gst import VALID_STATE_CODES, _normalize_gst_state, _q, validate_gstin
 from src.engine.marketplace_sales import (
+    RETURN_LINE_KINDS,
     cap_marketplace_problems,
+    count_each_order_once,
     legal_document_number,
 )
 from src.engine.payment_match import OrderReferenceIndex
@@ -143,9 +145,6 @@ def _period_sort_key(period: str) -> tuple[int, int]:
     return (0, 0)
 
 
-_RETURN_LINE_KINDS = frozenset(
-    {"cdnr_credit_note", "cdnur_credit_note", "nil_rated_return"}
-)
 _MONTH_NAMES = (
     "Jan",
     "Feb",
@@ -168,7 +167,7 @@ def _problem_metadata(problem: dict[str, Any]) -> dict[str, Any]:
 
 
 def _line_is_return(line: GSPOutwardSupplyLine) -> bool:
-    return line.supply_kind.strip().lower() in _RETURN_LINE_KINDS
+    return line.supply_kind.strip().lower() in RETURN_LINE_KINDS
 
 
 def _line_doc_identity(line: GSPOutwardSupplyLine) -> tuple[bool, str]:
@@ -2173,6 +2172,14 @@ class FilingRepository:
                 if _line_doc_identity(line) not in new_line_ids
             ]
             merged_line_models.extend(new_lines)
+            merged_line_models, disagreements = count_each_order_once(
+                merged_line_models,
+                channel_label=_channel_display_name(channel_clean),
+                period=period,
+            )
+            new_problem_dicts.extend(
+                problem.model_dump(mode="json") for problem in disagreements
+            )
             merged_line_models.sort(
                 key=lambda line: (
                     line.doc_no.strip().upper(),

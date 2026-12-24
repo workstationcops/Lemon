@@ -19,6 +19,7 @@ const FIELDS_FOR_PROBLEM: Record<string, string[]> = {
   ],
   GST_CHARGED_WITHOUT_VENDOR_GSTIN: ['vendor_gstin'],
   INVALID_VENDOR_GSTIN: ['vendor_gstin'],
+  SAME_INVOICE_DIFFERENT_AMOUNT: ['invoice_no', 'taxable_value', 'cgst', 'sgst', 'igst', 'total_amount'],
   REVERSE_CHARGE_ANSWER_NEEDED: ['rcm_choice'],
   RCM_RATE_UNKNOWN: ['cgst', 'sgst', 'igst'],
 };

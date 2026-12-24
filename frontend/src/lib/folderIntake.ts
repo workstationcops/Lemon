@@ -1,9 +1,5 @@
-export const MAX_BATCH_FILES = 100;
-
-export const ACCEPTED_UPLOAD_EXTENSIONS =
-  '.pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.xlsx,.xls,.json';
-
-const SUPPORTED_EXT_RE = /\.(pdf|png|jpg|jpeg|webp|txt|csv|tsv|xlsx|xls|json)$/i;
+/** As many files as Lemon takes at a time. */
+const MAX_FILES = 2000;
 
 interface FileSystemEntryLike {
   isFile: boolean;
@@ -39,37 +35,6 @@ export function isIgnoredSystemFile(file: File): boolean {
   return false;
 }
 
-export function isSupportedBatchFile(file: File): boolean {
-  return SUPPORTED_EXT_RE.test(file.name.trim());
-}
-
-export interface BatchFilterResult {
-  supported: File[];
-  skipped: File[];
-  truncatedCount: number;
-}
-
-export function filterSupportedBatchFiles(files: File[]): BatchFilterResult {
-  const supported: File[] = [];
-  const skipped: File[] = [];
-  for (const file of files) {
-    if (isIgnoredSystemFile(file)) {
-      continue;
-    }
-    if (isSupportedBatchFile(file)) {
-      supported.push(file);
-    } else {
-      skipped.push(file);
-    }
-  }
-  const truncatedCount = Math.max(0, supported.length - MAX_BATCH_FILES);
-  return {
-    supported: supported.slice(0, MAX_BATCH_FILES),
-    skipped,
-    truncatedCount,
-  };
-}
-
 async function readEntryFile(entry: FileSystemEntryLike): Promise<File | null> {
   if (!entry.file) {
     return null;
@@ -88,7 +53,7 @@ async function readDirectoryAllEntries(entry: FileSystemEntryLike): Promise<File
   }
   const reader = entry.createReader();
   const all: FileSystemEntryLike[] = [];
-  while (all.length < MAX_BATCH_FILES * 3) {
+  while (all.length < MAX_FILES) {
     const batch = await new Promise<FileSystemEntryLike[]>((resolve) => {
       reader.readEntries(
         (entries) => resolve(entries),
@@ -104,7 +69,7 @@ async function readDirectoryAllEntries(entry: FileSystemEntryLike): Promise<File
 }
 
 async function collectFromEntry(entry: FileSystemEntryLike, out: File[]): Promise<void> {
-  if (out.length >= MAX_BATCH_FILES * 2) {
+  if (out.length >= MAX_FILES) {
     return;
   }
   const lowerPath = (entry.fullPath || entry.name || '').toLowerCase();
@@ -122,7 +87,7 @@ async function collectFromEntry(entry: FileSystemEntryLike, out: File[]): Promis
     const children = await readDirectoryAllEntries(entry);
     for (const child of children) {
       await collectFromEntry(child, out);
-      if (out.length >= MAX_BATCH_FILES * 2) {
+      if (out.length >= MAX_FILES) {
         break;
       }
     }

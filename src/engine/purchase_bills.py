@@ -19,6 +19,13 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from src.engine.autopilot import (
+    CREDIT_NOTE_CODE,
+    HELD_CODE,
+    is_tampered,
+    plain_reason,
+    settle_questions,
+)
 from src.engine.gst import (
     VALID_STATE_CODES,
     _is_safe_decimal,
@@ -26,6 +33,7 @@ from src.engine.gst import (
     _q_fx,
     compute_rcm_igst,
     format_fx_rate,
+    format_inr,
     validate_gstin,
 )
 from src.engine.ledger import Ledger
@@ -266,7 +274,7 @@ def _classify_bill(
         return ExpenseCategory.LOGISTICS_SERVICE, False
     if hsn.startswith(("997159", "997158", "9971")):
         return ExpenseCategory.PAYMENT_GATEWAY_SERVICE, False
-    if hsn.startswith(("4819", "3923", "4821")):
+    if hsn.startswith(("4819", "3923", "3919", "4821")):
         return ExpenseCategory.PACKAGING_GOODS, False
     if hsn.startswith(GOODS_HSN_PREFIXES):
         return ExpenseCategory.INVENTORY_GOODS, False
@@ -307,6 +315,10 @@ def _classify_bill(
     return draft.category_hint or ExpenseCategory.OTHER_OVERHEAD, False
 
 
+def is_supplier_credit_note(draft: PurchaseBillDraft) -> bool:
+    return draft.is_credit_note or is_credit_note_title(draft.raw_excerpt)
+
+
 def verify_and_book_purchase_bill(
     draft: PurchaseBillDraft,
     *,
@@ -317,8 +329,84 @@ def verify_and_book_purchase_bill(
     today: date | None = None,
     _skip_ledger_post: bool = False,
 ) -> PurchaseBillResult:
-    """Verify one extracted purchase bill deterministically and post to Ledger if auto-verified."""
+    """Verify one bill or supplier credit note, and post it to the ledger if nothing is open."""
     active_ledger = ledger if ledger is not None else Ledger()
+    if not is_supplier_credit_note(draft):
+        return _verify_bill(
+            draft,
+            brand_state=brand_state,
+            brand_gstin=brand_gstin,
+            booking_date=booking_date,
+            ledger=active_ledger,
+            today=today,
+            _skip_ledger_post=_skip_ledger_post,
+        )
+    # A credit note is a bill the other way round. It passes the same checks as the bill it
+    # corrects, and then every amount and every ledger line changes sign.
+    side_ledger = Ledger()
+    printed = _verify_bill(
+        draft.model_copy(
+            update={
+                **{name: abs(getattr(draft, name)) for name in _NOTE_AMOUNT_FIELDS},
+                "round_off": -draft.round_off if draft.total_amount < ZERO else draft.round_off,
+            }
+        ),
+        brand_state=brand_state,
+        brand_gstin=brand_gstin,
+        booking_date=booking_date,
+        ledger=side_ledger,
+        today=today,
+        _skip_ledger_post=_skip_ledger_post,
+        is_note=True,
+    )
+    for voucher in side_ledger.vouchers:
+        active_ledger.journal(
+            voucher.posting_date,
+            f"Supplier credit note {printed.bill_id} ({printed.vendor_name})",
+            **{line.account: line.cr - line.dr for line in voucher.lines},
+        )
+    credit = _q(printed.eligible_goods_itc + printed.eligible_services_itc)
+    cost = _q(abs(printed.total_amount) - credit)
+    summary = (
+        f"Supplier credit note booked: your cost is {format_inr(cost)} lower and your GST credit "
+        f"is {format_inr(credit)} lower."
+        if printed.safe_end_state == SafeEndState.AUTO_VERIFIED
+        else printed.plain_english_summary
+    )
+    return printed.model_copy(
+        update={
+            **{name: -getattr(printed, name) for name in _NOTE_RESULT_FIELDS},
+            "is_credit_note": True,
+            "tds_194c_advisory": "",
+            "plain_english_summary": summary,
+            "trial_balance": active_ledger.trial_balance(),
+        }
+    )
+
+
+_NOTE_AMOUNT_FIELDS = (
+    "taxable_value", "cgst", "sgst", "igst", "total_amount", "usd_amount", "other_charges",
+)  # fmt: skip
+_NOTE_RESULT_FIELDS = (
+    "taxable_value", "cgst", "sgst", "igst", "total_amount", "usd_amount", "round_off",
+    "other_charges", "rounding_diff", "rcm_igst_payable", "rcm_cgst_payable", "rcm_sgst_payable",
+    "eligible_goods_itc", "eligible_services_itc", "blocked_itc",
+)  # fmt: skip
+
+
+def _verify_bill(
+    draft: PurchaseBillDraft,
+    *,
+    brand_state: str,
+    brand_gstin: str,
+    booking_date: date | None,
+    ledger: Ledger,
+    today: date | None,
+    _skip_ledger_post: bool,
+    is_note: bool = False,
+) -> PurchaseBillResult:
+    """All checks on one document with positive amounts, and its ledger lines."""
+    active_ledger = ledger
     vouchers_before = len(active_ledger.vouchers)
     bill_id = (draft.bill_id or draft.invoice_no or "BILL-01").strip()
     norm_brand_state = normalize_state_code(brand_state)
@@ -390,51 +478,30 @@ def verify_and_book_purchase_bill(
             trial_balance=active_ledger.trial_balance(),
         )
 
-    # A supplier's credit note takes GST credit away. GSTR-2B lowers the credit, so booking the
-    # note here as a bill would claim it instead, and approving it must not do that either.
-    if draft.is_credit_note or is_credit_note_title(draft.raw_excerpt):
-        note_tax = _q(draft.cgst + draft.sgst + draft.igst)
-        narration = (
-            f"This is a credit note, not a bill. It lowers your GST credit by Rs {note_tax}. "
-            "Lemon takes that off when you add the month's GSTR-2B, so nothing is claimed here. "
-            "Show it to your CA, then delete it."
-        )
+    if is_tampered(draft):
+        # Approving never gets past this one: the page itself tries to steer whoever reads it.
         _add_ex(
             exceptions,
-            code="SUPPLIER_CREDIT_NOTE",
-            severity=SafeEndState.NEEDS_REVIEW,
+            code="TAMPERED_DOCUMENT",
+            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
             bucket=TriageBucket.C,
-            amount_diff=note_tax,
-            narration=narration,
+            amount_diff=draft.total_amount,
+            narration=(
+                "This file has hidden text that tries to make Lemon approve it. Do not pay it. "
+                "Remove it, and ask the supplier for the bill again on a number you know. If the "
+                "bill is real, type it in by hand."
+            ),
             bill_id=bill_id,
         )
-        return PurchaseBillResult(
+    if draft.held_by_founder and not draft.founder_approved:
+        _add_ex(
+            exceptions,
+            code=HELD_CODE,
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=draft.total_amount,
+            narration="You took this bill out of your books. Approve it to put it back.",
             bill_id=bill_id,
-            safe_end_state=SafeEndState.NEEDS_REVIEW,
-            posted_to_ledger=False,
-            founder_approved=draft.founder_approved,
-            source=draft.source,
-            filename=draft.filename,
-            extractor_mode=draft.extractor_mode,
-            confidence=_q(draft.confidence),
-            ai_cost_inr=draft.ai_cost_inr,
-            vendor_name=draft.vendor_name.strip(),
-            vendor_gstin=norm_vendor_gstin,
-            vendor_gstin_valid=validate_gstin(norm_vendor_gstin).valid,
-            invoice_no=norm_invoice_no,
-            invoice_date=draft.invoice_date,
-            hsn_or_sac=clean_hsn,
-            description=draft.description.strip(),
-            category=ExpenseCategory.OTHER_OVERHEAD,
-            taxable_value=_q(draft.taxable_value),
-            cgst=_q(draft.cgst),
-            sgst=_q(draft.sgst),
-            igst=_q(draft.igst),
-            total_amount=_q(draft.total_amount),
-            plain_english_summary=f"Needs your check: {narration}",
-            exceptions=tuple(exceptions),
-            vouchers_posted=0,
-            trial_balance=active_ledger.trial_balance(),
         )
 
     if norm_brand_state not in VALID_STATE_CODES:
@@ -777,6 +844,7 @@ def verify_and_book_purchase_bill(
     converted_inr = ZERO
     foreign_rate_missing = False
     fx_rate_diff_emitted = False
+    used_bill_rate = False  # the company's rule is to trust the rate printed on the bill
     if foreign_rcm:
         is_rcm = True
         category = ExpenseCategory.FOREIGN_SAAS_RCM
@@ -891,28 +959,33 @@ def verify_and_book_purchase_bill(
                                     and rate_gap_ratio <= FX_DIFF_MAX_RATIO
                                 ):
                                     fx_rate_diff_emitted = True
-                                    _add_ex(
-                                        exceptions,
-                                        code="FX_RATE_DIFFERENCE",
-                                        severity=SafeEndState.NEEDS_REVIEW,
-                                        bucket=TriageBucket.C,
-                                        amount_diff=gap,
-                                        narration=(
-                                            f"This bill shows {currency} {usd_amount} as Rs {stated_inr} "
-                                            f"(Rs {format_fx_rate(implied_rate)}/{currency}), while Lemon's "
-                                            f"rate is Rs {format_fx_rate(fx_rate)}/{currency} "
-                                            f"(Rs {expected_inr}). Choose which rate to use."
-                                        ),
-                                        bill_id=bill_id,
-                                        extra_meta={
-                                            "currency": currency,
-                                            "usd_amount": str(usd_amount),
-                                            "stated_inr": str(stated_inr),
-                                            "implied_rate": str(implied_rate),
-                                            "system_rate": str(fx_rate),
-                                            "system_inr": str(expected_inr),
-                                        },
-                                    )
+                                    if draft.autopilot and draft.fx_rule == "bill":
+                                        fx_rate = implied_rate
+                                        expected_inr = converted_inr = stated_inr
+                                        used_bill_rate = True
+                                    else:
+                                        _add_ex(
+                                            exceptions,
+                                            code="FX_RATE_DIFFERENCE",
+                                            severity=SafeEndState.NEEDS_REVIEW,
+                                            bucket=TriageBucket.C,
+                                            amount_diff=gap,
+                                            narration=(
+                                                f"This bill shows {currency} {usd_amount} as Rs {stated_inr} "
+                                                f"(Rs {format_fx_rate(implied_rate)}/{currency}), while Lemon's "
+                                                f"rate is Rs {format_fx_rate(fx_rate)}/{currency} "
+                                                f"(Rs {expected_inr}). Choose which rate to use."
+                                            ),
+                                            bill_id=bill_id,
+                                            extra_meta={
+                                                "currency": currency,
+                                                "usd_amount": str(usd_amount),
+                                                "stated_inr": str(stated_inr),
+                                                "implied_rate": str(implied_rate),
+                                                "system_rate": str(fx_rate),
+                                                "system_inr": str(expected_inr),
+                                            },
+                                        )
                                 else:
                                     if (
                                         taxable_value > ZERO
@@ -955,7 +1028,11 @@ def verify_and_book_purchase_bill(
                             ex.code == "BILL_ARITHMETIC_MISMATCH" for ex in exceptions
                         ):
                             total_amount = expected_inr
-                        rcm_igst_payable = compute_rcm_igst(usd_amount, fx_rate)
+                        rcm_igst_payable = (
+                            _q(expected_inr * RATE_18)
+                            if used_bill_rate
+                            else compute_rcm_igst(usd_amount, fx_rate)
+                        )
                         igst = rcm_igst_payable
             else:
                 if taxable_value <= ZERO and total_amount > ZERO:
@@ -1016,7 +1093,7 @@ def verify_and_book_purchase_bill(
             if (
                 not draft.founder_approved
                 and not foreign_rate_missing
-                and not fx_rate_diff_emitted
+                and (used_bill_rate or not fx_rate_diff_emitted)
             ):
                 if usd_amount > ZERO:
                     amount_note = (
@@ -1058,7 +1135,7 @@ def verify_and_book_purchase_bill(
             _add_ex(
                 exceptions,
                 code="GST_CHARGED_WITHOUT_VENDOR_GSTIN",
-                severity=SafeEndState.NEEDS_REVIEW,
+                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
                 bucket=TriageBucket.C,
                 amount_diff=itc_tax,
                 narration=(
@@ -1085,7 +1162,8 @@ def verify_and_book_purchase_bill(
         if draft.invoice_date is not None:
             claim_deadline = itc_claim_deadline(draft.invoice_date)
             reference_date = draft.received_on or booking_date or resolved_today
-            time_barred = reference_date > claim_deadline
+            # A late credit note still takes back credit you claimed before.
+            time_barred = reference_date > claim_deadline and not is_note
         other_state_cgst = (
             bool(vendor_state)
             and norm_brand_state in VALID_STATE_CODES
@@ -1268,7 +1346,10 @@ def verify_and_book_purchase_bill(
             bucket=TriageBucket.C,
             amount_diff=total_amount,
             narration=(
-                "Lemon is not sure it read this bill correctly. Compare the amounts "
+                "Lemon read this photo twice and got two different answers. Compare the amounts "
+                "with the bill, then approve it."
+                if draft.second_reading == "differed"
+                else "Lemon is not sure it read this bill correctly. Compare the amounts "
                 "with the bill, then approve it."
             ),
             bill_id=bill_id,
@@ -1365,6 +1446,35 @@ def verify_and_book_purchase_bill(
                 "Rs 1,00,000 in a financial year, you may have to keep back 2% TDS. "
                 f"See {tds_section}."
             )
+
+    if is_note and not draft.founder_approved:
+        credit = _q(eligible_goods_itc + eligible_services_itc)
+        _add_ex(
+            exceptions,
+            code=CREDIT_NOTE_CODE,
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=credit,
+            narration=(
+                f"This is a credit note from your supplier. It lowers your cost by "
+                f"{format_inr(total_amount - credit)} and your GST credit by {format_inr(credit)}. "
+                "Approve it to book it."
+            ),
+            bill_id=bill_id,
+        )
+
+    exceptions, auto_reason = settle_questions(
+        draft,
+        exceptions,
+        category=category,
+        blocked_itc=blocked_itc,
+        claims_credit=(eligible_goods_itc + eligible_services_itc) > ZERO,
+        is_foreign_software=foreign_rcm
+        and (
+            draft.category_hint == ExpenseCategory.FOREIGN_SAAS_RCM
+            or bool(FOREIGN_SAAS_VENDOR_RE.search(f"{draft.vendor_name} {draft.description}"))
+        ),
+    )
 
     # Step 8: Resolve safe end-state & book to strict Dr == Cr Ledger ONLY if AUTO_VERIFIED
     has_block = any(e.severity == SafeEndState.HARD_INTEGRITY_BLOCK for e in exceptions)
@@ -1504,6 +1614,12 @@ def verify_and_book_purchase_bill(
     else:
         summary = f"Verified & booked Rs {total_amount} expense (Rs 0.00 GST credit)."
 
+    if safe_end_state != SafeEndState.AUTO_VERIFIED or draft.founder_approved:
+        auto_reason = ""
+    elif not auto_reason:
+        auto_reason = plain_reason(
+            draft, gst_credit=_q(eligible_goods_itc + eligible_services_itc)
+        )
     if draft.ai_note and safe_end_state != SafeEndState.AUTO_VERIFIED:
         summary = f"{draft.ai_note} {summary}"
 
@@ -1557,6 +1673,84 @@ def verify_and_book_purchase_bill(
         warnings=tuple(warnings),
         vouchers_posted=len(active_ledger.vouchers) - vouchers_before,
         trial_balance=active_ledger.trial_balance(),
+        auto_booked_reason=auto_reason,
+        held_by_founder=draft.held_by_founder and not draft.founder_approved,
+    )
+
+
+def _names_invoice(note: PurchaseBillDraft, bill: PurchaseBillResult) -> bool:
+    """True when the credit note prints the number of this bill."""
+    number = re.sub(r"[^A-Z0-9]", "", bill.invoice_no.upper())
+    printed = re.sub(
+        r"[^A-Z0-9]",
+        "",
+        (note.against_invoice_no or f"{note.raw_excerpt} {note.description}").upper(),
+    )
+    return len(number) >= 3 and number in printed
+
+
+def _bill_the_note_corrects(
+    note: PurchaseBillDraft, bills: list[PurchaseBillResult]
+) -> PurchaseBillResult | None:
+    """The bill whose number the note prints, or else the supplier's last bill before it."""
+    named = [bill for bill in bills if _names_invoice(note, bill)]
+    if named:
+        return max(named, key=lambda bill: len(bill.invoice_no))
+    earlier = [
+        bill
+        for bill in bills
+        if note.invoice_date is None
+        or bill.invoice_date is None
+        or bill.invoice_date <= note.invoice_date
+    ]
+    return max(
+        earlier or bills, key=lambda bill: bill.invoice_date or MIN_GST_DATE, default=None
+    )
+
+
+def _with_category_of(
+    note: PurchaseBillDraft, bill: PurchaseBillResult
+) -> PurchaseBillDraft:
+    if bill.category == ExpenseCategory.FOREIGN_SAAS_RCM:
+        return note
+    return note.model_copy(
+        update={
+            "founder_category": bill.category,
+            "sec_17_5_hint": note.sec_17_5_hint or bill.sec_17_5_blocked,
+        }
+    )
+
+
+def _same_number_other_amount(
+    res: PurchaseBillResult, first_total: Decimal, ledger: Ledger
+) -> PurchaseBillResult:
+    """Stop a second bill with a known number but another amount: one of the two is wrong."""
+    narration = (
+        f"{res.vendor_name or 'This supplier'} already has bill {res.invoice_no} in Lemon for "
+        f"{format_inr(first_total)}, and this one says {format_inr(abs(res.total_amount))}. Ask "
+        "the supplier which one is right, then remove the other."
+    )
+    return res.model_copy(
+        update={
+            "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK,
+            "posted_to_ledger": False,
+            "auto_booked_reason": "",
+            "vouchers_posted": 0,
+            "exceptions": (
+                ReconciliationException(
+                    source="purchase_bills",
+                    code="SAME_INVOICE_DIFFERENT_AMOUNT",
+                    severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                    bucket=TriageBucket.C,
+                    amount_diff=abs(abs(res.total_amount) - first_total),
+                    narration=narration,
+                    metadata={"bill_id": res.bill_id},
+                ),
+                *res.exceptions,
+            ),
+            "plain_english_summary": f"Blocked: {narration}",
+            "trial_balance": ledger.trial_balance(),
+        }
     )
 
 
@@ -1570,9 +1764,9 @@ def reconcile_purchase_bill_batch(
 ) -> PurchaseBillBatchResult:
     """Verify a batch of scattered purchase bills, prevent duplicates, and build Dr==Cr books."""
     ledger = Ledger()
-    results: list[PurchaseBillResult] = []
-    all_exceptions: list[ReconciliationException] = []
-    seen_invoice_keys: set[tuple[str, str, str]] = set()
+    seen_invoice_keys: set[tuple[bool, str, str, str]] = set()
+    first_totals: dict[tuple[bool, str, str, str], Decimal] = {}
+    bills_by_vendor: dict[str, list[PurchaseBillResult]] = {}
     resolved_today = today or default_today_ist()
 
     auto_cnt = 0
@@ -1589,11 +1783,16 @@ def reconcile_purchase_bill_batch(
     blocked_sec_17_5_itc = ZERO
     total_ai_cost = ZERO
 
-    for idx, draft in enumerate(drafts, start=1):
+    # Credit notes come after the bills, because each takes its category from the bill it corrects.
+    order = sorted(range(len(drafts)), key=lambda i: is_supplier_credit_note(drafts[i]))
+    by_position: dict[int, PurchaseBillResult] = {}
+    for position in order:
+        draft = drafts[position]
+        is_note = is_supplier_credit_note(draft)
         work_draft = (
             draft
             if draft.bill_id.strip()
-            else draft.model_copy(update={"bill_id": f"BILL-{idx:02d}"})
+            else draft.model_copy(update={"bill_id": f"BILL-{position + 1:02d}"})
         )
         vendor_key = (
             work_draft.vendor_gstin.strip().upper()
@@ -1606,15 +1805,39 @@ def reconcile_purchase_bill_batch(
             fy_key = f"{start_yr:04d}-{(start_yr + 1) % 100:02d}"
         else:
             fy_key = ""
-        is_dup = bool(
-            vendor_key
-            and inv_key
-            and "?" not in inv_key
-            and "UNCLEAR" not in inv_key
-            and (vendor_key, inv_key, fy_key) in seen_invoice_keys
+        full_key = (is_note, vendor_key, inv_key, fy_key)
+        has_key = bool(
+            vendor_key and inv_key and "?" not in inv_key and "UNCLEAR" not in inv_key
         )
+        is_dup = has_key and full_key in seen_invoice_keys
+        original = (
+            _bill_the_note_corrects(work_draft, bills_by_vendor.get(vendor_key, []))
+            if is_note
+            else None
+        )
+        if original is not None:
+            work_draft = _with_category_of(work_draft, original)
 
-        if is_dup:
+        if (
+            has_key
+            and full_key in first_totals
+            and abs(abs(work_draft.total_amount) - first_totals[full_key]) > RUPEE_ROUNDING
+        ):
+            is_dup = True
+            res = _same_number_other_amount(
+                verify_and_book_purchase_bill(
+                    work_draft,
+                    brand_state=brand_state,
+                    brand_gstin=brand_gstin,
+                    booking_date=booking_date,
+                    ledger=ledger,
+                    today=resolved_today,
+                    _skip_ledger_post=True,
+                ),
+                first_totals[full_key],
+                ledger,
+            )
+        elif is_dup:
             # Evaluate without posting so we preserve metadata but block duplicate booking
             res = verify_and_book_purchase_bill(
                 work_draft,
@@ -1647,6 +1870,7 @@ def reconcile_purchase_bill_batch(
                     "safe_end_state": res_state,
                     "posted_to_ledger": False,
                     "vouchers_posted": 0,
+                    "auto_booked_reason": "",
                     "exceptions": (dup_ex,) + res.exceptions,
                     "plain_english_summary": f"Skipped duplicate bill: {dup_ex.narration}",
                     "trial_balance": ledger.trial_balance(),
@@ -1661,17 +1885,16 @@ def reconcile_purchase_bill_batch(
                 ledger=ledger,
                 today=resolved_today,
             )
-            if (
-                res.posted_to_ledger
-                and vendor_key
-                and inv_key
-                and "?" not in inv_key
-                and "UNCLEAR" not in inv_key
-            ):
-                seen_invoice_keys.add((vendor_key, inv_key, fy_key))
+            if original is not None and _names_invoice(work_draft, original):
+                res = res.model_copy(update={"against_invoice_no": original.invoice_no})
+            if has_key and res.posted_to_ledger:
+                seen_invoice_keys.add(full_key)
+            if has_key and res.safe_end_state != SafeEndState.HARD_INTEGRITY_BLOCK:
+                first_totals.setdefault(full_key, abs(work_draft.total_amount))
+            if not is_note and vendor_key and res.safe_end_state != SafeEndState.HARD_INTEGRITY_BLOCK:
+                bills_by_vendor.setdefault(vendor_key, []).append(res)
 
-        results.append(res)
-        all_exceptions.extend(res.exceptions)
+        by_position[position] = res
         total_ai_cost += res.ai_cost_inr
 
         if res.safe_end_state == SafeEndState.AUTO_VERIFIED:
@@ -1692,9 +1915,11 @@ def reconcile_purchase_bill_batch(
                 verified_rcm_igst += res.rcm_igst_payable
                 verified_rcm_cgst += res.rcm_cgst_payable
                 verified_rcm_sgst += res.rcm_sgst_payable
-            elif res.safe_end_state == SafeEndState.NEEDS_REVIEW:
+            elif res.safe_end_state == SafeEndState.NEEDS_REVIEW and not is_note:
                 pending_review_itc += res.eligible_goods_itc + res.eligible_services_itc
 
+    results = [by_position[position] for position in range(len(drafts))]
+    all_exceptions = [one for res in results for one in res.exceptions]
     if block_cnt > 0:
         batch_state = SafeEndState.HARD_INTEGRITY_BLOCK
     elif review_cnt > 0 or len(results) == 0:
@@ -1752,6 +1977,8 @@ def is_clean_bill_for_bulk_approval(
     """
     if result.safe_end_state != SafeEndState.NEEDS_REVIEW:
         return False, "Bill is not waiting for a simple approval."
+    if draft.held_by_founder:
+        return False, "You took this bill out yourself, so only you put it back."
     if result.total_amount <= ZERO:
         return False, "Bill total must be greater than zero."
     if not draft.vendor_name.strip():

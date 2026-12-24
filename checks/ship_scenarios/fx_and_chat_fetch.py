@@ -23,6 +23,7 @@ from src.engine.bank_recon import reconcile_bank_statement
 from src.engine.founder_inbox import build_founder_inbox
 from src.engine.purchase_bills import verify_and_book_purchase_bill
 from src.schema import (
+    AutonomyMode,
     BankMatchStatus,
     BankReconRequest,
     BankStatementRow,
@@ -79,6 +80,8 @@ def scenario_fx_rate_difference_and_chat_date_range() -> ScenarioOutcome:
 
     with sandbox() as folder:
         store = WorkspaceStore(Path(folder) / "fx_chat.db")
+        # Autopilot settles this one with the official rate. Strict review still asks.
+        store.automation.set_company_rules(autonomy_mode=AutonomyMode.STRICT)
         set_workspace_store(store)
         set_gmail_client(
             ComposioGmailClient(api_key="test_key", transport=httpx.MockTransport(handler))
@@ -256,6 +259,7 @@ def scenario_printed_rate_and_currency_change() -> ScenarioOutcome:
     )
     with sandbox() as folder, patch("src.api.routers.bills.lookup_usd_inr_rate", side_effect=quote):
         store = WorkspaceStore(Path(folder) / "printed_rate.db")
+        store.automation.set_company_rules(autonomy_mode=AutonomyMode.STRICT)
         set_workspace_store(store)
         try:
             client = TestClient(app)

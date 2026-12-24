@@ -1,4 +1,4 @@
-import {Suspense, lazy, useEffect, useRef, useState} from 'react';
+import {Suspense, lazy, useEffect, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -14,7 +14,6 @@ import {LemonMark} from '../components/LemonMark';
 import {RouteLoader} from '../components/RouteLoader';
 import {getMonthlyDashboard} from '../lib/api';
 import {formatDay, formatInr, formatMonth, plainText} from '../lib/constants';
-import {ACCEPTED_UPLOAD_EXTENSIONS} from '../lib/folderIntake';
 import type {
   FounderInboxResponse,
   MonthlyCashMetricPoint,
@@ -41,7 +40,7 @@ interface HomePageProps {
   onOpenConnections: () => void;
   onOpenChat: () => void;
   onSelectCloseStep: (step: MonthlyCloseStep) => void;
-  onDropFiles: (files: File[]) => void;
+  onAddFiles: () => void;
 }
 
 function dueSentence(dashboard: MonthlyDashboardResponse, month: string): string {
@@ -101,9 +100,8 @@ export function HomePage({
   onOpenConnections,
   onOpenChat,
   onSelectCloseStep,
-  onDropFiles,
+  onAddFiles,
 }: HomePageProps) {
-  const fileRef = useRef<HTMLInputElement | null>(null);
   const [dashboard, setDashboard] = useState<MonthlyDashboardResponse | null>(null);
   const [error, setError] = useState('');
 
@@ -180,10 +178,10 @@ export function HomePage({
 
   const addFilesButton = (
     <Button
-      label="Add bill or file"
+      label="Add files"
       variant="secondary"
       icon={<Icon icon="upload" size="sm" />}
-      onClick={() => fileRef.current?.click()}
+      onClick={onAddFiles}
     />
   );
   const askButton = !isChatOpen && (
@@ -202,20 +200,6 @@ export function HomePage({
       padding={6}
       content={
         <LayoutContent role="main">
-          <input
-            ref={fileRef}
-            type="file"
-            multiple
-            accept={ACCEPTED_UPLOAD_EXTENSIONS}
-            hidden
-            onChange={(e) => {
-              const list = e.target.files ? Array.from(e.target.files) : [];
-              e.target.value = '';
-              if (list.length > 0) {
-                onDropFiles(list);
-              }
-            }}
-          />
           {!hasBooks ? (
             <VStack gap={6} vAlign="center" minHeight="100%">
               <EmptyState
@@ -225,9 +209,9 @@ export function HomePage({
                 actions={
                   <HStack gap={2} wrap="wrap" hAlign="center">
                     <Button
-                      label="Add your first bills"
+                      label="Add files"
                       variant="primary"
-                      onClick={() => fileRef.current?.click()}
+                      onClick={onAddFiles}
                     />
                     <Button
                       label="Connect Gmail or your store"

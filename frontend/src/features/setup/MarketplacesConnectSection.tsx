@@ -23,7 +23,7 @@ import {
   listMarketplaceRuns,
 } from '../../lib/api';
 import {formatMonth, isCorporateEntity, formatInr, plainText} from '../../lib/constants';
-import {readSpreadsheetAsCsv} from '../../lib/fileRouter';
+import {readSpreadsheetAsCsv} from '../../lib/spreadsheets';
 import {channelLabel, latestRuns} from '../../lib/marketplaces';
 import type {
   BrandProfile,

@@ -19,7 +19,7 @@ import {Divider} from '@astryxdesign/core/Divider';
 import {Selector} from '@astryxdesign/core/Selector';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Tab, TabList} from '@astryxdesign/core/TabList';
-import {Table} from '@astryxdesign/core/Table';
+import {pixel, proportional, Table} from '@astryxdesign/core/Table';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
@@ -41,6 +41,7 @@ import {
   getMonthlyDashboard,
   loadMonthOverview,
   lookupFxRate,
+  undoBill,
 } from '../lib/api';
 import {
   addMoneyStrings,
@@ -49,7 +50,6 @@ import {
   formatMonth,
   plainText,
 } from '../lib/constants';
-import {ACCEPTED_UPLOAD_EXTENSIONS} from '../lib/folderIntake';
 import {channelLabel} from '../lib/marketplaces';
 import {
   type BillHistoryEvent,
@@ -80,9 +80,23 @@ const CashDashboardSection = lazy(() =>
 const BillDocumentViewer = lazy(() =>
   import('../components/BillDocumentViewer').then((m) => ({default: m.BillDocumentViewer})),
 );
-const ManualBillDialog = lazy(() =>
-  import('../components/ManualBillDialog').then((m) => ({default: m.ManualBillDialog})),
-);
+
+function billStatus(bill: StoredPurchaseBill): {
+  variant: 'success' | 'warning' | 'error';
+  label: string;
+} {
+  if (bill.result.safe_end_state === 'auto_verified') {
+    return {variant: 'success', label: 'Booked'};
+  }
+  return bill.result.safe_end_state === 'hard_integrity_block'
+    ? {variant: 'error', label: 'Stopped'}
+    : {variant: 'warning', label: 'Waits in To-Do'};
+}
+
+/** Its file has hidden orders in it, so it can only be looked at and removed. */
+function isTampered(bill: StoredPurchaseBill): boolean {
+  return (bill.result.exceptions ?? []).some((one) => one.code === 'TAMPERED_DOCUMENT');
+}
 
 interface MoneyAndTaxPageProps {
   activeTab: MoneyTab;
@@ -96,7 +110,7 @@ interface MoneyAndTaxPageProps {
   /** The step of the GST return to open, when another page asks for one. */
   requestedFilingStep: number | null;
   onClearFilingStep: () => void;
-  onDropFiles: (files: File[]) => void;
+  onAddFiles: () => void;
   onMutated: () => Promise<void>;
   onJumpToNav: (dest: NavDestination) => void;
   onOpenSetup: (section: SetupSection) => void;
@@ -113,7 +127,7 @@ export function MoneyAndTaxPage({
   onSelectHelper,
   requestedFilingStep,
   onClearFilingStep,
-  onDropFiles,
+  onAddFiles,
   onMutated,
   onJumpToNav,
   onOpenSetup,
@@ -130,17 +144,15 @@ export function MoneyAndTaxPage({
   const [billHistory, setBillHistory] = useState<BillHistoryEvent[]>([]);
   const [billHistoryLoading, setBillHistoryLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [undoingId, setUndoingId] = useState('');
   const [loadedMonth, setLoadedMonth] = useState<MonthOverview | null>(null);
   const [monthError, setMonthError] = useState('');
-  const [manualBillOpen, setManualBillOpen] = useState(false);
   const [billSearch, setBillSearch] = useState('');
   const [billStatusFilter, setBillStatusFilter] = useState('all');
   const [billVendorFilter, setBillVendorFilter] = useState('all');
   const [billScope, setBillScope] = useState<'selected_month' | 'all_months'>('selected_month');
   const [dashboard, setDashboard] = useState<MonthlyDashboardResponse | null>(null);
   const [confirmRemoveBill, setConfirmRemoveBill] = useState(false);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const folderRef = useRef<HTMLInputElement | null>(null);
 
   // `workspace` is a new object after every change, so the month is read again then too.
   useEffect(() => {
@@ -255,6 +267,7 @@ export function MoneyAndTaxPage({
     if (action === 'bill_saved') return 'Added';
     if (action === 'bill_approved') return 'Approved';
     if (action === 'bill_edited') return 'Edited';
+    if (action === 'bill_undone') return 'Taken out by you';
     if (action === 'bill_bulk_approved') return 'Approved in bulk';
     if (action === 'bill_updated_still_held') return 'Edited, still needs a check';
     const words = action.replace(/^bill_/, '').replace(/_/g, ' ');
@@ -267,7 +280,7 @@ export function MoneyAndTaxPage({
     setSelectedBill(bill);
     setBillEditFields(billFieldsFromDraft(bill.draft));
     setBillEditError('');
-    setIsEditingBill(bill.result.safe_end_state !== 'auto_verified');
+    setIsEditingBill(bill.result.safe_end_state !== 'auto_verified' && !isTampered(bill));
     setBillHistory([]);
     setBillHistoryLoading(true);
     void getBillHistory(bill.bill_id).then((res) => {
@@ -382,6 +395,23 @@ export function MoneyAndTaxPage({
     }
   }
 
+  async function undoBooked(bill: StoredPurchaseBill) {
+    setUndoingId(bill.bill_id);
+    const res = await undoBill(bill.bill_id);
+    setUndoingId('');
+    showToast({
+      body: res.ok
+        ? 'Taken out of your books. The bill waits in To-Do.'
+        : res.error || 'Lemon could not undo this. Try again.',
+      type: res.ok ? 'info' : 'error',
+      uniqueID: 'bill-undone',
+    });
+    if (res.ok) {
+      setSelectedBill(null);
+      await onMutated();
+    }
+  }
+
   async function deleteSelectedBill() {
     if (!selectedBill) {
       return;
@@ -409,18 +439,29 @@ export function MoneyAndTaxPage({
     {
       key: 'vendor',
       header: 'Supplier',
+      width: proportional(3),
       renderCell: (row: BillTableRow) => (
-        <Button
-          label={row.bill.result.vendor_name || row.bill_id}
-          variant="ghost"
-          size="sm"
-          onClick={() => openBillDetail(row.bill)}
-        />
+        <VStack gap={0} hAlign="start">
+          <Button
+            label={row.bill.result.vendor_name || row.bill_id}
+            variant="ghost"
+            size="sm"
+            onClick={() => openBillDetail(row.bill)}
+          />
+          {row.bill.result.auto_booked_reason && (
+            <VStack paddingInline={2}>
+              <Text type="supporting" color="secondary">
+                {row.bill.result.auto_booked_reason}
+              </Text>
+            </VStack>
+          )}
+        </VStack>
       ),
     },
     {
       key: 'date',
       header: 'Bill date',
+      width: pixel(110),
       renderCell: (row: BillTableRow) => (
         <Text type="supporting" color="secondary">
           {formatDay(row.bill.result.invoice_date) || '—'}
@@ -430,6 +471,7 @@ export function MoneyAndTaxPage({
     {
       key: 'amount',
       header: 'Total',
+      width: pixel(120),
       renderCell: (row: BillTableRow) => (
         <Text weight="medium" hasTabularNumbers>
           {formatInr(row.bill.result.total_amount)}
@@ -439,33 +481,34 @@ export function MoneyAndTaxPage({
     {
       key: 'status',
       header: 'Status',
-      renderCell: (row: BillTableRow) => (
-        <HStack gap={2} vAlign="center">
-          <StatusDot
-            variant={
-              row.bill.result.safe_end_state === 'auto_verified'
-                ? 'success'
-                : row.bill.result.safe_end_state === 'hard_integrity_block'
-                  ? 'error'
-                  : 'warning'
-            }
-            label={
-              row.bill.result.safe_end_state === 'auto_verified'
-                ? 'Ready'
-                : row.bill.result.safe_end_state === 'hard_integrity_block'
-                  ? 'Blocked'
-                  : 'Needs check'
-            }
+      width: pixel(140),
+      renderCell: (row: BillTableRow) => {
+        const status = billStatus(row.bill);
+        return (
+          <HStack gap={2} vAlign="center">
+            <StatusDot variant={status.variant} label={status.label} />
+            <Text type="supporting" color="secondary">
+              {status.label}
+            </Text>
+          </HStack>
+        );
+      },
+    },
+    {
+      key: 'undo',
+      header: '',
+      width: pixel(120),
+      renderCell: (row: BillTableRow) =>
+        row.bill.result.safe_end_state === 'auto_verified' && (
+          <Button
+            label="Undo"
+            variant="ghost"
+            size="sm"
+            isLoading={undoingId === row.bill_id}
+            isDisabled={undoingId !== ''}
+            onClick={() => void undoBooked(row.bill)}
           />
-          <Text type="supporting" color="secondary">
-            {row.bill.result.safe_end_state === 'auto_verified'
-              ? 'Ready'
-              : row.bill.result.sec_17_5_blocked
-                ? 'Normal expense'
-                : 'Needs check'}
-          </Text>
-        </HStack>
-      ),
+        ),
     },
   ];
 
@@ -485,56 +528,11 @@ export function MoneyAndTaxPage({
               </VStack>
               <HStack gap={2} vAlign="center" wrap="wrap">
                 <Button
-                  label="Type a bill"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setManualBillOpen(true)}
-                />
-                <Button
-                  label="Upload folder"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => folderRef.current?.click()}
-                />
-                <Button
-                  label="Add bill or file"
+                  label="Add files"
                   variant="primary"
                   size="sm"
                   icon={<Icon icon="upload" size="sm" />}
-                  onClick={() => fileRef.current?.click()}
-                />
-                <input
-                  ref={fileRef}
-                  type="file"
-                  multiple
-                  accept={ACCEPTED_UPLOAD_EXTENSIONS}
-                  hidden
-                  onChange={(e) => {
-                    const list = e.target.files ? Array.from(e.target.files) : [];
-                    if (list.length > 0) {
-                      onDropFiles(list);
-                    }
-                    e.target.value = '';
-                  }}
-                />
-                <input
-                  ref={(el) => {
-                    folderRef.current = el;
-                    if (el) {
-                      el.setAttribute('webkitdirectory', '');
-                      el.setAttribute('directory', '');
-                    }
-                  }}
-                  type="file"
-                  multiple
-                  hidden
-                  onChange={(e) => {
-                    const list = e.target.files ? Array.from(e.target.files) : [];
-                    if (list.length > 0) {
-                      onDropFiles(list);
-                    }
-                    e.target.value = '';
-                  }}
+                  onClick={onAddFiles}
                 />
               </HStack>
             </HStack>
@@ -632,10 +630,10 @@ export function MoneyAndTaxPage({
                     size="sm"
                     options={[
                       {value: 'all', label: 'All statuses'},
-                      {value: 'ready', label: 'Ready'},
+                      {value: 'ready', label: 'Booked'},
                       {value: 'needs_check', label: 'Needs check'},
                       {value: 'normal_expense', label: 'Normal expense'},
-                      {value: 'blocked', label: 'Blocked'},
+                      {value: 'blocked', label: 'Stopped'},
                     ]}
                     value={billStatusFilter}
                     onChange={(v) => v && setBillStatusFilter(v)}
@@ -680,7 +678,7 @@ export function MoneyAndTaxPage({
                       description={
                         hasActiveBillFilters
                           ? 'Try clearing a filter or switching to All months.'
-                          : 'Drop PDF bills, photos, Excel/CSV files, or type a bill by hand.'
+                          : 'Drop bills, photos or a whole folder anywhere on this page.'
                       }
                       icon={<Icon icon={DocumentTextIcon} size="lg" />}
                       isCompact
@@ -697,18 +695,7 @@ export function MoneyAndTaxPage({
                             }}
                           />
                         ) : (
-                          <HStack gap={2}>
-                            <Button
-                              label="Add a bill"
-                              variant="secondary"
-                              onClick={() => fileRef.current?.click()}
-                            />
-                            <Button
-                              label="Type a bill"
-                              variant="ghost"
-                              onClick={() => setManualBillOpen(true)}
-                            />
-                          </HStack>
+                          <Button label="Add files" variant="secondary" onClick={onAddFiles} />
                         )
                       }
                     />
@@ -759,7 +746,7 @@ export function MoneyAndTaxPage({
                 requestedStep={requestedFilingStep}
                 onClearRequestedStep={onClearFilingStep}
                 onJumpToNav={onJumpToNav}
-                onDropFiles={onDropFiles}
+                onAddFiles={onAddFiles}
                 onMutated={onMutated}
               />
             </Suspense>
@@ -796,7 +783,11 @@ export function MoneyAndTaxPage({
                 <Heading level={3}>
                   {selectedBill.result.vendor_name || selectedBill.bill_id}
                 </Heading>
-                <Text>{selectedBill.result.plain_english_summary}</Text>
+                <Text>
+                  {selectedBill.result.auto_booked_reason ||
+                    (isTampered(selectedBill) && selectedBill.result.exceptions?.[0]?.narration) ||
+                    selectedBill.result.plain_english_summary}
+                </Text>
 
                 <Suspense fallback={<RouteLoader label="Loading bill preview…" />}>
                   <BillDocumentViewer
@@ -832,14 +823,25 @@ export function MoneyAndTaxPage({
                   />
                 )}
 
-                <HStack gap={2} wrap="wrap">
-                  <Button
-                    label={isEditingBill ? 'Hide editor' : 'Edit details'}
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setIsEditingBill((prev) => !prev)}
-                  />
-                </HStack>
+                {!isTampered(selectedBill) && (
+                  <HStack gap={2} wrap="wrap">
+                    {selectedBill.result.safe_end_state === 'auto_verified' && (
+                      <Button
+                        label="Undo"
+                        variant="secondary"
+                        size="sm"
+                        isLoading={undoingId === selectedBill.bill_id}
+                        onClick={() => void undoBooked(selectedBill)}
+                      />
+                    )}
+                    <Button
+                      label={isEditingBill ? 'Hide editor' : 'Edit details'}
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setIsEditingBill((prev) => !prev)}
+                    />
+                  </HStack>
+                )}
 
                 {isEditingBill && (
                   <VStack gap={3}>
@@ -927,16 +929,6 @@ export function MoneyAndTaxPage({
             isActionLoading={isSaving}
             onAction={() => void deleteSelectedBill()}
           />
-
-          {manualBillOpen && (
-            <Suspense fallback={null}>
-              <ManualBillDialog
-                isOpen={manualBillOpen}
-                onClose={() => setManualBillOpen(false)}
-                onSaved={onMutated}
-              />
-            </Suspense>
-          )}
         </LayoutContent>
       }
     />

@@ -6,6 +6,7 @@ Floats are strictly forbidden in this module.
 
 from datetime import date
 from decimal import Decimal
+from enum import StrEnum
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 
@@ -24,6 +25,9 @@ __all__ = [
     "CompanyCreateRequest",
     "CompanyGSTINRecord",
     "CompanyGSTINCreateRequest",
+    "AutonomyMode",
+    "FxRule",
+    "CompanyRulesRequest",
     "BrandProfile",
     "StoredPurchaseBill",
     "WorkspaceSalesSnapshot",
@@ -99,6 +103,16 @@ class CompanyGSTINCreateRequest(BaseModel):
     is_primary: bool = False
 
 
+class AutonomyMode(StrEnum):
+    AUTOPILOT = "autopilot"  # book clear bills, ask only when an answer is needed
+    STRICT = "strict"  # ask about every bill that is not plain
+
+
+class FxRule(StrEnum):
+    OFFICIAL = "official"  # the official rate of the bill's date
+    BILL = "bill"  # the rate printed on the bill, when there is one
+
+
 class BrandProfile(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -111,6 +125,18 @@ class BrandProfile(BaseModel):
         default=Decimal("15000000.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
     )
     updated_at: str = ""
+    autonomy_mode: AutonomyMode = AutonomyMode.AUTOPILOT
+    fx_rule: FxRule = FxRule.OFFICIAL
+
+
+class CompanyRulesRequest(BaseModel):
+    """How much Lemon does by itself. A field left out stays as it is."""
+
+    model_config = ConfigDict(frozen=True)
+
+    autonomy_mode: AutonomyMode | None = None
+    fx_rule: FxRule | None = None
+    company_id: str | None = None
 
 
 class StoredPurchaseBill(BaseModel):

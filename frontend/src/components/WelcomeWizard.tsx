@@ -21,7 +21,6 @@ import {
   INDIAN_STATES,
   TURNOVER_PRESETS,
 } from '../lib/constants';
-import {ACCEPTED_UPLOAD_EXTENSIONS} from '../lib/folderIntake';
 import type {BrandProfile, EntityType} from '../lib/types';
 
 interface WelcomeWizardProps {
@@ -298,7 +297,6 @@ export function WelcomeWizard({
                   ref={fileRef}
                   type="file"
                   multiple
-                  accept={ACCEPTED_UPLOAD_EXTENSIONS}
                   hidden
                   onChange={(e) => {
                     const list = e.target.files ? Array.from(e.target.files) : [];

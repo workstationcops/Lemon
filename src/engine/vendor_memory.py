@@ -23,6 +23,7 @@ from src.schemas import (
     PurchaseBillDraft,
     PurchaseBillResult,
     ReverseChargeKind,
+    SafeEndState,
     TDSSection,
     VendorMemoryRecord,
 )
@@ -315,13 +316,19 @@ def should_learn_from_bill(
     draft: PurchaseBillDraft,
     result: PurchaseBillResult,
 ) -> bool:
-    """Return True when a verified/approved bill carries a clear vendor identity worth remembering."""
+    """Return True when the founder approved a normal bill of a supplier worth remembering.
+
+    A credit note, a stopped bill or a bill Lemon booked by itself never teaches it anything.
+    """
     vendor = (draft.vendor_name or result.vendor_name or "").strip()
     if not vendor or len(compact_vendor_token(vendor)) < 2:
         return False
-    if not (draft.founder_approved or result.posted_to_ledger):
-        return False
-    return True
+    return (
+        draft.founder_approved
+        and result.safe_end_state == SafeEndState.AUTO_VERIFIED
+        and not result.is_credit_note
+        and not draft.is_credit_note
+    )
 
 
 def derive_memory_fields_from_bill(
@@ -336,6 +343,14 @@ def derive_memory_fields_from_bill(
         vendor_gstin = existing.vendor_gstin if existing else ""
 
     category = draft.founder_category or result.category
+    if (
+        existing is not None
+        and existing.expense_category is not None
+        and category in {ExpenseCategory.OTHER_OVERHEAD, ExpenseCategory.BLOCKED_SEC_17_5}
+        and draft.founder_category is None
+    ):
+        # One odd bill does not change what the supplier normally sells you.
+        category = existing.expense_category
     claim_credit = bool(draft.claim_credit) and not result.sec_17_5_blocked and (
         category != ExpenseCategory.BLOCKED_SEC_17_5
     )

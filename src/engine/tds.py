@@ -1292,10 +1292,6 @@ def summarize_vendor_threshold_row(
             )
         else:
             msg = f"{format_inr(headroom)} left before the TDS limit."
-    if unlogged_bill_count and crossed:
-        bills_word = "bill is" if unlogged_bill_count == 1 else "bills are"
-        msg = f"{msg} {unlogged_bill_count} saved {bills_word} not in the TDS register yet."
-
     if pan_missing and summary.threshold_bucket not in {"195", "UNSORTED"}:
         msg = f"{msg} No PAN saved: the TDS rate is much higher without it."
 

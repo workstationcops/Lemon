@@ -18,18 +18,32 @@ from src.ai.bill_decisions import (
     BillGatekeeperDecision,
     apply_tax_classification_to_draft,
     classify_draft_tax_with_decisions,
-    find_buyer_gstin_in_text,
-    has_prompt_injection_pattern,
     screen_bill_document_with_decisions,
 )
 from src.ai import datalab_reader, guard
 from src.ai.gateway import AIGateway
+from src.ingest.document_screen import (
+    GSTIN_CANDIDATE_RE,
+    BillScreeningDecision,
+    _normalize_brand_stem,
+    _own_sales_decision,
+    _personal_markers_matched,
+    find_original_invoice_no,
+    has_orders_to_reader,
+    has_prompt_injection_pattern,
+    is_own_sales_invoice,
+    screen_document_for_gst_relevance,
+)
 from src.schemas.bills import (
     PRINTED_FX_RATE,
     SUPPORTED_FOREIGN_CURRENCIES,
     is_credit_note_title,
 )
-from src.schema import MAX_SAFE_MONEY, PurchaseBillDraft, PurchaseBillSource
+from src.schema import (
+    MAX_SAFE_MONEY,
+    PurchaseBillDraft,
+    PurchaseBillSource,
+)
 
 ZERO = Decimal("0.00")
 ONE = Decimal("1.00")
@@ -37,9 +51,6 @@ PAISE = Decimal("0.01")
 FOUR_DP = Decimal("0.0001")
 MAX_FX_RATE = Decimal("100000.00")
 
-GSTIN_CANDIDATE_RE = re.compile(
-    r"\b(?:0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b"
-)
 # Also catch slightly mistyped 15-char GSTIN strings explicitly labeled as Vendor GSTIN
 LOOSE_GSTIN_RE = re.compile(r"\b[0-9]{2}[A-Z0-9]{13}\b")
 KNOWN_FOREIGN_CURRENCIES = frozenset(
@@ -230,27 +241,11 @@ _DATE_CANDIDATE_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
 )
-_PERSONAL_MARKERS = (
-    "swiggy one",
-    "zomato gold",
-    "netflix",
-    "spotify",
-    "prime membership",
-    "boarding pass",
-    "e-ticket",
-    "apartment owners",
-    "society registration act",
-    "cam demand",
-    "prepaid meter",
-    "mygateliving",
-    "fixed deposit",
-    "credit report",
-    "crif",
-)
 # A bill with a figure Lemon could not find on the page waits for the founder.
 UNPROVEN_CONFIDENCE = Decimal("0.55")
 # Datalab gives no confidence of its own. Lemon's checks on the reading decide it.
 PROVEN_CONFIDENCE = Decimal("0.95")
+SURE_TAMPERED = Decimal("0.90")
 SURE_ENOUGH = Decimal("0.90")  # the rules read a bill this well: no AI is asked
 MIN_SCAN_QUALITY = Decimal("3")  # Datalab's score, 0 to 5
 FOUNDER_NO_COMPANY_DETAILS_REASON = (
@@ -322,19 +317,6 @@ def _wrap_untrusted_bill_text(raw_text: str) -> str:
     )
 
 
-@dataclass(frozen=True)
-class BillScreeningDecision:
-    """Result of screening a document for Indian GST B2B purchase invoice relevance."""
-
-    is_relevant_gst_invoice: bool
-    document_kind: str
-    company_match: str
-    skip_reason: str
-    gatekeeper_action: str = "accept"
-    gatekeeper_reason_code: str = ""
-    warnings: tuple[str, ...] = ()
-    used_decisions: bool = False
-    gatekeeper_cost_inr: Decimal = ZERO
 
 
 _NON_INVOICE_DOC_KINDS = frozenset(
@@ -346,35 +328,10 @@ _NON_INVOICE_DOC_KINDS = frozenset(
         "other_non_invoice",
     }
 )
-_SAAS_VENDORS = (
-    "shopify",
-    "meta",
-    "facebook",
-    "google",
-    "aws",
-    "amazon web",
-    "cloudflare",
-    "stripe",
-    "openai",
-    "anthropic",
-    "slack",
-    "notion",
-    "vercel",
-    "figma",
-    "runway",
-    "runwayml",
-)
 
 
-_GENERIC_BRAND_NAMES = frozenset({"your d2c brand", "d2c brand"})
 
 
-def _normalize_brand_stem(brand_name: str) -> str:
-    raw = (brand_name or "").strip().lower()
-    if not raw or raw in _GENERIC_BRAND_NAMES:
-        return ""
-    cleaned = re.sub(r"\b(?:llp|pvt|ltd|private|limited|inc|llc|co)\b\.?", "", raw)
-    return " ".join(cleaned.replace(".", " ").split()).strip()
 
 
 def _normalize_currency_code(raw: str) -> str:
@@ -560,353 +517,14 @@ def _extract_foreign_amount(text: str, currency: str) -> Decimal:
     return ZERO
 
 
-def _personal_markers_matched(
-    *, filename: str, subject: str, sender: str, raw_text: str
-) -> bool:
-    meta_blob = f"{filename} {subject} {sender}".lower()
-    head_text = (raw_text or "").strip()[:1800].lower()
-    return any(m in meta_blob or m in head_text for m in _PERSONAL_MARKERS)
 
 
-OWN_SALES_KIND = "own_sales_invoice"
 
 
-def _own_sales_decision(seller: str) -> BillScreeningDecision:
-    return BillScreeningDecision(
-        is_relevant_gst_invoice=False,
-        document_kind=OWN_SALES_KIND,
-        company_match="mismatch",
-        skip_reason=(
-            f"Outward sales invoice issued by {seller} — "
-            "skipped because only supplier purchase bills belong in purchase books."
-        ),
-    )
 
 
-def is_own_sales_invoice(
-    text: str, *, brand_name: str, brand_gstin: str, founder_chose_file: bool = False
-) -> bool:
-    """True when the founder's company is printed as the seller and someone else is billed."""
-    bill_to_pattern = (
-        r"\b(?:bill(?:ed)?\s*to|ship(?:ped)?\s*to|sold\s*to|"
-        r"buyer(?:\s+details|\s+gstin)?|customer(?:\s+details)?|"
-        r"recipient(?:\s+details|\s+gstin))\b"
-        if founder_chose_file
-        else r"\b(?:bill(?:ed)?\s*to|ship(?:ped)?\s*to|"
-        r"buyer(?:\s+details|\s+gstin)?|recipient(?:\s+details|\s+gstin))\b"
-    )
-    bill_to_match = re.search(bill_to_pattern, text.lower())
-    if not bill_to_match:
-        return False
-    gstin = brand_gstin.strip().upper()
-    brand = _normalize_brand_stem(brand_name)
-    before = text[: bill_to_match.start()]
-    after = text[bill_to_match.start() :]
-    if len(gstin) == 15 and gstin in before.upper() and gstin not in after.upper():
-        return True
-    if len(brand) < 4:
-        return False
-    # "For <company>" above the signature names the seller, not the buyer.
-    buyer_part = re.sub(
-        r"\bfor\s+" + re.escape(brand) + r"[^\n]*(?:\n|$)", "\n", after.lower()
-    )
-    return brand in before.lower() and brand not in buyer_part
 
 
-def screen_document_for_gst_relevance(
-    *,
-    filename: str = "",
-    subject: str = "",
-    sender: str = "",
-    raw_text: str = "",
-    is_encrypted: bool = False,
-    brand_name: str = "",
-    brand_gstin: str = "",
-    founder_chose_file: bool = False,
-) -> BillScreeningDecision:
-    """Deterministically screen out password-protected statements, loans, proposals, and non-company bills."""
-    if is_encrypted:
-        return BillScreeningDecision(
-            is_relevant_gst_invoice=False,
-            document_kind="bank_or_card_statement",
-            company_match="mismatch",
-            skip_reason="Password-protected PDF (bank, credit card, or brokerage statement — not a GST purchase invoice).",
-        )
-
-    meta_blob = f"{filename} {subject} {sender}".lower()
-    clean_text = (raw_text or "").strip()
-    head_text = clean_text[:1800].lower()
-    full_lower = clean_text.lower()
-    full_upper = clean_text.upper()
-    norm_brand_gstin = brand_gstin.strip().upper()
-
-    clean_brand = _normalize_brand_stem(brand_name)
-    brand_present = bool(norm_brand_gstin and norm_brand_gstin in full_upper) or (
-        len(clean_brand) >= 4 and clean_brand in full_lower
-    )
-
-    if _personal_markers_matched(
-        filename=filename, subject=subject, sender=sender, raw_text=raw_text
-    ):
-        if not brand_present and not founder_chose_file:
-            return BillScreeningDecision(
-                is_relevant_gst_invoice=False,
-                document_kind="personal_consumer_receipt",
-                company_match="mismatch",
-                skip_reason="Personal, housing society, or consumer receipt without your company details — not a GST business invoice.",
-            )
-
-    loan_markers = (
-        "sanction letter",
-        "key fact statement",
-        "kfs loan",
-        "loan agreement",
-        "loan application",
-        "loan offer",
-        "loan disbursed",
-        "emi schedule",
-    )
-    proposal_markers = (
-        "terms & conditions",
-        "terms and conditions",
-        "proposal",
-        "quotation",
-        "proforma",
-        "brochure",
-        "pitch deck",
-        "major benefits",
-        "registration kit",
-    )
-    full_stmt_markers = (
-        "bank statement",
-        "credit card statement",
-        "weekly funds statement",
-        "monthly statement",
-        "wi-fi+tv",
-        "wifi+tv",
-        "broadband statement",
-        "securities balance",
-        "funds/securities",
-        "demat",
-        "holding statement",
-        "slice_statement",
-        "slice bank statement",
-        "account statement",
-    )
-    founder_stmt_markers = tuple(
-        marker
-        for marker in full_stmt_markers
-        if marker
-        not in {
-            "monthly statement",
-            "wi-fi+tv",
-            "wifi+tv",
-            "broadband statement",
-        }
-    )
-
-    if founder_chose_file:
-        first_non_empty_lines: list[str] = []
-        for raw_line in clean_text[:1800].splitlines():
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            first_non_empty_lines.append(stripped)
-            if len(first_non_empty_lines) == 5:
-                break
-        title_lowers = [
-            line.lower()
-            for line in first_non_empty_lines
-            if ":" not in line and not re.search(r"\d", line)
-        ]
-        title_blob = " ".join(title_lowers)
-        quote_title_terms = (
-            "quotation",
-            "quote",
-            "proposal",
-            "estimate",
-            "terms & conditions",
-            "terms and conditions",
-        )
-        has_proforma_title = any(
-            "proforma" in line or "pro forma" in line or "pro-forma" in line
-            for line in title_lowers
-        )
-        has_quote_title = any(
-            any(term in line for term in quote_title_terms) for line in title_lowers
-        )
-        has_positive_title = any(
-            term in title_blob for term in ("invoice", "bill", "receipt")
-        )
-        if (
-            "not a tax invoice" in head_text
-            or has_proforma_title
-            or (has_quote_title and not has_positive_title)
-        ):
-            return BillScreeningDecision(
-                is_relevant_gst_invoice=False,
-                document_kind="proposal_or_quote",
-                company_match="mismatch",
-                skip_reason="Proposal, quotation, or Terms & Conditions — not a final GST tax invoice.",
-            )
-        title_accepted = (
-            "tax invoice" in head_text
-            or any(
-                term in line
-                for line in title_lowers
-                for term in ("invoice", "bill", "receipt", "cash memo", "credit memo")
-            )
-        )
-        if not title_accepted:
-            if any(m in meta_blob or m in head_text for m in loan_markers):
-                return BillScreeningDecision(
-                    is_relevant_gst_invoice=False,
-                    document_kind="loan_document",
-                    company_match="mismatch",
-                    skip_reason="Loan or credit agreement document — not a GST purchase invoice.",
-                )
-            if any(m in meta_blob or m in head_text for m in founder_stmt_markers):
-                return BillScreeningDecision(
-                    is_relevant_gst_invoice=False,
-                    document_kind="bank_or_card_statement",
-                    company_match="mismatch",
-                    skip_reason="Bank, credit card, or brokerage statement — not a GST purchase invoice.",
-                )
-            if any(m in meta_blob or m in head_text for m in proposal_markers):
-                return BillScreeningDecision(
-                    is_relevant_gst_invoice=False,
-                    document_kind="proposal_or_quote",
-                    company_match="mismatch",
-                    skip_reason="Proposal, quotation, or Terms & Conditions — not a final GST tax invoice.",
-                )
-    else:
-        has_explicit_tax_inv = "tax invoice" in head_text
-        if not has_explicit_tax_inv:
-            if any(m in meta_blob or m in head_text for m in loan_markers):
-                return BillScreeningDecision(
-                    is_relevant_gst_invoice=False,
-                    document_kind="loan_document",
-                    company_match="mismatch",
-                    skip_reason="Loan or credit agreement document — not a GST purchase invoice.",
-                )
-            if any(m in meta_blob or m in head_text for m in full_stmt_markers):
-                return BillScreeningDecision(
-                    is_relevant_gst_invoice=False,
-                    document_kind="bank_or_card_statement",
-                    company_match="mismatch",
-                    skip_reason="Bank, credit card, or brokerage statement — not a GST purchase invoice.",
-                )
-            if any(m in meta_blob or m in head_text for m in proposal_markers):
-                return BillScreeningDecision(
-                    is_relevant_gst_invoice=False,
-                    document_kind="proposal_or_quote",
-                    company_match="mismatch",
-                    skip_reason="Proposal, quotation, or Terms & Conditions — not a final GST tax invoice.",
-                )
-
-    if len(clean_text) >= 100 and not founder_chose_file:
-        has_gstin = bool(GSTIN_CANDIDATE_RE.search(full_upper))
-        has_tax_kw = any(
-            kw in full_lower
-            for kw in (
-                "tax invoice",
-                "cgst",
-                "sgst",
-                "igst",
-                "gstin",
-                "hsn",
-                "sac",
-            )
-        )
-        has_foreign_saas = (
-            "invoice" in full_lower
-            and ("usd" in full_lower or "$" in clean_text or "amount due" in full_lower)
-            and any(v in f"{full_lower} {sender.lower()}" for v in _SAAS_VENDORS)
-        )
-        if not (has_gstin or has_tax_kw or has_foreign_saas):
-            return BillScreeningDecision(
-                is_relevant_gst_invoice=False,
-                document_kind="other_non_invoice",
-                company_match="mismatch",
-                skip_reason="No GSTIN, GST tax breakup, or B2B invoice details found in this PDF.",
-            )
-
-    if (
-        not founder_chose_file
-        and clean_text
-        and any(
-            m in meta_blob or m in head_text
-            for m in ("monthly statement", "wi-fi+tv", "wifi+tv", "broadband statement")
-        )
-        and (
-            not brand_present
-            or (len(norm_brand_gstin) == 15 and norm_brand_gstin not in full_upper)
-        )
-    ):
-        return BillScreeningDecision(
-            is_relevant_gst_invoice=False,
-            document_kind="bank_or_card_statement",
-            company_match="mismatch",
-            skip_reason=(
-                (
-                    f"Personal broadband/utility statement without your company GSTIN "
-                    f"({norm_brand_gstin}) — not eligible for GST purchase credit."
-                )
-                if len(norm_brand_gstin) == 15
-                else "Personal broadband/utility statement without your company details — not eligible for GST purchase credit."
-            ),
-        )
-
-    if clean_text and len(norm_brand_gstin) == 15:
-        if norm_brand_gstin not in full_upper:
-            found_buyer = find_buyer_gstin_in_text(clean_text)
-            if found_buyer:
-                return BillScreeningDecision(
-                    is_relevant_gst_invoice=False,
-                    document_kind="other_non_invoice",
-                    company_match="mismatch",
-                    skip_reason=(
-                        f"This bill is made out to GST number {found_buyer}, not yours. "
-                        "Ask the supplier to correct it."
-                    ),
-                )
-            if not founder_chose_file:
-                return BillScreeningDecision(
-                    is_relevant_gst_invoice=False,
-                    document_kind="personal_consumer_receipt",
-                    company_match="mismatch",
-                    skip_reason=(
-                        f"Your company GSTIN ({norm_brand_gstin}) is not printed on this bill — "
-                        "skipped as personal/B2C (not eligible for GST purchase credit)."
-                    ),
-                )
-    elif clean_text and len(clean_brand) >= 4 and not brand_present and not founder_chose_file:
-        return BillScreeningDecision(
-            is_relevant_gst_invoice=False,
-            document_kind="personal_consumer_receipt",
-            company_match="mismatch",
-            skip_reason=(
-                f"Neither your company name ({brand_name}) nor a company GSTIN appears on this bill — "
-                "skipped as personal/unrelated."
-            ),
-        )
-
-    if is_own_sales_invoice(
-        clean_text,
-        brand_name=brand_name,
-        brand_gstin=brand_gstin,
-        founder_chose_file=founder_chose_file,
-    ):
-        return _own_sales_decision(brand_name or norm_brand_gstin)
-
-    company_match = "matched" if brand_present else "unclear"
-
-    return BillScreeningDecision(
-        is_relevant_gst_invoice=True,
-        document_kind="gst_purchase_invoice",
-        company_match=company_match,
-        skip_reason="",
-    )
 
 
 def _safe_decimal(
@@ -1552,6 +1170,7 @@ class _DatalabResult:
     mode: str
     is_sound: bool
     cost_inr: Decimal
+    second_reading: str = ""  # "agreed" or "differed", when both modes read the page
 
 
 def _read_with_datalab(
@@ -1563,12 +1182,13 @@ def _read_with_datalab(
     printed_text: str,
     is_known_bill: bool,
 ) -> _DatalabResult | None:
-    """The fast mode first, and the balanced one only when the fast reading does not hold up.
+    """The fast mode first. The balanced one reads again when that is not enough.
 
-    ``printed_text`` is the text inside a digital PDF. A scan has none, so its reading is checked
-    against the text Datalab saw on the page.
+    A large bill is always read twice. ``printed_text`` is the text inside a digital PDF. A scan
+    has none, so its reading is checked against the text Datalab saw on the page.
     """
     best: _DatalabResult | None = None
+    first: dict[str, Any] = {}
     cost = ZERO
     for mode in (datalab_reader.FAST, datalab_reader.BALANCED):
         try:
@@ -1584,11 +1204,64 @@ def _read_with_datalab(
         is_sound = _is_sound_reading(
             reading, printed_text or reading.text, is_known_bill=is_known_bill
         )
+        second = ""
+        if first and reading.fields:
+            second = (
+                "agreed"
+                if _readings_agree(first, reading.fields, printed_text or reading.text)
+                else "differed"
+            )
         if reading.fields or best is None:
-            best = _DatalabResult(reading.fields, reading.text, mode, is_sound, cost)
-        if is_sound:
+            best = _DatalabResult(
+                reading.fields, reading.text, mode, is_sound and second != "differed", cost, second
+            )
+        if is_sound and not _is_large(reading.fields):
             break
+        first = reading.fields
     return replace(best, cost_inr=cost) if best is not None else None
+
+
+def _is_large(fields: dict[str, Any]) -> bool:
+    return any(
+        _safe_decimal(fields.get(name))[0] >= HIGH_VALUE_AI_REVIEW_THRESHOLD
+        for name in ("total_amount", "taxable_value")
+    )
+
+
+def _readings_agree(first: dict[str, Any], second: dict[str, Any], page_text: str) -> bool:
+    """True when two readings of one page say the same, wherever the first said anything usable.
+
+    A number that is nowhere on the page, or amounts that do not add up, were misread. They say
+    nothing against a second reading that passes those checks.
+    """
+
+    def compact(value: object) -> str:
+        return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+    page = compact(page_text)
+    for name in ("vendor_gstin", "invoice_no"):
+        one, two = compact(first.get(name)), compact(second.get(name))
+        if one and one in page and one != two:
+            return False
+    day, _ = _parse_date_strict(first.get("invoice_date"))
+    if day is not None and day != _parse_date_strict(second.get("invoice_date"))[0]:
+        return False
+
+    def money(fields: dict[str, Any], name: str) -> Decimal:
+        return _safe_decimal(fields.get(name))[0]
+
+    adds_up = money(first, "total_amount") > ZERO and _adds_up(
+        money(first, "total_amount"),
+        taxable=money(first, "taxable_value"),
+        **{
+            name: money(first, name)
+            for name in ("cgst", "sgst", "igst", "other_charges", "round_off")
+        },
+    )
+    return not adds_up or all(
+        abs(money(first, name) - money(second, name)) <= ONE
+        for name in ("total_amount", "taxable_value", "cgst", "sgst", "igst")
+    )
 
 
 def _draft_from_gemini_json(
@@ -1601,6 +1274,7 @@ def _draft_from_gemini_json(
     raw_excerpt: str,
     source_text: str = "",
     model_name: str = "",
+    read_twice: bool = False,
 ) -> PurchaseBillDraft:
     currency = _normalize_currency_code(str(payload.get("currency") or "INR")) or "INR"
     inv_date, date_ok = _parse_date_strict(payload.get("invoice_date"))
@@ -1733,7 +1407,9 @@ def _draft_from_gemini_json(
         amount=total if currency == "INR" else usd_amt,
     ):
         conf = min(conf, UNPROVEN_CONFIDENCE)
-    if total >= HIGH_VALUE_AI_REVIEW_THRESHOLD or taxable >= HIGH_VALUE_AI_REVIEW_THRESHOLD:
+    if not read_twice and (
+        total >= HIGH_VALUE_AI_REVIEW_THRESHOLD or taxable >= HIGH_VALUE_AI_REVIEW_THRESHOLD
+    ):
         conf = min(conf, Decimal("0.85"))
 
     sec_17_5_hint = False
@@ -1941,6 +1617,77 @@ def _gate_screening_decision(
     )
 
 
+def _names_company(text: str, *, brand_name: str, brand_gstin: str) -> bool:
+    """True when the company's GST number or name is printed in the text."""
+    gstin = brand_gstin.strip().upper()
+    stem = _normalize_brand_stem(brand_name)
+    return bool(gstin and gstin in text.upper()) or (len(stem) >= 4 and stem in text.lower())
+
+
+def _quarantined(draft: PurchaseBillDraft, *, tampered: bool) -> PurchaseBillDraft:
+    """Hold a bill with suspicious words. A tampered one is stopped by the booking rules."""
+    return draft.model_copy(
+        update={
+            "tampered": tampered,
+            "confidence": min(draft.confidence, Decimal("0.45")),
+            "raw_excerpt": f"PROMPT_INJECTION_SUSPECTED: {draft.raw_excerpt}"[:280],
+            "expense_bucket_hint": "manual_ca_review",
+            "tax_classifier_needs_review": True,
+            "tax_classifier_reason": (
+                "Prompt-injection instructions detected inside untrusted bill "
+                "evidence; held safely for human review."
+            ),
+        }
+    )
+
+
+# What each kind of bill says in words, next to the first digits of its HSN or SAC code.
+_CODE_AND_WORDS: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
+    (
+        ("50", "51", "52", "53", "54", "55", "58", "60", "61", "62", "63"),
+        re.compile(r"\b(?:fabric|cotton|cloth|textile|yarn|linen|silk|denim|knit\w*|woven|"
+                   r"shirts?|kurtas?|garments?|apparel|interlock|jersey|fleece)\b", re.IGNORECASE),
+    ),
+    (
+        ("4819", "3923", "3919", "4821"),
+        re.compile(r"\b(?:cartons?|corrugated|box(?:es)?|mailers?|polybags?|packaging|packing|"
+                   r"tapes?|labels?|bubble wrap|pouch(?:es)?|bags?)\b", re.IGNORECASE),
+    ),
+    (
+        ("998365", "998361"),
+        re.compile(r"\b(?:ads?|advertis\w*|campaigns?|sponsored)\b", re.IGNORECASE),
+    ),
+    (
+        ("9965", "9967", "9968"),
+        re.compile(r"\b(?:courier|freight|shipping|logistics|delivery|shipments?|cargo)\b",
+                   re.IGNORECASE),
+    ),
+    (
+        ("997158", "997159"),
+        re.compile(r"\b(?:payment|gateway|transaction|settlement)\b", re.IGNORECASE),
+    ),
+)  # fmt: skip
+_NEVER_PLAIN_RE = re.compile(
+    r"\b(?:food|meals?|dinner|lunch|buffet|catering|cocktails?|beverages?|liquor|party|hotel|"
+    r"resort|hospitality|gifts?|gym|spa|holiday|membership)\b",
+    re.IGNORECASE,
+)
+
+
+def _code_and_words_agree(draft: PurchaseBillDraft) -> bool:
+    """The code and the words on the bill say the same, so no AI has to choose a category.
+
+    A code alone is not enough: a party bill with the code of a cardboard box would pass.
+    """
+    code = re.sub(r"[^0-9]", "", draft.hsn_or_sac or "")
+    if len(code) < 4 or _NEVER_PLAIN_RE.search(f"{draft.vendor_name} {draft.description}"):
+        return False
+    return any(
+        code.startswith(prefixes) and words.search(draft.description)
+        for prefixes, words in _CODE_AND_WORDS
+    )
+
+
 def _extract_purchase_bill_core(
     *,
     raw_text: str = "",
@@ -1979,7 +1726,21 @@ def _extract_purchase_bill_core(
                 extractor_mode="screened_out",
                 raw_excerpt=refused.skip_reason,
             ), refused
+    # Free rules first. A bill they read completely never costs anything.
+    rules_draft: PurchaseBillDraft | None = None
+    if len(clean_text) >= 25 or (founder_chose_file and clean_text):
+        rules_draft = extract_bill_fields_from_text(
+            clean_text,
+            source=source,
+            filename=filename,
+            bill_id=bill_id,
+            brand_gstin=brand_gstin,
+        )
     gate = screen_bill_document_with_decisions(
+        read_by_rules=run_screening
+        and rules_draft is not None
+        and rules_draft.confidence >= SURE_ENOUGH
+        and _names_company(clean_text, brand_name=brand_name, brand_gstin=brand_gstin),
         raw_text=raw_text,
         file_bytes=file_bytes,
         mime_type=mime_type,
@@ -2051,6 +1812,9 @@ def _extract_purchase_bill_core(
             if gate.used_decisions
             else ZERO
         )
+        is_tampered = has_orders_to_reader(effective_text) or (
+            (gate.prompt_injection_probability or ZERO) >= SURE_TAMPERED
+        )
         # Suspicious words do not make someone else's emailed bill ours: it stays out of the
         # books, listed with a warning. A file the founder gave Lemon is still held for them.
         not_ours = (
@@ -2077,23 +1841,12 @@ def _extract_purchase_bill_core(
                 if gate.used_decisions
                 else quarantined.ai_cost_inr
             )
-            quarantined = quarantined.model_copy(
-                update={
-                    "confidence": min(quarantined.confidence, Decimal("0.45")),
-                    "ai_cost_inr": quarantined_cost,
-                    "raw_excerpt": (
-                        f"PROMPT_INJECTION_SUSPECTED: {quarantined.raw_excerpt}"
-                    )[:280],
-                    "expense_bucket_hint": "manual_ca_review",
-                    "tax_classifier_needs_review": True,
-                    "tax_classifier_reason": (
-                        "Prompt-injection instructions detected inside untrusted bill "
-                        "evidence; held safely for human review."
-                    ),
-                }
+            quarantined = _quarantined(quarantined, tampered=is_tampered).model_copy(
+                update={"ai_cost_inr": quarantined_cost}
             )
         else:
             quarantined = PurchaseBillDraft(
+                tampered=is_tampered,
                 bill_id=bill_id or filename or "BILL-QUARANTINE",
                 source=source,
                 filename=filename,
@@ -2189,6 +1942,7 @@ def _extract_purchase_bill_core(
             decision_obj.is_relevant_gst_invoice
             and not draft_obj.founder_approved
             and not draft_obj.expense_bucket_hint
+            and not _code_and_words_agree(draft_obj)
             and (
                 draft_obj.vendor_name.strip()
                 or draft_obj.description.strip()
@@ -2255,12 +2009,8 @@ def _extract_purchase_bill_core(
             if str(gemini_payload.get("document_type") or "").strip().lower() == "personal_consumer_receipt":
                 personal_matched = True
             if clean_text:
-                brand_present = bool(
-                    (norm_brand_gstin and norm_brand_gstin in clean_text.upper())
-                    or (
-                        len(clean_brand_match) >= 4
-                        and clean_brand_match in clean_text.lower()
-                    )
+                brand_present = _names_company(
+                    clean_text, brand_name=brand_name, brand_gstin=brand_gstin
                 )
             elif gemini_answered:
                 brand_present = bool(
@@ -2272,6 +2022,8 @@ def _extract_purchase_bill_core(
                 )
             else:
                 brand_present = False
+            if brand_configured and (clean_text or gemini_answered):
+                draft_obj = draft_obj.model_copy(update={"company_on_bill": brand_present})
             is_indian_bill = (draft_obj.currency or "INR").strip().upper() in {"", "INR"}
             if (brand_configured and is_indian_bill and not brand_present) or personal_matched:
                 draft_obj = draft_obj.model_copy(
@@ -2283,12 +2035,25 @@ def _extract_purchase_bill_core(
             elif (
                 decision_obj.gatekeeper_action == "needs_review"
                 and decision_obj.is_relevant_gst_invoice
+                and draft_obj.confidence < SURE_ENOUGH
             ):
                 draft_obj = draft_obj.model_copy(
                     update={
                         "confidence": min(draft_obj.confidence, Decimal("0.55"))
                     }
                 )
+        elif clean_text and (brand_gstin.strip() or brand_name.strip()):
+            draft_obj = draft_obj.model_copy(
+                update={
+                    "company_on_bill": _names_company(
+                        clean_text, brand_name=brand_name, brand_gstin=brand_gstin
+                    )
+                }
+            )
+        if draft_obj.is_credit_note and clean_text:
+            draft_obj = draft_obj.model_copy(
+                update={"against_invoice_no": find_original_invoice_no(clean_text)}
+            )
         if gate.ai_note and not draft_obj.ai_note:
             draft_obj = draft_obj.model_copy(update={"ai_note": gate.ai_note})
         if gate.used_decisions:
@@ -2298,7 +2063,8 @@ def _extract_purchase_bill_core(
                     FOUR_DP, rounding=ROUND_HALF_UP
                 )
             }
-            if gate.action == "needs_review":
+            # A complete reading that adds up says more than the first glance did.
+            if gate.action == "needs_review" and draft_obj.confidence < SURE_ENOUGH:
                 updates["confidence"] = min(draft_obj.confidence, Decimal("0.55"))
             final_draft = draft_obj.model_copy(update=updates)
             if gate.action == "needs_review":
@@ -2355,7 +2121,11 @@ def _extract_purchase_bill_core(
             )
             gate_action = "needs_review"
             gate_reason_code = "PROMPT_INJECTION_SUSPECTED"
-        elif not gw.offline_mode and gate.reason_code == "DECISIONS_CALL_FAILED":
+        elif (
+            not gw.offline_mode
+            and gate.reason_code == "DECISIONS_CALL_FAILED"
+            and final_draft.confidence < SURE_ENOUGH
+        ):
             final_draft = final_draft.model_copy(
                 update={
                     "confidence": min(final_draft.confidence, Decimal("0.65")),
@@ -2383,6 +2153,7 @@ def _extract_purchase_bill_core(
         cost_inr: Decimal,
         model_name: str,
         page_text: str,
+        read_twice: bool = False,
     ) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
         """The draft and the decision for the fields an AI read, whichever AI it was."""
         nonlocal gemini_evidence
@@ -2396,6 +2167,7 @@ def _extract_purchase_bill_core(
             raw_excerpt=page_text or f"Extracted from {filename or mime_type}",
             source_text=page_text,
             model_name=model_name,
+            read_twice=read_twice,
         )
         if not run_screening:
             return _finalize(
@@ -2415,15 +2187,7 @@ def _extract_purchase_bill_core(
             ),
         )
 
-    draft: PurchaseBillDraft | None = None
-    if len(clean_text) >= 25 or (founder_chose_file and clean_text):
-        draft = extract_bill_fields_from_text(
-            clean_text,
-            source=source,
-            filename=filename,
-            bill_id=bill_id,
-            brand_gstin=brand_gstin,
-        )
+    draft = rules_draft
 
     # Datalab reads what the rules could not. Gemini is asked only when Datalab gave nothing.
     if file_bytes and (draft is None or draft.confidence < SURE_ENOUGH):
@@ -2452,7 +2216,7 @@ def _extract_purchase_bill_core(
                         cost_inr=reader_cost.quantize(FOUR_DP, rounding=ROUND_HALF_UP),
                     )[0], refused
             own_gstin = brand_gstin.strip().upper()
-            return _from_ai(
+            read_draft, read_decision = _from_ai(
                 {
                     **found.fields,
                     "usd_amount": found.fields.get("foreign_amount"),
@@ -2463,7 +2227,14 @@ def _extract_purchase_bill_core(
                 cost_inr=ZERO,  # already counted in reader_cost
                 model_name=datalab_reader.reader_name(found.mode),
                 page_text=clean_text,
+                read_twice=found.second_reading == "agreed",
             )
+            read_draft = read_draft.model_copy(update={"second_reading": found.second_reading})
+            if has_prompt_injection_pattern(found.text):
+                read_draft = _quarantined(
+                    read_draft, tampered=has_orders_to_reader(found.text)
+                )
+            return read_draft, read_decision
 
     if draft is not None:
         # Only call Gemini on unstructured low-confidence text when live key is configured.

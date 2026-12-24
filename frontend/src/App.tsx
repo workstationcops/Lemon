@@ -21,8 +21,7 @@ import {
   isValidReturnPeriod,
 } from './lib/constants';
 import {placeOfCloseStep} from './lib/closeSteps';
-import {describeUpload, routeUploadedFile} from './lib/fileRouter';
-import {runBulkUploadBatch, type BulkUploadSummary} from './lib/bulkUpload';
+import {addFiles, countFiles, describeUpload, type SortedBatch} from './lib/addFiles';
 import {extractDroppedFiles} from './lib/folderIntake';
 import type {
   AgentTraceStep,
@@ -38,7 +37,6 @@ import type {
   WorkspaceCompaniesResponse,
   WorkspaceStateResponse,
 } from './lib/types';
-import type {SalesPairSeed} from './components/SalesPairDialog';
 import type {AskTurn} from './pages/AskLemonPage';
 
 const WelcomeWizard = lazy(() =>
@@ -67,8 +65,11 @@ const CompanySwitcherDialog = lazy(() =>
 const SalesPairDialog = lazy(() =>
   import('./components/SalesPairDialog').then((m) => ({default: m.SalesPairDialog})),
 );
-const BulkUploadDialog = lazy(() =>
-  import('./components/BulkUploadDialog').then((m) => ({default: m.BulkUploadDialog})),
+const ManualBillDialog = lazy(() =>
+  import('./components/ManualBillDialog').then((m) => ({default: m.ManualBillDialog})),
+);
+const AddFilesDialog = lazy(() =>
+  import('./components/AddFilesDialog').then((m) => ({default: m.AddFilesDialog})),
 );
 
 interface AppProps {
@@ -163,7 +164,6 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     () => window.localStorage.getItem(CHAT_OPEN_KEY) === '1',
   );
   const isChatBeside = hasRoomForChat && isChatOpen && activeNav !== 'ask';
-  const isChatVisible = isChatBeside || activeNav === 'ask';
   const [todoFocusId, setTodoFocusId] = useState('');
   const [filingStep, setFilingStep] = useState<number | null>(null);
   const [filesFromWelcome, setFilesFromWelcome] = useState<File[]>([]);
@@ -178,11 +178,14 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
   const [isRemovingSampleEntries, setIsRemovingSampleEntries] = useState(false);
   const [deadlineNudges, setDeadlineNudges] = useState<DeadlineNudgeItem[]>([]);
   const [isDismissingNudge, setIsDismissingNudge] = useState(false);
-  const [salesSeed, setSalesSeed] = useState<SalesPairSeed | null>(null);
-  const [bulkOpen, setBulkOpen] = useState(false);
-  const [bulkRunning, setBulkRunning] = useState(false);
-  const bulkRunningRef = useRef(false);
-  const [bulkSummary, setBulkSummary] = useState<BulkUploadSummary | null>(null);
+  const [salesByHandOpen, setSalesByHandOpen] = useState(false);
+  const [billByHandOpen, setBillByHandOpen] = useState(false);
+  const [addFilesOpen, setAddFilesOpen] = useState(false);
+  const addFilesOpenRef = useRef(false);
+  addFilesOpenRef.current = addFilesOpen;
+  const [isSorting, setIsSorting] = useState(false);
+  const isSortingRef = useRef(false);
+  const [sortedBatch, setSortedBatch] = useState<SortedBatch | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
 
@@ -578,117 +581,64 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
     );
   }
 
-  async function runBulkFiles(files: File[]) {
-    if (!inbox || files.length === 0) {
-      return;
+  function openAddFiles() {
+    if (!isSortingRef.current) {
+      setSortedBatch(null);
     }
-    if (bulkRunningRef.current) {
-      showToast({
-        body: 'Lemon is still reading the last files. Add these when it is done.',
-        type: 'info',
-        uniqueID: 'bulk-busy',
-      });
-      return;
-    }
-    bulkRunningRef.current = true;
-    setBulkOpen(true);
-    setBulkRunning(true);
-    setBulkSummary(null);
-    setIsBusy(true);
-    let finalSummary: BulkUploadSummary;
-    try {
-      finalSummary = await runBulkUploadBatch(files, inbox.brand_profile, (snapshot) =>
-        setBulkSummary(snapshot),
-      );
-    } finally {
-      bulkRunningRef.current = false;
-      setBulkRunning(false);
-      setIsBusy(false);
-    }
-    setTurns((prev) => [
-      ...prev,
-      {
-        id: `u-bulk-${Date.now()}`,
-        role: 'user',
-        content: `Uploaded ${files.length} file${files.length === 1 ? '' : 's'} together`,
-      },
-      {
-        id: `a-bulk-${Date.now()}`,
-        role: 'assistant',
-        content: `Read ${finalSummary.totalCount} files: ${finalSummary.successCount} done, ${finalSummary.warningCount} to check, ${finalSummary.errorCount} not added.`,
-        cardType: 'file_result',
-        cardData: {
-          status:
-            finalSummary.errorCount > 0 && finalSummary.successCount === 0
-              ? 'error'
-              : finalSummary.warningCount > 0 || finalSummary.errorCount > 0
-                ? 'warning'
-                : 'success',
-          is_in_todo: finalSummary.todoCount > 0,
-        },
-      },
-    ]);
-    await refreshState();
+    setAddFilesOpen(true);
   }
 
   async function handleDropFiles(files: File[]) {
     if (!inbox || files.length === 0) {
       return;
     }
-    if (files.length >= 2) {
-      await runBulkFiles(files);
+    setAddFilesOpen(true);
+    if (isSortingRef.current) {
+      showToast({
+        body: 'Lemon is still sorting the last files. Add these when it is done.',
+        type: 'info',
+        uniqueID: 'add-files-busy',
+      });
       return;
     }
-    setIsBusy(true);
-    for (const file of files) {
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: `u-file-${Date.now()}-${file.name}`,
-          role: 'user',
-          content: `Uploaded ${file.name}`,
-        },
-      ]);
-      const outcome = await routeUploadedFile(file, inbox.brand_profile);
-      if (outcome.kind === 'sales_csv_pair_needed') {
-        setSalesSeed({
-          slot: outcome.slot,
-          filename: outcome.filename,
-          csvText: outcome.csvText,
-        });
-        setTurns((prev) => [
-          ...prev,
-          {
-            id: `a-file-${Date.now()}-${file.name}`,
-            role: 'assistant',
-            content: `Got ${outcome.filename}. Pair it with your Shopify / courier / gateway sheets in the dialog to match every rupee.`,
-          },
-        ]);
-      } else {
-        const notice = describeUpload(outcome);
-        const content = `${notice.title}. ${notice.message}`;
-        setTurns((prev) => [
-          ...prev,
-          {
-            id: `a-file-${Date.now()}-${file.name}`,
-            role: 'assistant',
-            content,
-            cardType: 'file_result',
-            cardData: {status: notice.status, is_in_todo: notice.isInTodo},
-            caDetails: outcome.kind === 'unsupported' ? undefined : outcome.caDetails,
-          },
-        ]);
-        if (!isChatVisible) {
-          // The chat is not on screen, so say it where the founder is.
-          showToast({
-            body: content,
-            type: notice.status === 'error' ? 'error' : 'info',
-            uniqueID: `upload-${file.name}`,
-          });
-        }
-      }
+    isSortingRef.current = true;
+    setIsSorting(true);
+    const turnId = Date.now();
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: `u-files-${turnId}`,
+        role: 'user',
+        content: files.length === 1 ? `Added ${files[0].name}` : `Added ${countFiles(files.length)}`,
+      },
+    ]);
+    let batch: SortedBatch;
+    try {
+      batch = await addFiles(files, setSortedBatch);
+    } finally {
+      isSortingRef.current = false;
+      setIsSorting(false);
     }
-    setIsBusy(false);
+    setSortedBatch(batch);
+    const notice = describeUpload(batch);
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: `a-files-${turnId}`,
+        role: 'assistant',
+        content: notice.message,
+        cardType: 'file_result',
+        cardData: {status: notice.status, is_in_todo: notice.isInTodo},
+      },
+    ]);
+    if (!addFilesOpenRef.current) {
+      // The window was closed, so say it where the founder is.
+      showToast({
+        body: notice.message,
+        type: notice.status === 'error' ? 'error' : 'info',
+        uniqueID: 'add-files-done',
+      });
+    }
     await refreshState();
   }
 
@@ -897,6 +847,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         isBusy={isBusy}
         onAsk={(q, isForBrowser) => void handleAsk(q, isForBrowser)}
         onDropFiles={(files) => void handleDropFiles(files)}
+        onAddFiles={openAddFiles}
         onClearLocalChat={() => setTurns([])}
         onMutated={refreshState}
         onJumpToNav={handleJumpToNav}
@@ -945,8 +896,8 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
               <Banner
                 status="info"
                 collapsible={false}
-                title="Drop bills, Excel/CSV files, or a whole folder"
-                description="Lemon will sort each file automatically and match payouts and tax credits in the right order."
+                title="Drop your files or a whole folder"
+                description="Lemon looks inside each one and puts it in the right place."
               />
             )}
           </VStack>
@@ -973,7 +924,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
               onOpenConnections={() => openSetup('connections')}
               onOpenChat={openChat}
               onSelectCloseStep={handleSelectCloseStep}
-              onDropFiles={(files) => void handleDropFiles(files)}
+              onAddFiles={openAddFiles}
             />
           )}
 
@@ -993,6 +944,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             }}
             onJumpToNav={handleJumpToNav}
             onOpenSetup={openSetup}
+            onTypeBill={() => setBillByHandOpen(true)}
             focusItemId={todoFocusId}
             isCompact={isChatBeside && isMediumWindow}
           />
@@ -1008,7 +960,7 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
             onChangeReturnPeriod={handleChangeReturnPeriod}
             onChangeTab={(tab) => setMoneyTab(tab)}
             onSelectHelper={(h) => setActiveHelper(h)}
-            onDropFiles={(files) => void handleDropFiles(files)}
+            onAddFiles={openAddFiles}
             onMutated={refreshState}
             requestedFilingStep={filingStep}
             onClearFilingStep={() => setFilingStep(null)}
@@ -1052,37 +1004,51 @@ export function App({colorMode, onChangeColorMode}: AppProps) {
         </Suspense>
       )}
 
-      {salesSeed !== null && (
+      {salesByHandOpen && (
         <Suspense fallback={null}>
           <SalesPairDialog
-            isOpen={salesSeed !== null}
-            initialSeed={salesSeed}
+            isOpen={salesByHandOpen}
             profile={inbox.brand_profile}
-            onClose={() => setSalesSeed(null)}
+            onClose={() => setSalesByHandOpen(false)}
             onCompleted={(summaryText) => {
-              setTurns((prev) => [
-                ...prev,
-                {
-                  id: `a-sales-${Date.now()}`,
-                  role: 'assistant',
-                  content: summaryText,
-                },
-              ]);
+              showToast({body: summaryText, type: 'info', uniqueID: 'sales-by-hand'});
               void refreshState();
             }}
           />
         </Suspense>
       )}
-      {bulkOpen && (
+      {billByHandOpen && (
         <Suspense fallback={null}>
-          <BulkUploadDialog
-            isOpen={bulkOpen}
-            isRunning={bulkRunning}
-            summary={bulkSummary}
-            onAddMoreFiles={(more) => void runBulkFiles(more)}
+          <ManualBillDialog
+            isOpen={billByHandOpen}
+            onClose={() => setBillByHandOpen(false)}
+            onSaved={refreshState}
+          />
+        </Suspense>
+      )}
+      {addFilesOpen && (
+        <Suspense fallback={null}>
+          <AddFilesDialog
+            isOpen={addFilesOpen}
+            isRunning={isSorting}
+            batch={sortedBatch}
+            onAddFiles={(files) => void handleDropFiles(files)}
+            onMutated={refreshState}
             onOpenTodo={() => openTodo()}
-            onOpenMoney={() => setActiveNav('money')}
-            onClose={() => setBulkOpen(false)}
+            onOpenProducts={() => {
+              setMoneyTab('helpers');
+              setActiveHelper('shopify_check');
+              setActiveNav('money');
+            }}
+            onTypeBill={() => {
+              setAddFilesOpen(false);
+              setBillByHandOpen(true);
+            }}
+            onMatchSales={() => {
+              setAddFilesOpen(false);
+              setSalesByHandOpen(true);
+            }}
+            onClose={() => setAddFilesOpen(false)}
           />
         </Suspense>
       )}

@@ -23,6 +23,7 @@ from src.engine.founder_inbox import build_founder_inbox
 from src.engine.gst import format_fx_rate
 from src.engine.purchase_bills import verify_and_book_purchase_bill
 from src.schema import (
+    AutonomyMode,
     BankMatchStatus,
     BankReconRequest,
     BankStatementRow,
@@ -130,7 +131,9 @@ class TestFxPrecisionAndDefaults(unittest.TestCase):
 
 class TestFxRateDifferenceFlow(unittest.TestCase):
     def _make_store(self, tmp: str) -> WorkspaceStore:
-        return WorkspaceStore(Path(tmp) / "fx_diff.db")
+        store = WorkspaceStore(Path(tmp) / "fx_diff.db")
+        store.automation.set_company_rules(autonomy_mode=AutonomyMode.STRICT)
+        return store
 
     def test_fx_rate_difference_emits_needs_review_with_two_1click_choices(self) -> None:
         draft = PurchaseBillDraft(
@@ -312,6 +315,8 @@ class TestPrintedRateAndCurrencyChange(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.store = WorkspaceStore(Path(folder.name) / "fx.db")
+        # Strict review asks in the same cases as before Autopilot (tests/test_autopilot.py).
+        self.store.automation.set_company_rules(autonomy_mode=AutonomyMode.STRICT)
         set_workspace_store(self.store)
         self.addCleanup(set_workspace_store, None)
         self.client = TestClient(app)

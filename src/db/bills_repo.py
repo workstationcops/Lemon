@@ -10,6 +10,7 @@ import re
 import sqlite3
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -31,7 +32,7 @@ from src.engine.vendor_memory import (
     should_learn_from_bill,
 )
 from src.ingest.gstr2b_json import parse_gstr2b_json
-from src.schemas import AuditEventRecord, BrandProfile, ExpenseCategory, PurchaseBillDraft, PurchaseBillResult, ReverseChargeKind, SafeEndState, StoredPurchaseBill, WorkspaceBillApproveRequest, WorkspaceStateResponse, default_today_ist
+from src.schemas import AuditEventRecord, AutonomyMode, BrandProfile, ExpenseCategory, PurchaseBillDraft, PurchaseBillResult, ReverseChargeKind, SafeEndState, StoredPurchaseBill, WorkspaceBillApproveRequest, WorkspaceStateResponse, default_today_ist
 
 
 _CATEGORY_NAMES = {
@@ -130,6 +131,31 @@ def _describe_bill_changes(before: PurchaseBillDraft, after: PurchaseBillDraft) 
     return ", ".join(changes)
 
 
+def is_same_amount(one: Decimal, two: Decimal) -> bool:
+    """Two readings of one bill can differ by a rupee of rounding. A credit note is saved negative."""
+    return abs(abs(one) - abs(two)) <= Decimal("1.00")
+
+
+class DuplicateBillError(ValueError):
+    """The same bill is already saved: same supplier, number, year and amount."""
+
+    def __init__(self, invoice_no: str, vendor_gstin: str, invoice_fy: str, bill_id: str) -> None:
+        super().__init__(
+            f"Duplicate bill: invoice '{invoice_no}' from vendor GSTIN '{vendor_gstin}' "
+            f"in FY {invoice_fy} already exists (bill_id={bill_id})."
+        )
+        self.bill_id = bill_id
+
+
+@dataclass(frozen=True)
+class _SavedDraft:
+    """A bill that is written down but not checked against the books yet."""
+
+    bill_id: str
+    period: str
+    approved_by_memory: bool
+
+
 class BillsRepository:
 
     """Purchase bills, document storage, and bill synchronization repository."""
@@ -162,7 +188,13 @@ class BillsRepository:
             booking_date=booking_date or default_today_ist(),
         )
         ts = now or _now_iso()
-        for (_, draft, existing_ts, _, _, _), res in zip(items, batch.bills, strict=True):
+        pairs = [
+            (draft, existing_ts, res)
+            for (_, draft, existing_ts, _, _, _), res in zip(items, batch.bills, strict=True)
+        ]
+        # Stopped bills first: only bills that are not stopped must have a number of their own.
+        pairs.sort(key=lambda pair: pair[2].safe_end_state != SafeEndState.HARD_INTEGRITY_BLOCK)
+        for draft, existing_ts, res in pairs:
             conn.execute(
                 """
                 UPDATE purchase_bills
@@ -216,7 +248,9 @@ class BillsRepository:
         invoice_no: str,
         invoice_fy: str,
         exclude_bill_id: str,
-    ) -> str | None:
+        total_amount: Decimal,
+    ) -> bool:
+        """True when a bill with this number but another amount is saved. The same bill raises."""
         norm_gstin = vendor_gstin.strip().upper()
         norm_inv = invoice_no.strip().upper()
         if (
@@ -225,20 +259,22 @@ class BillsRepository:
             or "?" in norm_inv
             or "UNCLEAR" in norm_inv
         ):
-            return None
-        row = conn.execute(
+            return False
+        rows = conn.execute(
             """
-            SELECT bill_id FROM purchase_bills
+            SELECT bill_id, total_amount FROM purchase_bills
             WHERE company_id = ?
               AND vendor_gstin = ?
               AND UPPER(TRIM(invoice_no)) = ?
               AND invoice_fy = ?
               AND bill_id != ?
-            LIMIT 1
             """,
             (company_id, norm_gstin, norm_inv, invoice_fy, exclude_bill_id),
-        ).fetchone()
-        return str(row["bill_id"]) if row is not None else None
+        ).fetchall()
+        for row in rows:
+            if is_same_amount(Decimal(str(row["total_amount"])), total_amount):
+                raise DuplicateBillError(invoice_no, norm_gstin, invoice_fy, str(row["bill_id"]))
+        return bool(rows)
 
 
 
@@ -251,201 +287,278 @@ class BillsRepository:
         company_id: str | None = None,
         actor: str = "founder",
     ) -> tuple[PurchaseBillResult, WorkspaceStateResponse]:
+        """Save one bill. The same bill again raises, and nothing is written."""
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            saved = self._put_draft(
+                conn,
+                draft,
+                cid=cid,
+                booking_date=booking_date,
+                explicit_period=normalize_return_period(return_period),
+            )
+            results = self._book_saved(
+                conn, [saved], cid=cid, booking_date=booking_date, actor=actor
+            )
+        state = self._workspace.get_workspace_state(company_id=cid)
+        return results[saved.bill_id], state
+
+    def save_purchase_bills(
+        self,
+        drafts: Sequence[PurchaseBillDraft],
+        *,
+        booking_date: date | None = None,
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> dict[str, PurchaseBillResult | ValueError]:
+        """Save many bills and check the books once, not once for every bill.
+
+        A bill that cannot be saved (a copy of one you have) comes back as its error. It never
+        stops the others.
+        """
+        found: dict[str, PurchaseBillResult | ValueError] = {}
+        saved: list[_SavedDraft] = []
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            for draft in drafts:
+                try:
+                    saved.append(
+                        self._put_draft(
+                            conn, draft, cid=cid, booking_date=booking_date, explicit_period=""
+                        )
+                    )
+                except ValueError as exc:
+                    found[draft.bill_id] = exc
+            if saved:
+                found.update(
+                    self._book_saved(conn, saved, cid=cid, booking_date=booking_date, actor=actor)
+                )
+        return found
+
+    def _put_draft(
+        self,
+        conn: sqlite3.Connection,
+        draft: PurchaseBillDraft,
+        *,
+        cid: str,
+        booking_date: date | None,
+        explicit_period: str,
+    ) -> _SavedDraft:
+        """Write one bill as it was read. The books are checked afterwards (_book_saved)."""
         now = _now_iso()
-        explicit_period = normalize_return_period(return_period)
         bill_id = draft.bill_id.strip() or _new_uuid_id("bill")
         normalized_draft = draft.model_copy(update={"bill_id": bill_id})
         norm_vendor_gstin = normalized_draft.vendor_gstin.strip().upper()
         norm_invoice_no = normalized_draft.invoice_no.strip()
 
-        with self._db._write_tx() as conn:
-            cid = self._db._resolve_company_id(conn, company_id)
-            fy_start = self._db._read_company_fy_start(conn, cid)
-            ref_date = normalized_draft.invoice_date or booking_date
-            bill_period = (
-                explicit_period
-                or date_to_return_period(ref_date)
-                or date_to_return_period(default_today_ist())
-            )
-            invoice_fy = (
-                date_to_indian_fy(ref_date, fy_start_month=fy_start)
-                or (return_period_to_fy(bill_period, fy_start_month=fy_start) if bill_period else "")
-            )
+        fy_start = self._db._read_company_fy_start(conn, cid)
+        ref_date = normalized_draft.invoice_date or booking_date
+        bill_period = (
+            explicit_period
+            or date_to_return_period(ref_date)
+            or date_to_return_period(default_today_ist())
+        )
+        invoice_fy = (
+            date_to_indian_fy(ref_date, fy_start_month=fy_start)
+            or (return_period_to_fy(bill_period, fy_start_month=fy_start) if bill_period else "")
+        )
 
-            existing = conn.execute(
-                "SELECT sort_order, company_id, draft_json, updated_at FROM purchase_bills WHERE bill_id = ?",
-                (bill_id,),
-            ).fetchone()
-            if existing is not None and str(existing["company_id"]) != cid:
-                owner_cid = str(existing["company_id"])
-                if is_sample_company(conn, owner_cid):
-                    # The sample company never blocks a real upload: re-label its copy.
-                    move_sample_bill_aside(conn, owner_cid, bill_id)
-                    existing = None
-                else:
-                    raise ValueError(f"Bill '{bill_id}' belongs to a different company.")
-            stored_received_on: date | None = None
-            if existing is not None:
-                stored_draft = _stored_draft(
-                    str(existing["draft_json"]), str(existing["updated_at"] or "")
-                )
-                stored_received_on = stored_draft.received_on
-                if stored_draft.credit_choice:
-                    merged_choices = dict(stored_draft.credit_choice)
-                    merged_choices.update(normalized_draft.credit_choice)
-                    normalized_draft = normalized_draft.model_copy(
-                        update={"credit_choice": merged_choices}
-                    )
-            resolved_received_on = (
-                stored_received_on
-                if stored_received_on is not None
-                else (normalized_draft.received_on or default_today_ist())
+        existing = conn.execute(
+            "SELECT sort_order, company_id, draft_json, updated_at FROM purchase_bills WHERE bill_id = ?",
+            (bill_id,),
+        ).fetchone()
+        if existing is not None and str(existing["company_id"]) != cid:
+            owner_cid = str(existing["company_id"])
+            if is_sample_company(conn, owner_cid):
+                # The sample company never blocks a real upload: re-label its copy.
+                move_sample_bill_aside(conn, owner_cid, bill_id)
+                existing = None
+            else:
+                raise ValueError(f"Bill '{bill_id}' belongs to a different company.")
+        stored_received_on: date | None = None
+        if existing is not None:
+            stored_draft = _stored_draft(
+                str(existing["draft_json"]), str(existing["updated_at"] or "")
             )
+            stored_received_on = stored_draft.received_on
+            if stored_draft.credit_choice:
+                merged_choices = dict(stored_draft.credit_choice)
+                merged_choices.update(normalized_draft.credit_choice)
+                normalized_draft = normalized_draft.model_copy(
+                    update={"credit_choice": merged_choices}
+                )
+        resolved_received_on = (
+            stored_received_on
+            if stored_received_on is not None
+            else (normalized_draft.received_on or default_today_ist())
+        )
+        normalized_draft = normalized_draft.model_copy(
+            update={"received_on": resolved_received_on}
+        )
+
+        profile = self._db._read_brand_profile(conn, company_id=cid)
+        if existing is None:
             normalized_draft = normalized_draft.model_copy(
-                update={"received_on": resolved_received_on}
+                update={
+                    "autopilot": profile.autonomy_mode is AutonomyMode.AUTOPILOT,
+                    "fx_rule": profile.fx_rule.value,
+                }
             )
 
-            # Smart Vendor Memory: automatically pre-fill new bills from last month's vendor rule
-            auto_approved_by_memory = False
-            if (
-                existing is None
-                and not normalized_draft.vendor_memory_id.strip()
-                and (normalized_draft.vendor_name.strip() or normalized_draft.vendor_gstin.strip())
-            ):
-                mem_rows = conn.execute(
-                    "SELECT * FROM vendor_memory WHERE company_id = ?",
-                    (cid,),
-                ).fetchall()
-                memories = [_row_to_vendor_memory(mr) for mr in mem_rows]
-                matched_mem, _reason = match_vendor_memory(
-                    normalized_draft.vendor_name,
-                    normalized_draft.vendor_gstin,
-                    memories,
+        number_is_taken = self.check_unique_vendor_invoice_conflict(
+            conn,
+            company_id=cid,
+            vendor_gstin=norm_vendor_gstin,
+            invoice_no=norm_invoice_no,
+            invoice_fy=invoice_fy,
+            exclude_bill_id=bill_id,
+            total_amount=normalized_draft.total_amount,
+        )
+
+        # Smart Vendor Memory: automatically pre-fill new bills from last month's vendor rule
+        auto_approved_by_memory = False
+        if (
+            existing is None
+            and not normalized_draft.vendor_memory_id.strip()
+            and (normalized_draft.vendor_name.strip() or normalized_draft.vendor_gstin.strip())
+        ):
+            mem_rows = conn.execute(
+                "SELECT * FROM vendor_memory WHERE company_id = ?",
+                (cid,),
+            ).fetchall()
+            memories = [_row_to_vendor_memory(mr) for mr in mem_rows]
+            matched_mem, _reason = match_vendor_memory(
+                normalized_draft.vendor_name,
+                normalized_draft.vendor_gstin,
+                memories,
+            )
+            if matched_mem is not None:
+                was_approved = normalized_draft.founder_approved
+                normalized_draft = apply_vendor_memory_to_draft(
+                    normalized_draft, matched_mem
                 )
-                if matched_mem is not None:
-                    was_approved = normalized_draft.founder_approved
-                    normalized_draft = apply_vendor_memory_to_draft(
-                        normalized_draft, matched_mem
+                auto_approved_by_memory = (not was_approved) and normalized_draft.founder_approved
+                if normalized_draft.vendor_memory_id:
+                    conn.execute(
+                        "UPDATE vendor_memory SET times_applied = times_applied + 1 WHERE memory_id = ? AND company_id = ?",
+                        (matched_mem.memory_id, cid),
                     )
-                    auto_approved_by_memory = (not was_approved) and normalized_draft.founder_approved
-                    if normalized_draft.vendor_memory_id:
-                        conn.execute(
-                            "UPDATE vendor_memory SET times_applied = times_applied + 1 WHERE memory_id = ? AND company_id = ?",
-                            (matched_mem.memory_id, cid),
-                        )
 
-            conflict_id = self.check_unique_vendor_invoice_conflict(
-                conn,
-                company_id=cid,
-                vendor_gstin=norm_vendor_gstin,
-                invoice_no=norm_invoice_no,
-                invoice_fy=invoice_fy,
-                exclude_bill_id=bill_id,
-            )
-            if conflict_id is not None:
-                raise ValueError(
-                    f"Duplicate bill: invoice '{norm_invoice_no}' from vendor GSTIN '{norm_vendor_gstin}' "
-                    f"in FY {invoice_fy} already exists (bill_id={conflict_id})."
-                )
-
-            profile = self._db._read_brand_profile(conn, company_id=cid)
-            sort_order = (
-                int(existing["sort_order"])
-                if existing is not None
-                else self._db._next_seq(conn, "purchase_bills", "sort_order")
-            )
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO purchase_bills (
-                        bill_id, sort_order, company_id, return_period, vendor_gstin, invoice_fy,
-                        draft_json, result_json, safe_end_state,
-                        posted_to_ledger, founder_approved, vendor_name, invoice_no,
-                        total_amount, taxable_value, cgst, sgst, igst,
-                        eligible_goods_itc, eligible_services_itc, blocked_itc, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(bill_id) DO UPDATE SET
-                        return_period = excluded.return_period,
-                        vendor_gstin = excluded.vendor_gstin,
-                        invoice_fy = excluded.invoice_fy,
-                        draft_json = excluded.draft_json,
-                        vendor_name = excluded.vendor_name,
-                        invoice_no = excluded.invoice_no,
-                        updated_at = excluded.updated_at
-                    """,
+        sort_order = (
+            int(existing["sort_order"])
+            if existing is not None
+            else self._db._next_seq(conn, "purchase_bills", "sort_order")
+        )
+        try:
+            conn.execute(
+                """
+                INSERT INTO purchase_bills (
+                    bill_id, sort_order, company_id, return_period, vendor_gstin, invoice_fy,
+                    draft_json, result_json, safe_end_state,
+                    posted_to_ledger, founder_approved, vendor_name, invoice_no,
+                    total_amount, taxable_value, cgst, sgst, igst,
+                    eligible_goods_itc, eligible_services_itc, blocked_itc, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(bill_id) DO UPDATE SET
+                    return_period = excluded.return_period,
+                    vendor_gstin = excluded.vendor_gstin,
+                    invoice_fy = excluded.invoice_fy,
+                    draft_json = excluded.draft_json,
+                    vendor_name = excluded.vendor_name,
+                    invoice_no = excluded.invoice_no,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    bill_id,
+                    sort_order,
+                    cid,
+                    bill_period,
+                    norm_vendor_gstin,
+                    invoice_fy,
+                    normalized_draft.model_dump_json(),
+                    "{}",
                     (
-                        bill_id,
-                        sort_order,
-                        cid,
-                        bill_period,
-                        norm_vendor_gstin,
-                        invoice_fy,
-                        normalized_draft.model_dump_json(),
-                        "{}",
-                        SafeEndState.NEEDS_REVIEW.value,
-                        0,
-                        1 if normalized_draft.founder_approved else 0,
-                        normalized_draft.vendor_name.strip(),
-                        norm_invoice_no,
-                        str(_q(normalized_draft.total_amount)),
-                        str(_q(normalized_draft.taxable_value)),
-                        str(_q(normalized_draft.cgst)),
-                        str(_q(normalized_draft.sgst)),
-                        str(_q(normalized_draft.igst)),
-                        "0.00",
-                        "0.00",
-                        "0.00",
-                        now,
-                    ),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise ValueError(
-                    f"Duplicate purchase bill constraint violated for '{norm_invoice_no}' ({norm_vendor_gstin}): {exc}"
-                ) from exc
-
-            drafts = self.reconcile_and_sync_bills(
-                conn,
-                company_id=cid,
-                profile=profile,
-                booking_date=booking_date,
-                now=now,
+                        SafeEndState.HARD_INTEGRITY_BLOCK
+                        if number_is_taken
+                        else SafeEndState.NEEDS_REVIEW
+                    ).value,
+                    0,
+                    1 if normalized_draft.founder_approved else 0,
+                    normalized_draft.vendor_name.strip(),
+                    norm_invoice_no,
+                    str(_q(normalized_draft.total_amount)),
+                    str(_q(normalized_draft.taxable_value)),
+                    str(_q(normalized_draft.cgst)),
+                    str(_q(normalized_draft.sgst)),
+                    str(_q(normalized_draft.igst)),
+                    "0.00",
+                    "0.00",
+                    "0.00",
+                    now,
+                ),
             )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(
+                f"Duplicate purchase bill constraint violated for '{norm_invoice_no}' ({norm_vendor_gstin}): {exc}"
+            ) from exc
+
+        return _SavedDraft(
+            bill_id=bill_id, period=bill_period, approved_by_memory=auto_approved_by_memory
+        )
+
+    def _book_saved(
+        self,
+        conn: sqlite3.Connection,
+        saved: Sequence[_SavedDraft],
+        *,
+        cid: str,
+        booking_date: date | None,
+        actor: str,
+    ) -> dict[str, PurchaseBillResult]:
+        """Check the books with the new bills in them, then say what happened to each."""
+        now = _now_iso()
+        profile = self._db._read_brand_profile(conn, company_id=cid)
+
+        def check_books() -> list[PurchaseBillDraft]:
+            return self.reconcile_and_sync_bills(
+                conn, company_id=cid, profile=profile, booking_date=booking_date, now=now
+            )
+
+        def result_of(bill_id: str) -> PurchaseBillResult:
+            row = conn.execute(
+                "SELECT result_json FROM purchase_bills WHERE bill_id = ?", (bill_id,)
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"Saved purchase bill row '{bill_id}' was not found.")
+            return PurchaseBillResult.model_validate_json(str(row["result_json"]))
+
+        drafts = check_books()
+        for period in dict.fromkeys(one.period for one in saved):
             refresh_gstr2b_check(
                 conn,
                 company_id=cid,
                 profile=profile,
                 drafts=drafts,
                 booking_date=booking_date,
-                return_period=bill_period,
+                return_period=period,
             )
-            row = conn.execute(
-                "SELECT result_json FROM purchase_bills WHERE bill_id = ?",
-                (bill_id,),
-            ).fetchone()
-            if row is None:
-                raise RuntimeError(f"Saved purchase bill row '{bill_id}' was not found.")
-            result = PurchaseBillResult.model_validate_json(str(row["result_json"]))
-            if auto_approved_by_memory and result.safe_end_state != SafeEndState.AUTO_VERIFIED:
-                normalized_draft = normalized_draft.model_copy(
-                    update={"founder_approved": False}
-                )
-                conn.execute(
-                    "UPDATE purchase_bills SET draft_json = ?, founder_approved = 0 WHERE bill_id = ?",
-                    (normalized_draft.model_dump_json(), bill_id),
-                )
-                self.reconcile_and_sync_bills(
-                    conn,
-                    company_id=cid,
-                    profile=profile,
-                    booking_date=booking_date,
-                    now=now,
-                )
-                row = conn.execute(
-                    "SELECT result_json FROM purchase_bills WHERE bill_id = ?",
-                    (bill_id,),
-                ).fetchone()
-                if row is not None:
-                    result = PurchaseBillResult.model_validate_json(str(row["result_json"]))
+        by_id = {draft.bill_id: draft for draft in drafts}
+        # What a remembered supplier approved still has to hold up. If not, you are asked.
+        taken_back = [
+            by_id[one.bill_id]
+            for one in saved
+            if one.approved_by_memory
+            and result_of(one.bill_id).safe_end_state != SafeEndState.AUTO_VERIFIED
+        ]
+        for draft in taken_back:
+            conn.execute(
+                "UPDATE purchase_bills SET draft_json = ?, founder_approved = 0 WHERE bill_id = ?",
+                (draft.model_copy(update={"founder_approved": False}).model_dump_json(), draft.bill_id),
+            )
+        if taken_back:
+            check_books()
+        results = {one.bill_id: result_of(one.bill_id) for one in saved}
+        for bill_id, result in results.items():
             self._db._insert_audit(
                 conn,
                 company_id=cid,
@@ -459,10 +572,7 @@ class BillsRepository:
                 ),
                 created_at=now,
             )
-        state = self._workspace.get_workspace_state(company_id=cid)
-        return result, state
-
-
+        return results
 
     def approve_or_update_bill(
         self,
@@ -490,7 +600,10 @@ class BillsRepository:
             )
             prev_period = str(row["return_period"] or "")
             prev_fy = str(row["invoice_fy"] or "")
-            updates: dict[str, Any] = {"founder_approved": req.founder_approved}
+            updates: dict[str, Any] = {
+                "founder_approved": req.founder_approved,
+                "held_by_founder": existing_draft.held_by_founder and not req.founder_approved,
+            }
 
             if req.vendor_name is not None:
                 clean_vendor = req.vendor_name.strip()
@@ -642,19 +755,15 @@ class BillsRepository:
                 bill_period = prev_period or date_to_return_period(req.booking_date)
                 invoice_fy = prev_fy or date_to_indian_fy(req.booking_date, fy_start_month=fy_start)
 
-            conflict_id = self.check_unique_vendor_invoice_conflict(
+            number_is_taken = self.check_unique_vendor_invoice_conflict(
                 conn,
                 company_id=cid,
                 vendor_gstin=norm_vendor_gstin,
                 invoice_no=norm_invoice_no,
                 invoice_fy=invoice_fy,
                 exclude_bill_id=target_id,
+                total_amount=updated_draft.total_amount,
             )
-            if conflict_id is not None:
-                raise ValueError(
-                    f"Duplicate bill: invoice '{norm_invoice_no}' from vendor GSTIN '{norm_vendor_gstin}' "
-                    f"in FY {invoice_fy} already exists (bill_id={conflict_id})."
-                )
 
             now = _now_iso()
             profile = self._db._read_brand_profile(conn, company_id=cid)
@@ -667,6 +776,8 @@ class BillsRepository:
                         invoice_no = ?,
                         return_period = ?,
                         invoice_fy = ?,
+                        safe_end_state = CASE WHEN ? THEN 'hard_integrity_block'
+                                              ELSE safe_end_state END,
                         updated_at = ?
                     WHERE bill_id = ? AND company_id = ?
                     """,
@@ -676,6 +787,7 @@ class BillsRepository:
                         norm_invoice_no,
                         bill_period,
                         invoice_fy,
+                        number_is_taken,
                         now,
                         target_id,
                         cid,
@@ -708,7 +820,7 @@ class BillsRepository:
             if res_row is None:
                 raise RuntimeError(f"Updated purchase bill row '{target_id}' was not found.")
             result = PurchaseBillResult.model_validate_json(str(res_row["result_json"]))
-            if should_learn_from_bill(updated_draft, result):
+            if req.founder_approved and should_learn_from_bill(updated_draft, result):
                 mem_rows = conn.execute(
                     "SELECT * FROM vendor_memory WHERE company_id = ?", (cid,)
                 ).fetchall()
@@ -823,6 +935,97 @@ class BillsRepository:
         return True, self._workspace.get_workspace_state(company_id=resolved_cid)
 
 
+
+    def finish_waiting_bills(
+        self, *, company_id: str | None = None, actor: str = "founder"
+    ) -> int:
+        """Let Autopilot settle the bills that were waiting when it was switched on."""
+        now = _now_iso()
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            profile = self._db._read_brand_profile(conn, company_id=cid)
+            rows = conn.execute(
+                """
+                SELECT draft_json, updated_at FROM purchase_bills
+                WHERE company_id = ? AND safe_end_state = 'needs_review'
+                """,
+                (cid,),
+            ).fetchall()
+            saved = [_stored_draft(str(r["draft_json"]), str(r["updated_at"] or "")) for r in rows]
+            waiting = [
+                draft for draft in saved if not (draft.founder_approved or draft.held_by_founder)
+            ]
+            for draft in waiting:
+                conn.execute(
+                    "UPDATE purchase_bills SET draft_json = ? WHERE bill_id = ? AND company_id = ?",
+                    (
+                        draft.model_copy(
+                            update={"autopilot": True, "fx_rule": profile.fx_rule.value}
+                        ).model_dump_json(),
+                        draft.bill_id,
+                        cid,
+                    ),
+                )
+            if waiting:
+                drafts = self.reconcile_and_sync_bills(
+                    conn, company_id=cid, profile=profile, now=now
+                )
+                refresh_gstr2b_check(conn, company_id=cid, profile=profile, drafts=drafts)
+            return len(waiting)
+
+    def undo_booked_bill(
+        self,
+        bill_id: str,
+        *,
+        company_id: str | None = None,
+        actor: str = "founder",
+    ) -> tuple[PurchaseBillResult | None, WorkspaceStateResponse]:
+        """Take a bill out of the books and back to To-Do. Lemon never books it again by itself."""
+        now = _now_iso()
+        with self._db._write_tx() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            row = conn.execute(
+                """
+                SELECT draft_json, updated_at, return_period FROM purchase_bills
+                WHERE bill_id = ? AND company_id = ?
+                """,
+                (bill_id.strip(), cid),
+            ).fetchone()
+            if row is None:
+                return None, self._workspace.read_workspace_state_conn(conn, company_id=cid)
+            draft = _stored_draft(str(row["draft_json"]), str(row["updated_at"] or ""))
+            draft = draft.model_copy(update={"founder_approved": False, "held_by_founder": True})
+            conn.execute(
+                "UPDATE purchase_bills SET draft_json = ? WHERE bill_id = ? AND company_id = ?",
+                (draft.model_dump_json(), bill_id.strip(), cid),
+            )
+            profile = self._db._read_brand_profile(conn, company_id=cid)
+            drafts = self.reconcile_and_sync_bills(conn, company_id=cid, profile=profile, now=now)
+            refresh_gstr2b_check(
+                conn,
+                company_id=cid,
+                profile=profile,
+                drafts=drafts,
+                return_period=str(row["return_period"] or ""),
+            )
+            saved = conn.execute(
+                "SELECT result_json FROM purchase_bills WHERE bill_id = ?", (bill_id.strip(),)
+            ).fetchone()
+            result = PurchaseBillResult.model_validate_json(str(saved["result_json"]))
+            self._db._insert_audit(
+                conn,
+                company_id=cid,
+                entity_type="purchase_bill",
+                entity_id=bill_id.strip(),
+                action="bill_undone",
+                actor=actor,
+                detail=(
+                    f"{result.vendor_name or 'Unknown supplier'}, "
+                    f"{format_inr(result.total_amount)}. Taken out of the books by you."
+                ),
+                created_at=now,
+            )
+        return result, self._workspace.get_workspace_state(company_id=cid)
 
     def set_bill_credit_choice(
         self,
@@ -1149,9 +1352,14 @@ class BillsRepository:
         invoice_no: str,
         vendor_name: str = "",
         invoice_fy: str = "",
+        total_amount: Decimal | None = None,
         company_id: str | None = None,
     ) -> str | None:
-        """Detect cross-inbox CC duplicates by matching Vendor GSTIN (or foreign vendor name) + Invoice No (+ FY)."""
+        """Detect cross-inbox CC duplicates by matching Vendor GSTIN (or foreign vendor name) + Invoice No (+ FY).
+
+        With an amount, only a bill of that amount counts. The same number with another amount is
+        not a copy: it is saved and stopped, so you see it.
+        """
         inv = invoice_no.strip().upper()
         if not inv:
             return None
@@ -1169,6 +1377,8 @@ class BillsRepository:
                 continue
             draft = PurchaseBillDraft.model_validate_json(str(row["draft_json"]))
             if draft.invoice_no.strip().upper() != inv:
+                continue
+            if total_amount is not None and not is_same_amount(draft.total_amount, total_amount):
                 continue
             d_gstin = draft.vendor_gstin.strip().upper()
             if gstin and d_gstin == gstin:

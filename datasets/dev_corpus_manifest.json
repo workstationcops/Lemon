@@ -1086,6 +1086,18 @@
           "SEC_144_AUDITOR_INDEPENDENCE_VIOLATION"
         ]
       }
+    },
+    {
+      "case_id": "f04_messy_folder_no_red_errors_nothing_counted_twice",
+      "kind": "whole_month",
+      "expected_end_state": "auto_verified",
+      "payload": {"run": "messy_folder"}
+    },
+    {
+      "case_id": "f04_18_emails_two_months_no_repeated_questions",
+      "kind": "whole_month",
+      "expected_end_state": "auto_verified",
+      "payload": {"run": "email_month"}
     }
   ]
 }

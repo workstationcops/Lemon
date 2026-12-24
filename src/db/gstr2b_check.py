@@ -379,17 +379,18 @@ def act_on_gstr2b_near_match(
                 f"Could not find saved purchase bill '{target_books_inv}' for supplier {gstin_u}."
             )
 
-        conflict_id = bills_repo.check_unique_vendor_invoice_conflict(
+        number_is_taken = bills_repo.check_unique_vendor_invoice_conflict(
             conn,
             company_id=cid,
             vendor_gstin=gstin_u,
             invoice_no=target_2b_inv,
             invoice_fy=matched_fy,
             exclude_bill_id=matched_draft.bill_id,
+            total_amount=matched_draft.total_amount,
         )
-        if conflict_id is not None:
+        if number_is_taken:
             raise ValueError(
-                f"Another saved bill ({conflict_id}) already uses invoice number '{target_2b_inv}' for {gstin_u}."
+                f"Another saved bill already uses invoice number '{target_2b_inv}' for {gstin_u}."
             )
 
         updated_draft = matched_draft.model_copy(

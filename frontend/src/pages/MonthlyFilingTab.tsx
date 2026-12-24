@@ -62,7 +62,7 @@ interface MonthlyFilingTabProps {
   requestedStep?: number | null;
   onClearRequestedStep?: () => void;
   onJumpToNav: (dest: NavDestination) => void;
-  onDropFiles: (files: File[]) => void;
+  onAddFiles: () => void;
   onMutated: () => Promise<void>;
 }
 
@@ -179,11 +179,10 @@ export function MonthlyFilingTab({
   requestedStep,
   onClearRequestedStep,
   onJumpToNav,
-  onDropFiles,
+  onAddFiles,
   onMutated,
 }: MonthlyFilingTabProps) {
   const showToast = useToast();
-  const fileRef = useRef<HTMLInputElement | null>(null);
   const periodRef = useRef(activeReturnPeriod);
   periodRef.current = activeReturnPeriod;
   const pendingAutoPrepareRef = useRef(false);
@@ -690,20 +689,6 @@ export function MonthlyFilingTab({
 
   return (
     <VStack gap={5} maxWidth={800}>
-      <input
-        ref={fileRef}
-        type="file"
-        multiple
-        accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.xlsx,.xls,.json"
-        hidden
-        onChange={(e) => {
-          const list = e.target.files ? Array.from(e.target.files) : [];
-          if (list.length > 0) {
-            onDropFiles(list);
-          }
-          e.target.value = '';
-        }}
-      />
       <VStack gap={1}>
         <Heading level={2}>GST return for {monthLabel}</Heading>
         <Text color="secondary">
@@ -792,9 +777,9 @@ export function MonthlyFilingTab({
                 )}
                 {month && !hasSales && (
                   <Button
-                    label="Upload sales or bills"
+                    label="Add files"
                     variant="secondary"
-                    onClick={() => fileRef.current?.click()}
+                    onClick={onAddFiles}
                   />
                 )}
                 <Button
@@ -835,10 +820,10 @@ export function MonthlyFilingTab({
                   title={`Add your GST credit file (GSTR-2B) for ${monthLabel}. Without it Lemon claims no credit from Indian suppliers.`}
                   endContent={
                     <Button
-                      label="Upload GST credit file"
+                      label="Add files"
                       variant="secondary"
                       size="sm"
-                      onClick={() => fileRef.current?.click()}
+                      onClick={onAddFiles}
                     />
                   }
                 />
@@ -1015,9 +1000,9 @@ export function MonthlyFilingTab({
               )}
               <HStack gap={2} wrap="wrap">
                 <Button
-                  label="Upload more bills"
+                  label="Add files"
                   variant="secondary"
-                  onClick={() => fileRef.current?.click()}
+                  onClick={onAddFiles}
                 />
                 <Button
                   label="Continue to return & CA export"

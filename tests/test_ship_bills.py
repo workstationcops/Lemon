@@ -221,7 +221,7 @@ class TestShipBillsCore(unittest.TestCase):
     def test_07_gst_without_vendor_gstin_and_founder_choice_no_credit(self) -> None:
         draft = base_draft(vendor_gstin="", founder_approved=True)
         res = verify(draft)
-        self.assertEqual(res.safe_end_state, SafeEndState.NEEDS_REVIEW)
+        self.assertEqual(res.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
         self.assertIn(
             "GST_CHARGED_WITHOUT_VENDOR_GSTIN",
             {e.code for e in res.exceptions},

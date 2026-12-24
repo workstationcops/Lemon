@@ -15,7 +15,7 @@ from src.api.deps import set_workspace_store
 from src.api.main import app
 from src.db.store import WorkspaceStore
 from src.engine.gst import compute_gstin_checksum_char
-from src.engine.tds_saved_bills import unlogged_bills
+from src.engine.tds_saved_bills import _guess_section, unlogged_bills
 from src.schema import BrandProfileUpdateRequest, PurchaseBillDraft
 
 
@@ -28,7 +28,7 @@ COURIER = _gstin("27", "AABCD4444N")
 TODAY = date(2026, 12, 24)
 
 
-class TDSSavedBillsTests(unittest.TestCase):
+class _TDSCase(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -85,6 +85,8 @@ class TDSSavedBillsTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200, resp.text)
         return resp.json()
 
+
+class TDSSavedBillsTests(_TDSCase):
     def test_saved_bills_count_before_paying(self) -> None:
         self._four_courier_bills()
         found = self._check()
@@ -215,6 +217,122 @@ class TDSSavedBillsTests(unittest.TestCase):
         self.assertEqual(self._check()["saved_bill_count"], 0)
         view = self.client.get("/api/v1/tds/overview", params={"financial_year": "2025-26"}).json()
         self.assertEqual(len(view["vendor_rows"]), 1)
+
+
+
+class TDSWithoutLoggingTests(_TDSCase):
+    """The total comes from the saved bills, and a payment is never counted twice."""
+
+    def _overview(self) -> dict:
+        view = self.client.get("/api/v1/tds/overview").json()
+        # Every download says the same as the screen.
+        challan = self.client.get("/api/v1/tds/export/challan-281?format=json").json()
+        self.assertEqual(
+            Decimal(challan["totals"]["total_tds_payable_inr"]),
+            Decimal(view["total_tds_payable_inr"]),
+        )
+        return view
+
+    def _total(self) -> Decimal:
+        return Decimal(self._overview()["total_tds_payable_inr"])
+
+    def _log(self, invoice: str, taxable: str, day: str, **over: object) -> str:
+        body = {
+            "vendor_name": "Delhi Courier Agency Pvt Ltd",
+            "vendor_gstin": COURIER,
+            "section": "194C",
+            "invoice_no": invoice,
+            "invoice_date": day,
+            "invoice_taxable_inr": taxable,
+            **over,
+        }
+        resp = self.client.post("/api/v1/tds/register/entries", headers=self.headers, json=body)
+        return str(resp.json()["entry"]["entry_id"])
+
+    def test_saved_bills_alone_give_the_total(self) -> None:
+        self._save("Delhi Courier Agency Pvt Ltd", "D-1", date(2026, 12, 5), "40000.00")
+        view = self._overview()
+        self.assertEqual(Decimal(view["total_tds_payable_inr"]), Decimal("800.00"))
+        self.assertEqual(view["entries"], [])
+        self.assertEqual([line["invoice_no"] for line in view["bill_entries"]], ["D-1"])
+
+    def test_logging_the_same_bill_changes_nothing(self) -> None:
+        self._save("Delhi Courier Agency Pvt Ltd", "D-1", date(2026, 12, 5), "40000.00")
+        entry = self._log("D-1", "40000.00", "2026-12-05")
+        view = self._overview()
+        self.assertEqual(Decimal(view["total_tds_payable_inr"]), Decimal("800.00"))
+        self.assertEqual((len(view["entries"]), view["bill_entries"]), (1, []))
+        # Removing the hand-made entry brings the bill's own line back.
+        self.client.request(
+            "DELETE", f"/api/v1/tds/register/entries/{entry}", headers=self.headers
+        )
+        self.assertEqual(self._total(), Decimal("800.00"))
+
+    def test_logged_payment_without_a_bill_is_kept_and_counts_toward_the_limit(self) -> None:
+        self._log("X-1", "90000.00", "2026-11-05")
+        self.assertEqual(self._total(), Decimal("1800.00"))
+        self._save("Delhi Courier Agency Pvt Ltd", "D-2", date(2026, 12, 5), "20000.00")
+        # 20,000 alone is under every limit. With the 90,000 before it the year is over 1,00,000.
+        self.assertEqual(self._total(), Decimal("2200.00"))
+
+    def test_saved_bills_before_a_logged_payment_push_it_over_the_limit(self) -> None:
+        for month in (9, 10, 11):
+            self._save("Delhi Courier Agency Pvt Ltd", f"D-{month}", date(2026, month, 5), "28000")
+        self._log("X-1", "28000.00", "2026-12-05")
+        # 1,12,000 in the year at 2%, although no single payment needed TDS.
+        self.assertEqual(self._total(), Decimal("2240.00"))
+        self.assertEqual(len(self.store.list_tds_entries()), 1)
+
+    def test_edit_and_undo_change_the_total_at_once(self) -> None:
+        self._save(
+            "Delhi Courier Agency Pvt Ltd", "D-1", date(2026, 12, 5), "40000.00", bill_id="D-1"
+        )
+        self.assertEqual(self._total(), Decimal("800.00"))
+        self.store.undo_booked_bill("D-1")
+        self.assertEqual(self._total(), Decimal("0.00"))
+
+    def test_goods_foreign_software_and_gateways_add_no_amount(self) -> None:
+        self._save(
+            "Pooja Fabrics", "F-1", date(2026, 12, 3), "900000.00",
+            gstin=_gstin("27", "AABCP5555P"), description="Cotton fabric", hsn_or_sac="520811",
+        )  # fmt: skip
+        self._save(
+            "Shopify International", "S-1", date(2026, 12, 4), "100000.00", gstin="",
+            cgst=Decimal("0"), sgst=Decimal("0"), total_amount=Decimal("100000.00"),
+            currency="USD", usd_amount=Decimal("1000.00"), fx_rate=Decimal("100.00"),
+            description="Subscription",
+        )  # fmt: skip
+        self._save(
+            "Razorpay Software Private Limited", "RZ-1", date(2026, 12, 5), "60000.00",
+            gstin=_gstin("29", "AAGCR4375J"), place_of_supply="29", hsn_or_sac="997159",
+            cgst=Decimal("0"), sgst=Decimal("0"), igst=Decimal("10800.00"),
+            total_amount=Decimal("70800.00"), description="Payment gateway fees",
+        )  # fmt: skip
+        view = self._overview()
+        self.assertEqual(Decimal(view["total_tds_payable_inr"]), Decimal("0.00"))
+        self.assertEqual(
+            {line["kind"]: line["vendor_names"] for line in view["ca_checks"]},
+            {
+                "foreign": ["Shopify International"],
+                "gateway": ["Razorpay Software Private Limited"],
+            },
+        )
+
+    def test_the_code_on_the_bill_and_whole_words_decide_the_type(self) -> None:
+        def section(**fields: object) -> str:
+            draft = PurchaseBillDraft(vendor_gstin=COURIER, **fields)  # type: ignore[arg-type]
+            found, _, doubt = _guess_section(draft, None)
+            return doubt or (found.value if found else "")
+
+        for wanted, fields in (
+            ("194I_LAND", {"vendor_name": "Apex Properties", "hsn_or_sac": "997212"}),
+            ("194J_PROF", {"vendor_name": "Mehta & Co", "hsn_or_sac": "998221"}),
+            ("194C", {"vendor_name": "Bigfoot Retail", "hsn_or_sac": "996812"}),
+            ("unsure", {"vendor_name": "Current Metal Works", "description": "Polishing"}),
+            ("unsure", {"vendor_name": "Studio Prism", "description": "Photo shoot"}),
+        ):
+            with self.subTest(fields=fields):
+                self.assertEqual(section(**fields), wanted)
 
 
 if __name__ == "__main__":

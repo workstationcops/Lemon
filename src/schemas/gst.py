@@ -599,6 +599,7 @@ class GSPOutwardSupplyLine(BaseModel):
     inv_typ: str = "R"  # "R", "SEWP", "SEWOP", "DE", "CBW"
     orig_doc_no: str = ""
     cdnur_typ: str = ""  # "B2CL", "EXPWP", "EXPWOP"
+    order_id: str = ""  # the marketplace's order number, to find one sale or return in two files
 
 
 class SalesReconSummary(BaseModel):

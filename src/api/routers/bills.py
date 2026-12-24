@@ -5,8 +5,10 @@ import base64
 import binascii
 import hashlib
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -19,6 +21,7 @@ from src.ai.bill_decisions import (
     apply_tax_classification_to_draft,
     classify_draft_tax_with_decisions,
 )
+from src.ingest.document_screen import BillScreeningDecision
 from src.ai.bill_extractor import (
     extract_and_screen_purchase_bill,
     extract_bill_fields_from_text,
@@ -46,6 +49,7 @@ from src.ingest.purchase_bills import (
 )
 from src.schemas.gmail import MailFetchOptions
 from src.schema import (
+    AutonomyMode,
     default_return_period,
     default_today_ist,
     GmailConnectRequest,
@@ -395,6 +399,114 @@ def extract_purchase_bill_endpoint(payload: PurchaseBillExtractRequest) -> JSONR
     return _safe_response(result)
 
 
+def uploaded_bill_id(raw_bytes: bytes) -> str:
+    """The same file always gets the same number, so adding it again never makes a second bill."""
+    return f"UP-{hashlib.sha256(raw_bytes).hexdigest()[:8].upper()}"
+
+
+class BillNotReadError(ValueError):
+    """The file is not a bill Lemon can use. str(exc) says why in plain English."""
+
+
+def read_once(
+    raw_bytes: bytes,
+    read: Callable[[], tuple[PurchaseBillDraft, BillScreeningDecision]],
+    *,
+    bill_id: str,
+    brand_name: str,
+    brand_gstin: str,
+    how: str,
+) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
+    """Read a bill with paid help at most once. The same file again uses the saved answer.
+
+    The answer depends on whose company it is and on how the file came in, so both are part of
+    what it is saved under.
+    """
+    known = hashlib.sha256(raw_bytes)
+    known.update(f"|{how}|{brand_gstin.strip().upper()}|{brand_name.strip().lower()}".encode())
+    key = known.hexdigest()
+    readings = get_workspace_store().automation
+    found = readings.find_reading(key)
+    if found is not None:
+        draft, screening = found
+        return (
+            draft.model_copy(update={"bill_id": bill_id or draft.bill_id, "ai_cost_inr": ZERO}),
+            BillScreeningDecision(
+                **{
+                    **screening,
+                    "warnings": tuple(screening["warnings"]),
+                    "gatekeeper_cost_inr": ZERO,
+                }
+            ),
+        )
+    draft, decision = read()
+    cost = max(draft.ai_cost_inr, decision.gatekeeper_cost_inr)
+    if cost > ZERO and not was_not_read(draft):
+        readings.save_reading(
+            key, draft, {k: v for k, v in asdict(decision).items() if k != "gatekeeper_cost_inr"}, cost_inr=cost
+        )
+    return draft, decision
+
+
+def read_bill_file(
+    raw_bytes: bytes,
+    *,
+    filename: str,
+    mime_type: str,
+    brand_name: str,
+    brand_gstin: str,
+    bill_id: str = "",
+) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
+    """Read one bill file into a draft. Every way of adding a file goes through here."""
+    raw_text = ""
+    file_bytes: bytes | None = raw_bytes
+    source = PurchaseBillSource.WHATSAPP_PHOTO
+    if mime_type == "text/plain":
+        raw_text = raw_bytes.decode("utf-8", errors="replace")
+        file_bytes = None
+        source = PurchaseBillSource.TEXT_PASTE
+    elif mime_type == "application/pdf":
+        source = PurchaseBillSource.PDF_DIGITAL
+        raw_text, _, is_encrypted = inspect_pdf_bytes(raw_bytes)
+        if is_encrypted:
+            raise BillNotReadError(
+                "This PDF is password-protected (common for bank or credit card statements). "
+                "Unlock it first or upload an unprotected GST invoice PDF."
+            )
+    draft, decision = read_once(
+        raw_bytes,
+        lambda: extract_and_screen_purchase_bill(
+            raw_text=raw_text,
+            file_bytes=file_bytes,
+            mime_type=mime_type,
+            filename=filename,
+            source=source,
+            bill_id=bill_id,
+            brand_name=brand_name,
+            brand_gstin=brand_gstin,
+            is_encrypted=False,
+            founder_chose_file=True,
+        ),
+        bill_id=bill_id,
+        brand_name=brand_name,
+        brand_gstin=brand_gstin,
+        how="added",
+    )
+    if not decision.is_relevant_gst_invoice or draft.extractor_mode in {
+        "screened_out",
+        "decisions_screened_out",
+    }:
+        raise BillNotReadError(
+            decision.skip_reason
+            or "This document is not a valid GST purchase invoice for your company."
+        )
+    draft = with_live_rupee_rate(draft)
+    draft = _classify_draft_before_booking(
+        draft, raw_text=raw_text, brand_name=brand_name, brand_gstin=brand_gstin
+    )
+    return draft, decision
+
+
 @router.post("/api/v1/bills/upload")
 async def upload_purchase_bill_endpoint(
     file: Annotated[UploadFile, File()],
@@ -418,60 +530,21 @@ async def upload_purchase_bill_endpoint(
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         return _bill_upload_error("Uploaded file exceeds 10 MB maximum size.")
 
-    raw_text = ""
-    file_bytes: bytes | None = raw_bytes
-    source = PurchaseBillSource.WHATSAPP_PHOTO
-    is_encrypted = False
-
-    if mime_type == "text/plain":
-        raw_text = raw_bytes.decode("utf-8", errors="replace")
-        file_bytes = None
-        source = PurchaseBillSource.TEXT_PASTE
-    elif mime_type == "application/pdf":
-        source = PurchaseBillSource.PDF_DIGITAL
-        raw_text, _, is_encrypted = inspect_pdf_bytes(raw_bytes)
-        if is_encrypted:
-            return _bill_upload_error(
-                "This PDF is password-protected (common for bank or credit card statements). "
-                "Unlock it first or upload an unprotected GST invoice PDF."
-            )
-
     store = get_workspace_store() if save_to_workspace else None
     profile = store.get_brand_profile() if store is not None else None
     resolved_brand_gstin = brand_gstin.strip() or (profile.brand_gstin if profile else "")
     resolved_brand_state = brand_state.strip() or (profile.brand_state if profile else "MH") or "MH"
-    resolved_brand_name = profile.brand_name if profile else ""
-
-    doc_sha = hashlib.sha256(raw_bytes).hexdigest()
-    target_bill_id = f"UP-{doc_sha[:8].upper()}" if save_to_workspace else ""
-
-    draft, decision = extract_and_screen_purchase_bill(
-        raw_text=raw_text,
-        file_bytes=file_bytes,
-        mime_type=mime_type,
-        filename=filename,
-        source=source,
-        bill_id=target_bill_id,
-        brand_name=resolved_brand_name,
-        brand_gstin=resolved_brand_gstin,
-        is_encrypted=is_encrypted,
-        founder_chose_file=True,
-    )
-    if not decision.is_relevant_gst_invoice or draft.extractor_mode in {
-        "screened_out",
-        "decisions_screened_out",
-    }:
-        return _bill_upload_error(
-            decision.skip_reason or "This document is not a valid GST purchase invoice for your company."
+    try:
+        draft, decision = read_bill_file(
+            raw_bytes,
+            filename=filename,
+            mime_type=mime_type,
+            brand_name=profile.brand_name if profile else "",
+            brand_gstin=resolved_brand_gstin,
+            bill_id=uploaded_bill_id(raw_bytes) if save_to_workspace else "",
         )
-
-    draft = with_live_rupee_rate(draft)
-    draft = _classify_draft_before_booking(
-        draft,
-        raw_text=raw_text,
-        brand_name=resolved_brand_name,
-        brand_gstin=resolved_brand_gstin,
-    )
+    except BillNotReadError as exc:
+        return _bill_upload_error(str(exc))
 
     if save_to_workspace and store is not None:
         result, _ = store.save_purchase_bill(draft, booking_date=default_today_ist(), actor="founder")
@@ -497,7 +570,10 @@ async def upload_purchase_bill_endpoint(
     ):
         merged_warnings = tuple(dict.fromkeys((*result.warnings, *decision.warnings)))
         summary = result.plain_english_summary
-        if "PROMPT_INJECTION_SUSPECTED" in decision.warnings:
+        if (
+            "PROMPT_INJECTION_SUSPECTED" in decision.warnings
+            and result.safe_end_state is SafeEndState.NEEDS_REVIEW
+        ):
             summary = (
                 f"{summary} Prompt-injection suspected — held safely for human review."
             )
@@ -996,7 +1072,7 @@ def _run_gmail_sync(
     not_read_count = 0
     items: list[GmailSyncedItem] = []
     imported_drafts: list[PurchaseBillDraft] = []
-    seen_invoice_keys: dict[tuple[str, str], str] = {}
+    seen_invoice_keys: dict[tuple[str, str, Decimal], str] = {}
     duplicate_skipped = 0
     cross_inbox_duplicates = 0
     unsupported_skipped = len(skipped_unsupported)
@@ -1038,6 +1114,51 @@ def _run_gmail_sync(
                 invoice_no=draft.invoice_no if draft else "",
                 total_amount=draft.total_amount if draft else ZERO,
                 plain_english_note=note,
+            )
+        )
+
+    def _already_saved(
+        att: FetchedGmailAttachment, saved_as: str, draft: PurchaseBillDraft | None = None
+    ) -> None:
+        """The same bill came in before, from another inbox or as a file."""
+        nonlocal duplicate_skipped, cross_inbox_duplicates
+        duplicate_skipped += 1
+        cross_inbox_duplicates += 1
+        what = f"Invoice {draft.invoice_no}" if draft and draft.invoice_no else "This bill"
+        if not payload.demo_mode:
+            _emit_step(
+                f"att_{att.gmail_message_id}_{att.filename}",
+                "skipped",
+                f"Left out {att.filename}",
+                f"{what} is already saved",
+            )
+        if payload.save_to_workspace:
+            store.record_gmail_synced_attachment(
+                gmail_message_id=att.gmail_message_id,
+                gmail_attachment_id=att.gmail_attachment_id,
+                sender=att.sender,
+                subject=att.subject,
+                filename=att.filename,
+                bill_id=saved_as,
+                account_id=att.account_id,
+                actor=connector_actor,
+            )
+        items.append(
+            GmailSyncedItem(
+                gmail_message_id=att.gmail_message_id,
+                gmail_attachment_id=att.gmail_attachment_id,
+                account_label=att.account_label,
+                sender=att.sender,
+                subject=att.subject,
+                received_at=att.received_at,
+                filename=att.filename,
+                bill_id=saved_as,
+                status="skipped_duplicate",
+                safe_end_state=SafeEndState.AUTO_VERIFIED,
+                vendor_name=draft.vendor_name if draft else "",
+                invoice_no=draft.invoice_no if draft else "",
+                total_amount=draft.total_amount if draft else ZERO,
+                plain_english_note=f"{what} is already saved, so it was not added again.",
             )
         )
 
@@ -1128,6 +1249,12 @@ def _run_gmail_sync(
                 )
                 continue
 
+        if payload.save_to_workspace and not payload.demo_mode:
+            same_file = store.find_existing_bill_by_sha256(content_sha256)
+            if same_file:
+                _already_saved(att, same_file)  # before anything is paid for reading it
+                continue
+
         raw_text = ""
         file_bytes: bytes | None = att.file_bytes
         is_encrypted = False
@@ -1184,7 +1311,8 @@ def _run_gmail_sync(
                 f"Checking {att.filename}",
                 f"Is this a GST bill for {profile.brand_name or 'your company'}?",
             )
-            draft, decision = extract_and_screen_purchase_bill(
+            read_now = partial(
+                extract_and_screen_purchase_bill,
                 raw_text=raw_text,
                 file_bytes=file_bytes,
                 mime_type=att.mime_type,
@@ -1197,6 +1325,14 @@ def _run_gmail_sync(
                 sender=att.sender,
                 is_encrypted=is_encrypted,
                 gateway=gw,
+            )
+            draft, decision = read_once(
+                att.file_bytes,
+                read_now,
+                bill_id=bill_id,
+                brand_name=profile.brand_name,
+                brand_gstin=brand_gstin,
+                how=f"mail|{att.sender}|{att.subject}",
             )
             decision_warnings = (
                 decision.warnings
@@ -1295,58 +1431,19 @@ def _run_gmail_sync(
         # Cross-inbox duplicate protection: vendor GSTIN (or vendor name) + invoice number
         inv_norm = draft.invoice_no.strip().upper()
         vendor_key = draft.vendor_gstin.strip().upper() or draft.vendor_name.strip().lower()
-        inv_key = (vendor_key, inv_norm) if inv_norm else None
+        # The amount is part of it: the same number with another amount is saved and stopped.
+        inv_key = (vendor_key, inv_norm, abs(draft.total_amount)) if inv_norm else None
         existing_inv_bill = seen_invoice_keys.get(inv_key) if inv_key else None
         if existing_inv_bill is None and payload.save_to_workspace and inv_norm:
             existing_inv_bill = store.find_existing_bill_by_vendor_invoice(
                 vendor_gstin=draft.vendor_gstin,
                 invoice_no=draft.invoice_no,
                 vendor_name=draft.vendor_name,
+                total_amount=draft.total_amount,
             )
-        if existing_inv_bill is None and payload.save_to_workspace and not payload.demo_mode:
-            existing_inv_bill = store.find_existing_bill_by_sha256(content_sha256)
 
         if existing_inv_bill:
-            duplicate_skipped += 1
-            cross_inbox_duplicates += 1
-            if not payload.demo_mode:
-                _emit_step(
-                    f"att_{bill_id}",
-                    "skipped",
-                    f"Left out {att.filename}",
-                    f"Invoice {draft.invoice_no} is already saved",
-                )
-            if payload.save_to_workspace:
-                store.record_gmail_synced_attachment(
-                    gmail_message_id=att.gmail_message_id,
-                    gmail_attachment_id=att.gmail_attachment_id,
-                    sender=att.sender,
-                    subject=att.subject,
-                    filename=att.filename,
-                    bill_id=existing_inv_bill,
-                    account_id=att.account_id,
-                    actor=connector_actor,
-                )
-            items.append(
-                GmailSyncedItem(
-                    gmail_message_id=att.gmail_message_id,
-                    gmail_attachment_id=att.gmail_attachment_id,
-                    account_label=att.account_label,
-                    sender=att.sender,
-                    subject=att.subject,
-                    received_at=att.received_at,
-                    filename=att.filename,
-                    bill_id=existing_inv_bill,
-                    status="skipped_duplicate",
-                    safe_end_state=SafeEndState.AUTO_VERIFIED,
-                    vendor_name=draft.vendor_name,
-                    invoice_no=draft.invoice_no,
-                    total_amount=draft.total_amount,
-                    plain_english_note=(
-                        f"Invoice {draft.invoice_no} is already saved, so it was not added again."
-                    ),
-                )
-            )
+            _already_saved(att, existing_inv_bill, draft)
             continue
 
         draft = _classify_draft_before_booking(
@@ -1356,12 +1453,24 @@ def _run_gmail_sync(
             brand_gstin=brand_gstin,
             gateway=gw,
         )
-        result = verify_and_book_purchase_bill(
-            draft,
-            brand_state=brand_state,
-            brand_gstin=brand_gstin,
-            booking_date=booking_dt,
+        draft = draft.model_copy(
+            update={
+                "autopilot": profile.autonomy_mode is AutonomyMode.AUTOPILOT,
+                "fx_rule": profile.fx_rule.value,
+            }
         )
+        if payload.save_to_workspace:
+            # The saved answer counts: it knows your choices in Setup and your suppliers.
+            result, _ = store.save_purchase_bill(
+                draft, booking_date=booking_dt, actor=connector_actor
+            )
+        else:
+            result = verify_and_book_purchase_bill(
+                draft,
+                brand_state=brand_state,
+                brand_gstin=brand_gstin,
+                booking_date=booking_dt,
+            )
         if result.safe_end_state == SafeEndState.AUTO_VERIFIED:
             auto_verified_count += 1
         elif result.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
@@ -1373,7 +1482,6 @@ def _run_gmail_sync(
             seen_invoice_keys[inv_key] = draft.bill_id
 
         if payload.save_to_workspace:
-            store.save_purchase_bill(draft, booking_date=booking_dt, actor=connector_actor)
             store.save_bill_document(
                 draft.bill_id,
                 filename=att.filename,
@@ -1401,7 +1509,10 @@ def _run_gmail_sync(
 
         imported_drafts.append(draft)
         item_note = result.plain_english_summary
-        if "PROMPT_INJECTION_SUSPECTED" in decision_warnings:
+        if (
+            "PROMPT_INJECTION_SUSPECTED" in decision_warnings
+            and result.safe_end_state is SafeEndState.NEEDS_REVIEW
+        ):
             item_note = f"{item_note} {_HOLDS_ORDERS_FOR_LEMON}"
         items.append(
             GmailSyncedItem(

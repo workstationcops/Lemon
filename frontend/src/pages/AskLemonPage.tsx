@@ -1,4 +1,4 @@
-import {Suspense, lazy, useEffect, useRef, useState, type ChangeEvent} from 'react';
+import {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {DateInput} from '@astryxdesign/core/DateInput';
@@ -46,7 +46,6 @@ import {
   formatPctFromRate,
   readableSentence,
 } from '../lib/constants';
-import {ACCEPTED_UPLOAD_EXTENSIONS} from '../lib/folderIntake';
 import type {
   AgentTraceStep,
   BrandProfile,
@@ -88,6 +87,7 @@ interface AskLemonPageProps {
   isBusy: boolean;
   onAsk: (question: string, isForBrowser?: boolean) => void;
   onDropFiles: (files: File[]) => void;
+  onAddFiles: () => void;
   onClearLocalChat: () => void;
   onMutated?: () => Promise<void>;
   onJumpToNav: (dest: NavDestination) => void;
@@ -113,6 +113,7 @@ export function AskLemonPage({
   isBusy,
   onAsk,
   onDropFiles,
+  onAddFiles,
   onClearLocalChat,
   onMutated,
   onJumpToNav,
@@ -124,8 +125,6 @@ export function AskLemonPage({
   const [isForBrowser, setIsForBrowser] = useState(false);
   const placeholder = isForBrowser ? BROWSER_PLACEHOLDER : 'Ask a question or drop a file…';
   const inputRef = useRef<ChatComposerInputHandle>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const folderRef = useRef<HTMLInputElement | null>(null);
   const turnEndRef = useRef<HTMLElement | null>(null);
   const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
   const lastTurnId = lastTurn?.id ?? '';
@@ -138,14 +137,6 @@ export function AskLemonPage({
     }
     turnEndRef.current?.scrollIntoView({behavior: 'smooth', block: 'end'});
   }, [lastTurnId, lastTurnContentLength, lastTurnStreaming]);
-
-  function handlePickedFiles(e: ChangeEvent<HTMLInputElement>) {
-    const list = e.target.files ? Array.from(e.target.files) : [];
-    e.target.value = '';
-    if (list.length > 0) {
-      onDropFiles(list);
-    }
-  }
 
   async function downloadCAPack(format: CaFileFormat) {
     showToast({...(await downloadCaFile(format, activeReturnPeriod)), uniqueID: 'ask-ca-file'});
@@ -275,10 +266,10 @@ export function AskLemonPage({
         return (
           <HStack gap={2} wrap="wrap">
             <Button
-              label="Add your first bill"
+              label="Add files"
               variant="primary"
               size="sm"
-              onClick={() => fileRef.current?.click()}
+              onClick={onAddFiles}
             />
           </HStack>
         );
@@ -476,10 +467,10 @@ export function AskLemonPage({
       return (
         <HStack gap={2} wrap="wrap">
           <Button
-            label="Upload a bill or CSV"
+            label="Add files"
             variant="primary"
             size="sm"
-            onClick={() => fileRef.current?.click()}
+            onClick={onAddFiles}
           />
           <Button
             label="Open Setup"
@@ -590,20 +581,12 @@ export function AskLemonPage({
                   footerActions={
                     <HStack gap={1} wrap="wrap">
                       <Button
-                        label="Add bill or file"
+                        label="Add files"
                         variant="ghost"
                         size="sm"
                         icon={<Icon icon="upload" size="sm" />}
-                        onClick={() => fileRef.current?.click()}
+                        onClick={onAddFiles}
                       />
-                      {!isPanel && (
-                        <Button
-                          label="Upload folder"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => folderRef.current?.click()}
-                        />
-                      )}
                       <BrowserToggle isOn={isForBrowser} onChange={setIsForBrowser} />
                     </HStack>
                   }
@@ -668,26 +651,6 @@ export function AskLemonPage({
                 </ChatMessageList>
               )}
             </ChatLayout>
-
-            <input
-              ref={fileRef}
-              type="file"
-              multiple
-              accept={ACCEPTED_UPLOAD_EXTENSIONS}
-              hidden
-              onChange={handlePickedFiles}
-            />
-            <input
-              ref={(el) => {
-                folderRef.current = el;
-                el?.setAttribute('webkitdirectory', '');
-                el?.setAttribute('directory', '');
-              }}
-              type="file"
-              multiple
-              hidden
-              onChange={handlePickedFiles}
-            />
           </VStack>
         </LayoutContent>
       }

@@ -58,10 +58,12 @@ from src.ingest.sales_files import SalesFileError
 from src.ingest.shiprocket_csv import read_shiprocket_shipments
 from src.ingest.shopify_csv import read_shopify_orders
 from src.schema import (
+    AutonomyMode,
     BackupDownloadRequest,
     BrandProfileUpdateRequest,
     CompanyCreateRequest,
     CompanyGSTINCreateRequest,
+    CompanyRulesRequest,
     GSTR2BNearMatchActionRequest,
     default_today_ist,
     GSTR2BDocument,
@@ -929,6 +931,47 @@ def delete_workspace_bill_endpoint(bill_id: str) -> JSONResponse:
             "workspace": ws.model_dump(mode="json"),
         },
     )
+
+
+@router.post("/api/v1/workspace/bills/{bill_id}/undo")
+def undo_workspace_bill_endpoint(bill_id: str) -> JSONResponse:
+    """Take a booked bill out of the books and back to To-Do."""
+    result, ws = get_workspace_store().undo_booked_bill(bill_id)
+    if result is None:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": f"Bill '{bill_id}' was not found."},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "undone",
+            "safe_end_state": result.safe_end_state.value,
+            "bill": result.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/rules")
+def set_company_rules_endpoint(payload: CompanyRulesRequest) -> JSONResponse:
+    """Choose Autopilot or Strict review, and which exchange rate dollar bills use."""
+    store = get_workspace_store()
+    store.automation.set_company_rules(
+        autonomy_mode=payload.autonomy_mode,
+        fx_rule=payload.fx_rule,
+        company_id=payload.company_id,
+    )
+    if payload.autonomy_mode is AutonomyMode.AUTOPILOT:
+        store.bills.finish_waiting_bills(company_id=payload.company_id)
+    ws = store.get_workspace_state(company_id=payload.company_id)
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.get("/api/v1/shopify/last-check")
+def last_catalog_check_endpoint() -> dict[str, Any]:
+    """The product tax check of the last Shopify product file that was added."""
+    return {"check": get_workspace_store().automation.last_catalog_check()}
 
 
 @router.post("/api/v1/workspace/bills/{bill_id}/approve")

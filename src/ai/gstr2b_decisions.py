@@ -166,7 +166,7 @@ def filter_gstr2b_near_match_candidates(
     books_missing = [
         item
         for item in recon.items
-        if item.status == GSTR2BMatchStatus.MISSING_IN_2B
+        if item.status == GSTR2BMatchStatus.MISSING_IN_2B and item.section != "cdnr"
     ]
     g2b_only = [
         item

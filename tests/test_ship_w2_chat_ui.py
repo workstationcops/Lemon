@@ -675,12 +675,11 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
 
         # One helper decides the colour and the title from the server's result, never from
         # words in the message.
-        router = (FRONTEND_SRC / "lib" / "fileRouter.ts").read_text(encoding="utf-8")
-        helper = router[router.index("export function describeUpload") :]
+        adding = (FRONTEND_SRC / "lib" / "addFiles.ts").read_text(encoding="utf-8")
+        helper = adding[adding.index("export function describeUpload") :]
         helper = helper[: helper.index("\n}\n")]
-        self.assertIn("Could not read file", helper)
-        self.assertIn("Bill needs attention", helper)
-        self.assertIn("status: outcome.status", helper)
+        self.assertIn("batch.counts.check > 0 ? 'warning' : 'success'", helper)
+        self.assertIn("batch.todo_count > 0", helper)
         self.assertNotIn(".test(", helper)
 
         wizard = (FRONTEND_SRC / "components" / "WelcomeWizard.tsx").read_text(
@@ -688,7 +687,7 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         )
         app = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8")
         # The wizard hands its files to the app, so one place reads them and shows the result.
-        self.assertIn("describeUpload(outcome)", app)
+        self.assertIn("describeUpload(batch)", app)
         self.assertIn("onFinished(", wizard)
         for source in (wizard, app):
             self.assertNotIn("File checked", source)

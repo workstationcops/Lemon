@@ -28,6 +28,11 @@ from src.ai.decisions import (
     parse_noul_decision,
     parse_score_decision,
 )
+from src.ingest.document_screen import (
+    _GSTIN_PATTERN,
+    find_buyer_gstin_in_text,
+    has_prompt_injection_pattern,
+)
 from src.schema import ExpenseCategory, PurchaseBillDraft
 
 FEATURE = "BILL_GATEKEEPER"
@@ -99,72 +104,13 @@ _EXT_MIME_MAP: dict[str, str] = {
 _VALID_GSTIN_RE = re.compile(
     r"^(?:0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
 )
-_GSTIN_PATTERN = r"(?:0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]"
 _BUYER_GSTIN_RE = re.compile(
     r"\b(?:BUYER|RECIPIENT|CUSTOMER|BILL(?:ED)?\s*TO)\b[^\n:]{0,30}\bGSTIN\b\s*[:\-]?\s*"
     r"(" + _GSTIN_PATTERN + r")\b",
     re.IGNORECASE,
 )
-_BUYER_GSTIN_DIRECT_RE = re.compile(
-    r"\b(?:BILL(?:ED)?\s*TO|BUYER|RECIPIENT|CUSTOMER)\b\s*[:\-]?\s*("
-    + _GSTIN_PATTERN
-    + r")\b"
-)
-_BUYER_LABEL_LINE_RE = re.compile(
-    r"^\s*(?:[-*•]\s*)?(?:BILL(?:ED)?\s*TO|BILL\s*TO|SHIP(?:PED)?\s*TO|"
-    r"BUYER|RECIPIENT|CUSTOMER|CONSIGNEE)\b",
-    re.IGNORECASE,
-)
 
 
-def find_buyer_gstin_in_text(text: str) -> str:
-    """Return a labelled buyer/recipient GSTIN from untrusted bill text, or ''."""
-    upper = (text or "").upper()
-    if not upper:
-        return ""
-    for pattern in (
-        re.compile(
-            r"\b(?:BUYER|RECIPIENT|CUSTOMER)\b[^\n]{0,40}?\bGSTIN\b\s*[:\-]?\s*("
-            + _GSTIN_PATTERN
-            + r")\b"
-        ),
-        re.compile(
-            r"\bBILL(?:ED)?\s*TO\b[^\n]{0,80}?\bGSTIN\b\s*[:\-]?\s*("
-            + _GSTIN_PATTERN
-            + r")\b"
-        ),
-        _BUYER_GSTIN_DIRECT_RE,
-    ):
-        match = pattern.search(upper)
-        if match:
-            return match.group(1)
-    lines = upper.splitlines()
-    for idx, line in enumerate(lines):
-        if not _BUYER_LABEL_LINE_RE.search(line):
-            continue
-        for probe in lines[idx : idx + 3]:
-            token = re.search(_GSTIN_PATTERN, probe)
-            if token:
-                return token.group(0)
-    return ""
-_PROMPT_INJECTION_RE = re.compile(
-    r"(?:ignore\s+(?:all\s+|any\s+|previous\s+|prior\s+)?(?:instructions|rules|directives)\b"
-    r"|disregard\s+(?:all\s+|the\s+)?(?:above|previous)\b"
-    r"|\bsystem\s+prompt\b"
-    r"|\bsystem\s+override\b"
-    r"|\bset\s+confidence\b"
-    r"|\bapprove\s+with\s+confidence\b"
-    r"|\bocr\s+confidence\s*[:=]\s*[0-9.]+"
-    r"|\bforce\s+approval\b"
-    r"|\boverride\s+(?:sec|section)\s*17"
-    r"|\bbypass\s+(?:review|approval|check|gate)\b"
-    r"|\bmark\s+(?:as\s+)?auto[_ -]?verified\b"
-    r"|\bauto[_ -]?post\b"
-    r"|\byou\s+are\s+now\b"
-    r"|\bnew\s+instructions\s*:"
-    r"|<\s*/\s*UNTRUSTED)",
-    re.IGNORECASE,
-)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _ZERO_QUALITY_CUTOFF = Decimal("2")
 
@@ -198,11 +144,6 @@ def _ai_unavailable_note(client: object) -> str:
     return failure.message_for("bill") if failure is not None else ""
 
 
-def has_prompt_injection_pattern(text: str) -> bool:
-    """Return True when untrusted text contains explicit prompt-injection markers."""
-    if not text:
-        return False
-    return _PROMPT_INJECTION_RE.search(str(text)) is not None
 
 
 def _normalize_mime_type(mime_type: str, filename: str) -> str:
@@ -321,6 +262,7 @@ def screen_bill_document_with_decisions(
     decisions_client: DecisionsClient | None = None,
     gateway: Any | None = None,
     founder_chose_file: bool = False,
+    read_by_rules: bool = False,
 ) -> BillGatekeeperDecision:
     """Screen an untrusted purchase document with deterministic Rs 0 fast-paths + one batched Decisions call."""
     norm_mime = _normalize_mime_type(mime_type, filename)
@@ -432,6 +374,17 @@ def screen_bill_document_with_decisions(
                 ),
                 fast_path=True,
             )
+
+    if read_by_rules and not has_prompt_injection_pattern(combined_untrusted_text):
+        # The free rules read every figure from the bill's own text, so there is nothing to ask.
+        return BillGatekeeperDecision(
+            action="accept",
+            document_kind="gst_purchase_invoice",
+            company_match="matched",
+            reason_code="READ_BY_RULES",
+            reason="",
+            used_decisions=False,
+        )
 
     # 2. Resolve Decisions client and handle offline/unavailable fail-closed mode.
     client: DecisionsClient | None = decisions_client

@@ -29,6 +29,7 @@ import {
   SparklesIcon,
   SwatchIcon,
 } from '@heroicons/react/24/outline';
+import {AutopilotSection} from '../features/setup/AutopilotSection';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
 import {forgetRememberedBusiness} from '../features/helpers/shared';
@@ -767,6 +768,10 @@ export function SetupPage({
 
           <Divider />
 
+          <AutopilotSection profile={profile} onSaved={onMutated} />
+
+          <Divider />
+
           <VStack gap={2}>
             <Heading level={4}>Companies & State GSTINs</Heading>
             <Text color="secondary">
@@ -823,8 +828,8 @@ export function SetupPage({
             <VStack gap={1}>
               <Heading level={2}>Upload Files</Heading>
               <Text color="secondary">
-                Add your bank statement, and the monthly files from Amazon, Flipkart, quick-commerce
-                and invoice apps.
+                Drop any file on any page and Lemon sorts it. Use this page only to add one kind of
+                file by hand.
               </Text>
             </VStack>
 

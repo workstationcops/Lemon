@@ -264,7 +264,7 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
             encoding="utf-8"
         )
         app_source = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8")
-        router_source = (FRONTEND_SRC / "lib" / "fileRouter.ts").read_text(encoding="utf-8")
+        adding_source = (FRONTEND_SRC / "lib" / "addFiles.ts").read_text(encoding="utf-8")
         chat_source = (FRONTEND_SRC / "pages" / "AskLemonPage.tsx").read_text(
             encoding="utf-8"
         )
@@ -294,10 +294,9 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
             and "behavior: 'smooth'" in chat_source
             and "File checked" not in chat_source
             and "File checked" not in wizard_source
-            and "describeUpload(outcome)" in app_source
+            and "describeUpload(batch)" in app_source
             and "onFinished(" in wizard_source
-            and "Could not read file" in router_source
-            and "Bill needs attention" in router_source
+            and "batch.counts.check > 0 ? 'warning' : 'success'" in adding_source
         )
         layout_ok = (
             "max: 3" in home_source

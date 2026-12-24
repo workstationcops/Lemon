@@ -44,6 +44,24 @@ interface ShopifyHsnSuggestion {
   plain_english_explanation: string;
 }
 
+interface Findings {
+  diffs?: ShopifyDiffItem[];
+  hsn_suggestions?: ShopifyHsnSuggestion[];
+}
+
+/** The check of the last product file that was dropped into Lemon. */
+interface LastCheck {
+  filename: string;
+  result: Findings & {catalog_json: string; products_scanned: number; executable_diffs_count: number};
+}
+
+function productsText(found: LastCheck['result']): string {
+  const products = `${found.products_scanned} ${found.products_scanned === 1 ? 'product' : 'products'} checked`;
+  return found.executable_diffs_count > 0
+    ? `${products}, ${found.executable_diffs_count} ready for your OK.`
+    : `${products}.`;
+}
+
 export function ShopifyConnectSection({profile, isSampleMode, onSynced}: ShopifyConnectSectionProps) {
   const showToast = useToast();
   const [shopDomain, setShopDomain] = useState(
@@ -78,7 +96,26 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
         }
       }
     });
+    if (isSampleMode) {
+      return;
+    }
+    void apiGet<{check: LastCheck | null}>('/api/v1/shopify/last-check').then((res) => {
+      const last = res.ok ? res.data.check : null;
+      if (!last) {
+        return;
+      }
+      setCatalogJson(last.result.catalog_json);
+      showFindings(last.result);
+      setSummary(`${last.filename}: ${productsText(last.result)}`);
+    });
   }, [isSampleMode, profile.brand_id]);
+
+  function showFindings(found: Findings) {
+    const foundDiffs = found.diffs ?? [];
+    setDiffs(foundDiffs);
+    setHsnSuggestions(found.hsn_suggestions ?? []);
+    setSelectedIds(foundDiffs.filter((d) => d.can_apply_via_api).map((d) => d.diff_id));
+  }
 
   async function pullLiveCatalog() {
     setIsBusy(true);
@@ -100,11 +137,7 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
       setShopDomain(res.data.shop_domain);
     }
     setCatalogJson(res.data.catalog_json);
-    const foundDiffs = res.data.audit?.diffs || [];
-    const foundSuggestions = res.data.audit?.hsn_suggestions || [];
-    setDiffs(foundDiffs);
-    setHsnSuggestions(foundSuggestions);
-    setSelectedIds(foundDiffs.filter((d) => d.can_apply_via_api).map((d) => d.diff_id));
+    showFindings(res.data.audit ?? {});
     const msg =
       res.data.audit?.plain_english_summary ||
       `Pulled ${res.data.products_pulled ?? 0} live Shopify product(s).`;
@@ -177,9 +210,7 @@ export function ShopifyConnectSection({profile, isSampleMode, onSynced}: Shopify
 
     const foundDiffs = auditRes.data.diffs || [];
     const foundSuggestions = auditRes.data.hsn_suggestions || [];
-    setDiffs(foundDiffs);
-    setHsnSuggestions(foundSuggestions);
-    setSelectedIds(foundDiffs.filter((d) => d.can_apply_via_api).map((d) => d.diff_id));
+    showFindings(auditRes.data);
     if (!auditRes.ok && foundDiffs.length === 0 && foundSuggestions.length === 0) {
       const errMsg =
         auditRes.data.plain_english_summary ||

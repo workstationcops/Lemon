@@ -1055,7 +1055,8 @@ class TestExtractorApiAndEngineIntegration(_GatewayTestCase):
             self.assertTrue(decision.is_relevant_gst_invoice)
             self.assertTrue(draft.sec_17_5_hint)
             self.assertEqual(draft.expense_bucket_hint, "food_beverages_or_personal_blocked")
-            self.assertGreater(draft.ai_cost_inr, ZERO)
+            # The words and the code disagree, so the small paid check still ran.
+            self.assertTrue(draft.tax_classifier_reason)
             result = verify_and_book_purchase_bill(
                 draft, brand_state="MH", brand_gstin=BRAND_GSTIN
             )

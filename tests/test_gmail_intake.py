@@ -810,28 +810,23 @@ class TestFiguresAndCreditNotes(IntakeCase):
             with self.subTest(made_up=made_up):
                 self.assertLessEqual(confidence(**made_up), Decimal("0.55"))
 
-    def test_credit_note_never_claims_credit_even_when_approved(self) -> None:
+    def test_credit_note_lowers_credit_and_never_claims_it(self) -> None:
         note = bill_text("SGP/CN/7").replace("TAX INVOICE", "GST CREDIT NOTE")
         self.fetch(FakeGmail(mail(1, attached("note.txt", note.encode()))))
         state = self.store.get_workspace_state()
-        bill = state.pending_bills[0].result
-        self.assertEqual(bill.safe_end_state, SafeEndState.NEEDS_REVIEW)
-        self.assertEqual(state.verified_goods_itc, Decimal("0.00"))
-        self.assertIn("lowers your GST credit by Rs 500.00", bill.plain_english_summary)
-
-        approved, after, _error = self.store.approve_or_update_bill(
-            bill.bill_id, WorkspaceBillApproveRequest(founder_approved=True)
-        )
-        assert approved is not None
-        self.assertFalse(approved.posted_to_ledger)
-        self.assertEqual(after.verified_goods_itc, Decimal("0.00"))
+        bill = state.verified_bills[0].result
+        self.assertTrue(bill.is_credit_note and bill.posted_to_ledger)
+        self.assertEqual(bill.total_amount, Decimal("-10500.00"))
+        self.assertEqual(state.verified_goods_itc, Decimal("-500.00"))
+        self.assertIn("your GST credit is ₹500 lower", bill.plain_english_summary)
 
         # A note saved before Lemon knew this is recognised by its heading.
         older = PurchaseBillDraft(
             raw_excerpt="Navkar Mills GST CREDIT NOTE | Issued u/s 34", total_amount=Decimal("105")
         )
         self.assertEqual(
-            verify_and_book_purchase_bill(older).exceptions[0].code, "SUPPLIER_CREDIT_NOTE"
+            [one.code for one in verify_and_book_purchase_bill(older).exceptions][-1],
+            "SUPPLIER_CREDIT_NOTE",
         )
 
     def test_new_exchange_rate_recounts_the_rupees_the_form_sends_back(self) -> None:

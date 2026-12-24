@@ -119,6 +119,10 @@ INVOICE_TEXT = "\n".join(
 )
 
 
+# The free rules cannot finish this one, so Lemon asks the decision model about it.
+UNCLEAR_TEXT = INVOICE_TEXT.replace("Invoice No: SGP/2627/1200", "Ref SGP 2627")
+
+
 def _minimal_pdf() -> bytes:
     return (
         b"%PDF-1.4\n"
@@ -1226,7 +1230,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                 side_effect=RuntimeError("Gemini Vision must not run"),
             ):
                 draft, decision = extract_and_screen_purchase_bill(
-                    raw_text=INVOICE_TEXT,
+                    raw_text=UNCLEAR_TEXT,
                     filename="proforma.txt",
                     mime_type="text/plain",
                     brand_name=BRAND_NAME,
@@ -1282,7 +1286,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                 verify_and_book_purchase_bill(
                     draft, brand_state="MH", brand_gstin=BRAND_GSTIN
                 ).safe_end_state,
-                SafeEndState.NEEDS_REVIEW,
+                SafeEndState.HARD_INTEGRITY_BLOCK,
             )
 
             # 3. Decisions prompt injection on PDF with no text returns quarantine stub.
@@ -1319,7 +1323,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                 quality=POOR_QUALITY,
             )
             draft_blur, decision_blur = extract_and_screen_purchase_bill(
-                raw_text=INVOICE_TEXT,
+                raw_text=UNCLEAR_TEXT,
                 filename="blurry.txt",
                 mime_type="text/plain",
                 brand_name=BRAND_NAME,
@@ -1377,7 +1381,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
             self.assertEqual(decision_wrong.company_match, "mismatch")
             self.assertEqual(draft_wrong.extractor_mode, "decisions_screened_out")
 
-            # 6. Decisions accept still runs deterministic own-sales rejection and keeps gate metadata.
+            # 6. Your own sales invoice is left out by the free rules.
             state["answers"] = _answers(
                 kind=_choice_answer("gst_tax_invoice", Decimal("0.96")),
                 billed=Decimal("0.95"),
@@ -1407,8 +1411,9 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
             )
             self.assertFalse(decision_own.is_relevant_gst_invoice)
             self.assertIn("Outward sales invoice", decision_own.skip_reason)
-            self.assertTrue(decision_own.used_decisions)
-            self.assertEqual(decision_own.gatekeeper_cost_inr, Decimal("0.0085"))
+            # The free rules see this on their own, so nothing is paid to find out.
+            self.assertFalse(decision_own.used_decisions)
+            self.assertEqual(decision_own.gatekeeper_cost_inr, ZERO)
 
     def test_extractor_offline_deterministic_and_injection_quarantine(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1437,11 +1442,9 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
             )
             self.assertTrue(session_decision.is_relevant_gst_invoice)
             self.assertFalse(session_decision.used_decisions)
-            self.assertEqual(
-                session_decision.gatekeeper_reason_code,
-                "DECISIONS_OFFLINE_FAIL_CLOSED",
-            )
-            self.assertEqual(session_decision.warnings, ("DECISIONS_UNAVAILABLE",))
+            # Read completely by the free rules, so there was nothing to ask.
+            self.assertEqual(session_decision.gatekeeper_reason_code, "READ_BY_RULES")
+            self.assertEqual(session_decision.warnings, ())
             self.assertEqual(session_draft.extractor_mode, "deterministic_text")
             self.assertEqual(session_draft.ai_cost_inr, ZERO)
 
@@ -1575,7 +1578,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                     files={
                         "file": (
                             "proforma.txt",
-                            INVOICE_TEXT.encode("utf-8"),
+                            UNCLEAR_TEXT.encode("utf-8"),
                             "text/plain",
                         )
                     },
@@ -1610,7 +1613,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                 )
             self.assertEqual(r_inj.status_code, 422)
             r_inj_body = r_inj.json()
-            self.assertEqual(r_inj_body["safe_end_state"], "needs_review")
+            self.assertEqual(r_inj_body["safe_end_state"], "hard_integrity_block")
             self.assertIn("PROMPT_INJECTION_SUSPECTED", json.dumps(r_inj_body))
             self.assertLessEqual(
                 Decimal(r_inj_body["result"]["confidence"]), Decimal("0.45")
@@ -1628,7 +1631,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                     files={
                         "file": (
                             "blurry.txt",
-                            INVOICE_TEXT.encode("utf-8"),
+                            f"{UNCLEAR_TEXT}\nSecond scan".encode("utf-8"),
                             "text/plain",
                         )
                     },
@@ -1771,17 +1774,17 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                         json={"days_back": 30, "demo_mode": False},
                     )
                 self.assertEqual(resp.status_code, 422)
-                self.assertEqual(resp.json()["safe_end_state"], "needs_review")
+                self.assertEqual(resp.json()["safe_end_state"], "hard_integrity_block")
                 body = resp.json()["result"]
-                self.assertEqual(body["safe_end_state"], "needs_review")
+                self.assertEqual(body["safe_end_state"], "hard_integrity_block")
                 self.assertEqual(body["imported_count"], 1)
-                self.assertEqual(body["needs_review_count"], 1)
+                self.assertEqual(body["hard_blocked_count"], 1)
                 self.assertEqual(body["auto_verified_count"], 0)
                 self.assertIn("PROMPT_INJECTION_SUSPECTED", body["warnings"])
                 item = body["items"][0]
-                self.assertEqual(item["safe_end_state"], "needs_review")
+                self.assertEqual(item["safe_end_state"], "hard_integrity_block")
                 self.assertIn("PROMPT_INJECTION_SUSPECTED", item["warnings"])
-                self.assertIn("please look at it yourself", item["plain_english_note"])
+                self.assertIn("tries to make Lemon approve it", item["plain_english_note"])
 
                 # Offline deterministic Gmail sync stays clean (no DECISIONS_UNAVAILABLE noise).
                 store.reset_workspace()

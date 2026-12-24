@@ -605,8 +605,8 @@ def _execute_ca_audit_pack_export(
     period_start_date = date(int(period[2:]), int(period[:2]), 1)
     fy = indian_fy_for_date(period_start_date)
     quarter = indian_quarter_for_date(period_start_date)
-    tds_quarter_entries = store.list_tds_entries(company_id=cid, financial_year=fy, quarter=quarter)
-    tds_period_entries = store.list_tds_entries(company_id=cid, return_period=period)
+    tds_quarter_entries = store.tds.list_all_tds(company_id=cid, financial_year=fy, quarter=quarter)
+    tds_period_entries = [e for e in tds_quarter_entries if e.return_period == period]
 
     original_bill_files: list[tuple[str, str, str, bytes]] = []
     for b in included_bills:

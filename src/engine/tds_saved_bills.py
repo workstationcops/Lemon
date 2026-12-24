@@ -7,6 +7,7 @@ Pure symbolic Decimal code: zero AI/HTTP imports, zero floats.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -36,21 +37,46 @@ from src.schemas.tds import TDSPendBillCandidate
 
 UNSORTED_BUCKET = "UNSORTED"
 _GOODS_CATEGORIES = frozenset({ExpenseCategory.INVENTORY_GOODS, ExpenseCategory.PACKAGING_GOODS})
-_FOREIGN_NAMES = ("meta ireland", "facebook ireland", "aws", "shopify", "figma", "adobe", "notion")
-_PROFESSIONAL_WORDS = ("chartered", "audit", "legal", "advocate")
-_AGENCY_WORDS = ("consultant", "studio", "agency")
-_RENT_WORDS = ("rent", "lease", "warehouse", "cowork")
-_UTILITY_WORDS = ("electricity", "internet", "broadband", "water", "bescom")
-_CONTRACT_WORDS = (
-    "meta", "facebook", "google", "courier", "delhivery", "bluedart", "shiprocket", "freight",
+
+
+def _words(*words: str) -> re.Pattern[str]:
+    """Whole words only: "rent" is not in "current", and "meta" is not in "metal"."""
+    return re.compile(rf"\b(?:{'|'.join(words)})\b", re.IGNORECASE)
+
+
+_FOREIGN_RE = _words("meta ireland", "facebook ireland", "aws", "shopify", "figma", "adobe", "notion")
+_PROFESSIONAL_RE = _words(
+    "chartered", "auditors?", "(?:statutory|tax|gst) audits?", "audit fees?", "legal",
+    "advocates?", "lawyers?", "law firm", "company secretar(?:y|ies)",
+)  # fmt: skip
+_RENT_RE = _words("rent", "rents", "rentals?", "lease", "leased", "co-?work(?:ing)?")
+_WAREHOUSE_RE = _words("warehous(?:e|es|ing)", "godown")
+_UTILITY_RE = _words("electricity", "internet", "broadband", "water", "bescom")
+_CARRIER_RE = _words(
+    "meta", "facebook", "instagram", "google ads?", "couriers?", "delhivery", "blue ?dart",
+    "shiprocket", "xpressbees", "ekart", "dtdc", "shadowfax", "freight", "advertis(?:ing|ement)s?",
+)  # fmt: skip
+_AGENCY_RE = _words("consultants?", "consult(?:ing|ancy)", "studios?", "agency", "agencies", "google")
+_GATEWAY_RE = _words(
+    "razorpay", "cashfree", "payu", "ccavenue", "stripe", "paytm payments?", "phonepe",
+    "payment gateway",
+)  # fmt: skip
+# The first digits of the service code printed on the bill say what the payment is for.
+_SECTION_BY_CODE: tuple[tuple[tuple[str, ...], TDSSection, str], ...] = (
+    (("9982",), TDSSection.SEC_194J_PROF, "Professional fees: ₹50,000 yearly limit"),
+    (("99721",), TDSSection.SEC_194I_LAND, "Rent: ₹50,000 monthly limit"),
+    (
+        ("99836", "9965", "9968"),
+        TDSSection.SEC_194C,
+        "Ads, courier or contractor: ₹30,000 single or ₹1,00,000 yearly limit",
+    ),
 )
-_CONTRACT_CATEGORIES = frozenset(
-    {
-        ExpenseCategory.META_ADS_SERVICE,
-        ExpenseCategory.LOGISTICS_SERVICE,
-        ExpenseCategory.PAYMENT_GATEWAY_SERVICE,
-    }
+_CARRIER_CATEGORIES = frozenset(
+    {ExpenseCategory.META_ADS_SERVICE, ExpenseCategory.LOGISTICS_SERVICE}
 )
+
+# Why Lemon adds no TDS amount for a bill by itself.
+FOREIGN, GATEWAY, UNSURE = "foreign", "gateway", "unsure"
 
 
 @dataclass(frozen=True)
@@ -69,6 +95,8 @@ class UnloggedBill:
     section_is_remembered: bool
     is_goods: bool
     reason: str
+    doubt: str = ""  # FOREIGN, GATEWAY or UNSURE: no amount without an answer
+    is_booked: bool = False
 
     @property
     def bucket(self) -> str:
@@ -146,32 +174,51 @@ def _logged_bill_ids(
 
 def _guess_section(
     draft: PurchaseBillDraft, category: ExpenseCategory | None
-) -> tuple[TDSSection | None, str]:
-    words = f"{draft.vendor_name} {draft.description}".lower()
+) -> tuple[TDSSection | None, str, str]:
+    """The TDS type of a bill, the reason, and the doubt that keeps its amount out of the total."""
+    words = f"{draft.vendor_name} {draft.description}"
+    code = re.sub(r"[^0-9]", "", draft.hsn_or_sac or "")
     foreign_currency = (draft.currency or "INR").strip().upper() not in {"", "INR"}
     if (
         foreign_currency
         or category == ExpenseCategory.FOREIGN_SAAS_RCM
-        or (
-            len(draft.vendor_gstin.strip()) != 15
-            and any(name in words for name in _FOREIGN_NAMES)
-        )
+        or (len(draft.vendor_gstin.strip()) != 15 and _FOREIGN_RE.search(words))
     ):
-        return TDSSection.SEC_195, "Foreign vendor: check the tax treaty before paying"
-    if any(w in words for w in _PROFESSIONAL_WORDS):
-        return TDSSection.SEC_194J_PROF, "Professional fees: ₹50,000 yearly limit"
-    if any(w in words for w in _AGENCY_WORDS):
-        return TDSSection.SEC_194C, "Agency bill: ₹30,000 single or ₹1,00,000 yearly limit"
-    if any(w in words for w in _RENT_WORDS):
-        if any(w in words for w in _UTILITY_WORDS):
-            return None, ""
-        return TDSSection.SEC_194I_LAND, "Rent: ₹50,000 monthly limit"
-    if category in _CONTRACT_CATEGORIES or any(w in words for w in _CONTRACT_WORDS):
+        return (
+            TDSSection.SEC_195,
+            "Foreign vendor: check the tax treaty before paying",
+            FOREIGN,
+        )
+    if (
+        code.startswith("9971")
+        or category == ExpenseCategory.PAYMENT_GATEWAY_SERVICE
+        or _GATEWAY_RE.search(words)
+    ):
+        return None, "", GATEWAY
+    if category == ExpenseCategory.BLOCKED_SEC_17_5:
+        return None, "", ""  # meals, hotels and gifts are not a contract, a fee or rent
+    for prefixes, section, reason in _SECTION_BY_CODE:
+        if code.startswith(prefixes):
+            return section, reason, ""
+    if _PROFESSIONAL_RE.search(words):
+        return TDSSection.SEC_194J_PROF, "Professional fees: ₹50,000 yearly limit", ""
+    carrier = "Ads, courier or contractor: ₹30,000 single or ₹1,00,000 yearly limit"
+    if _CARRIER_RE.search(words):
+        return TDSSection.SEC_194C, carrier, ""
+    if _AGENCY_RE.search(words):
         return (
             TDSSection.SEC_194C,
-            "Ads, courier or contractor: ₹30,000 single or ₹1,00,000 yearly limit",
+            "Agency bill: ₹30,000 single or ₹1,00,000 yearly limit",
+            UNSURE,
         )
-    return None, ""
+    rent, warehouse = _RENT_RE.search(words), _WAREHOUSE_RE.search(words)
+    if rent or warehouse:
+        if _UTILITY_RE.search(words):
+            return None, "", ""
+        return TDSSection.SEC_194I_LAND, "Rent: ₹50,000 monthly limit", "" if rent else UNSURE
+    if category in _CARRIER_CATEGORIES:
+        return TDSSection.SEC_194C, carrier, ""
+    return None, "", "" if _UTILITY_RE.search(words) else UNSURE
 
 
 def unlogged_bills(
@@ -190,13 +237,15 @@ def unlogged_bills(
             continue
         if bill.result.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
             continue
+        if bill.result.is_credit_note:
+            continue
         if financial_year and indian_fy_for_date(d.invoice_date) != financial_year:
             continue
         if bill.bill_id in logged:
             continue
         category = d.founder_category or bill.result.category
         section: TDSSection | None = None
-        reason = ""
+        reason = doubt = ""
         pan = ""
         memory, _ = match_vendor_memory(d.vendor_name, d.vendor_gstin, vendor_memories)
         if memory is not None and memory.tds_applicable and memory.tds_section is not None:
@@ -206,7 +255,7 @@ def unlogged_bills(
         remembered = section is not None
         is_goods = category in _GOODS_CATEGORIES
         if section is None and not is_goods:
-            section, reason = _guess_section(d, category)
+            section, reason, doubt = _guess_section(d, category)
         gstin = d.vendor_gstin.strip().upper()
         if not validate_pan(pan):
             _, pan = derive_vendor_key(d.vendor_name, "", gstin)
@@ -226,6 +275,8 @@ def unlogged_bills(
                 section_is_remembered=remembered,
                 is_goods=is_goods,
                 reason=reason,
+                doubt=FOREIGN if section == TDSSection.SEC_195 else doubt,
+                is_booked=bill.result.posted_to_ledger,
             )
         )
     found.sort(key=lambda b: (b.invoice_date, b.bill_id))
@@ -308,8 +359,13 @@ def vendor_years(
     company_id: str,
     financial_year: str,
     month_period: str,
+    from_bills: Sequence[TDSRegisterEntryRecord] = (),
 ) -> tuple[VendorYear, ...]:
-    """Yearly running total of every vendor. month_period 'MMYYYY', or '' for the latest month."""
+    """Yearly running total of every vendor. month_period 'MMYYYY', or '' for the latest month.
+
+    from_bills is the TDS worked out for the saved bills of the whole year.
+    """
+    tds_of_bill = {one.from_bill_id: one.total_tds_payable_inr for one in from_bills}
     rows: list[TDSVendorFYSummary] = list(totals)
     extra: dict[int, list[UnloggedBill]] = {}
     for bill in bills:
@@ -365,6 +421,10 @@ def vendor_years(
                 summary=row.model_copy(
                     update={
                         "cumulative_taxable_inr": _q(row.cumulative_taxable_inr + saved_inr),
+                        "cumulative_tds_deducted_inr": _q(
+                            row.cumulative_tds_deducted_inr
+                            + sum((tds_of_bill.get(b.bill_id, ZERO) for b in saved), ZERO)
+                        ),
                         "last_invoice_date": max(last_dates),
                         "vendor_pan": row.vendor_pan
                         or next((b.vendor_pan for b in saved if b.vendor_pan), ""),

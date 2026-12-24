@@ -30,6 +30,7 @@ from src.engine.tds import (
     threshold_bucket_for_section,
     validate_pan,
 )
+from src.engine.tds_live import live_tds_entries, register_entry_from
 from src.engine.tds_saved_bills import (
     UnloggedBill,
     earlier_bills_for_payment,
@@ -866,44 +867,20 @@ class TDSRepository:
             ),
             created_at=now,
         )
-        record = TDSRegisterEntryRecord(
+        record = register_entry_from(
+            result,
             entry_id=entry_id,
             company_id=cid,
-            financial_year=fy,
-            return_period=period,
-            quarter=quarter,
-            invoice_date=req.invoice_date,
-            invoice_no=invoice_no_clean,
+            section=req.section,
+            deductee_type=req.deductee_type,
             vendor_key=vendor_key,
             vendor_name=req.vendor_name,
             vendor_pan=resolved_pan,
             vendor_gstin=vendor_gstin,
-            deductee_type=req.deductee_type,
-            section_enum=req.section,
-            section_code=result.section_code,
-            threshold_bucket=bucket,
-            challan_281_code=result.challan_281_section_code,
-            challan_281_major_head=result.challan_281_major_head,
-            tds_return_form=result.tds_return_form,
+            invoice_no=invoice_no_clean,
+            invoice_date=req.invoice_date,
             invoice_taxable_inr=invoice_taxable_q,
-            gst_amount_inr=result.gst_forward_charge_18,
-            gross_invoice_inr=result.gross_invoice_inr,
             prior_fy_spend_inr=prior_fy_spend,
-            new_fy_cumulative_spend_inr=result.new_fy_cumulative_spend_inr,
-            tds_applicable=result.tds_applicable,
-            tds_rate=result.tds_rate,
-            tds_amount_inr=result.tds_amount,
-            catchup_tds_inr=result.prior_spend_catchup_tds,
-            total_tds_payable_inr=result.total_tds_payable,
-            net_payable_to_vendor_inr=result.net_payable_to_vendor,
-            rcm_igst_inr=result.rcm_igst_18,
-            sec_206aa_applied=result.sec_206aa_applied,
-            sec_195_dtaa_review_required=result.sec_195_dtaa_review_required,
-            tds_deposit_due_date=result.tds_deposit_due_date,
-            form_26q_due_date=result.form_26q_due_date,
-            safe_end_state=result.safe_end_state,
-            warnings=result.warnings,
-            plain_english_summary=result.plain_english_summary,
             created_at=now,
         )
         return record, result
@@ -952,6 +929,106 @@ class TDSRepository:
             return [_row_to_tds_entry_record(row) for row in rows]
 
 
+
+    def unlogged_saved_bills(
+        self, *, company_id: str | None = None, financial_year: str = ""
+    ) -> tuple[UnloggedBill, ...]:
+        """The year's saved bills that no logged entry stands for."""
+        fy = normalize_indian_fy(financial_year)
+        with self._db._connect() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            bills = [
+                StoredPurchaseBill(
+                    bill_id=str(row["bill_id"]),
+                    draft=PurchaseBillDraft.model_validate_json(str(row["draft_json"])),
+                    result=PurchaseBillResult.model_validate_json(str(row["result_json"])),
+                )
+                for row in conn.execute(
+                    "SELECT bill_id, draft_json, result_json FROM purchase_bills "
+                    "WHERE company_id = ? AND safe_end_state != ?",
+                    (cid, SafeEndState.HARD_INTEGRITY_BLOCK.value),
+                ).fetchall()
+            ]
+            memories = [
+                _row_to_vendor_memory(row)
+                for row in conn.execute(
+                    "SELECT * FROM vendor_memory WHERE company_id = ?", (cid,)
+                ).fetchall()
+            ]
+        return unlogged_bills(
+            bills,
+            self.list_tds_entries(company_id=cid, financial_year=fy),
+            vendor_memories=memories,
+            financial_year=fy,
+        )
+
+    def list_tds_from_bills(
+        self,
+        *,
+        company_id: str | None = None,
+        financial_year: str = "",
+        quarter: str = "",
+        return_period: str = "",
+    ) -> list[TDSRegisterEntryRecord]:
+        """TDS lines worked out from booked bills. They are never stored, so they stay current."""
+        period = normalize_return_period(return_period) if return_period.strip() else ""
+        quarter_norm = normalize_tds_quarter(quarter)
+        with self._db._connect() as conn:
+            cid = self._db._resolve_company_id(conn, company_id)
+            company = conn.execute(
+                "SELECT entity_type, prior_fy_turnover_inr FROM companies WHERE company_id = ?",
+                (cid,),
+            ).fetchone()
+        fy = normalize_indian_fy(financial_year)
+        saved = self.unlogged_saved_bills(company_id=cid, financial_year=fy)
+        lines: list[TDSRegisterEntryRecord] = []
+        for year in sorted({indian_fy_for_date(bill.invoice_date) for bill in saved}):
+            lines += live_tds_entries(
+                [bill for bill in saved if indian_fy_for_date(bill.invoice_date) == year],
+                self.list_tds_entries(company_id=cid, financial_year=year),
+                company_id=cid,
+                entity_type=(
+                    EntityType(str(company["entity_type"]))
+                    if company is not None
+                    else EntityType.PRIVATE_LIMITED
+                ),
+                prior_fy_turnover_inr=(
+                    _q(Decimal(str(company["prior_fy_turnover_inr"])))
+                    if company is not None
+                    else ZERO
+                ),
+            )
+        return [
+            line
+            for line in lines
+            if (not quarter_norm or line.quarter == quarter_norm)
+            and (not period or line.return_period == period)
+        ]
+
+    def list_all_tds(
+        self,
+        *,
+        company_id: str | None = None,
+        financial_year: str = "",
+        quarter: str = "",
+        return_period: str = "",
+    ) -> list[TDSRegisterEntryRecord]:
+        """What was logged by hand plus what the saved bills add, each payment once."""
+        both = [
+            *self.list_tds_entries(
+                company_id=company_id,
+                financial_year=financial_year,
+                quarter=quarter,
+                return_period=return_period,
+            ),
+            *self.list_tds_from_bills(
+                company_id=company_id,
+                financial_year=financial_year,
+                quarter=quarter,
+                return_period=return_period,
+            ),
+        ]
+        return sorted(both, key=lambda entry: entry.invoice_date)
 
     def _row_to_tds_vendor_total(self, row: sqlite3.Row) -> TDSVendorFYSummary:
         return TDSVendorFYSummary(

@@ -7,6 +7,8 @@ Floats are strictly forbidden in this module.
 from datetime import date
 from decimal import Decimal
 from enum import Enum
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.schemas.common import EntityType, MAX_SAFE_MONEY, SafeEndState, default_today_ist
@@ -24,6 +26,7 @@ __all__ = [
     "TDSRegisterExportResult",
     "TDSVendorOverviewRow",
     "TDSPendBillCandidate",
+    "TDSCaCheck",
     "TDSOverviewResponse",
     "TDSPrePayCheckRequest",
     "TDSPrePayWarningResponse",
@@ -318,6 +321,7 @@ class TDSRegisterEntryRecord(BaseModel):
     applicable_form: str = ""
     legacy_section_ref: str = ""
     legacy_form_ref: str = ""
+    from_bill_id: str = ""  # worked out from this saved bill, not logged by hand
 
     @model_validator(mode="after")
     def _fill_statutory_regime(self) -> "TDSRegisterEntryRecord":
@@ -446,6 +450,19 @@ class TDSPendBillCandidate(BaseModel):
     reason: str = ""
 
 
+class TDSCaCheck(BaseModel):
+    """Saved bills whose TDS Lemon does not work out by itself, in one line."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["foreign", "gateway", "unsure"]
+    title: str
+    detail: str
+    vendor_names: tuple[str, ...] = ()
+    bill_count: int = 0
+    billed_inr: Decimal = Field(default=Decimal("0.00"))
+
+
 class TDSOverviewResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -458,6 +475,8 @@ class TDSOverviewResponse(BaseModel):
     sole_prop_exempt: bool = False
     vendor_rows: tuple[TDSVendorOverviewRow, ...] = ()
     entries: tuple[TDSRegisterEntryRecord, ...] = ()
+    bill_entries: tuple[TDSRegisterEntryRecord, ...] = ()  # from saved bills, nothing to log
+    ca_checks: tuple[TDSCaCheck, ...] = ()
     challan_281_rows: tuple[Challan281Row, ...] = ()
     candidate_bills: tuple[TDSPendBillCandidate, ...] = ()
     total_taxable_inr: Decimal = Field(default=Decimal("0.00"))

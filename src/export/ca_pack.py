@@ -174,6 +174,10 @@ def _tally_gst_duty_head(account: str, parent: str) -> str:
     return ""
 
 
+# A bill, and a credit note that corrects one.
+_SUPPLIER_VOUCHERS = ("Purchase", "Debit Note")
+
+
 def _infer_tally_voucher_type(v: Voucher, explicit_voucher_type: str | None) -> str:
     if explicit_voucher_type is not None:
         cleaned = explicit_voucher_type.strip()
@@ -186,6 +190,10 @@ def _infer_tally_voucher_type(v: Voucher, explicit_voucher_type: str | None) -> 
 
     if "consolidated sales" in purpose or "settlement summary" in purpose:
         return "Journal"
+    if purpose.startswith("supplier credit note"):
+        # You owe the supplier less. Tally's "Credit Note" is the other way round: a refund to
+        # your own customer.
+        return "Debit Note"
     rto_is_credit_note = "rto" in purpose and not any(
         w in purpose for w in ("freight", "charge", "weight", "discrepancy")
     )
@@ -250,6 +258,7 @@ def _choose_party_ledger(v: Voucher, resolved_vtype: str) -> str:
             "Debtor",
         ),
         "Purchase": ("Accounts_Payable", "Payable", "Vendor", "Creditor", "Bank_Account"),
+        "Debit Note": ("Accounts_Payable", "Payable", "Vendor", "Creditor"),
         "Payment": ("Payable", "Vendor", "Creditor", "Refund", "Clearing_Asset", "Bank_Account"),
         "Receipt": ("Clearing_Asset", "Receivable", "Debtor", "Customer", "Bank_Account"),
         "Journal": ("Payable", "Receivable", "Bank_Account", "Suspense"),
@@ -298,6 +307,7 @@ def _extract_tally_voucher_number(
         "Sales": "SAL",
         "Purchase": "PUR",
         "Credit Note": "CN",
+        "Debit Note": "DN",
         "Receipt": "RCPT",
         "Payment": "PMT",
         "Journal": "JRNL",
@@ -387,7 +397,7 @@ def export_tally_prime_xml(
         resolved_vtype = _infer_tally_voucher_type(v, voucher_type)
         matched_bill = (
             _match_bill_result(v.purpose, sorted_bill_ids, bill_by_id)
-            if resolved_vtype == "Purchase"
+            if resolved_vtype in _SUPPLIER_VOUCHERS
             else None
         )
         effective_date = (
@@ -433,7 +443,7 @@ def export_tally_prime_xml(
             ledger_names.add(line.account)
         bill = entry.matched_bill
         if (
-            entry.resolved_vtype == "Purchase"
+            entry.resolved_vtype in _SUPPLIER_VOUCHERS
             and bill is not None
             and bill.vendor_gstin.strip()
         ):
@@ -551,7 +561,14 @@ def export_tally_prime_xml(
                 f"            <NARRATION>{safe_narration}</NARRATION>",
             ]
         )
-        if resolved_vtype == "Purchase":
+        against_invoice = (
+            matched_bill.against_invoice_no.strip()
+            if resolved_vtype == "Debit Note" and matched_bill is not None
+            else ""
+        )
+        safe_bill_ref = _sanitize_xml_text(against_invoice) if against_invoice else safe_vnum
+        bill_ref_type = "Agst Ref" if against_invoice else "New Ref"
+        if resolved_vtype in _SUPPLIER_VOUCHERS:
             if matched_bill is not None:
                 reference = matched_bill.invoice_no.strip()
                 ref_date_value = matched_bill.invoice_date or effective_date
@@ -595,8 +612,8 @@ def export_tally_prime_xml(
                 parts.extend(
                     [
                         "              <BILLALLOCATIONS.LIST>",
-                        f"                <NAME>{safe_vnum}</NAME>",
-                        "                <BILLTYPE>New Ref</BILLTYPE>",
+                        f"                <NAME>{safe_bill_ref}</NAME>",
+                        f"                <BILLTYPE>{bill_ref_type}</BILLTYPE>",
                         f"                <AMOUNT>{amount_str}</AMOUNT>",
                         "              </BILLALLOCATIONS.LIST>",
                     ]
@@ -621,17 +638,18 @@ def export_tally_prime_xml(
 
 
 def _itc_eligibility_label(bill: PurchaseBillResult) -> str:
+    """The credit wording for one bill. A supplier credit note has the same rules, with a minus."""
     if bill.sec_17_5_blocked:
         return "Ineligible - Sec 17(5)"
-    if bill.blocked_itc > ZERO:
+    if bill.blocked_itc != ZERO:
         return "Ineligible - Other State GST"
     if not bill.posted_to_ledger:
         return "Pending Approval - Hold ITC"
     if bill.is_rcm:
         return "Eligible - RCM Services"
-    if bill.eligible_goods_itc > ZERO:
+    if bill.eligible_goods_itc != ZERO:
         return "Eligible - Goods"
-    if bill.eligible_services_itc > ZERO:
+    if bill.eligible_services_itc != ZERO:
         return "Eligible - Services"
     return "No GST Credit"
 

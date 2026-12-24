@@ -79,6 +79,7 @@ interface TodoInboxPageProps {
   onJumpToMoneyTab: (tab: MoneyTab, helper?: HelperId, returnPeriod?: string) => void;
   onJumpToNav: (dest: NavDestination) => void;
   onOpenSetup: (section: SetupSection) => void;
+  onTypeBill: () => void;
   /** The item to open first, when the founder came here for one thing. */
   focusItemId?: string;
   /** Little room, because Ask Lemon is open beside the page. */
@@ -131,6 +132,7 @@ export function TodoInboxPage({
   onJumpToMoneyTab,
   onJumpToNav,
   onOpenSetup,
+  onTypeBill,
   focusItemId = '',
   isCompact = false,
 }: TodoInboxPageProps) {
@@ -825,6 +827,10 @@ export function TodoInboxPage({
       ? billAnswers(item)
       : {mainLabel: item.action_label, others: []};
     const askedFields = questionFields(item);
+    // A file with hidden orders in it can be removed, never approved or corrected.
+    const isTampered = item.action_kind === 'remove_bill';
+    const askToRemove = () =>
+      setBillToRemove({id: billId, about: String(p.vendor_name || '') || item.title});
     const missingField =
       item.action_kind === 'fix_bill_field' && typeof p.missing_field === 'string'
         ? p.missing_field
@@ -974,7 +980,7 @@ export function TodoInboxPage({
           />
         )}
 
-        {isBillItem && (
+        {isBillItem && !isTampered && (
           <Collapsible
             key={`${item.id}-all-fields`}
             defaultIsOpen={showsAllFields}
@@ -1023,17 +1029,14 @@ export function TodoInboxPage({
 
         <CADetailsDisclosure details={item.ca_technical_details} />
 
-        {isBillItem && (
+        {isBillItem && !isTampered && (
           <HStack>
             <Button
               label="Remove this bill"
               variant="ghost"
               size="sm"
               isDisabled={isBusy}
-              onClick={() => setBillToRemove({
-                  id: billId,
-                  about: String(item.action_payload.vendor_name || '') || item.title,
-                })}
+              onClick={askToRemove}
             />
           </HStack>
         )}
@@ -1044,7 +1047,17 @@ export function TodoInboxPage({
     const footer = hasOwnForm ? undefined : (
       <LayoutFooter hasDivider padding={4}>
         <HStack gap={2} wrap="wrap">
-          {item.action_kind === 'confirm_gstr2b_near_match' ? (
+          {isTampered ? (
+            <>
+              <Button
+                label={item.action_label}
+                variant="primary"
+                isLoading={isBusy}
+                onClick={askToRemove}
+              />
+              <Button label="Type the real bill" variant="secondary" onClick={onTypeBill} />
+            </>
+          ) : item.action_kind === 'confirm_gstr2b_near_match' ? (
             <>
               <Button
                 label={item.action_label || 'Yes, same invoice'}

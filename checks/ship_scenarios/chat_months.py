@@ -43,7 +43,7 @@ EXPECTED: dict[str, tuple[str, ...]] = {
     ),
     "Sales this quarter": ("No sales are saved for January to March 2027.",),
     "Refund for order #4005": ("Order #4005 was refunded Rs 210.00, counted in December 2026.",),
-    "How do I add a bill?": ('Press "Add bill or file"',),
+    "How do I add a bill?": ('Press "Add files" on Home and drop the bill',),
 }
 
 

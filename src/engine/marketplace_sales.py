@@ -131,6 +131,95 @@ def _is_return_row(row: MarketplaceSaleRow) -> bool:
     return bool(row.is_return)
 
 
+def _one_order_id(rows: Sequence[MarketplaceSaleRow]) -> str:
+    """The order number the rows share, or "" when they belong to several orders."""
+    orders = {row.order_id.strip().upper() for row in rows if row.order_id.strip()}
+    return next(iter(orders)) if len(orders) == 1 else ""
+
+
+RETURN_LINE_KINDS = frozenset(
+    {"cdnr_credit_note", "cdnur_credit_note", "nil_rated_return"}
+)
+
+
+def _is_return_line(line: GSPOutwardSupplyLine) -> bool:
+    return line.supply_kind.strip().lower() in RETURN_LINE_KINDS
+
+
+def _numbered_by_order(line: GSPOutwardSupplyLine) -> bool:
+    """True when the file had no invoice number, so the order number stands in for it."""
+    if not line.order_id:
+        return False
+    order_number = legal_document_number(line.order_id)
+    return line.doc_no.strip().upper() in {
+        order_number.upper(),
+        legal_document_number(f"CN-{order_number}").upper(),
+    }
+
+
+def _line_total(line: GSPOutwardSupplyLine) -> Decimal:
+    return line.taxable_value + line.cgst + line.sgst + line.igst + line.cess
+
+
+def count_each_order_once(
+    lines: Sequence[GSPOutwardSupplyLine], *, channel_label: str, period: str
+) -> tuple[list[GSPOutwardSupplyLine], list[ReconciliationException]]:
+    """Leave out a sale or return that another file already gives with its invoice number.
+
+    Meesho puts returns in a file of their own that has only the order number. The same return
+    can be in the main report with an invoice number. Two entries with real numbers are two
+    documents and both stay. When the two files give different amounts, the numbered one counts
+    and the founder is asked.
+    """
+    numbered: dict[tuple[bool, str], Decimal] = {}
+    by_order: dict[tuple[bool, str], list[GSPOutwardSupplyLine]] = {}
+    for line in lines:
+        key = (_is_return_line(line), line.order_id)
+        if not line.order_id:
+            continue
+        if _numbered_by_order(line):
+            by_order.setdefault(key, []).append(line)
+        else:
+            numbered[key] = numbered.get(key, ZERO) + _line_total(line)
+
+    repeated = {key for key in by_order if key in numbered}
+    kept = [
+        line
+        for line in lines
+        if not (
+            (_is_return_line(line), line.order_id) in repeated and _numbered_by_order(line)
+        )
+    ]
+    problems: list[ReconciliationException] = []
+    for key in sorted(repeated):
+        is_return, order_id = key
+        other = sum((_line_total(line) for line in by_order[key]), ZERO)
+        gap = abs(other - numbered[key])
+        if gap <= RATE_TOLERANCE:
+            continue
+        what = "return" if is_return else "sale"
+        doc_no = by_order[key][0].doc_no
+        problems.append(
+            _review_problem(
+                code="MARKETPLACE_FILES_DISAGREE",
+                narration=(
+                    f"Two {channel_label} files give a different amount for the {what} of order "
+                    f"{order_id}: Rs {_fmt_money(numbered[key])} and Rs {_fmt_money(other)}. "
+                    f"Lemon counted Rs {_fmt_money(numbered[key])}, once. Check which one is right."
+                ),
+                amount=gap,
+                metadata={
+                    "period": period,
+                    "doc_key": doc_no.strip().upper(),
+                    "invoice_number": doc_no,
+                    "is_return": is_return,
+                    "left_out": True,
+                },
+            )
+        )
+    return kept, problems
+
+
 def main_month_for_rows(rows: Sequence[MarketplaceSaleRow]) -> str:
     """Return the file's main month (most sale rows, latest on a tie)."""
     sale_counts: dict[str, int] = {}
@@ -881,6 +970,7 @@ def build_marketplace_gst_sales(
                 inv_typ="R",
                 orig_doc_no=first.doc.orig_doc_no if first.doc.is_return else "",
                 cdnur_typ=cdnur_typ,
+                order_id=_one_order_id([item.doc.row for item in group]),
             )
             lines_by_period.setdefault(period, []).append(line)
 

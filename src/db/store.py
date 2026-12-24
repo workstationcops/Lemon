@@ -24,6 +24,7 @@ from decimal import Decimal
 from pathlib import Path
 from src.db.bank_flows import load_bank_flows
 from src.db.base import DatabaseCore, MAX_BACKUP_ZIP_BYTES, RATE_PRECISION, ZERO, _new_id, _new_uuid_id, _now_iso, resolve_default_db_path
+from src.db.automation_repo import AutomationRepository
 from src.db.bills_repo import BillsRepository
 from src.db.company_repo import CompanyRepository
 from src.db.filing_repo import FilingRepository, _format_cn_number, _normalize_cn_financial_year, _row_to_sku_override, _sanitize_cn_prefix
@@ -65,6 +66,7 @@ class WorkspaceStore:
         self.tds = TDSRepository(self._db)
         self.integrations = IntegrationsRepository(self._db)
         self.productivity = ProductivityRepository(self._db)
+        self.automation = AutomationRepository(self._db)
 
     @property
     def db_path(self) -> Path:
@@ -189,12 +191,12 @@ class WorkspaceStore:
         return self.bills.reconcile_and_sync_bills(conn, company_id=company_id, profile=profile, booking_date=booking_date, now=now)
     def update_brand_profile(self, req: BrandProfileUpdateRequest, *, company_id: str | None=None, actor: str='founder') -> WorkspaceStateResponse:
         return self.companies.update_brand_profile(req, company_id=company_id, actor=actor)
-    def _check_unique_vendor_invoice_conflict(self, conn: sqlite3.Connection, *, company_id: str, vendor_gstin: str, invoice_no: str, invoice_fy: str, exclude_bill_id: str) -> str | None:
-        return self.bills.check_unique_vendor_invoice_conflict(conn, company_id=company_id, vendor_gstin=vendor_gstin, invoice_no=invoice_no, invoice_fy=invoice_fy, exclude_bill_id=exclude_bill_id)
     def save_purchase_bill(self, draft: PurchaseBillDraft, *, booking_date: date | None=None, return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> tuple[PurchaseBillResult, WorkspaceStateResponse]:
         return self.bills.save_purchase_bill(draft, booking_date=booking_date, return_period=return_period, company_id=company_id, actor=actor)
     def approve_or_update_bill(self, bill_id: str, req: WorkspaceBillApproveRequest, *, company_id: str | None=None, actor: str='founder') -> tuple[PurchaseBillResult | None, WorkspaceStateResponse, str | None]:
         return self.bills.approve_or_update_bill(bill_id, req, company_id=company_id, actor=actor)
+    def undo_booked_bill(self, bill_id: str, *, company_id: str | None=None, actor: str='founder') -> tuple[PurchaseBillResult | None, WorkspaceStateResponse]:
+        return self.bills.undo_booked_bill(bill_id, company_id=company_id, actor=actor)
     def delete_purchase_bill(self, bill_id: str, *, company_id: str | None=None, actor: str='founder') -> tuple[bool, WorkspaceStateResponse]:
         return self.bills.delete_purchase_bill(bill_id, company_id=company_id, actor=actor)
     def save_sales_recon(self, summary: SalesReconSummary, *, seller_state: str, recon_date: date, return_period: str | None=None, company_id: str | None=None, actor: str='founder') -> WorkspaceSalesSnapshot:
@@ -284,8 +286,8 @@ class WorkspaceStore:
         return self.bills.list_bill_history(bill_id, company_id=company_id, limit=limit)
     def approve_clean_bills(self, *, bill_ids: Sequence[str]=(), company_id: str | None=None, actor: str='founder') -> tuple[list[str], list[dict[str, str]], WorkspaceStateResponse]:
         return self.bills.approve_clean_bills(bill_ids=bill_ids, company_id=company_id, actor=actor)
-    def find_existing_bill_by_vendor_invoice(self, *, vendor_gstin: str, invoice_no: str, vendor_name: str='', invoice_fy: str='', company_id: str | None=None) -> str | None:
-        return self.bills.find_existing_bill_by_vendor_invoice(vendor_gstin=vendor_gstin, invoice_no=invoice_no, vendor_name=vendor_name, invoice_fy=invoice_fy, company_id=company_id)
+    def find_existing_bill_by_vendor_invoice(self, *, vendor_gstin: str, invoice_no: str, vendor_name: str='', invoice_fy: str='', total_amount: Decimal | None=None, company_id: str | None=None) -> str | None:
+        return self.bills.find_existing_bill_by_vendor_invoice(vendor_gstin=vendor_gstin, invoice_no=invoice_no, vendor_name=vendor_name, invoice_fy=invoice_fy, total_amount=total_amount, company_id=company_id)
     def record_gmail_synced_attachment(self, *, gmail_message_id: str, gmail_attachment_id: str, sender: str, subject: str, filename: str, bill_id: str, account_id: str='', company_id: str | None=None, actor: str='gmail_connector') -> None:
         return self.integrations.record_gmail_synced_attachment(gmail_message_id=gmail_message_id, gmail_attachment_id=gmail_attachment_id, sender=sender, subject=subject, filename=filename, bill_id=bill_id, account_id=account_id, company_id=company_id, actor=actor)
     def get_gmail_sync_stats(self, *, company_id: str | None=None) -> tuple[int, str]:

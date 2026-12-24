@@ -718,8 +718,24 @@ def reconcile_gstr2b(
     carry_forward_set = frozenset(carry_forward_bill_ids or ())
     out_of_period_skipped = 0
 
+    # Supplier credit notes are checked against the notes in the file (step 7), never against its
+    # invoices. A page with hidden orders is not a bill, so none of its GST is at risk.
+    booked_notes = [
+        bill
+        for bill in verified_bills
+        if bill.is_credit_note and bill.posted_to_ledger and not bill.is_rcm
+    ]
+    not_invoices = {
+        bill.bill_id
+        for bill in verified_bills
+        if (bill.is_credit_note and bill.safe_end_state != SafeEndState.HARD_INTEGRITY_BLOCK)
+        or any(e.code == "TAMPERED_DOCUMENT" for e in bill.exceptions)
+    }
+
     for bill in verified_bills:
         if any(e.code == "DUPLICATE_PURCHASE_BILL" for e in bill.exceptions):
+            continue
+        if bill.bill_id in not_invoices:
             continue
 
         bill_period = (
@@ -1661,10 +1677,25 @@ def reconcile_gstr2b(
 
     # 7. Process CDNR Credit/Debit Notes in GSTR-2B safely (Sec 16(2) & Rule 36(4))
     cdnr_adj = ZERO
+    notes_seen: set[str] = set()
+
+    def _booked_note(ctin: str, note_no: str) -> PurchaseBillResult | None:
+        for same in (_norm_exact_inv, _norm_relaxed_inv):
+            for booked in booked_notes:
+                if (
+                    booked.bill_id not in notes_seen
+                    and booked.vendor_gstin.strip().upper() == ctin
+                    and same(booked.invoice_no) == same(note_no)
+                ):
+                    notes_seen.add(booked.bill_id)
+                    return booked
+        return None
+
     for note in gstr2b_doc.credit_debit_notes:
         n_tax = _inv_tax(note)
         ctin = note.supplier_gstin.strip().upper()
         name = note.supplier_name or ctin
+        in_books = _booked_note(ctin, note.invoice_no) if note.doc_type == "CN" else None
         if note.doc_type == "CN":
             if not note.itc_available:
                 # Portal marked this Credit Note Ineligible (e.g. Sec 17(5) blocked) — do NOT double-reduce valid ITC!
@@ -1698,6 +1729,51 @@ def reconcile_gstr2b(
                     f"Credit note {note.invoice_no} from {name} lowers your GST credit by "
                     f"Rs {n_tax}."
                 )
+            if in_books is not None:
+                note_tax = _q(-(in_books.cgst + in_books.sgst + in_books.igst))
+                gap = _q(note_tax - n_tax)
+                same_amount = abs(gap) <= Decimal("1.00")
+                if not same_amount:
+                    _add_ex(
+                        exceptions,
+                        code="GSTR2B_SUPPLIER_CREDIT_NOTE",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=abs(gap),
+                        narration=(
+                            f"Credit note {note.invoice_no} from {name} has Rs {note_tax} GST in "
+                            f"your books and Rs {n_tax} on the GST portal. Lemon uses the "
+                            "portal's figure. Ask the supplier which one is right."
+                        ),
+                        ref=in_books.bill_id,
+                        metadata={"gstr3b_table": "4(B)"},
+                    )
+                items.append(
+                    GSTR2BMatchItem(
+                        status=(
+                            GSTR2BMatchStatus.MATCHED
+                            if same_amount
+                            else GSTR2BMatchStatus.VALUE_MISMATCH
+                        ),
+                        supplier_gstin=ctin,
+                        supplier_name=name,
+                        invoice_no=f"CN {note.invoice_no}".strip(),
+                        invoice_date=note.invoice_date,
+                        books_taxable=_q(-in_books.taxable_value),
+                        books_tax=note_tax,
+                        gstr2b_taxable=note.taxable_value,
+                        gstr2b_tax=n_tax,
+                        tax_variance=gap,
+                        safe_claimable_itc=-n_tax,
+                        action_required=(
+                            "In your books and on the GST portal. It lowers this month's GST "
+                            f"credit by Rs {n_tax}, once."
+                        ),
+                        section=note.section,
+                        gstr3b_table="4(B)",
+                    )
+                )
+                continue
             _add_ex(
                 exceptions,
                 code="GSTR2B_SUPPLIER_CREDIT_NOTE",
@@ -1776,6 +1852,50 @@ def reconcile_gstr2b(
                         gstr3b_table=dn_table,
                     )
                 )
+
+    # A credit note the supplier has not reported yet. Once the file is here, it alone decides the
+    # claim, so nothing is taken off twice. When to give this credit back is a question for a CA.
+    for booked in booked_notes:
+        note_period = (
+            _bill_return_period(booked.invoice_date) if booked.invoice_date is not None else ""
+        )
+        note_tax = _q(-(booked.cgst + booked.sgst + booked.igst))
+        if (
+            booked.bill_id in notes_seen
+            or note_tax <= ZERO
+            or _is_valid_mmyyyy(doc_period) and note_period not in {"", doc_period}
+        ):
+            continue
+        name = booked.vendor_name or booked.vendor_gstin or "your supplier"
+        _add_ex(
+            exceptions,
+            code="CREDIT_NOTE_NOT_IN_GSTR2B",
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=note_tax,
+            narration=(
+                f"Credit note {booked.invoice_no or booked.bill_id} from {name} is in your books, "
+                f"but {name} has not reported it on the GST portal yet. This month's claim still "
+                f"has its Rs {note_tax} GST. Ask your CA whether to give it back this month."
+            ),
+            ref=booked.bill_id,
+            metadata={"gstr3b_table": "4(B)"},
+        )
+        items.append(
+            GSTR2BMatchItem(
+                status=GSTR2BMatchStatus.MISSING_IN_2B,
+                supplier_gstin=booked.vendor_gstin,
+                supplier_name=name,
+                invoice_no=f"CN {booked.invoice_no or booked.bill_id}",
+                invoice_date=booked.invoice_date,
+                books_taxable=_q(-booked.taxable_value),
+                books_tax=note_tax,
+                tax_variance=note_tax,
+                action_required="Ask your CA whether to give this credit back this month.",
+                section="cdnr",
+                gstr3b_table="4(B)",
+            )
+        )
 
     overflow_4a5 = _clamp_heads_to_4b(heads_4a5)
     net_reversal_emitted = False
@@ -1897,7 +2017,9 @@ def reconcile_gstr2b(
         safe_end_state=safe_end_state,
         recipient_gstin=doc_gstin or norm_brand_gstin,
         return_period=gstr2b_doc.return_period,
-        total_books_bills=max(0, len(verified_bills) - out_of_period_skipped),
+        total_books_bills=max(
+            0, len(verified_bills) - len(not_invoices) - out_of_period_skipped
+        ),
         total_2b_invoices=len(gstr2b_doc.invoices),
         matched_count=matched_cnt,
         value_mismatch_count=mismatch_cnt,

@@ -24,7 +24,14 @@ from pydantic import BaseModel
 from src.db.migrations import DEFAULT_COMPANY_ID, run_migrations
 from src.engine.gst import _q
 from src.paths import get_user_data_dir
-from src.schemas import BrandProfile, CompanyRecord, EntityType, PurchaseBillDraft
+from src.schemas import (
+    AutonomyMode,
+    BrandProfile,
+    CompanyRecord,
+    EntityType,
+    FxRule,
+    PurchaseBillDraft,
+)
 
 logger = logging.getLogger("lemon.db")
 
@@ -407,8 +414,21 @@ class DatabaseCore:
             "SELECT * FROM companies WHERE company_id = ?",
             (company_id,),
         ).fetchone()
+        rules_row = conn.execute(
+            "SELECT autonomy_mode, fx_rule FROM company_rules WHERE company_id = ?",
+            (company_id,),
+        ).fetchone()
+        rules: dict[str, Any] = (
+            {
+                "autonomy_mode": AutonomyMode(str(rules_row["autonomy_mode"])),
+                "fx_rule": FxRule(str(rules_row["fx_rule"])),
+            }
+            if rules_row is not None
+            else {}
+        )
         if comp_row is not None:
             return BrandProfile(
+                **rules,
                 brand_id=str(comp_row["company_id"]),
                 brand_name=str(comp_row["brand_name"]),
                 brand_gstin=str(comp_row["gstin"]),
@@ -422,8 +442,9 @@ class DatabaseCore:
             (company_id,),
         ).fetchone()
         if row is None:
-            return BrandProfile(brand_id=company_id)
+            return BrandProfile(brand_id=company_id, **rules)
         return BrandProfile(
+            **rules,
             brand_id=str(row["brand_id"]),
             brand_name=str(row["brand_name"]),
             brand_gstin=str(row["brand_gstin"]),

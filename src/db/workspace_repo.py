@@ -350,6 +350,8 @@ class WorkspaceRepository:
                 "DELETE FROM vendor_memory WHERE company_id = ?",
                 "DELETE FROM vendor_nudge_log WHERE company_id = ?",
                 "DELETE FROM deadline_nudge_dismissals WHERE company_id = ?",
+                "DELETE FROM reading_cache WHERE company_id = ?",
+                "DELETE FROM catalog_checks WHERE company_id = ?",
             ):
                 conn.execute(sql, (cid,))
             self._db._set_sample_mode(conn, False, company_id=cid)
@@ -615,6 +617,8 @@ class WorkspaceRepository:
             "DELETE FROM vendor_memory WHERE company_id = ?",
             "DELETE FROM vendor_nudge_log WHERE company_id = ?",
             "DELETE FROM deadline_nudge_dismissals WHERE company_id = ?",
+            "DELETE FROM reading_cache WHERE company_id = ?",
+            "DELETE FROM catalog_checks WHERE company_id = ?",
         ):
             conn.execute(sql, (cid,))
 
@@ -1170,6 +1174,9 @@ class WorkspaceRepository:
             "vendor_memory": "SELECT COUNT(*) FROM vendor_memory",
             "vendor_nudge_log": "SELECT COUNT(*) FROM vendor_nudge_log",
             "deadline_nudge_dismissals": "SELECT COUNT(*) FROM deadline_nudge_dismissals",
+            "company_rules": "SELECT COUNT(*) FROM company_rules",
+            "reading_cache": "SELECT COUNT(*) FROM reading_cache",
+            "catalog_checks": "SELECT COUNT(*) FROM catalog_checks",
         }
         counts: dict[str, int] = {}
         for table, sql in count_queries.items():

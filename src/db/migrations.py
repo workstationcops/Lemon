@@ -32,7 +32,7 @@ from src.db.sample_company import (
 logger = logging.getLogger("lemon.db")
 
 DEFAULT_COMPANY_ID = "default"
-LATEST_SCHEMA_VERSION = 10
+LATEST_SCHEMA_VERSION = 11
 
 _MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
 
@@ -1266,6 +1266,63 @@ def _migrate_v10_productivity_tables(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v11_company_rules_and_readings(conn: sqlite3.Connection) -> None:
+    """Add each company's automation rules, saved bill readings and the last product check.
+
+    A second bill with a known number but another amount can now be kept, as a stopped bill the
+    founder can look at. Two bills that are not stopped still cannot share a number.
+    """
+    conn.execute("DROP INDEX IF EXISTS uq_purchase_bills_company_vendor_inv_fy")
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX uq_purchase_bills_company_vendor_inv_fy
+        ON purchase_bills (company_id, vendor_gstin, UPPER(TRIM(invoice_no)), invoice_fy)
+        WHERE vendor_gstin != ''
+          AND TRIM(invoice_no) != ''
+          AND INSTR(invoice_no, '?') = 0
+          AND INSTR(UPPER(invoice_no), 'UNCLEAR') = 0
+          AND safe_end_state != 'hard_integrity_block'
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS company_rules (
+            company_id TEXT PRIMARY KEY,
+            autonomy_mode TEXT NOT NULL DEFAULT 'autopilot',
+            fx_rule TEXT NOT NULL DEFAULT 'official',
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS reading_cache (
+            company_id TEXT NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            reader_version TEXT NOT NULL,
+            draft_json TEXT NOT NULL,
+            screening_json TEXT NOT NULL,
+            cost_inr TEXT NOT NULL DEFAULT '0.00',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, content_sha256, reader_version),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS catalog_checks (
+            company_id TEXT PRIMARY KEY,
+            filename TEXT NOT NULL DEFAULT '',
+            result_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+
+
 @dataclass(frozen=True)
 class MigrationSpec:
     version: int
@@ -1323,6 +1380,11 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version=10,
         name="productivity_invoice_mappings_vendor_memory_and_nudges",
         apply=_migrate_v10_productivity_tables,
+    ),
+    MigrationSpec(
+        version=11,
+        name="company_rules_saved_readings_and_product_check",
+        apply=_migrate_v11_company_rules_and_readings,
     ),
 )
 

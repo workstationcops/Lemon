@@ -17,6 +17,7 @@ from src.engine.tds import (
     summarize_vendor_threshold_row,
 )
 from src.export.tds_register import build_tds_register_export
+from src.engine.tds_live import ca_checks
 from src.engine.tds_saved_bills import tds_check_candidates, unlogged_bills, vendor_years
 from src.schema import (
     EntityType,
@@ -108,8 +109,19 @@ def tds_overview_endpoint(
             return_period=return_period,
         )
         all_entries_for_fy = store.list_tds_entries(company_id=cid, financial_year=fy)
+        bill_entries = store.tds.list_tds_from_bills(
+            company_id=cid,
+            financial_year=fy,
+            quarter=q_label,
+            return_period=return_period,
+        )
+        year_from_bills = (
+            store.tds.list_tds_from_bills(company_id=cid, financial_year=fy)
+            if q_label or return_period
+            else bill_entries
+        )
         export_res = build_tds_register_export(
-            cid, fy, entries, totals, quarter=q_label
+            cid, fy, [*entries, *bill_entries], totals, quarter=q_label
         )
     except ValueError as exc:
         return _tds_validation_error(exc)
@@ -143,9 +155,11 @@ def tds_overview_endpoint(
         for year in vendor_years(
             totals,
             all_entries_for_fy,
-            unlogged,
+            # A bill that waits, was stopped or was taken out owes no TDS yet.
+            [bill for bill in unlogged if bill.is_booked],
             company_id=cid,
             financial_year=fy,
+            from_bills=year_from_bills,
             month_period=current_period if fy == current_fy else "",
         )
     ]
@@ -173,6 +187,8 @@ def tds_overview_endpoint(
         sole_prop_exempt=sole_prop_exempt,
         vendor_rows=tuple(vendor_rows),
         entries=tuple(entries),
+        bill_entries=tuple(bill_entries),
+        ca_checks=ca_checks(unlogged),
         challan_281_rows=export_res.challan_281_rows,
         candidate_bills=tds_check_candidates(unlogged),
         total_taxable_inr=export_res.total_taxable_inr,
@@ -322,7 +338,7 @@ def export_tds_challan_281_endpoint(
             if company_id and company_id.strip()
             else store.get_active_company_id()
         )
-        entries = store.list_tds_entries(
+        entries = store.tds.list_all_tds(
             company_id=company_id,
             financial_year=fy,
             quarter=q_label,
@@ -379,7 +395,7 @@ def export_tds_form_26q_endpoint(
             if company_id and company_id.strip()
             else store.get_active_company_id()
         )
-        entries = store.list_tds_entries(
+        entries = store.tds.list_all_tds(
             company_id=company_id,
             financial_year=fy,
             quarter=q_label,
@@ -464,7 +480,7 @@ def export_tds_form_140_endpoint(
             if company_id and company_id.strip()
             else store.get_active_company_id()
         )
-        entries = store.list_tds_entries(
+        entries = store.tds.list_all_tds(
             company_id=company_id,
             financial_year=fy,
             quarter=q_label,
@@ -514,7 +530,7 @@ def export_tds_form_144_endpoint(
             if company_id and company_id.strip()
             else store.get_active_company_id()
         )
-        entries = store.list_tds_entries(
+        entries = store.tds.list_all_tds(
             company_id=company_id,
             financial_year=fy,
             quarter=q_label,

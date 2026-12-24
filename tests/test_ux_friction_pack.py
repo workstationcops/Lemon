@@ -778,12 +778,17 @@ class TestStaticBundleSmoke(unittest.TestCase):
         self.assertTrue(assets_dir.is_dir(), "Built frontend assets directory missing")
         js_files = list(assets_dir.glob("*.js"))
         names = [p.name for p in js_files]
-        self.assertTrue(any(n.startswith("BulkUploadDialog-") for n in names))
+        self.assertTrue(any(n.startswith("AddFilesDialog-") for n in names))
         self.assertTrue(any(n.startswith("ManualBillDialog-") for n in names))
         combined = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in js_files)
         self.assertIn("/api/v1/files/spreadsheet-to-csv", combined)
         self.assertIn("/api/v1/workspace/bills/approve-clean", combined)
         self.assertIn("/history", combined)
+        # One window adds every file. Lemon decides what a file is, never the browser.
+        self.assertIn("/api/v1/intake/batches", combined)
+        for old in ("Upload folder", "Upload sales or bills", "Upload GST credit file"):
+            self.assertNotIn(old, combined)
+        self.assertIn("Autopilot", combined)
 
 
 if __name__ == "__main__":

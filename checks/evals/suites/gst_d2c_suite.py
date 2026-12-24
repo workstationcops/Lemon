@@ -9,6 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from checks.evals.base import EvalCase, TrialResult
+from checks.evals.suites.whole_month import RUNS as WHOLE_MONTHS
 from src.ai.founder_chat import answer_founder_question
 from src.ai.gateway import AIGateway
 from src.ai.shopify_graphql import ShopifyGraphQLClient
@@ -152,6 +153,15 @@ def grade_case(case: EvalCase, trial_idx: int) -> TrialResult:
             passed = len(mismatches) == 0 and state in VALID_SAFE_STATES
             bucket = None if passed else TriageBucket.B.value
             reason = "ok" if passed else "; ".join(mismatches)
+
+        elif case.kind == "whole_month":
+            _figures, mistakes = WHOLE_MONTHS[str(case.payload["run"])]()
+            passed = not mistakes
+            state = (
+                SafeEndState.AUTO_VERIFIED if passed else SafeEndState.HARD_INTEGRITY_BLOCK
+            ).value
+            bucket = None if passed else TriageBucket.A.value
+            reason = "; ".join(mistakes) or "ok"
 
         elif case.kind == "shopify_rcm":
             igst = compute_rcm_igst(

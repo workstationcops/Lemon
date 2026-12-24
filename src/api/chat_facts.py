@@ -548,7 +548,8 @@ def collect_chat_facts(
     # Listing the checks also runs old ones again, so it comes before reading any of them.
     check_months = store.list_gstr2b_months(company_id=company_id)
     credit_periods = {month.return_period for month in check_months}
-    tds_periods = {entry.return_period for entry in store.list_tds_entries(company_id=company_id)}
+    tds_lines = store.tds.list_all_tds(company_id=company_id)
+    tds_periods = {entry.return_period for entry in tds_lines if entry.total_tds_payable_inr > ZERO}
     bills = bill_facts(ws)
     topics = question_topics(
         question, routed_intent, tuple(bill.vendor_name for bill in bills), today=today
@@ -696,8 +697,8 @@ def collect_chat_facts(
                 amount=entry.total_tds_payable_inr,
                 due_date=entry.tds_deposit_due_date,
             )
-            for entry in store.list_tds_entries(company_id=company_id, return_period=period)
-            if entry.total_tds_payable_inr > ZERO
+            for entry in tds_lines
+            if entry.return_period == period and entry.total_tds_payable_inr > ZERO
         ),
         bills=bills,
         todo=tuple(

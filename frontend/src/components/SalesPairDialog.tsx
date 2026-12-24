@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useRef, useState} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
@@ -6,19 +6,12 @@ import {Text} from '@astryxdesign/core/Text';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {apiPost, importExternalInvoices} from '../lib/api';
 import {formatInr, formatMonth, plainText} from '../lib/constants';
-import {readSpreadsheetAsCsv} from '../lib/fileRouter';
+import {readSpreadsheetAsCsv} from '../lib/spreadsheets';
 import type {BrandProfile, WorkspaceSalesSaveResponse} from '../lib/types';
 import {AppDialog} from './AppDialog';
 
-export interface SalesPairSeed {
-  slot: 'shopify' | 'shiprocket' | 'razorpay';
-  filename: string;
-  csvText: string;
-}
-
 interface SalesPairDialogProps {
   isOpen: boolean;
-  initialSeed: SalesPairSeed | null;
   profile: BrandProfile;
   onClose: () => void;
   onCompleted: (summaryText: string) => void;
@@ -26,7 +19,6 @@ interface SalesPairDialogProps {
 
 export function SalesPairDialog({
   isOpen,
-  initialSeed,
   profile,
   onClose,
   onCompleted,
@@ -47,24 +39,6 @@ export function SalesPairDialog({
   const shiprocketRef = useRef<HTMLInputElement | null>(null);
   const razorpayRef = useRef<HTMLInputElement | null>(null);
   const externalInvRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (!initialSeed) {
-      return;
-    }
-    setError('');
-    setCanReplaceOldMonth(false);
-    if (initialSeed.slot === 'shopify') {
-      setShopifyCsv(initialSeed.csvText);
-      setShopifyName(initialSeed.filename);
-    } else if (initialSeed.slot === 'shiprocket') {
-      setShiprocketCsv(initialSeed.csvText);
-      setShiprocketName(initialSeed.filename);
-    } else {
-      setRazorpayCsv(initialSeed.csvText);
-      setRazorpayName(initialSeed.filename);
-    }
-  }, [initialSeed]);
 
   async function handleFilePick(
     slot: 'shopify' | 'shiprocket' | 'razorpay' | 'external_inv',
@@ -192,10 +166,21 @@ export function SalesPairDialog({
 
   return (
     <AppDialog
-      title="Match this month's sales & payouts"
+      title="Match sales files by hand"
       isOpen={isOpen}
       onClose={onClose}
-      width={520}>
+      width={520}
+      footer={
+        <HStack hAlign="end" gap={2}>
+          <Button label="Cancel" variant="ghost" onClick={onClose} />
+          <Button
+            label="Check my month's sales"
+            variant="primary"
+            isLoading={isSaving}
+            onClick={() => void handleRun()}
+          />
+        </HStack>
+      }>
       <Text color="secondary">
         Add your Shopify orders export and (optionally) your shipping and payment gateway CSVs.
         Lemon splits orders by order month and merges repeat uploads by order number.
@@ -255,16 +240,6 @@ export function SalesPairDialog({
           }
         />
       )}
-
-      <HStack hAlign="end" gap={2}>
-        <Button label="Cancel" variant="ghost" onClick={onClose} />
-        <Button
-          label="Check my month's sales"
-          variant="primary"
-          isLoading={isSaving}
-          onClick={() => void handleRun()}
-        />
-      </HStack>
     </AppDialog>
   );
 }

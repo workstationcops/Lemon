@@ -195,6 +195,19 @@ async def banking_upload_csv_endpoint(
         csv_text = converted.csv_text
     else:
         csv_text = raw_bytes.decode("utf-8-sig", errors="replace")
+    return save_bank_statement(
+        csv_text, opening_balance=opening_balance, brand_name=brand_name, bank_name=bank_name
+    )
+
+
+def save_bank_statement(
+    csv_text: str,
+    *,
+    opening_balance: str | None = None,
+    brand_name: str = "",
+    bank_name: str = "Bank Statement",
+) -> JSONResponse:
+    """Check a statement's balances, match its lines to the books and save the result."""
     rows, errs = parse_bank_statement_csv(csv_text)
     if not rows:
         return _bill_upload_error(

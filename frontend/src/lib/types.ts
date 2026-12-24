@@ -26,6 +26,10 @@ export type HelperId =
   | 'scale'
   | 'shopify_check';
 
+/** Autopilot books what the rules settle. Strict asks about the same bills as before. */
+export type AutonomyMode = 'autopilot' | 'strict';
+export type FxRule = 'official' | 'bill';
+
 export interface BrandProfile {
   brand_id: string;
   brand_name: string;
@@ -34,6 +38,8 @@ export interface BrandProfile {
   entity_type: EntityType;
   prior_fy_turnover_inr: string;
   updated_at?: string;
+  autonomy_mode?: AutonomyMode;
+  fx_rule?: FxRule;
 }
 
 export interface FounderInboxItem {
@@ -174,6 +180,9 @@ export interface PurchaseBillResult {
   eligible_goods_itc: string;
   eligible_services_itc: string;
   blocked_itc: string;
+  /** Why Lemon booked it without asking. Empty when you answered, or when it still waits. */
+  auto_booked_reason?: string;
+  exceptions?: Array<{code?: string; narration?: string}>;
   plain_english_summary: string;
 }
 
@@ -1056,33 +1065,6 @@ export interface BulkApproveBillsResponse {
   error?: string;
 }
 
-export type BulkUploadCategory =
-  | 'Purchase bill'
-  | 'Shopify sales'
-  | 'Courier & payouts'
-  | 'Amazon sales'
-  | 'Flipkart sales'
-  | 'Blinkit sales'
-  | 'Zepto sales'
-  | 'Meesho sales'
-  | 'Nykaa sales'
-  | 'Invoice app file'
-  | 'Bank statement'
-  | 'GST credit file'
-  | 'Skipped';
-
-export type BulkUploadStatus = 'queued' | 'working' | 'success' | 'warning' | 'error';
-
-export interface BulkUploadItemState {
-  id: string;
-  filename: string;
-  category: BulkUploadCategory;
-  status: BulkUploadStatus;
-  summary: string;
-  sheetNote?: string;
-  isInTodo?: boolean;
-}
-
 export interface Gstr2bNearMatchConfirmPayload {
   supplier_gstin: string;
   books_invoice_no: string;
@@ -1170,6 +1152,7 @@ export type TDSRegisterEntryRecord = {
   net_payable_to_vendor_inr: string;
   sec_206aa_applied: boolean;
   sec_195_dtaa_review_required: boolean;
+  from_bill_id?: string;
   tds_deposit_due_date?: string | null;
   form_26q_due_date?: string | null;
   plain_english_summary: string;
@@ -1190,6 +1173,15 @@ export type Challan281Row = {
   deposit_due_date: string;
 };
 
+export interface TDSCaCheck {
+  kind: 'foreign' | 'gateway' | 'unsure';
+  title: string;
+  detail: string;
+  vendor_names: string[];
+  bill_count: number;
+  billed_inr: string;
+}
+
 export interface TDSOverviewResponse {
   company_id: string;
   financial_year: string;
@@ -1200,6 +1192,9 @@ export interface TDSOverviewResponse {
   sole_prop_exempt: boolean;
   vendor_rows: TDSVendorOverviewRow[];
   entries: TDSRegisterEntryRecord[];
+  /** Worked out from saved bills. They follow every edit and Undo, so there is nothing to delete. */
+  bill_entries?: TDSRegisterEntryRecord[];
+  ca_checks?: TDSCaCheck[];
   challan_281_rows: Challan281Row[];
   candidate_bills: TDSPendBillCandidate[];
   total_taxable_inr: string;

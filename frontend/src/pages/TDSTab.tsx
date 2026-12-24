@@ -34,7 +34,6 @@ import type {
   BrandProfile,
   Challan281Row,
   TDSOverviewResponse,
-  TDSPendBillCandidate,
   TDSPrePayWarningResponse,
   TDSRegisterEntryRecord,
   TDSVendorOverviewRow,
@@ -105,6 +104,11 @@ function deducteeFromPan(pan: string): DeducteeType | null {
   return 'company';
 }
 
+/** The rate on a payment abroad depends on the tax treaty, so Lemon names no amount. */
+function isForeign(row: TDSVendorOverviewRow): boolean {
+  return row.threshold_bucket === '195' && Number(row.cumulative_tds_deducted_inr) === 0;
+}
+
 export function TDSTab({profile, onMutated}: TDSTabProps) {
   const showToast = useToast();
   const [financialYear, setFinancialYear] = useState('');
@@ -120,7 +124,6 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
   const [section, setSection] = useState<TdsSectionCode>('194C');
   const [deducteeType, setDeducteeType] = useState<DeducteeType>('company');
   const [vendorGstin, setVendorGstin] = useState('');
-  const [showAllCandidates, setShowAllCandidates] = useState(false);
   const [invoiceDate, setInvoiceDate] = useState(getTodayIsoDate());
   const [taxableAmount, setTaxableAmount] = useState('');
   const [invoiceNo, setInvoiceNo] = useState('');
@@ -354,40 +357,18 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
     });
   }
 
-  function prefillCandidateBill(c: TDSPendBillCandidate) {
-    const amt = c.taxable_value;
-    const invDate = c.invoice_date || getTodayIsoDate();
-    const nextDeductee = deducteeFromPan(c.vendor_pan) ?? 'company';
-    setVendorName(c.vendor_name);
-    setVendorPan(c.vendor_pan);
-    setVendorGstin(c.vendor_gstin || '');
-    setDeducteeType(nextDeductee);
-    setPanAvailable(Boolean(c.vendor_pan));
-    setSection(c.suggested_section);
-    setInvoiceDate(invDate);
-    setTaxableAmount(amt);
-    setInvoiceNo(c.invoice_no);
-    void runPrePayCheck({
-      vendorName: c.vendor_name,
-      vendorPan: c.vendor_pan,
-      vendorGstin: c.vendor_gstin || '',
-      panAvailable: Boolean(c.vendor_pan),
-      deducteeType: nextDeductee,
-      section: c.suggested_section,
-      invoiceDate: invDate,
-      invoiceNo: c.invoice_no,
-      amount: amt,
-    });
-  }
-
   if (isLoading && !overview) {
     return <RouteLoader label="Loading TDS summary…" />;
   }
 
   const vendorRows = overview?.vendor_rows ?? [];
-  const entries = overview?.entries ?? [];
+  // Bills below their yearly limit owe nothing yet. The totals per vendor already count them.
+  const billEntries = (overview?.bill_entries ?? []).filter(
+    (one) => Number(one.total_tds_payable_inr) > 0,
+  );
+  const entries = [...billEntries, ...(overview?.entries ?? [])];
+  const caChecks = overview?.ca_checks ?? [];
   const challanRows = overview?.challan_281_rows ?? [];
-  const candidates = overview?.candidate_bills ?? [];
   const fyOptions = (overview?.available_fys?.length ? overview.available_fys : [financialYear || '2026-27']).map(
     (fy) => ({value: fy, label: `FY ${fy}`}),
   );
@@ -416,16 +397,9 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
             {formatInr(row.cumulative_taxable_inr)}
           </Text>
           <Text type="supporting" color="secondary">
-            {[
-              row.entry_count + row.unlogged_bill_count === 1
-                ? '1 bill'
-                : `${row.entry_count + row.unlogged_bill_count} bills`,
-              row.unlogged_bill_count > 0 && row.warning_level !== 'exempt'
-                ? `${row.unlogged_bill_count} not in TDS register`
-                : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')}
+            {row.entry_count + row.unlogged_bill_count === 1
+              ? '1 bill'
+              : `${row.entry_count + row.unlogged_bill_count} bills`}
           </Text>
         </VStack>
       ),
@@ -436,9 +410,14 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
       renderCell: (row: TDSVendorOverviewRow) => (
         <VStack gap={1}>
           <HStack gap={1.5} vAlign="center">
-            <StatusDot variant={warningDotVariant(row.warning_level)} label={row.warning_level} />
+            <StatusDot
+              variant={isForeign(row) ? 'neutral' : warningDotVariant(row.warning_level)}
+              label={isForeign(row) ? 'Ask your CA' : row.warning_level}
+            />
             <Text type="supporting">
-              {row.warning_level === 'crossed'
+              {isForeign(row)
+                ? 'Ask your CA'
+                : row.warning_level === 'crossed'
                 ? 'TDS applies'
                 : row.warning_level === 'approaching'
                   ? row.threshold_period === 'unsorted'
@@ -461,11 +440,11 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
     },
     {
       key: 'tds',
-      header: 'TDS deducted',
+      header: 'TDS',
       align: 'end' as const,
       renderCell: (row: TDSVendorOverviewRow) => (
         <Text weight="medium" hasTabularNumbers>
-          {formatInr(row.cumulative_tds_deducted_inr)}
+          {isForeign(row) ? '—' : formatInr(row.cumulative_tds_deducted_inr)}
         </Text>
       ),
     },
@@ -528,14 +507,19 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
       key: 'remove',
       header: 'Action',
       align: 'end' as const,
-      renderCell: (row: TDSRegisterEntryRecord) => (
-        <Button
-          label="Delete"
-          variant="ghost"
-          size="sm"
-          onClick={() => setPendingDeleteEntry(row)}
-        />
-      ),
+      renderCell: (row: TDSRegisterEntryRecord) =>
+        row.from_bill_id ? (
+          <Text type="supporting" color="secondary">
+            From your bill
+          </Text>
+        ) : (
+          <Button
+            label="Delete"
+            variant="ghost"
+            size="sm"
+            onClick={() => setPendingDeleteEntry(row)}
+          />
+        ),
     },
   ];
 
@@ -564,7 +548,7 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
   // A full PAN already says what kind of supplier this is.
   const panOwner = deducteeFromPan(vendorPan);
   const alertVendors = vendorRows.filter(
-    (v) => v.warning_level === 'approaching' || v.warning_level === 'crossed',
+    (v) => !isForeign(v) && (v.warning_level === 'approaching' || v.warning_level === 'crossed'),
   );
 
   return (
@@ -641,14 +625,14 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
               {String(vendorRows.length)}
             </Heading>
             <Text type="supporting" color="secondary">
-              {`${overview?.vendors_approaching_count ?? 0} approaching · ${overview?.vendors_crossed_count ?? 0} crossed`}
+              {`${alertVendors.length} near or over a limit`}
             </Text>
           </VStack>
         </Card>
         <Card variant="muted" padding={4} height="100%">
           <VStack gap={1}>
             <Text type="supporting" color="secondary">
-              Spend in the TDS register
+              Supplier bills checked
             </Text>
             <Heading level={3} type="display-3">
               {formatInr(overview?.total_taxable_inr || '0.00')}
@@ -933,40 +917,23 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
         )}
       </VStack>
 
-      {/* Unlogged purchase bills that likely need a TDS check */}
-      {candidates.length > 0 && (
-        <Card variant="muted" padding={4}>
-          <VStack gap={2}>
-            <Heading level={4}>
-              Saved bills that may need a TDS check ({candidates.length})
-            </Heading>
-            <List density="compact" hasDividers>
-              {(showAllCandidates ? candidates : candidates.slice(0, 8)).map((c) => (
-                <ListItem
-                  key={c.bill_id}
-                  label={`${c.vendor_name} · ${c.invoice_no || 'No inv'} (${formatInr(c.taxable_value)} pre-GST)`}
-                  description={c.reason}
-                  endContent={
-                    <Button
-                      label="Check & log"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => prefillCandidateBill(c)}
-                    />
-                  }
-                />
-              ))}
-            </List>
-            {candidates.length > 8 && (
-              <Button
-                label={showAllCandidates ? 'Show fewer' : `Show all ${candidates.length}`}
-                variant="ghost"
-                size="sm"
-                onClick={() => setShowAllCandidates((open) => !open)}
+      {caChecks.length > 0 && (
+        <VStack gap={2}>
+          <Heading level={4}>Ask your CA</Heading>
+          <List density="compact" hasDividers>
+            {caChecks.map((one) => (
+              <ListItem
+                key={one.kind}
+                label={<Text weight="medium">{one.title}</Text>}
+                description={
+                  <Text type="supporting" color="secondary">
+                    {`${one.vendor_names.join(', ')} (${formatInr(one.billed_inr)}). ${one.detail}`}
+                  </Text>
+                }
               />
-            )}
-          </VStack>
-        </Card>
+            ))}
+          </List>
+        </VStack>
       )}
 
       <Divider />
@@ -976,12 +943,12 @@ export function TDSTab({profile, onMutated}: TDSTabProps) {
         defaultIsOpen={entries.length > 0 && entries.length <= 8}
         trigger={
           <Text weight="medium">
-            {`Saved TDS entries (${entries.length})`}
+            {`Bills with TDS (${entries.length})`}
           </Text>
         }>
         {entries.length === 0 ? (
           <Text type="supporting" color="secondary">
-            No TDS register entries saved for this selection yet.
+            No bill of this time needs TDS.
           </Text>
         ) : (
           <Table

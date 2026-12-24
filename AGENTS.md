@@ -19,12 +19,15 @@ src/
 │   └── gmail_connector.py, gmail_signin.py, imap_connector.py, shopify_graphql.py, local_client.py
 ├── api/
 │   ├── main.py, deps.py, security.py           # FastAPI boundary (200 auto_verified, 422 needs review)
+│   ├── intake.py              # Add files: sorts a batch by contents, saves it, three groups (added, check, skipped)
 │   ├── chat_facts.py          # The saved figures of one month or period for Ask Lemon
-│   ├── routers/               # workspace, sales, bills, banking, gstr2b, filing, exports, founder, tds, roc, browser, ai_settings
+│   ├── routers/               # intake, workspace, sales, bills, banking, gstr2b, filing, exports, founder, tds, roc, browser, ai_settings
 │   └── static/                # Compiled from frontend/ (npm run build)
 ├── engine/                    # Deterministic rules
 │   ├── gst.py, hsn_words.py, reverse_charge.py, tds.py, compliance_schemes.py, roc_dataroom.py
 │   ├── reconcile_sales.py, payment_match.py, sales_products.py, marketplace_sales.py, multichannel.py
+│   ├── autopilot.py           # What Lemon books by itself, with the reason; tampered bills always stop
+│   ├── tds_saved_bills.py, tds_live.py         # TDS worked out from saved bills, nothing to log
 │   ├── purchase_bills.py, gstr2b.py, ledger.py (strict Decimal Dr == Cr)
 │   ├── bank_recon.py, bank_match.py, bank_expected.py, bank_text.py
 │   ├── gsp_bridge.py          # GSTR-1 / GSTR-3B figures from the saved month
@@ -32,6 +35,7 @@ src/
 │   └── invoices.py, launch_toolkit.py, browser_playbooks.py, shopify_sync.py, gstp_pod.py
 ├── db/                        # SQLite: base.py (read_saved, _write_tx), migrations.py, *_repo.py, store.py, backups
 ├── ingest/                    # Shopify, Razorpay, Shiprocket, marketplace, bank and GSTR-2B files
+│                              # (file_sorter.py: what a file is, from its contents; document_screen.py: whose bill it is)
 │                              # (document_gate.py: free checks on every email and file, before the download and before AI)
 └── export/                    # GSTN JSON (gstn_gstr1.py, gstn_gstr3b.py), Tally and CA packs, TDS register
                                # (month_books.py: the month's sales entries, same GST as the return)
@@ -40,8 +44,10 @@ checks/
 ├── gate.py                    # One-command full quality gate (`uv run python -m checks.gate`)
 ├── lint_ai_boundary.py, lint_decimal_money.py, lint_secret_hygiene.py, check_hsn_rates.py
 ├── feature_acceptance.py, ship_scenarios/      # End-to-end scenarios, one file per area
+├── made_up_month.py           # An invented brand's month with hand-worked answers: messy folder, 18 emails
+├── recheck_saved_bills.py     # Today's rules for bills an older Lemon saved (says first, changes with --apply)
 ├── fixed_day.py               # `today_is(day)`: tests with dated books run on a fixed day
-└── evals/                     # Offline golden evals (k=3) and regression lock
+└── evals/                     # Offline golden evals (k=3) and regression lock; suites/whole_month.py runs whole months
 tests/                         # unittest; test_ship_*.py cover the ship-readiness audit
 ```
 

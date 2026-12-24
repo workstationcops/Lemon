@@ -108,7 +108,7 @@ class PurchaseBillDraft(BaseModel):
     received_on: date | None = None
     is_rcm_hint: bool = False
     sec_17_5_hint: bool = False
-    is_credit_note: bool = False  # lowers your GST credit, so it is never booked as a bill
+    is_credit_note: bool = False  # amounts stay as printed here; the books take them off
     confidence: Decimal = Field(
         default=Decimal("1.00"), ge=Decimal("0.00"), le=Decimal("1.00")
     )
@@ -126,6 +126,15 @@ class PurchaseBillDraft(BaseModel):
     vendor_memory_label: str = ""
     vendor_memory_tds_section: str = ""
     credit_choice: dict[str, str] = Field(default_factory=dict)
+    against_invoice_no: str = ""  # the bill a credit note corrects, as printed on the note
+    # Whether your company's name or GST number is printed on the bill. None: nobody looked.
+    company_on_bill: bool | None = None
+    second_reading: str = ""  # "agreed" or "differed", when a photo was read twice
+    # Saved on each bill, so every report books it the same way as the screen does.
+    autopilot: bool = False
+    fx_rule: str = "official"  # "official", or "bill" for the rate printed on the bill
+    tampered: bool = False  # the page has hidden orders for whoever reads it
+    held_by_founder: bool = False  # you pressed Undo: Lemon does not book it again by itself
 
 
 class PurchaseBillExtractRequest(BaseModel):
@@ -217,6 +226,10 @@ class PurchaseBillResult(BaseModel):
     warnings: tuple[str, ...] = ()
     vouchers_posted: int = 0
     trial_balance: tuple[Posting, ...] = ()
+    auto_booked_reason: str = ""  # one line, when Lemon booked the bill without asking
+    held_by_founder: bool = False
+    is_credit_note: bool = False  # its amounts are negative: they come off your books
+    against_invoice_no: str = ""  # the supplier's bill a credit note corrects, when it says so
 
 
 class PurchaseBillBatchResult(BaseModel):

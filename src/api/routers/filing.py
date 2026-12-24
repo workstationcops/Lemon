@@ -1362,7 +1362,23 @@ def _compile_period_filing_context(
     gstr2b_replay_failed = False
     g2b_run = store.get_latest_gstr2b_run(return_period=period, company_id=cid)
     if g2b_run is None:
-        if posted_domestic_itc > z:
+        if posted_domestic_itc < z:
+            compile_exceptions.append(
+                ReconciliationException(
+                    source="filing_compiler",
+                    code="GSTR2B_NOT_AVAILABLE_FAIL_CLOSED",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=-posted_domestic_itc,
+                    narration=(
+                        f"Your suppliers' credit notes for {month_year_label(period)} are "
+                        f"Rs {_rs(-posted_domestic_itc)} more than the month's GST credit. Upload "
+                        "your GST credit file (GSTR-2B), and ask your CA how to give it back."
+                    ),
+                    metadata={"return_period": period},
+                )
+            )
+        elif posted_domestic_itc > z:
             compile_exceptions.append(
                 ReconciliationException(
                     source="filing_compiler",

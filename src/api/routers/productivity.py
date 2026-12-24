@@ -365,7 +365,11 @@ def get_deadline_nudges_endpoint(
     dismissals = store.list_deadline_nudge_dismissals(company_id=cid)
     sales_months = store.list_sales_months(company_id=cid)
     g2b_months = store.list_gstr2b_months(company_id=cid)
-    tds_entries = store.list_tds_entries(company_id=cid)
+    tds_entries = [
+        entry
+        for entry in store.tds.list_all_tds(company_id=cid)
+        if entry.total_tds_payable_inr > ZERO
+    ]
     vendor_mems = store.list_vendor_memory(company_id=cid)
     has_tds_activity = bool(tds_entries) or any(m.tds_applicable for m in vendor_mems)
     tds_by_period: dict[str, Decimal] = {}

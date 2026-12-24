@@ -306,7 +306,6 @@ class RemindersAndDeadlineNudgesTests(unittest.TestCase):
 
         upgraded = WorkspaceStore(db)
         self.assertEqual(upgraded.schema_version, LATEST_SCHEMA_VERSION)
-        self.assertEqual(LATEST_SCHEMA_VERSION, 10)
         conn = sqlite3.connect(str(db))
         try:
             tables = {

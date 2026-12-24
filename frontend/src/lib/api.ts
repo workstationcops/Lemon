@@ -4,6 +4,7 @@ import type {
   AISettingsUpdatePayload,
   AIStatusResponse,
   AutoBackupsResponse,
+  AutonomyMode,
   CAAuditPackDownloadResult,
   CompanyCreatePayload,
   CompanyGSTINCreatePayload,
@@ -13,6 +14,7 @@ import type {
   CreditChoicesResponse,
   FounderInboxResponse,
   FxQuoteResponse,
+  FxRule,
   OpeningCreditLedgerRecord,
   OpeningCreditLedgerUpdatePayload,
   ResetPreviewResponse,
@@ -1026,6 +1028,18 @@ export async function convertExcelToCsv(
     fd.append('sheet_name', sheetName);
   }
   return apiUpload<SpreadsheetConversionResponse>('/api/v1/files/spreadsheet-to-csv', fd);
+}
+
+/** Take a booked bill out of the books. It goes back to To-Do and Lemon never books it again. */
+export async function undoBill(billId: string): Promise<ApiResult<{error?: string}>> {
+  return apiPost(`/api/v1/workspace/bills/${encodeURIComponent(billId)}/undo`);
+}
+
+export async function saveCompanyRules(rules: {
+  autonomy_mode?: AutonomyMode;
+  fx_rule?: FxRule;
+}): Promise<ApiResult<WorkspaceStateResponse>> {
+  return apiPost<WorkspaceStateResponse>('/api/v1/workspace/rules', rules);
 }
 
 export async function getBillHistory(

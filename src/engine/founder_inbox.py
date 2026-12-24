@@ -17,6 +17,7 @@ from src.engine.compliance_schemes import (
     build_compliance_calendar,
     extract_workspace_signals,
 )
+from src.engine.autopilot import HELD_CODE
 from src.engine.bank_text import day as _day
 from src.engine.gst import _q, _q_fx, format_fx_rate
 from src.engine.gstr2b import _norm_relaxed_inv
@@ -149,6 +150,8 @@ def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
     result = stored.result
     draft = stored.draft
     codes = {e.code for e in result.exceptions}
+    if codes & {"TAMPERED_DOCUMENT", "SAME_INVOICE_DIFFERENT_AMOUNT"}:
+        return []
     if result.sec_17_5_blocked or "SEC_17_5_BLOCKED_CREDIT" in codes:
         choices: list[dict[str, object]] = [
             {"label": "Yes, save without GST credit", "body": {"founder_approved": True}}
@@ -370,6 +373,23 @@ def _foreign_ca_details(
     )
 
 
+def _stopped_or_undone(vendor: str, codes: set[str]) -> tuple[str, str, str, str] | None:
+    """Code, title, action and button of a bill whose card must come before any other question."""
+    if "TAMPERED_DOCUMENT" in codes:
+        # No approval and no editing: this file is never booked.
+        return "TAMPERED_DOCUMENT", f"Do not pay {vendor}", "remove_bill", "Remove this bill"
+    if "SAME_INVOICE_DIFFERENT_AMOUNT" in codes:
+        return (
+            "SAME_INVOICE_DIFFERENT_AMOUNT",
+            f"Two {vendor} bills have the same number",
+            "edit_bill",
+            "Fix this bill",
+        )
+    if HELD_CODE in codes:
+        return HELD_CODE, f"You took out the {vendor} bill", "approve_bill", "Approve & save"
+    return None
+
+
 def _inbox_rank(item: FounderInboxItem) -> int:
     if item.urgency != FounderInboxUrgency.HIGH:
         return 2
@@ -435,6 +455,36 @@ def build_founder_inbox(
             "clean_approvable": clean_ok,
         }
         codes = {e.code for e in res.exceptions}
+
+        plain_card = _stopped_or_undone(vendor, codes)
+        if plain_card is not None:
+            code, title, action_kind, action_label = plain_card
+            why = _bill_exception(res, code)
+            items.append(
+                FounderInboxItem(
+                    id=f"bill-{stored.bill_id}",
+                    category=FounderInboxCategory.APPROVAL,
+                    urgency=FounderInboxUrgency.HIGH,
+                    title=title,
+                    plain_reason=why.narration if why else res.plain_english_summary,
+                    rupee_impact=_q(abs(res.total_amount)),
+                    rupee_impact_label=f"{_fmt_inr(abs(res.total_amount))} total",
+                    action_kind=action_kind,
+                    action_label=action_label,
+                    action_payload={
+                        **common_bill_meta,
+                        "bill_id": stored.bill_id,
+                        "vendor_name": vendor,
+                        "invoice_no": draft.invoice_no,
+                        **payload_extras,
+                    },
+                    ca_technical_details=(
+                        f"Bill {stored.bill_id} ({draft.invoice_no or 'No Inv'}) | {code} | "
+                        "Not in the books."
+                    ),
+                )
+            )
+            continue
 
         if res.sec_17_5_blocked:
             blocked_exc = _bill_exception(res, "SEC_17_5_BLOCKED_CREDIT")
