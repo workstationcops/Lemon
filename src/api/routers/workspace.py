@@ -34,7 +34,7 @@ from src.db.filing_repo import OldMonthWouldBeReplacedError
 from src.db.gstr2b_check import act_on_gstr2b_near_match
 from src.db.migrations import normalize_return_period
 from src.db.sample_company import sample_brand_profile
-from src.engine.gst import FIVE_CRORE_INR, GST_RATE_SLABS_PCT
+from src.engine.gst import FIVE_CRORE_INR, GST_RATE_SLABS_PCT, _q, _q_fx
 from src.engine.gstr2b import reconcile_gstr2b
 from src.engine.monthly_dashboard import build_monthly_dashboard
 from src.engine.reconcile_sales import reconcile_d2c_sales
@@ -939,35 +939,89 @@ def approve_workspace_bill_endpoint(
         (draft for draft in store.get_saved_drafts() if draft.bill_id == target_id),
         None,
     )
-    if existing is not None and payload.fx_rate is None:
-        candidate_updates: dict[str, Any] = {}
-        if payload.currency is not None:
-            candidate_updates["currency"] = payload.currency.strip().upper()
-        if payload.clear_invoice_date:
-            candidate_updates["invoice_date"] = None
-        elif payload.invoice_date is not None:
-            candidate_updates["invoice_date"] = payload.invoice_date
-        if payload.usd_amount is not None:
-            candidate_updates["usd_amount"] = payload.usd_amount
-        if payload.fx_rate_source is not None:
-            candidate_updates["fx_rate_source"] = payload.fx_rate_source
-        candidate = (
-            existing.model_copy(update=candidate_updates)
-            if candidate_updates
-            else existing
+    if existing is not None:
+        effective_currency = (
+            (payload.currency if payload.currency is not None else existing.currency)
+            or "INR"
+        ).strip().upper()
+        date_changed = (
+            not payload.clear_invoice_date
+            and payload.invoice_date is not None
+            and payload.invoice_date != existing.invoice_date
         )
-        fx_candidate = with_live_rupee_rate(candidate)
-        if fx_candidate is not candidate:
-            payload_updates: dict[str, Any] = {
-                "fx_rate": fx_candidate.fx_rate,
-                "fx_rate_source": fx_candidate.fx_rate_source,
-                "fx_rate_date": fx_candidate.fx_rate_date,
-            }
-            if payload.taxable_value is None:
-                payload_updates["taxable_value"] = fx_candidate.taxable_value
-            if payload.total_amount is None:
-                payload_updates["total_amount"] = fx_candidate.total_amount
-            payload = payload.model_copy(update=payload_updates)
+        fx_untouched = (
+            payload.fx_rate is None
+            or _q_fx(payload.fx_rate) == _q_fx(existing.fx_rate)
+        )
+        rupees_untouched = (
+            (
+                payload.taxable_value is None
+                or _q(payload.taxable_value) == _q(existing.taxable_value)
+            )
+            and (
+                payload.total_amount is None
+                or _q(payload.total_amount) == _q(existing.total_amount)
+            )
+        )
+        if (
+            date_changed
+            and fx_untouched
+            and effective_currency not in {"", "INR"}
+            and effective_currency in SUPPORTED_FOREIGN_CURRENCIES
+            and (
+                payload.usd_amount
+                if payload.usd_amount is not None
+                else existing.usd_amount
+            )
+            > Decimal("0.00")
+            and payload.invoice_date is not None
+        ):
+            quote = look_up_rupee_rate(payload.invoice_date, effective_currency)
+            if quote.is_live_reference and quote.rate > Decimal("0.00"):
+                eff_usd = (
+                    payload.usd_amount
+                    if payload.usd_amount is not None
+                    else existing.usd_amount
+                )
+                recomputed = _q(eff_usd * quote.rate)
+                date_updates: dict[str, Any] = {
+                    "fx_rate": quote.rate,
+                    "fx_rate_source": quote.source_label,
+                    "fx_rate_date": quote.effective_date,
+                }
+                if rupees_untouched:
+                    date_updates["taxable_value"] = recomputed
+                    date_updates["total_amount"] = recomputed
+                payload = payload.model_copy(update=date_updates)
+        elif payload.fx_rate is None:
+            candidate_updates: dict[str, Any] = {}
+            if payload.currency is not None:
+                candidate_updates["currency"] = payload.currency.strip().upper()
+            if payload.clear_invoice_date:
+                candidate_updates["invoice_date"] = None
+            elif payload.invoice_date is not None:
+                candidate_updates["invoice_date"] = payload.invoice_date
+            if payload.usd_amount is not None:
+                candidate_updates["usd_amount"] = payload.usd_amount
+            if payload.fx_rate_source is not None:
+                candidate_updates["fx_rate_source"] = payload.fx_rate_source
+            candidate = (
+                existing.model_copy(update=candidate_updates)
+                if candidate_updates
+                else existing
+            )
+            fx_candidate = with_live_rupee_rate(candidate)
+            if fx_candidate is not candidate:
+                payload_updates: dict[str, Any] = {
+                    "fx_rate": fx_candidate.fx_rate,
+                    "fx_rate_source": fx_candidate.fx_rate_source,
+                    "fx_rate_date": fx_candidate.fx_rate_date,
+                }
+                if payload.taxable_value is None:
+                    payload_updates["taxable_value"] = fx_candidate.taxable_value
+                if payload.total_amount is None:
+                    payload_updates["total_amount"] = fx_candidate.total_amount
+                payload = payload.model_copy(update=payload_updates)
     try:
         bill_res, ws, err = store.approve_or_update_bill(target_id, payload)
     except ValueError as exc:

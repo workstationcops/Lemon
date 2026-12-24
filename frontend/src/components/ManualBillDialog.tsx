@@ -8,7 +8,13 @@ import {lookupFxRate, matchVendorMemory, saveManualBill} from '../lib/api';
 import {getTodayIsoDate, plainText} from '../lib/constants';
 import type {FxQuoteResponse, VendorMemoryRecord} from '../lib/types';
 import {AppDialog} from './AppDialog';
-import {BillEditForm, cleanAmount, emptyBillEditFields, TEXT_BILL_FIELDS} from './BillEditForm';
+import {
+  BillEditForm,
+  cleanAmount,
+  computeInrPreview,
+  emptyBillEditFields,
+  TEXT_BILL_FIELDS,
+} from './BillEditForm';
 
 interface ManualBillDialogProps {
   isOpen: boolean;
@@ -64,6 +70,7 @@ export function ManualBillDialog({isOpen, onClose, onSaved}: ManualBillDialogPro
   const [liveFxQuote, setLiveFxQuote] = useState<FxQuoteResponse | null>(null);
   const [matchedMemory, setMatchedMemory] = useState<VendorMemoryRecord | null>(null);
   const memoryReqRef = useRef(0);
+  const fxReqRef = useRef(0);
   const memoryFillRef = useRef<MemoryFill | null>(null);
   const fieldsRef = useRef(fields);
   fieldsRef.current = fields;
@@ -72,6 +79,7 @@ export function ManualBillDialog({isOpen, onClose, onSaved}: ManualBillDialogPro
   const [isSaving, setIsSaving] = useState(false);
 
   function resetForm() {
+    fxReqRef.current += 1;
     setFields(makeInitialFields());
     setLiveFxQuote(null);
     setMatchedMemory(null);
@@ -131,6 +139,25 @@ export function ManualBillDialog({isOpen, onClose, onSaved}: ManualBillDialogPro
     return () => window.clearTimeout(timer);
   }, [isOpen, fields.vendor_name, fields.vendor_gstin]);
 
+  async function refreshForeignQuote(currency: string, invoiceDate: string) {
+    const reqId = ++fxReqRef.current;
+    setLiveFxQuote(null);
+    const res = await lookupFxRate(currency, invoiceDate || undefined);
+    if (reqId !== fxReqRef.current) return;
+    if (res.ok && res.data.is_live_reference && res.data.rate) {
+      setLiveFxQuote(res.data);
+      setFields((prev) => {
+        if ((prev.currency || 'INR').trim().toUpperCase() !== currency) return prev;
+        const preview = computeInrPreview(prev.usd_amount, res.data.rate);
+        return {
+          ...prev,
+          fx_rate: res.data.rate,
+          ...(preview !== null ? {taxable_value: preview, total_amount: preview} : {}),
+        };
+      });
+    }
+  }
+
   function handleFieldChange(key: string, value: string) {
     setError('');
     if (key === 'total_amount') {
@@ -138,12 +165,20 @@ export function ManualBillDialog({isOpen, onClose, onSaved}: ManualBillDialogPro
       setFields((prev) => ({...prev, [key]: value}));
       return;
     }
+    const currentCurrency = (fieldsRef.current.currency || 'INR').trim().toUpperCase();
     setFields((prev) => {
       const next = {...prev, [key]: value};
       if (key === 'vendor_gstin' && value.trim().length === 15) {
         next.claim_credit = 'true';
       }
-      if (!totalTouched && SUM_PARTS.includes(key)) {
+      const nextCur = (next.currency || 'INR').trim().toUpperCase();
+      if (nextCur !== 'INR' && (key === 'usd_amount' || key === 'fx_rate')) {
+        const preview = computeInrPreview(next.usd_amount, next.fx_rate);
+        if (preview !== null) {
+          next.taxable_value = preview;
+          next.total_amount = preview;
+        }
+      } else if (!totalTouched && SUM_PARTS.includes(key)) {
         const parts = SUM_PARTS.map((part) => toPaise(next[part]));
         if (!parts.includes(null)) {
           const sum = parts.reduce<number>((total, part) => total + (part ?? 0), 0);
@@ -152,22 +187,26 @@ export function ManualBillDialog({isOpen, onClose, onSaved}: ManualBillDialogPro
       }
       return next;
     });
+    if (
+      key === 'invoice_date' &&
+      currentCurrency !== 'INR' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ) {
+      void refreshForeignQuote(currentCurrency, value);
+    }
   }
 
   async function handleCurrencyChange(nextCurrency: string) {
     const clean = nextCurrency.trim().toUpperCase() || 'INR';
+    fxReqRef.current += 1;
     setLiveFxQuote(null);
     setFields((prev) => ({
       ...prev,
       currency: clean,
-      fx_rate: clean === 'INR' ? '85.00' : '',
+      fx_rate: clean === 'INR' ? '0.00' : '',
     }));
     if (clean !== 'INR') {
-      const res = await lookupFxRate(clean, fields.invoice_date || undefined);
-      if (res.ok && res.data.is_live_reference && res.data.rate) {
-        setLiveFxQuote(res.data);
-        setFields((prev) => ({...prev, currency: clean, fx_rate: res.data.rate}));
-      }
+      await refreshForeignQuote(clean, fieldsRef.current.invoice_date || '');
     }
   }
 
@@ -225,7 +264,7 @@ export function ManualBillDialog({isOpen, onClose, onSaved}: ManualBillDialogPro
       description: (fields.description || '').trim(),
       currency,
       usd_amount: cleanAmount(fields.usd_amount) || '0.00',
-      fx_rate: cleanAmount(fields.fx_rate) || '85.00',
+      fx_rate: cleanAmount(fields.fx_rate) || '0.00',
       taxable_value: effectiveTaxable,
       cgst: cleanAmount(fields.cgst) || '0.00',
       sgst: cleanAmount(fields.sgst) || '0.00',
@@ -257,7 +296,7 @@ export function ManualBillDialog({isOpen, onClose, onSaved}: ManualBillDialogPro
       draft.buyer_gstin_on_bill = false;
     }
 
-    const fxRate = cleanAmount(fields.fx_rate) || '85.00';
+    const fxRate = cleanAmount(fields.fx_rate) || '0.00';
     if (currency !== 'INR' && liveFxQuote && fxRate === liveFxQuote.rate) {
       draft.fx_rate_source = liveFxQuote.source_label;
       draft.fx_rate_date = liveFxQuote.effective_date;

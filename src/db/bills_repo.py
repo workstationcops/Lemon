@@ -21,7 +21,7 @@ from src.db.migrations import DEFAULT_COMPANY_ID, date_to_indian_fy, date_to_ret
 from src.db.productivity_repo import ProductivityRepository, _row_to_vendor_memory
 from src.db.sample_company import is_sample_company, move_sample_bill_aside
 from src.db.workspace_repo import WorkspaceRepository
-from src.engine.gst import _q, format_inr
+from src.engine.gst import _q, _q_fx, format_fx_rate, format_inr
 from src.engine.gstr2b import _norm_relaxed_inv
 from src.engine.purchase_bills import is_clean_bill_for_bulk_approval, reconcile_purchase_bill_batch
 from src.engine.vendor_memory import (
@@ -103,7 +103,7 @@ def _describe_bill_changes(before: PurchaseBillDraft, after: PurchaseBillDraft) 
         if old_val != new_val:
             changes.append(f"{label} from {old_val or 'blank'} to {new_val or 'blank'}")
 
-    money_checks: tuple[tuple[str, Decimal, Decimal], ...] = (
+    money_checks: tuple[tuple[str, Decimal | str, Decimal | str], ...] = (
         ("Taxable value", _q(before.taxable_value), _q(after.taxable_value)),
         ("CGST", _q(before.cgst), _q(after.cgst)),
         ("SGST", _q(before.sgst), _q(after.sgst)),
@@ -112,7 +112,7 @@ def _describe_bill_changes(before: PurchaseBillDraft, after: PurchaseBillDraft) 
         ("Round off", _q(before.round_off), _q(after.round_off)),
         ("Total", _q(before.total_amount), _q(after.total_amount)),
         ("Foreign amount", _q(before.usd_amount), _q(after.usd_amount)),
-        ("Exchange rate", _q(before.fx_rate), _q(after.fx_rate)),
+        ("Exchange rate", format_fx_rate(before.fx_rate), format_fx_rate(after.fx_rate)),
     )
     for label, old_amt, new_amt in money_checks:
         if old_amt != new_amt:
@@ -534,14 +534,14 @@ class BillsRepository:
                 updates[choice] = None
 
             if req.fx_rate is not None:
-                updates["fx_rate"] = _q(req.fx_rate)
+                updates["fx_rate"] = _q_fx(req.fx_rate)
             existing_currency = (existing_draft.currency or "INR").strip().upper() or "INR"
             effective_currency = str(updates.get("currency", existing_currency)).strip().upper() or "INR"
             effective_usd = updates.get("usd_amount", _q(existing_draft.usd_amount))
-            effective_fx = updates.get("fx_rate", _q(existing_draft.fx_rate))
+            effective_fx = updates.get("fx_rate", _q_fx(existing_draft.fx_rate))
             fx_changed = (
                 "fx_rate" in updates
-                and updates["fx_rate"] != _q(existing_draft.fx_rate)
+                and updates["fx_rate"] != _q_fx(existing_draft.fx_rate)
             )
             currency_changed = (
                 "currency" in updates and updates["currency"] != existing_currency
@@ -572,6 +572,21 @@ class BillsRepository:
                 recomputed_inr = _q(effective_usd * effective_fx)
                 updates["taxable_value"] = recomputed_inr
                 updates["total_amount"] = recomputed_inr
+            elif (
+                effective_currency not in {"INR", ""}
+                and effective_usd > ZERO
+                and effective_fx <= ZERO
+                and req.total_amount is not None
+                and _q(req.total_amount) > ZERO
+            ):
+                derived_fx = _q_fx(_q(req.total_amount) / effective_usd)
+                if Decimal("10.00") <= derived_fx <= Decimal("1000.00"):
+                    updates["fx_rate"] = derived_fx
+                    effective_fx = derived_fx
+                    if req.fx_rate_source is None:
+                        updates["fx_rate_source"] = (
+                            "Derived from rupee total (founder confirmed)"
+                        )
             if req.fx_rate_source is not None:
                 updates["fx_rate_source"] = req.fx_rate_source.strip()
             elif fx_changed and effective_usd > ZERO:

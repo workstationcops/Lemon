@@ -69,6 +69,7 @@ from src.schema import (
     MultiSlabItemInput,
     SafeEndState,
     WorkspaceStateResponse,
+    default_return_period,
     default_today_ist,
 )
 
@@ -453,10 +454,284 @@ _GMAIL_SEARCH_STOPWORDS = frozenset(
         "vendor",
         "supplier",
         "suppliers",
+        "between",
+        "since",
+        "until",
+        "till",
+        "q1",
+        "q2",
+        "q3",
+        "q4",
+        "fy",
+        "financial",
+        "so",
+        "far",
         "and",
         "or",
     }
 )
+
+_MONTH_WORD_MAP: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+_MONTH_WORD_ALT = "|".join(sorted(_MONTH_WORD_MAP, key=len, reverse=True))
+_ISO_RANGE_RE = re.compile(
+    r"\b(?:between|from)?\s*(\d{4}-\d{2}-\d{2})\s*(?:to|and|until|till|-|–)\s*(\d{4}-\d{2}-\d{2})\b",
+    re.I,
+)
+_DMY_RANGE_RE = re.compile(
+    rf"\b(?:between|from)?\s*(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_WORD_ALT})(?:\s+(\d{{4}}))?"
+    rf"\s*(?:to|and|until|till|-|–)\s*(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_WORD_ALT})(?:\s+(\d{{4}}))?\b",
+    re.I,
+)
+_MDY_RANGE_RE = re.compile(
+    rf"\b(?:between|from)?\s*({_MONTH_WORD_ALT})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?"
+    rf"\s*(?:to|and|until|till|-|–)\s*({_MONTH_WORD_ALT})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?\b",
+    re.I,
+)
+_SINCE_ISO_RE = re.compile(r"\bsince\s+(\d{4}-\d{2}-\d{2})\b", re.I)
+_SINCE_DMY_RE = re.compile(
+    rf"\bsince\s+(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_WORD_ALT})(?:\s+(\d{{4}}))?\b",
+    re.I,
+)
+_QUARTER_RE = re.compile(
+    r"\b(q[1-4])(?:\s+(?:fy\s*)?(\d{2,4})(?:\s*[-/]\s*(\d{2,4}))?)?\b",
+    re.I,
+)
+_FY_RE = re.compile(r"\bfy\s*(\d{2,4})\s*[-/]\s*(\d{2,4})\b", re.I)
+
+
+def _safe_date_parts(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _resolve_missing_year(month: int, today: date) -> int:
+    return today.year - 1 if month > today.month else today.year
+
+
+def _quarter_bounds(fy_start: int, q_num: int) -> tuple[date, date, str]:
+    if q_num == 1:
+        return date(fy_start, 4, 1), date(fy_start, 6, 30), f"Q1 (Apr–Jun {fy_start})"
+    if q_num == 2:
+        return date(fy_start, 7, 1), date(fy_start, 9, 30), f"Q2 (Jul–Sep {fy_start})"
+    if q_num == 3:
+        return date(fy_start, 10, 1), date(fy_start, 12, 31), f"Q3 (Oct–Dec {fy_start})"
+    return date(fy_start + 1, 1, 1), date(fy_start + 1, 3, 31), f"Q4 (Jan–Mar {fy_start + 1})"
+
+
+def _shift_return_period(period: str, delta_months: int) -> str:
+    month, year = int(period[:2]), int(period[2:])
+    total = year * 12 + (month - 1) + delta_months
+    return f"{(total % 12) + 1:02d}{total // 12}"
+
+
+def _short_day(d: date) -> str:
+    return f"{d.day} {d.strftime('%b %Y')}"
+
+
+def _extract_gmail_fetch_window(
+    clean_q: str, *, today: date
+) -> tuple[int, str, date | None, date | None, str, str]:
+    """Return (days_back, return_period, date_from, date_to, period_label, text_without_dates)."""
+    q_lower = clean_q.lower()
+    fallback_days = _extract_gmail_days_back(q_lower)
+
+    # 1. Explicit date ranges
+    iso_m = _ISO_RANGE_RE.search(clean_q)
+    if iso_m:
+        try:
+            d1 = date.fromisoformat(iso_m.group(1))
+            d2 = date.fromisoformat(iso_m.group(2))
+        except ValueError:
+            d1, d2 = None, None
+        if d1 and d2:
+            if d1 > d2:
+                d1, d2 = d2, d1
+            stripped = f"{clean_q[:iso_m.start()]} {clean_q[iso_m.end():]}"
+            days = max(1, min((today - d1).days + 4, 365))
+            return days, "", d1, d2, f"{_short_day(d1)} – {_short_day(d2)}", stripped
+
+    dmy_m = _DMY_RANGE_RE.search(clean_q)
+    if dmy_m:
+        day1, m1_s, y1_s, day2, m2_s, y2_s = dmy_m.groups()
+        m1, m2 = _MONTH_WORD_MAP[m1_s.lower()], _MONTH_WORD_MAP[m2_s.lower()]
+        y2 = int(y2_s) if y2_s else _resolve_missing_year(m2, today)
+        y1 = int(y1_s) if y1_s else (y2 - 1 if m1 > m2 else y2)
+        d1 = _safe_date_parts(y1, m1, int(day1))
+        d2 = _safe_date_parts(y2, m2, int(day2))
+        if d1 and d2:
+            if d1 > d2:
+                d1, d2 = d2, d1
+            stripped = f"{clean_q[:dmy_m.start()]} {clean_q[dmy_m.end():]}"
+            days = max(1, min((today - d1).days + 4, 365))
+            return days, "", d1, d2, f"{_short_day(d1)} – {_short_day(d2)}", stripped
+
+    mdy_m = _MDY_RANGE_RE.search(clean_q)
+    if mdy_m:
+        m1_s, day1, y1_s, m2_s, day2, y2_s = mdy_m.groups()
+        m1, m2 = _MONTH_WORD_MAP[m1_s.lower()], _MONTH_WORD_MAP[m2_s.lower()]
+        y2 = int(y2_s) if y2_s else _resolve_missing_year(m2, today)
+        y1 = int(y1_s) if y1_s else (y2 - 1 if m1 > m2 else y2)
+        d1 = _safe_date_parts(y1, m1, int(day1))
+        d2 = _safe_date_parts(y2, m2, int(day2))
+        if d1 and d2:
+            if d1 > d2:
+                d1, d2 = d2, d1
+            stripped = f"{clean_q[:mdy_m.start()]} {clean_q[mdy_m.end():]}"
+            days = max(1, min((today - d1).days + 4, 365))
+            return days, "", d1, d2, f"{_short_day(d1)} – {_short_day(d2)}", stripped
+
+    since_iso = _SINCE_ISO_RE.search(clean_q)
+    if since_iso:
+        try:
+            d1 = date.fromisoformat(since_iso.group(1))
+        except ValueError:
+            d1 = None
+        if d1:
+            d2 = max(today, d1)
+            stripped = f"{clean_q[:since_iso.start()]} {clean_q[since_iso.end():]}"
+            days = max(1, min((today - d1).days + 4, 365))
+            return days, "", d1, d2, f"since {_short_day(d1)}", stripped
+
+    since_dmy = _SINCE_DMY_RE.search(clean_q)
+    if since_dmy:
+        day1, m1_s, y1_s = since_dmy.groups()
+        m1 = _MONTH_WORD_MAP[m1_s.lower()]
+        y1 = int(y1_s) if y1_s else _resolve_missing_year(m1, today)
+        d1 = _safe_date_parts(y1, m1, int(day1))
+        if d1:
+            d2 = max(today, d1)
+            stripped = f"{clean_q[:since_dmy.start()]} {clean_q[since_dmy.end():]}"
+            days = max(1, min((today - d1).days + 4, 365))
+            return days, "", d1, d2, f"since {_short_day(d1)}", stripped
+
+    # 2. GST Quarter (Q1 Apr-Jun, Q2 Jul-Sep, Q3 Oct-Dec, Q4 Jan-Mar)
+    current_fy_start = today.year if today.month >= 4 else today.year - 1
+    q_m = _QUARTER_RE.search(clean_q)
+    if q_m:
+        q_num = int(q_m.group(1)[1])
+        yr_raw, end_raw = q_m.group(2), q_m.group(3)
+        if yr_raw and end_raw:
+            fy_start = int(yr_raw) if len(yr_raw) == 4 else 2000 + int(yr_raw)
+        elif yr_raw:
+            cal_year = int(yr_raw) if len(yr_raw) == 4 else 2000 + int(yr_raw)
+            fy_start = cal_year - 1 if q_num == 4 else cal_year
+        else:
+            fy_start = current_fy_start
+            cand_start, _, _ = _quarter_bounds(fy_start, q_num)
+            if cand_start > today:
+                fy_start -= 1
+        d1, d2, label = _quarter_bounds(fy_start, q_num)
+        d2 = min(d2, today) if d1 <= today else d2
+        stripped = f"{clean_q[:q_m.start()]} {clean_q[q_m.end():]}"
+        days = max(1, min((today - d1).days + 4, 365))
+        return days, "", d1, d2, label, stripped
+
+    if re.search(r"\b(?:this|current)\s+quarter(?:'s)?\b", q_lower):
+        q_num = {4: 1, 5: 1, 6: 1, 7: 2, 8: 2, 9: 2, 10: 3, 11: 3, 12: 3, 1: 4, 2: 4, 3: 4}[
+            today.month
+        ]
+        d1, d2, label = _quarter_bounds(current_fy_start, q_num)
+        d2 = min(d2, today)
+        stripped = re.sub(r"\b(?:this|current)\s+quarter(?:'s)?\b", " ", clean_q, flags=re.I)
+        days = max(1, min((today - d1).days + 4, 365))
+        return days, "", d1, d2, label, stripped
+
+    if re.search(r"\b(?:last|previous)\s+quarter(?:'s)?\b", q_lower):
+        cur_q = {4: 1, 5: 1, 6: 1, 7: 2, 8: 2, 9: 2, 10: 3, 11: 3, 12: 3, 1: 4, 2: 4, 3: 4}[
+            today.month
+        ]
+        prev_q, prev_fy = (4, current_fy_start - 1) if cur_q == 1 else (cur_q - 1, current_fy_start)
+        d1, d2, label = _quarter_bounds(prev_fy, prev_q)
+        stripped = re.sub(r"\b(?:last|previous)\s+quarter(?:'s)?\b", " ", clean_q, flags=re.I)
+        days = max(1, min((today - d1).days + 4, 365))
+        return days, "", d1, d2, label, stripped
+
+    # 3. Financial Year
+    fy_m = _FY_RE.search(clean_q)
+    if fy_m:
+        y1_s = fy_m.group(1)
+        fy_start = int(y1_s) if len(y1_s) == 4 else 2000 + int(y1_s)
+        d1 = date(fy_start, 4, 1)
+        d2 = min(date(fy_start + 1, 3, 31), today) if d1 <= today else date(fy_start + 1, 3, 31)
+        stripped = f"{clean_q[:fy_m.start()]} {clean_q[fy_m.end():]}"
+        days = max(1, min((today - d1).days + 4, 365))
+        return days, "", d1, d2, f"FY {fy_start}-{str(fy_start + 1)[-2:]}", stripped
+
+    if re.search(r"\b(?:this|current)\s+(?:financial\s+year|fy)\b", q_lower):
+        d1 = date(current_fy_start, 4, 1)
+        d2 = min(date(current_fy_start + 1, 3, 31), today)
+        stripped = re.sub(
+            r"\b(?:this|current)\s+(?:financial\s+year|fy)\b", " ", clean_q, flags=re.I
+        )
+        days = max(1, min((today - d1).days + 4, 365))
+        return days, "", d1, d2, f"FY {current_fy_start}-{str(current_fy_start + 1)[-2:]}", stripped
+
+    if re.search(r"\b(?:last|previous)\s+(?:financial\s+year|fy)\b", q_lower):
+        prev_fy = current_fy_start - 1
+        d1, d2 = date(prev_fy, 4, 1), date(prev_fy + 1, 3, 31)
+        stripped = re.sub(
+            r"\b(?:last|previous)\s+(?:financial\s+year|fy)\b", " ", clean_q, flags=re.I
+        )
+        days = max(1, min((today - d1).days + 4, 365))
+        return days, "", d1, d2, f"FY {prev_fy}-{str(prev_fy + 1)[-2:]}", stripped
+
+    # 4. Named month / explicit filing month / this month / last month
+    named_month = asked_return_period(clean_q, today=today, default="")
+    if named_month:
+        m_num, y_num = int(named_month[:2]), int(named_month[2:])
+        start_dt = date(y_num, m_num, 1)
+        days = max(1, min((today - start_dt).days + 4, 365))
+        return days, named_month, None, None, month_label(named_month), clean_q
+
+    if re.search(
+        r"\b(?:(?:this|current)\s+)?filing\s+month\b|\bfor\s+(?:the\s+|this\s+)?gst\s+filing\b",
+        q_lower,
+    ):
+        rp = month_to_file(today)
+        m_num, y_num = int(rp[:2]), int(rp[2:])
+        days = max(1, min((today - date(y_num, m_num, 1)).days + 4, 365))
+        return days, rp, None, None, f"{month_label(rp)} (filing month)", clean_q
+
+    if re.search(r"\b(?:this|current)\s+month\b", q_lower):
+        rp = default_return_period(today)
+        days = max(1, min(today.day + 4, 365))
+        return days, rp, None, None, month_label(rp), clean_q
+
+    if re.search(r"\b(?:last|previous)\s+month\b", q_lower):
+        rp = _shift_return_period(default_return_period(today), -1)
+        m_num, y_num = int(rp[:2]), int(rp[2:])
+        days = max(1, min((today - date(y_num, m_num, 1)).days + 4, 365))
+        return days, rp, None, None, month_label(rp), clean_q
+
+    # 5. Relative lookback or bare calendar-independent default (30 days)
+    return fallback_days, "", None, None, f"last {fallback_days} days", clean_q
 
 
 def _pct_text(rate: Decimal) -> str:
@@ -1360,9 +1635,20 @@ def _execute_founder_assist(
             )
         )
         if g_status.connected and not wants_manage:
-            days_back = _extract_gmail_days_back(q_lower)
-            search_kw = _extract_gmail_search_keyword(clean_q)
-            asked_month = asked_return_period(clean_q, today=default_today_ist(), default="")
+            today_ist = default_today_ist()
+            (
+                days_back,
+                asked_month,
+                date_from,
+                date_to,
+                period_label,
+                kw_source,
+            ) = _extract_gmail_fetch_window(clean_q, today=today_ist)
+            search_kw = _extract_gmail_search_keyword(kw_source)
+            asked_kind = _asked_invoice_kind(q_lower)
+            filing_period = month_to_file(today_ist)
+            current_period = default_return_period(today_ist)
+            prev_period = _shift_return_period(filing_period, -1)
             _emit_step(
                 "gmail_conn",
                 "done",
@@ -1371,14 +1657,16 @@ def _execute_founder_assist(
                     if g_status.provider == "imap"
                     else "Connected to your Gmail"
                 ),
-                f"Window: last {days_back} days" + (f" · Filter: {search_kw}" if search_kw else ""),
+                f"Period: {period_label}" + (f" · Filter: {search_kw}" if search_kw else ""),
             )
             sync_res = _run_gmail_sync(
                 GmailSyncRequest(
                     days_back=days_back,
                     custom_query=search_kw,
-                    invoice_kind=_asked_invoice_kind(q_lower),
+                    invoice_kind=asked_kind,
                     return_period=asked_month,
+                    date_from=date_from,
+                    date_to=date_to,
                     demo_mode=False,
                     save_to_workspace=True,
                     provider="imap" if g_status.provider == "imap" else "auto",
@@ -1389,20 +1677,23 @@ def _execute_founder_assist(
             if search_kw and sync_res.emails_scanned == 0:
                 sync_reply = f"No email with a file mentions \"{search_kw}\". {sync_reply}"
             ws = _chat_workspace(store)
-            if sync_res.imported_count == 0 and days_back < 90:
+            filing_label = month_label(filing_period)
+            if sync_res.needs_review_count > 0:
                 followups: tuple[str, ...] = (
-                    "Fetch invoices from my Gmail from last 90 days",
-                    "Fetch invoices from my Gmail from last 1 year",
-                )
-            elif sync_res.needs_review_count > 0:
-                followups = (
                     "What needs my approval right now?",
-                    "Fetch invoices from my Gmail from last 90 days",
+                    "Fetch this quarter's bills from Gmail",
+                )
+            elif asked_month == filing_period:
+                followups = (
+                    f"Fetch {month_label(prev_period)} bills from Gmail",
+                    "Fetch this quarter's bills from Gmail",
+                    "What needs my approval right now?",
                 )
             else:
                 followups = (
+                    f"Fetch {filing_label} GST bills from Gmail",
+                    "Fetch this quarter's bills from Gmail",
                     "What needs my approval right now?",
-                    "Send clean files to my CA",
                 )
 
             store.append_chat_exchange(
@@ -1422,10 +1713,22 @@ def _execute_founder_assist(
                     "duplicate_skipped_count": sync_res.duplicate_skipped_count,
                     "unsupported_skipped_count": sync_res.unsupported_skipped_count,
                     "filtered_out_count": sync_res.filtered_out_count,
+                    "other_month_count": sync_res.other_month_count,
+                    "sales_found_count": sync_res.sales_found_count,
+                    "not_read_count": sync_res.not_read_count,
+                    "pictures_left_out_count": sync_res.pictures_left_out_count,
                     "needs_review_count": sync_res.needs_review_count,
                     "auto_verified_count": sync_res.auto_verified_count,
                     "hard_blocked_count": sync_res.hard_blocked_count,
                     "days_back": sync_res.days_back,
+                    "date_from": sync_res.date_from.isoformat() if sync_res.date_from else "",
+                    "date_to": sync_res.date_to.isoformat() if sync_res.date_to else "",
+                    "return_period": asked_month,
+                    "period_label": period_label,
+                    "invoice_kind": asked_kind,
+                    "filing_month_label": filing_label,
+                    "current_month_label": month_label(current_period),
+                    "prev_month_label": month_label(prev_period),
                     "search_filter": search_kw,
                     "query_used": sync_res.query_used,
                     "items": [
@@ -1482,9 +1785,12 @@ def _execute_founder_assist(
                     + "You can pull bills right here in chat, or add another Gmail."
                 )
             )
+            today_ist = default_today_ist()
             g_data: dict[str, Any] = {
                 "configured": True,
                 "connected": True,
+                "filing_month_label": month_label(month_to_file(today_ist)),
+                "current_month_label": month_label(default_return_period(today_ist)),
                 "accounts": [a.model_dump(mode="json") for a in g_status.connected_accounts],
             }
         else:

@@ -41,6 +41,7 @@ from src.schema import (
 )
 
 PAISE = Decimal("0.01")
+FX_SCALE = Decimal("0.0001")
 ZERO = Decimal("0.00")
 ONE = Decimal("1")
 TWO = Decimal("2")
@@ -151,6 +152,24 @@ def _q(amount: Decimal) -> Decimal:
         return amount.quantize(PAISE, rounding=ROUND_HALF_UP)
     except InvalidOperation as exc:
         raise ValueError(f"Monetary value out of supported precision range: {amount}") from exc
+
+
+def _q_fx(amount: Decimal) -> Decimal:
+    if not amount.is_finite():
+        raise ValueError(f"Non-finite FX rate: {amount}")
+    try:
+        return amount.quantize(FX_SCALE, rounding=ROUND_HALF_UP)
+    except InvalidOperation as exc:
+        raise ValueError(f"FX rate out of supported precision range: {amount}") from exc
+
+
+def format_fx_rate(rate: Decimal) -> str:
+    """Format FX rate with 2 decimals for exact paise rates and 3-4 decimals when needed."""
+    quantized = _q_fx(rate)
+    whole, frac = format(quantized, "f").split(".")
+    if frac[2:] == "00":
+        return f"{whole}.{frac[:2]}"
+    return f"{whole}.{frac.rstrip('0')}"
 
 
 def format_inr(amount: Decimal, *, always_paise: bool = False) -> str:

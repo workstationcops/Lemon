@@ -1,9 +1,9 @@
 # Lemon Automated Feature Acceptance & Judge Report
 
 - **Overall Judge Verdict:** `PASS`
-- **Judge Mode:** `offline_rubric_judge`
-- **Judge Cost:** `Rs 0.0000`
-- **Summary:** Offline rubric audit verified 130 end-to-end feature scenario(s) with 0 defects (the live Gemini judge runs automatically once AI is switched on with `lemon ai on`).
+- **Judge Mode:** `live_gemini-4-hydrogen`
+- **Judge Cost:** `Rs 4.5326`
+- **Summary:** All 132 acceptance test scenarios across features F01 through F13 passed with balanced books (Dr == Cr), strictly respected safe end-states (auto_verified, needs_review, hard_integrity_block), and clear, actionable plain-English founder alerts.
 
 ## Scenarios Checked
 
@@ -375,7 +375,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=bb9673b5f0aecc9d`
+- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=71bda1854f0905a4`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -390,7 +390,7 @@
 ### [PASS] C3-PACKAGING-SECURITY — Lazy Frontend Bundle (<400 KB), Keyring Secrets, and Windows Desktop Packaging
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified lazy-split entry JS 73 KB (< 400 KB, 52 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
-- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=74069, lazy_js_chunks=52, secrets_ok=True, env_example_ok=True, packaging_ok=True`
+- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=74072, lazy_js_chunks=52, secrets_ok=True, env_example_ok=True, packaging_ok=True`
 
 ### [PASS] D1-DECISIONS-GATEWAY — Calibrated Gemini Decisions Gateway: Validators, Untrusted Framing, Cache, Budget & Dual Gate
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -496,6 +496,16 @@
 - **Detail:** Each answer names its month and matches Monthly Filing and To-Do.
 - **Numbers Verified:** `How much GST do I owe?=For December 2026 you need to pay Rs 205.00 GST., How much GST do I owe for 10/2026=For October 2026 you need to pay Rs 150.00 GST., How much GST credit do I have for December?=For December 2026 you can claim Rs 200.00 GST credit., How much did I sell in November?=For November 2026 your Shopify sales after returns are Rs 5,250.00 (includes GST)., What is my revenue this year?=From April 2026 to March 2027 your saved sales after returns are Rs 16,905.00 (includes GST)., How much did I refund last month?=For December 2026 you refunded Rs 210.00., What is waiting for me?=7 things are waiting in To-Do:, Show me my unpaid orders=2 paid orders have not reached your bank yet (October to December 2026): Rs 2,730.00., Is my December return ready to file?=Your December 2026 return is not ready yet., How much TDS do I have to pay this month?=Nothing is saved for January 2027 yet. These numbers are for December 2026., Sales from October to December=From October to December 2026 your sales after returns are Rs 16,905.00 (includes GST)., Sales this quarter=No sales are saved for January to March 2027., Refund for order #4005=Order #4005 was refunded Rs 210.00, counted in December 2026., How do I add a bill?=Press "Add bill or file" here in the chat, or open Money & Tax and press "Add bill or file"., screen_orders=7 of 8, screen_to_do_count=7, wrong_answers=[]`
 
+### [PASS] FX-CHAT-1 — Foreign FX rate difference resolves in 1 click and chat fetches exact date ranges
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** A USD bill with a rate difference waited calmly with two 1-click choices, booked cleanly at the Rule 34(2) rate, and chat translated '1 Oct to 15 Nov' into exact Gmail bounds.
+- **Numbers Verified:** `surfaces_fx_rate_difference_not_hard_block=True, exposes_two_1click_rate_choices=True, rule34_choice_books_cleanly=True, chat_passes_exact_date_bounds=True, books_balanced=True`
+
+### [PASS] BANK-FX-1 — Bank reconciliation matches foreign bills with AS 11 FX gain/loss and parks out-of-band debits
+- **Feature:** `F11` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Matched both a +3.2% FX loss and a -1.5% FX gain to Foreign_Exchange_Gain_Loss with a balanced Dr == Cr ledger while keeping a +9% debit safely in suspense.
+- **Numbers Verified:** `loss_and_gain_matched=True, out_of_band_left_in_suspense=True, net_fx_gain_loss_posted=True, books_balanced=True`
+
 ### [PASS] GMAIL-1 — Connect Gmail: approve once, then two inboxes with one button each
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** One approval in Composio, then each inbox took one button and Google's own page. Both inboxes are listed, and the access key never reached the screen.
@@ -589,7 +599,7 @@
 ### [PASS] SAFETY-1 — Sample exploration leaves every row of the real company byte-for-byte untouched
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real company with 3 bills, sales and audit history stayed identical across sample seed, reload and leave.
-- **Numbers Verified:** `real_id=default, sample_id=sample-368e5a0f-2229-4fc8-a72e-33b2caaa98ab, real_rows_identical=True`
+- **Numbers Verified:** `real_id=default, sample_id=sample-2feb5e49-9721-407f-b907-98dd8f8ce753, real_rows_identical=True`
 
 ### [PASS] SAFETY-2 — Confirmed reset saves a backup containing all 3 bills and restores them; no confirmation changes nothing
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -599,7 +609,7 @@
 ### [PASS] SAFETY-3 — Saving a real GSTIN while the sample is active opens a separate empty company
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real GSTIN went to a brand-new empty company with exactly one GSTIN while the sample stayed unchanged.
-- **Numbers Verified:** `sample_id=sample-9e5a2d88-6217-4814-b753-7fc60467e696, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
+- **Numbers Verified:** `sample_id=sample-b2aa9bd6-dde1-4faf-9577-8d73eae35d67, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
 
 ### [PASS] SAFETY-4 — A new company gets exactly the GSTIN typed and never the demo GSTIN
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`

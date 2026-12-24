@@ -18,6 +18,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 PAISE = Decimal("0.01")
+FX_PRECISION = Decimal("0.0001")
 MIN_VALID_USD_INR = Decimal("10.00")
 MAX_VALID_USD_INR = Decimal("1000.00")
 DEFAULT_OFFLINE_USD_INR = Decimal("85.00")
@@ -44,7 +45,7 @@ def _parse_rate_decimal(raw_val: object) -> Decimal | None:
     if raw_val is None or isinstance(raw_val, bool):
         return None
     try:
-        dec = Decimal(str(raw_val)).quantize(PAISE, rounding=ROUND_HALF_UP)
+        dec = Decimal(str(raw_val)).quantize(FX_PRECISION, rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError):
         return None
     if not dec.is_finite() or dec < MIN_VALID_USD_INR or dec > MAX_VALID_USD_INR:
@@ -87,14 +88,6 @@ def lookup_usd_inr_rate(
     cache_key = (cur, target)
 
     if offline_mode:
-        if cur == "USD":
-            return FxRateQuote(
-                rate=DEFAULT_OFFLINE_USD_INR,
-                requested_date=target,
-                effective_date=target,
-                source_label="Offline fallback placeholder (verify against RBI/FBIL or card rate)",
-                is_live_reference=False,
-            )
         return _no_offline_rate_quote(cur, target)
 
     if transport is None and cache_key in _FX_CACHE:
@@ -160,12 +153,4 @@ def lookup_usd_inr_rate(
         except Exception as exc:
             logger.debug("Secondary FX provider lookup failed: %s", type(exc).__name__)
 
-    if cur != "USD":
-        return _no_offline_rate_quote(cur, target)
-    return FxRateQuote(
-        rate=DEFAULT_OFFLINE_USD_INR,
-        requested_date=target,
-        effective_date=target,
-        source_label="Offline fallback placeholder (network unavailable — verify RBI/FBIL rate)",
-        is_live_reference=False,
-    )
+    return _no_offline_rate_quote(cur, target)

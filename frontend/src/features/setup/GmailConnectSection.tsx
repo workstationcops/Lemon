@@ -3,17 +3,28 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
+import {DateInput} from '@astryxdesign/core/DateInput';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Selector} from '@astryxdesign/core/Selector';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
+import type {ISODateString} from '@astryxdesign/core/utils';
 import {StatusText} from '../../components/StatusText';
 import {CADetailsDisclosure} from '../../components/CADetailsDisclosure';
 import {apiDelete, apiGet, apiPost} from '../../lib/api';
 import {formatInr} from '../../lib/constants';
 import {billsFirst, gmailOutcome} from '../../lib/gmailItems';
+import {
+  buildMailSyncPayload,
+  defaultMailPeriodSelection,
+  gstQuarterOptions,
+  mailPresetOptions,
+  recentMonthOptions,
+  type MailPeriodPreset,
+  type MailPeriodSelection,
+} from '../../lib/mailPeriods';
 import type {
   BrandProfile,
   GmailAccountInfo,
@@ -39,12 +50,6 @@ interface FeedbackState {
   title: string;
   description: string;
 }
-
-const WINDOW_OPTIONS = [
-  {value: '30', label: 'Last 30 days'},
-  {value: '90', label: 'Last 90 days'},
-  {value: '365', label: 'Last 1 year'},
-];
 
 const IMAP_SERVER_OPTIONS = [
   {value: 'imap.gmail.com', label: 'Gmail'},
@@ -76,7 +81,12 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   const [status, setStatus] = useState<GmailConnectionStatus | null>(null);
   const [imapStatus, setImapStatus] = useState<IMAPStatusResponse | null>(null);
   const imapHostSyncedRef = useRef(false);
-  const [daysBack, setDaysBack] = useState('30');
+  const presetOptions = mailPresetOptions();
+  const monthOptions = recentMonthOptions();
+  const quarterOptions = gstQuarterOptions().map((q) => ({value: q.key, label: q.label}));
+  const [gmailPeriod, setGmailPeriod] = useState<MailPeriodSelection>(() =>
+    defaultMailPeriodSelection(),
+  );
   const [searchKeyword, setSearchKeyword] = useState('');
   const [syncSummary, setSyncSummary] = useState('');
   const [syncedItems, setSyncedItems] = useState<GmailSyncItemPreview[]>([]);
@@ -87,7 +97,9 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   const [imapHost, setImapHost] = useState('imap.gmail.com');
   const [imapEmail, setImapEmail] = useState('');
   const [imapPassword, setImapPassword] = useState('');
-  const [imapDaysBack, setImapDaysBack] = useState('30');
+  const [imapPeriod, setImapPeriod] = useState<MailPeriodSelection>(() =>
+    defaultMailPeriodSelection(),
+  );
   const [imapKeyword, setImapKeyword] = useState('');
   const [imapFeedback, setImapFeedback] = useState<FeedbackState | null>(null);
 
@@ -157,6 +169,17 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   }
 
   async function runSync(demoMode: boolean) {
+    const built = demoMode
+      ? {payload: {days_back: 30}}
+      : buildMailSyncPayload(gmailPeriod);
+    if (built.error) {
+      setGmailError({
+        status: 'warning',
+        title: 'Check your date range',
+        description: built.error,
+      });
+      return;
+    }
     setIsBusy(true);
     setGmailError(null);
     setSyncSummary('');
@@ -164,7 +187,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
       plain_english_summary?: string;
       items?: GmailSyncItemPreview[];
     }>('/api/v1/gmail/sync', {
-      days_back: Number(daysBack) || 30,
+      ...built.payload,
       custom_query: demoMode ? '' : searchKeyword.trim(),
       demo_mode: demoMode,
       provider: demoMode ? 'auto' : 'composio',
@@ -233,6 +256,15 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
   }
 
   async function runImapSync() {
+    const built = buildMailSyncPayload(imapPeriod);
+    if (built.error) {
+      setImapFeedback({
+        status: 'warning',
+        title: 'Check your date range',
+        description: built.error,
+      });
+      return;
+    }
     setIsBusy(true);
     setImapFeedback(null);
     setSyncSummary('');
@@ -241,7 +273,7 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
       plain_english_summary?: string;
       items?: GmailSyncItemPreview[];
     }>('/api/v1/gmail/imap/sync', {
-      days_back: Number(imapDaysBack) || 30,
+      ...built.payload,
       custom_query: imapKeyword.trim(),
       save_to_workspace: true,
       brand_state: profile.brand_state,
@@ -364,29 +396,75 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
         )}
 
         {hasInbox && (
-          <HStack gap={2} vAlign="end" wrap="wrap">
-            <Selector
-              label="Look back"
-              options={WINDOW_OPTIONS}
-              value={daysBack}
-              onChange={(v) => v && setDaysBack(v)}
-            />
-            <TextInput
-              label="Supplier or word"
-              isOptional
-              placeholder="e.g. Amazon, Shiprocket"
-              value={searchKeyword}
-              onChange={setSearchKeyword}
-              width={220}
-            />
-            <Button
-              label="Bring in bills"
-              variant="primary"
-              size="sm"
-              isLoading={isBusy}
-              onClick={() => void runSync(false)}
-            />
-          </HStack>
+          <VStack gap={2}>
+            <HStack gap={2} vAlign="end" wrap="wrap">
+              <Selector
+                label="Period"
+                options={presetOptions}
+                value={gmailPeriod.preset}
+                onChange={(v) =>
+                  v && setGmailPeriod((prev) => ({...prev, preset: v as MailPeriodPreset}))
+                }
+              />
+              {gmailPeriod.preset === 'month' && (
+                <Selector
+                  label="Month"
+                  options={monthOptions}
+                  value={gmailPeriod.specificMonth}
+                  onChange={(v) =>
+                    v && setGmailPeriod((prev) => ({...prev, specificMonth: v}))
+                  }
+                />
+              )}
+              {gmailPeriod.preset === 'quarter' && (
+                <Selector
+                  label="Quarter"
+                  options={quarterOptions}
+                  value={gmailPeriod.quarterKey}
+                  onChange={(v) =>
+                    v && setGmailPeriod((prev) => ({...prev, quarterKey: v}))
+                  }
+                />
+              )}
+              {gmailPeriod.preset === 'custom' && (
+                <>
+                  <DateInput
+                    label="From"
+                    value={(gmailPeriod.dateFrom || undefined) as ISODateString | undefined}
+                    onChange={(v) =>
+                      setGmailPeriod((prev) => ({...prev, dateFrom: v ?? ''}))
+                    }
+                  />
+                  <DateInput
+                    label="To"
+                    value={(gmailPeriod.dateTo || undefined) as ISODateString | undefined}
+                    onChange={(v) =>
+                      setGmailPeriod((prev) => ({...prev, dateTo: v ?? ''}))
+                    }
+                  />
+                </>
+              )}
+              <TextInput
+                label="Supplier or word"
+                isOptional
+                placeholder="e.g. Amazon, Shiprocket"
+                value={searchKeyword}
+                onChange={setSearchKeyword}
+                width={220}
+              />
+              <Button
+                label="Bring in bills"
+                variant="primary"
+                size="sm"
+                isLoading={isBusy}
+                onClick={() => void runSync(false)}
+              />
+            </HStack>
+            <Text type="supporting" color="secondary">
+              You can also pull bills for any month, quarter, or date range directly from Ask Lemon
+              chat.
+            </Text>
+          </VStack>
         )}
 
         <HStack gap={2} vAlign="start" wrap="wrap">
@@ -478,11 +556,51 @@ export function GmailConnectSection({profile, isSampleMode, onSynced}: GmailConn
 
             <HStack gap={2} vAlign="end" wrap="wrap">
               <Selector
-                label="Search window"
-                options={WINDOW_OPTIONS}
-                value={imapDaysBack}
-                onChange={(v) => v && setImapDaysBack(v)}
+                label="Period"
+                options={presetOptions}
+                value={imapPeriod.preset}
+                onChange={(v) =>
+                  v && setImapPeriod((prev) => ({...prev, preset: v as MailPeriodPreset}))
+                }
               />
+              {imapPeriod.preset === 'month' && (
+                <Selector
+                  label="Month"
+                  options={monthOptions}
+                  value={imapPeriod.specificMonth}
+                  onChange={(v) =>
+                    v && setImapPeriod((prev) => ({...prev, specificMonth: v}))
+                  }
+                />
+              )}
+              {imapPeriod.preset === 'quarter' && (
+                <Selector
+                  label="Quarter"
+                  options={quarterOptions}
+                  value={imapPeriod.quarterKey}
+                  onChange={(v) =>
+                    v && setImapPeriod((prev) => ({...prev, quarterKey: v}))
+                  }
+                />
+              )}
+              {imapPeriod.preset === 'custom' && (
+                <>
+                  <DateInput
+                    label="From"
+                    value={(imapPeriod.dateFrom || undefined) as ISODateString | undefined}
+                    onChange={(v) =>
+                      setImapPeriod((prev) => ({...prev, dateFrom: v ?? ''}))
+                    }
+                  />
+                  <DateInput
+                    label="To"
+                    value={(imapPeriod.dateTo || undefined) as ISODateString | undefined}
+                    onChange={(v) =>
+                      setImapPeriod((prev) => ({...prev, dateTo: v ?? ''}))
+                    }
+                  />
+                </>
+              )}
               <TextInput
                 label="Vendor or keyword"
                 isOptional

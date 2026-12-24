@@ -124,6 +124,26 @@ export function cleanAmount(raw: string | undefined): string {
   return (raw || '').replace(/[₹,\s]/g, '');
 }
 
+/** Exact integer-scaled display preview for foreign amount × 4dp FX rate (zero float drift). */
+export function computeInrPreview(
+  foreignAmount: string | undefined,
+  fxRate: string | undefined,
+): string | null {
+  const amtRaw = cleanAmount(foreignAmount);
+  const rateRaw = cleanAmount(fxRate);
+  if (!amtRaw || !rateRaw) return null;
+  const amtMatch = /^(\d{1,12})(?:\.(\d{1,4}))?$/.exec(amtRaw);
+  const rateMatch = /^(\d{1,6})(?:\.(\d{1,4}))?$/.exec(rateRaw);
+  if (!amtMatch || !rateMatch) return null;
+  const amtScaled = BigInt(amtMatch[1]) * 10000n + BigInt((amtMatch[2] || '').padEnd(4, '0'));
+  const rateScaled = BigInt(rateMatch[1]) * 10000n + BigInt((rateMatch[2] || '').padEnd(4, '0'));
+  if (amtScaled <= 0n || rateScaled <= 0n) return null;
+  const paise = (amtScaled * rateScaled + 500000n) / 1000000n;
+  const whole = paise / 100n;
+  const frac = String(paise % 100n).padStart(2, '0');
+  return `${whole}.${frac}`;
+}
+
 export function buildBillApproveBody(
   originalFields: Record<string, string>,
   fields: Record<string, string>,

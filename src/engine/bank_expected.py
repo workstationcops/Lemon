@@ -163,6 +163,7 @@ def expected_bank_flows(
             or (on is not None and not -BILL_DAYS_BEFORE <= (on - last_day).days <= BILL_DAYS_AFTER)
         ):
             continue
+        bill_cur = (result.currency or "INR").strip().upper() or "INR"
         payments.append(
             ExpectedBankFlow(
                 flow_id=_flow_id("bill", bill.bill_id, used),
@@ -172,6 +173,8 @@ def expected_bank_flows(
                 party_name=result.vendor_name.strip(),
                 expected_amount=result.total_amount,
                 expected_date=on,
+                currency=bill_cur,
+                foreign_amount=_q(result.usd_amount) if bill_cur != "INR" else ZERO,
                 must_appear=False,
             )
         )

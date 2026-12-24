@@ -29,6 +29,7 @@ import {
   BillEditForm,
   billFieldsFromDraft,
   buildBillApproveBody,
+  computeInrPreview,
   emptyBillEditFields,
 } from '../components/BillEditForm';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
@@ -310,10 +311,53 @@ export function MoneyAndTaxPage({
     });
   }
 
-  async function handleBillCurrencyChange(cur: string) {
-    const clean = cur.trim().toUpperCase() || 'INR';
+  async function refreshBillFxQuote(clean: string, invoiceDate: string) {
     const request = fxRequestRef.current + 1;
     fxRequestRef.current = request;
+    setLiveFxQuote(null);
+    const res = await lookupFxRate(clean, invoiceDate || undefined);
+    if (request !== fxRequestRef.current) return;
+    if (res.ok && res.data.is_live_reference && res.data.rate) {
+      setLiveFxQuote(res.data);
+      setBillEditFields((prev) => {
+        if ((prev.currency || 'INR').trim().toUpperCase() !== clean) return prev;
+        const preview = computeInrPreview(prev.usd_amount, res.data.rate);
+        return {
+          ...prev,
+          currency: clean,
+          fx_rate: res.data.rate,
+          ...(preview !== null ? {taxable_value: preview, total_amount: preview} : {}),
+        };
+      });
+    }
+  }
+
+  function handleBillFieldChange(key: string, val: string) {
+    const currentCurrency = (billEditFields.currency || 'INR').trim().toUpperCase();
+    setBillEditFields((prev) => {
+      const next = {...prev, [key]: val};
+      const cur = (next.currency || 'INR').trim().toUpperCase();
+      if (cur !== 'INR' && (key === 'usd_amount' || key === 'fx_rate')) {
+        const preview = computeInrPreview(next.usd_amount, next.fx_rate);
+        if (preview !== null) {
+          next.taxable_value = preview;
+          next.total_amount = preview;
+        }
+      }
+      return next;
+    });
+    if (
+      key === 'invoice_date' &&
+      currentCurrency !== 'INR' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(val)
+    ) {
+      void refreshBillFxQuote(currentCurrency, val);
+    }
+  }
+
+  async function handleBillCurrencyChange(cur: string) {
+    const clean = cur.trim().toUpperCase() || 'INR';
+    fxRequestRef.current += 1;
     setLiveFxQuote(null);
     const originalCurrency = (selectedBill?.draft.currency || 'INR').toUpperCase();
     const isOriginal = clean === originalCurrency;
@@ -324,12 +368,7 @@ export function MoneyAndTaxPage({
       fx_rate: isOriginal ? originalFxRate : '',
     }));
     if (clean !== 'INR') {
-      const res = await lookupFxRate(clean, billEditFields.invoice_date || undefined);
-      if (request !== fxRequestRef.current) return;
-      if (res.ok && res.data.is_live_reference && res.data.rate) {
-        setLiveFxQuote(res.data);
-        setBillEditFields((prev) => ({...prev, currency: clean, fx_rate: res.data.rate}));
-      }
+      await refreshBillFxQuote(clean, billEditFields.invoice_date || '');
     }
   }
 
@@ -908,9 +947,7 @@ export function MoneyAndTaxPage({
                       fields={billEditFields}
                       readCategory={selectedBill.result.category}
                       readReverseCharge={selectedBill.result.rcm_kind}
-                      onChangeField={(key, val) =>
-                        setBillEditFields((prev) => ({...prev, [key]: val}))
-                      }
+                      onChangeField={handleBillFieldChange}
                       onChangeCurrency={(cur) => void handleBillCurrencyChange(cur)}
                     />
                     <HStack gap={2}>

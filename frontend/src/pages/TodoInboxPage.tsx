@@ -31,6 +31,7 @@ import {
   BillEditForm,
   billFieldsFromPayload,
   buildBillApproveBody,
+  computeInrPreview,
   emptyBillEditFields,
 } from '../components/BillEditForm';
 import {StatusText} from '../components/StatusText';
@@ -336,8 +337,21 @@ export function TodoInboxPage({
     setFxLoading(false);
     if (res.ok && res.data.is_live_reference && res.data.rate) {
       setLiveFxQuote(res.data);
-      setFieldDraft(res.data.rate);
-      setEditFields((prev) => ({...prev, fx_rate: res.data.rate}));
+      const missingField =
+        typeof selectedItem?.action_payload?.missing_field === 'string'
+          ? selectedItem.action_payload.missing_field
+          : '';
+      if (missingField === 'fx_rate') {
+        setFieldDraft(res.data.rate);
+      }
+      setEditFields((prev) => {
+        const preview = computeInrPreview(prev.usd_amount, res.data.rate);
+        return {
+          ...prev,
+          fx_rate: res.data.rate,
+          ...(preview !== null ? {taxable_value: preview, total_amount: preview} : {}),
+        };
+      });
     } else {
       setFxFailed(true);
     }
@@ -387,13 +401,32 @@ export function TodoInboxPage({
   }, [selectedItem]);
 
   function updateBillField(key: string, value: string) {
-    setEditFields((prev) => ({...prev, [key]: value}));
+    const currentCurrency = (editFields.currency || 'INR').trim().toUpperCase();
+    setEditFields((prev) => {
+      const next = {...prev, [key]: value};
+      const cur = (next.currency || 'INR').trim().toUpperCase();
+      if (cur !== 'INR' && (key === 'usd_amount' || key === 'fx_rate')) {
+        const preview = computeInrPreview(next.usd_amount, next.fx_rate);
+        if (preview !== null) {
+          next.taxable_value = preview;
+          next.total_amount = preview;
+        }
+      }
+      return next;
+    });
     const payload = selectedItem?.action_payload || {};
     if (
       selectedItem?.action_kind === 'fix_bill_field' &&
       payload.missing_field === key
     ) {
       setFieldDraft(value);
+    }
+    if (
+      key === 'invoice_date' &&
+      currentCurrency !== 'INR' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ) {
+      void lookupRate(currentCurrency, value);
     }
   }
 
@@ -405,15 +438,11 @@ export function TodoInboxPage({
     resetRateLookup();
     updateBillField('currency', currency);
     updateBillField('fx_rate', isOriginal ? original.fx_rate : '');
-    if (
-      selectedItem?.action_kind === 'fix_bill_field' &&
-      payload.missing_field === 'fx_rate' &&
-      currency !== 'INR' &&
-      !(isOriginal && payload.fx_rate_source)
-    ) {
+    if (currency !== 'INR' && !(isOriginal && payload.fx_rate_source)) {
       void lookupRate(
         currency,
-        typeof payload.invoice_date === 'string' ? payload.invoice_date : '',
+        editFields.invoice_date ||
+          (typeof payload.invoice_date === 'string' ? payload.invoice_date : ''),
       );
     }
   }
@@ -890,7 +919,7 @@ export function TodoInboxPage({
                 const missingField =
                   typeof p.missing_field === 'string' ? p.missing_field : '';
                 if (missingField) {
-                  setEditFields((prev) => ({...prev, [missingField]: value}));
+                  updateBillField(missingField, value);
                 }
               }}
             />

@@ -126,6 +126,11 @@ class ExpectedBankFlow(BaseModel):
     expected_date: date | None = None
     # Words a bank prints for the payer, used when the reference numbers do not help.
     party_keywords: tuple[str, ...] = Field(default=(), max_length=10)
+    # Foreign currency provenance for AS 11 forex spread matching on vendor bills.
+    currency: str = "INR"
+    foreign_amount: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
+    )
     # False when the money may rightly be outside this statement (bills, payouts at its edges).
     must_appear: bool = True
 
@@ -189,6 +194,7 @@ class BankMatchLine(BaseModel):
     ledger_account: str = ""
     gst_itc_recovered: Decimal = Field(default=Decimal("0.00"))
     unverified_gst_itc: Decimal = Field(default=Decimal("0.00"))
+    fx_gain_loss: Decimal = Field(default=Decimal("0.00"))
     plain_english_note: str = ""
 
 
@@ -265,6 +271,7 @@ class BankReconResult(BaseModel):
     missing_expected_credits_inr: Decimal = Field(default=Decimal("0.00"))
     bank_fee_gst_itc_inr: Decimal = Field(default=Decimal("0.00"))
     bank_fee_unverified_gst_itc_inr: Decimal = Field(default=Decimal("0.00"))
+    total_fx_gain_loss_inr: Decimal = Field(default=Decimal("0.00"))
     computed_closing_balance: Decimal = Field(default=Decimal("0.00"))
     vouchers_posted: int = 0
     books_balanced: bool = True

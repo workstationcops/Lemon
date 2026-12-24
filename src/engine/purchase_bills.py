@@ -17,12 +17,15 @@ from __future__ import annotations
 import re
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from src.engine.gst import (
     VALID_STATE_CODES,
     _is_safe_decimal,
     _q,
+    _q_fx,
     compute_rcm_igst,
+    format_fx_rate,
     validate_gstin,
 )
 from src.engine.ledger import Ledger
@@ -56,6 +59,9 @@ RUPEE_ROUNDING = Decimal("1.00")
 MAX_PRINTED_ROUND_OFF = Decimal("10.00")
 RATE_TOLERANCE_PCT = Decimal("1.50")
 TDS_194C_SINGLE_THRESHOLD = Decimal("30000.00")
+FX_DIFF_MAX_RATIO = Decimal("0.15")
+MIN_PLAUSIBLE_FX_RATE = Decimal("10.00")
+MAX_PLAUSIBLE_FX_RATE = Decimal("1000.00")
 
 MIN_GST_DATE = date(2017, 7, 1)
 MAX_GST_DATE = date(2100, 12, 31)
@@ -176,7 +182,11 @@ def _add_ex(
     amount_diff: Decimal,
     narration: str,
     bill_id: str,
+    extra_meta: dict[str, Any] | None = None,
 ) -> None:
+    meta: dict[str, Any] = {"bill_id": bill_id}
+    if extra_meta:
+        meta.update(extra_meta)
     exceptions.append(
         ReconciliationException(
             source="purchase_bills",
@@ -185,7 +195,7 @@ def _add_ex(
             bucket=bucket,
             amount_diff=_q(amount_diff),
             narration=narration,
-            metadata={"bill_id": bill_id},
+            metadata=meta,
         )
     )
 
@@ -518,7 +528,7 @@ def verify_and_book_purchase_bill(
     unsupported_currency = (
         currency != "INR" and currency not in SUPPORTED_FOREIGN_CURRENCIES
     )
-    fx_rate = _q(draft.fx_rate)
+    fx_rate = _q_fx(draft.fx_rate)
     round_off = _q(draft.round_off)
     other_charges = _q(draft.other_charges)
     printed_tax = _q(cgst + sgst + igst)
@@ -766,6 +776,7 @@ def verify_and_book_purchase_bill(
 
     converted_inr = ZERO
     foreign_rate_missing = False
+    fx_rate_diff_emitted = False
     if foreign_rcm:
         is_rcm = True
         category = ExpenseCategory.FOREIGN_SAAS_RCM
@@ -823,7 +834,7 @@ def verify_and_book_purchase_bill(
                             bucket=TriageBucket.A,
                             amount_diff=ZERO,
                             narration=(
-                                f"{currency} {usd_amount} x Rs {fx_rate} exceeds supported "
+                                f"{currency} {usd_amount} x Rs {format_fx_rate(fx_rate)} exceeds supported "
                                 "maximum Rupee amount."
                             ),
                             bill_id=bill_id,
@@ -842,40 +853,107 @@ def verify_and_book_purchase_bill(
                         )
                     else:
                         converted_inr = expected_inr
-                        if (
-                            taxable_value > ZERO
-                            and abs(taxable_value - expected_inr) > ROUNDING_TOLERANCE
-                        ):
-                            _add_ex(
-                                exceptions,
-                                code="BILL_ARITHMETIC_MISMATCH",
-                                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                                bucket=TriageBucket.C,
-                                amount_diff=abs(taxable_value - expected_inr),
-                                narration=(
-                                    f"{currency} {usd_amount} x Rs {fx_rate} = Rs {expected_inr}, "
-                                    f"which does not match stated INR taxable value Rs {taxable_value}."
-                                ),
-                                bill_id=bill_id,
-                            )
+                        both_stated = taxable_value > ZERO and total_amount > ZERO
+                        internally_consistent = (
+                            (not both_stated)
+                            or abs(taxable_value - total_amount) <= RUPEE_ROUNDING
+                            or abs(taxable_value - expected_inr) <= RUPEE_ROUNDING
+                            or abs(total_amount - expected_inr) <= RUPEE_ROUNDING
+                        )
                         if (
                             total_amount > ZERO
                             and abs(total_amount - expected_inr) > ROUNDING_TOLERANCE
                         ):
-                            _add_ex(
-                                exceptions,
-                                code="BILL_ARITHMETIC_MISMATCH",
-                                severity=SafeEndState.HARD_INTEGRITY_BLOCK,
-                                bucket=TriageBucket.C,
-                                amount_diff=abs(total_amount - expected_inr),
-                                narration=(
-                                    f"{currency} {usd_amount} x Rs {fx_rate} = Rs {expected_inr}, "
-                                    f"which does not match stated total Rs {total_amount}."
-                                ),
-                                bill_id=bill_id,
-                            )
+                            stated_inr = total_amount
+                        elif (
+                            taxable_value > ZERO
+                            and abs(taxable_value - expected_inr) > ROUNDING_TOLERANCE
+                        ):
+                            stated_inr = taxable_value
+                        else:
+                            stated_inr = ZERO
+
+                        if stated_inr > ZERO:
+                            gap = abs(stated_inr - expected_inr)
+                            if gap <= RUPEE_ROUNDING and internally_consistent:
+                                rounding_diff = _q(stated_inr - expected_inr)
+                                warnings.append(
+                                    f"Converted rupee total rounded by Rs {gap}."
+                                )
+                            else:
+                                implied_rate = _q_fx(stated_inr / usd_amount)
+                                rate_gap_ratio = abs(implied_rate - fx_rate) / fx_rate
+                                if (
+                                    internally_consistent
+                                    and MIN_PLAUSIBLE_FX_RATE
+                                    <= implied_rate
+                                    <= MAX_PLAUSIBLE_FX_RATE
+                                    and rate_gap_ratio <= FX_DIFF_MAX_RATIO
+                                ):
+                                    fx_rate_diff_emitted = True
+                                    _add_ex(
+                                        exceptions,
+                                        code="FX_RATE_DIFFERENCE",
+                                        severity=SafeEndState.NEEDS_REVIEW,
+                                        bucket=TriageBucket.C,
+                                        amount_diff=gap,
+                                        narration=(
+                                            f"This bill shows {currency} {usd_amount} as Rs {stated_inr} "
+                                            f"(Rs {format_fx_rate(implied_rate)}/{currency}), while Lemon's "
+                                            f"rate is Rs {format_fx_rate(fx_rate)}/{currency} "
+                                            f"(Rs {expected_inr}). Choose which rate to use."
+                                        ),
+                                        bill_id=bill_id,
+                                        extra_meta={
+                                            "currency": currency,
+                                            "usd_amount": str(usd_amount),
+                                            "stated_inr": str(stated_inr),
+                                            "implied_rate": str(implied_rate),
+                                            "system_rate": str(fx_rate),
+                                            "system_inr": str(expected_inr),
+                                        },
+                                    )
+                                else:
+                                    if (
+                                        taxable_value > ZERO
+                                        and abs(taxable_value - expected_inr)
+                                        > ROUNDING_TOLERANCE
+                                    ):
+                                        _add_ex(
+                                            exceptions,
+                                            code="BILL_ARITHMETIC_MISMATCH",
+                                            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                                            bucket=TriageBucket.C,
+                                            amount_diff=abs(taxable_value - expected_inr),
+                                            narration=(
+                                                f"{currency} {usd_amount} x Rs {format_fx_rate(fx_rate)} "
+                                                f"= Rs {expected_inr}, which does not match stated INR "
+                                                f"taxable value Rs {taxable_value}."
+                                            ),
+                                            bill_id=bill_id,
+                                        )
+                                    if (
+                                        total_amount > ZERO
+                                        and abs(total_amount - expected_inr)
+                                        > ROUNDING_TOLERANCE
+                                    ):
+                                        _add_ex(
+                                            exceptions,
+                                            code="BILL_ARITHMETIC_MISMATCH",
+                                            severity=SafeEndState.HARD_INTEGRITY_BLOCK,
+                                            bucket=TriageBucket.C,
+                                            amount_diff=abs(total_amount - expected_inr),
+                                            narration=(
+                                                f"{currency} {usd_amount} x Rs {format_fx_rate(fx_rate)} "
+                                                f"= Rs {expected_inr}, which does not match stated total "
+                                                f"Rs {total_amount}."
+                                            ),
+                                            bill_id=bill_id,
+                                        )
                         taxable_value = expected_inr
-                        if total_amount == ZERO:
+                        if total_amount == ZERO or not any(
+                            ex.code == "BILL_ARITHMETIC_MISMATCH" for ex in exceptions
+                        ):
                             total_amount = expected_inr
                         rcm_igst_payable = compute_rcm_igst(usd_amount, fx_rate)
                         igst = rcm_igst_payable
@@ -935,10 +1013,14 @@ def verify_and_book_purchase_bill(
                         total_amount = taxable_value
             rcm_tax_total = _q(rcm_igst_payable)
             eligible_services_itc = rcm_igst_payable
-            if not draft.founder_approved and not foreign_rate_missing:
+            if (
+                not draft.founder_approved
+                and not foreign_rate_missing
+                and not fx_rate_diff_emitted
+            ):
                 if usd_amount > ZERO:
                     amount_note = (
-                        f"{currency} {usd_amount} at Rs {fx_rate} = Rs {converted_inr}"
+                        f"{currency} {usd_amount} at Rs {format_fx_rate(fx_rate)} = Rs {converted_inr}"
                     )
                     required_narration = (
                         f"This bill is from outside India ({amount_note}). You pay "
@@ -1445,7 +1527,7 @@ def verify_and_book_purchase_bill(
         category=category,
         currency=(draft.currency or "INR").strip().upper(),
         usd_amount=usd_amount,
-        fx_rate=fx_rate,
+        fx_rate=Decimal(format_fx_rate(fx_rate)),
         fx_rate_source=draft.fx_rate_source,
         fx_rate_date=draft.fx_rate_date,
         taxable_value=taxable_value,

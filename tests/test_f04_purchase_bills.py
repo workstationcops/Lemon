@@ -701,13 +701,13 @@ class TestF04PurchaseBills(unittest.TestCase):
             date(2026, 11, 18), transport=httpx.MockTransport(fallback_handler)
         )
         self.assertTrue(q2.is_live_reference)
-        self.assertEqual(q2.rate, Decimal("93.33"))
+        self.assertEqual(q2.rate, Decimal("93.3261"))
         self.assertEqual(q2.effective_date, date(2026, 11, 18))
 
-        # 3. Offline mode returns explicit placeholder flag
+        # 3. Offline mode returns explicit zero rate (no stale 85.00 placeholder)
         q_off = lookup_usd_inr_rate(date(2026, 11, 18), offline_mode=True)
         self.assertFalse(q_off.is_live_reference)
-        self.assertEqual(q_off.rate, Decimal("85.00"))
+        self.assertEqual(q_off.rate, Decimal("0.00"))
 
         # 4. API GET /api/v1/fx/usd-inr & POST /api/v1/workspace/bills/{id}/refresh-fx
         fake_quote = FxRateQuote(

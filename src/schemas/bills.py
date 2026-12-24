@@ -86,7 +86,7 @@ class PurchaseBillDraft(BaseModel):
     description: str = ""
     currency: str = "INR"
     usd_amount: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
-    fx_rate: Decimal = Field(default=Decimal("85.00"), ge=Decimal("0.00"), le=Decimal("100000.00"))
+    fx_rate: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("100000.00"))
     fx_rate_source: str = ""
     fx_rate_date: date | None = None
     taxable_value: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
@@ -185,7 +185,7 @@ class PurchaseBillResult(BaseModel):
     category: ExpenseCategory
     currency: str = "INR"
     usd_amount: Decimal = Field(default=Decimal("0.00"))
-    fx_rate: Decimal = Field(default=Decimal("85.00"))
+    fx_rate: Decimal = Field(default=Decimal("0.00"))
     fx_rate_source: str = ""
     fx_rate_date: date | None = None
     taxable_value: Decimal = Field(default=Decimal("0.00"))

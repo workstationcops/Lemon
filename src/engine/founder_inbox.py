@@ -18,7 +18,7 @@ from src.engine.compliance_schemes import (
     extract_workspace_signals,
 )
 from src.engine.bank_text import day as _day
-from src.engine.gst import _q
+from src.engine.gst import _q, _q_fx, format_fx_rate
 from src.engine.gstr2b import _norm_relaxed_inv
 from src.engine.inbox_sales import (
     MONTH_NAMES,
@@ -95,7 +95,7 @@ def _bill_fields(draft: PurchaseBillDraft) -> dict[str, object]:
         "description": draft.description,
         "currency": draft.currency,
         "usd_amount": str(_q(draft.usd_amount)),
-        "fx_rate": str(_q(draft.fx_rate)),
+        "fx_rate": format_fx_rate(draft.fx_rate),
         "taxable_value": str(_q(draft.taxable_value)),
         "cgst": str(_q(draft.cgst)),
         "sgst": str(_q(draft.sgst)),
@@ -209,6 +209,46 @@ def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
                 "body": {"founder_approved": True, "claim_credit": False},
             }
         ]
+    if "FX_RATE_DIFFERENCE" in codes:
+        fx_exc = _bill_exception(result, "FX_RATE_DIFFERENCE")
+        meta = fx_exc.metadata if fx_exc is not None else {}
+        try:
+            sys_rate = _q_fx(Decimal(str(meta.get("system_rate") or draft.fx_rate)))
+            sys_inr = _q(Decimal(str(meta.get("system_inr") or result.total_amount)))
+            imp_rate = _q_fx(Decimal(str(meta.get("implied_rate") or "0")))
+            imp_inr = _q(Decimal(str(meta.get("stated_inr") or "0")))
+        except Exception:
+            sys_rate, sys_inr, imp_rate, imp_inr = ZERO, ZERO, ZERO, ZERO
+        if sys_rate > ZERO and imp_rate > ZERO and sys_inr > ZERO and imp_inr > ZERO:
+            return [
+                {
+                    "label": (
+                        f"Use GST Rule 34(2) rate "
+                        f"(₹{format_fx_rate(sys_rate)} → {_fmt_inr(sys_inr)})"
+                    ),
+                    "body": {
+                        "founder_approved": True,
+                        "fx_rate": str(sys_rate),
+                        "taxable_value": str(sys_inr),
+                        "total_amount": str(sys_inr),
+                        "fx_rate_source": draft.fx_rate_source
+                        or "CGST Rule 34(2) reference rate",
+                    },
+                },
+                {
+                    "label": (
+                        f"Use invoice / card rate "
+                        f"(₹{format_fx_rate(imp_rate)} → {_fmt_inr(imp_inr)})"
+                    ),
+                    "body": {
+                        "founder_approved": True,
+                        "fx_rate": str(imp_rate),
+                        "taxable_value": str(imp_inr),
+                        "total_amount": str(imp_inr),
+                        "fx_rate_source": "Invoice / card statement rate (founder confirmed)",
+                    },
+                },
+            ]
     if "BILL_ARITHMETIC_MISMATCH" in codes:
         gap, existing_other = _bill_arithmetic_gap(stored)
         if gap > ZERO:
@@ -297,10 +337,10 @@ def _foreign_ca_details(
     draft: PurchaseBillDraft,
     cur: str,
 ) -> str:
-    fx_q = _q(draft.fx_rate)
+    fx_q = _q_fx(draft.fx_rate)
     rate_part = (
         f"CGST Rule 34(2) & Section 13(3) Time of Supply exchange rate "
-        f"₹{fx_q} per {cur}"
+        f"₹{format_fx_rate(fx_q)} per {cur}"
         if fx_q > ZERO
         else (
             "CGST Rule 34(2) & Section 13(3) Time of Supply exchange rate: "
@@ -441,7 +481,7 @@ def build_founder_inbox(
             cur = (draft.currency or "INR").strip().upper() or "INR"
             amount_text = str(_q(draft.usd_amount))
             currency_label = f"{cur} {amount_text}"
-            fx_q = _q(draft.fx_rate)
+            fx_q = _q_fx(draft.fx_rate)
             rcm_tax = _q(res.rcm_igst_payable)
             base_payload: dict[str, object] = {
                 **common_bill_meta,
@@ -457,6 +497,7 @@ def build_founder_inbox(
             }
             unsupported_exc = _bill_exception(res, "UNSUPPORTED_CURRENCY")
             fx_needed_exc = _bill_exception(res, "FX_RATE_NEEDED")
+            fx_diff_exc = _bill_exception(res, "FX_RATE_DIFFERENCE")
             if unsupported_exc is not None:
                 title = f"Type the rupee amount of the {vendor} bill"
                 reason = (
@@ -498,6 +539,23 @@ def build_founder_inbox(
                     "field_label": f"1 {cur} in rupees",
                     "current_value": "",
                 }
+            elif fx_diff_exc is not None:
+                title = f"Choose the {cur} rate for the {vendor} bill"
+                reason = fx_diff_exc.narration.strip()
+                action_kind = "fix_bill_field"
+                action_label = "Confirm rate & save"
+                if rcm_tax > ZERO:
+                    impact = rcm_tax
+                    impact_label = f"{_fmt_inr(rcm_tax)} GST to pay and claim back"
+                else:
+                    impact = None
+                    impact_label = currency_label
+                payload = {
+                    **base_payload,
+                    "missing_field": "fx_rate",
+                    "field_label": f"1 {cur} in rupees",
+                    "current_value": format_fx_rate(fx_q),
+                }
             else:
                 title = f"Confirm the {cur} rate for the {vendor} bill"
                 required_exc = _bill_exception(res, "FOREIGN_SAAS_RCM_REQUIRED")
@@ -517,7 +575,7 @@ def build_founder_inbox(
                     **base_payload,
                     "missing_field": "fx_rate",
                     "field_label": f"1 {cur} in rupees",
-                    "current_value": str(fx_q),
+                    "current_value": format_fx_rate(fx_q),
                 }
             items.append(
                 FounderInboxItem(

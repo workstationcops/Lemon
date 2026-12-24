@@ -910,6 +910,7 @@ def _safe_decimal(
     default: Decimal = ZERO,
     *,
     max_val: Decimal = MAX_SAFE_MONEY,
+    quant: Decimal = PAISE,
 ) -> tuple[Decimal, bool]:
     """Parse monetary/numeric string safely into finite Decimal without crashing."""
     if raw is None or isinstance(raw, bool):
@@ -929,7 +930,7 @@ def _safe_decimal(
         return default, False
     if not val.is_finite() or abs(val) > max_val:
         return default, False
-    return val.quantize(PAISE, rounding=ROUND_HALF_UP), True
+    return val.quantize(quant, rounding=ROUND_HALF_UP), True
 
 
 def _parse_confidence(raw: Any) -> Decimal | None:
@@ -1311,17 +1312,16 @@ def extract_bill_fields_from_text(
                     usd_amount = fallback_val
                     break
 
-    default_fx = Decimal("85.00") if currency == "INR" else ZERO
     fx_rate, fx_ok = _safe_decimal(
-        fields.get("fx_rate"), default_fx, max_val=MAX_FX_RATE
+        fields.get("fx_rate"), ZERO, max_val=MAX_FX_RATE, quant=FOUR_DP
     )
     if fx_rate <= ZERO:
-        if currency == "INR":
-            fx_rate = Decimal("85.00")
-        else:
-            fx_rate = ZERO
+        fx_rate = ZERO
         if fields.get("fx_rate"):
             fx_ok = False
+    fx_rate_source = (
+        "Printed on invoice" if (currency != "INR" and fx_rate > ZERO) else ""
+    )
 
     taxable_value, tax_ok = _safe_decimal(fields.get("taxable_value"), ZERO)
     cgst, cgst_ok = _safe_decimal(fields.get("cgst"), ZERO)
@@ -1339,11 +1339,27 @@ def extract_bill_fields_from_text(
         raw_tax = fields.get("taxable_value", "")
         raw_tot = fields.get("total_amount", "")
         if fx_rate <= ZERO:
-            taxable_value = ZERO
-            total_amount = ZERO
+            min_fx = Decimal("10.00")
+            max_fx = Decimal("1000.00")
+            tot_is_inr = (
+                bool(raw_tot)
+                and _has_indian_near_number(raw_tot)
+                and total_amount > ZERO
+                and min_fx <= (total_amount / usd_amount) <= max_fx
+            )
+            tax_is_inr = (
+                bool(raw_tax)
+                and _has_indian_near_number(raw_tax)
+                and taxable_value > ZERO
+                and min_fx <= (taxable_value / usd_amount) <= max_fx
+            )
             cgst = ZERO
             sgst = ZERO
             igst = ZERO
+            if not tax_is_inr:
+                taxable_value = total_amount if tot_is_inr else ZERO
+            if not tot_is_inr:
+                total_amount = taxable_value if tax_is_inr else ZERO
         else:
             tax_has_foreign_marker = (
                 bool(raw_tax) and _detect_foreign_currency_code(raw_tax) == currency
@@ -1409,6 +1425,7 @@ def extract_bill_fields_from_text(
         currency=currency,
         usd_amount=usd_amount,
         fx_rate=fx_rate,
+        fx_rate_source=fx_rate_source,
         taxable_value=taxable_value,
         cgst=cgst,
         sgst=sgst,
@@ -1591,17 +1608,16 @@ def _draft_from_gemini_json(
     round_off, ro_ok = _safe_decimal(payload.get("round_off"), ZERO)
     total, tot_ok = _safe_decimal(payload.get("total_amount"), ZERO)
     usd_amt, u_ok = _safe_decimal(payload.get("usd_amount"), ZERO)
-    default_fx = Decimal("85.00") if currency == "INR" else ZERO
     fx_rate, f_ok = _safe_decimal(
-        payload.get("fx_rate"), default_fx, max_val=MAX_FX_RATE
+        payload.get("fx_rate"), ZERO, max_val=MAX_FX_RATE, quant=FOUR_DP
     )
     if fx_rate <= ZERO:
-        if currency == "INR":
-            fx_rate = Decimal("85.00")
-        else:
-            fx_rate = ZERO
-        if payload.get("fx_rate") not in (None, "", "0", "0.00"):
+        fx_rate = ZERO
+        if payload.get("fx_rate") not in (None, "", "0", "0.00", "0.0000"):
             f_ok = False
+    fx_rate_source = (
+        "Printed on invoice" if (currency != "INR" and fx_rate > ZERO) else ""
+    )
 
     conf = _parse_confidence(payload.get("confidence"))
     if conf is None:
@@ -1630,15 +1646,32 @@ def _draft_from_gemini_json(
         raw_gstin = ""
 
     if currency != "INR":
+        copied_usd_from_total = False
         if usd_amt <= ZERO and total > ZERO:
             usd_amt = total
+            copied_usd_from_total = True
         if usd_amt > ZERO:
             expected_inr = (
                 (usd_amt * fx_rate).quantize(PAISE, rounding=ROUND_HALF_UP)
                 if fx_rate > ZERO
                 else ZERO
             )
-            if (
+            min_fx = Decimal("10.00")
+            max_fx = Decimal("1000.00")
+            has_plausible_printed_inr = (
+                not copied_usd_from_total
+                and f_ok
+                and fx_rate <= ZERO
+                and total > ZERO
+                and min_fx <= (total / usd_amt) <= max_fx
+            )
+            if has_plausible_printed_inr:
+                cgst = ZERO
+                sgst = ZERO
+                igst = ZERO
+                if taxable <= ZERO or abs(taxable - usd_amt) <= ONE:
+                    taxable = total
+            elif (
                 not f_ok
                 or fx_rate <= ZERO
                 or total <= ZERO
@@ -1723,6 +1756,7 @@ def _draft_from_gemini_json(
         currency=currency,
         usd_amount=usd_amt,
         fx_rate=fx_rate,
+        fx_rate_source=fx_rate_source,
         taxable_value=taxable,
         cgst=cgst,
         sgst=sgst,

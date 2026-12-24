@@ -23,6 +23,8 @@ MIN_REFERENCE_IN_TEXT = 8  # a shorter bank reference must be the line's own ref
 MIN_BILL_NUMBER = 4  # "12" or "INVOICE" alone says nothing about who was paid
 PAYOUT_WINDOW = (-1, 7)  # days from the payout date to the bank line
 BILL_WINDOW = (-30, 365)  # days from the bill date to the bank line
+FX_DEBIT_MIN_RATIO = Decimal("0.97")  # up to 3% FX gain vs booked Rule 34(2) INR
+FX_DEBIT_MAX_RATIO = Decimal("1.07")  # up to 7% FX loss / card forex markup
 _NAME_FILLERS = frozenset(
     {"THE", "PVT", "PRIVATE", "LTD", "LIMITED", "LLP", "CO", "COMPANY", "INDIA", "AND"}
 )
@@ -34,7 +36,8 @@ _WORD_RE = re.compile(r"[A-Z0-9]+")
 class FlowMatch:
     flow: ExpectedBankFlow
     amount_exact: bool
-    how: Literal["reference", "name"]
+    how: Literal["reference", "name", "fx_band"]
+    fx_variance: Decimal = ZERO
 
 
 @dataclass(frozen=True)
@@ -95,6 +98,11 @@ class _Expected:
     @property
     def is_bill(self) -> bool:
         return self.flow.flow_kind == "vendor_bill"
+
+    @property
+    def is_foreign_bill(self) -> bool:
+        cur = (self.flow.currency or "INR").strip().upper()
+        return self.is_bill and cur not in {"", "INR"} and self.amount > ZERO
 
 
 def _prepare(flow: ExpectedBankFlow) -> _Expected:
@@ -184,8 +192,17 @@ class _Assignment:
             return []
         return [item for item in flows if item.flow.flow_id not in self.used]
 
-    def take(self, line: _Line, expected: _Expected, how: Literal["reference", "name"]) -> None:
-        self.matches[line.index] = FlowMatch(expected.flow, expected.amount == line.amount, how)
+    def take(
+        self,
+        line: _Line,
+        expected: _Expected,
+        how: Literal["reference", "name", "fx_band"],
+        *,
+        fx_variance: Decimal = ZERO,
+    ) -> None:
+        self.matches[line.index] = FlowMatch(
+            expected.flow, expected.amount == line.amount, how, fx_variance=fx_variance
+        )
         self.used.add(expected.flow.flow_id)
 
 
@@ -256,6 +273,47 @@ def _by_name(lines: list[_Line], by_amount: _ByAmount, done: _Assignment) -> Non
             done.take(lines[index], item, "name")
 
 
+def _by_foreign_bill_band(
+    lines: list[_Line], flows: list[_Expected], done: _Assignment
+) -> None:
+    """Match foreign-currency bills within a bank/card forex spread band (-3% to +7%)."""
+    foreign_bills = [item for item in flows if item.is_foreign_bill]
+    if not foreign_bills:
+        return
+    pairs: list[tuple[int, tuple[int, date], Decimal, int, int, _Expected]] = []
+    for line in lines:
+        if line.direction != "debit" or line.index in done.matches:
+            continue
+        open_bills = done.open(line, foreign_bills)
+        if not open_bills:
+            continue
+        matched_line: list[tuple[int, _Expected]] = []
+        for item in open_bills:
+            min_amt = _q(item.amount * FX_DEBIT_MIN_RATIO)
+            max_amt = _q(item.amount * FX_DEBIT_MAX_RATIO)
+            if not (min_amt <= line.amount <= max_amt):
+                continue
+            if item.reference and _stands_alone(item.reference, line.text):
+                matched_line.append((0, item))
+            elif _named(item, line) and _date_fits(item, line):
+                matched_line.append((1, item))
+        if not matched_line:
+            continue
+        # Fail closed when one debit line fits two distinct suppliers.
+        if len({item.party for _, item in matched_line}) > 1:
+            matched_line = [(prio, item) for prio, item in matched_line if _named(item, line)]
+        if len({item.party for _, item in matched_line}) != 1:
+            continue
+        for order, (prio, item) in enumerate(matched_line):
+            pairs.append(
+                (prio, _distance(item, line), abs(line.amount - item.amount), line.index, order, item)
+            )
+    for _, _, _, index, _, item in sorted(pairs, key=lambda pair: pair[:5]):
+        line = lines[index]
+        if done.open(line, [item]):
+            done.take(line, item, "fx_band", fx_variance=_q(line.amount - item.amount))
+
+
 def assign_flows(
     rows: Sequence[BankStatementRow], flows: Sequence[ExpectedBankFlow]
 ) -> dict[int, FlowMatch]:
@@ -269,4 +327,5 @@ def assign_flows(
     _by_bank_reference(lines, prepared, done)
     _by_flow_reference(lines, by_amount, done)
     _by_name(lines, by_amount, done)
+    _by_foreign_bill_band(lines, prepared, done)
     return done.matches

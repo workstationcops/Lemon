@@ -1,6 +1,8 @@
 import {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
+import {DateInput} from '@astryxdesign/core/DateInput';
+import type {ISODateString} from '@astryxdesign/core/utils';
 import {
   ChatComposer,
   ChatComposerInput,
@@ -32,8 +34,10 @@ import {BROWSER_PLACEHOLDER, BrowserToggle} from '../components/BrowserToggle';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {GmailConnectCard} from '../components/GmailConnectCard';
 import {RouteLoader} from '../components/RouteLoader';
+import {StatusText} from '../components/StatusText';
 import {downloadCaFile, type CaFileFormat} from '../lib/caFiles';
 import {gmailOutcome} from '../lib/gmailItems';
+import {defaultMailPeriodSelection} from '../lib/mailPeriods';
 import {
   answerMarkdown,
   formatInr,
@@ -378,8 +382,26 @@ export function AskLemonPage({
       const imported = Number(data.imported_count ?? 0);
       const dupes = Number(data.duplicate_skipped_count ?? 0);
       const filteredOut = Number(data.filtered_out_count ?? 0);
+      const otherMonth = Number(data.other_month_count ?? 0);
+      const salesFound = Number(data.sales_found_count ?? 0);
+      const notRead = Number(data.not_read_count ?? 0);
       const needsReview = Number(data.needs_review_count ?? 0);
       const daysBack = Number(data.days_back ?? 30);
+      const periodLabel = typeof data.period_label === 'string' ? data.period_label : '';
+      const dateFrom = typeof data.date_from === 'string' ? data.date_from : '';
+      const dateTo = typeof data.date_to === 'string' ? data.date_to : '';
+      const invoiceKind = typeof data.invoice_kind === 'string' ? data.invoice_kind : 'purchase';
+      const filingLabel =
+        typeof data.filing_month_label === 'string' ? data.filing_month_label : '';
+      const currentLabel =
+        typeof data.current_month_label === 'string' ? data.current_month_label : '';
+      const prevLabel = typeof data.prev_month_label === 'string' ? data.prev_month_label : '';
+      const headerPeriod =
+        periodLabel || (dateFrom && dateTo ? `${dateFrom} – ${dateTo}` : `last ${daysBack} days`);
+      const extraNotes: string[] = [];
+      if (otherMonth > 0) extraNotes.push(`${otherMonth} other date`);
+      if (salesFound > 0) extraNotes.push(`${salesFound} sales found`);
+      if (notRead > 0) extraNotes.push(`${notRead} not read yet`);
       const items = Array.isArray(data.items)
         ? (data.items as Array<{
             bill_id?: string;
@@ -392,94 +414,31 @@ export function AskLemonPage({
             plain_english_note?: string;
           }>)
         : [];
+      const monthChips = [
+        prevLabel && prevLabel !== headerPeriod ? prevLabel : '',
+        filingLabel && filingLabel !== headerPeriod && !headerPeriod.startsWith(filingLabel)
+          ? filingLabel
+          : '',
+        currentLabel && currentLabel !== headerPeriod ? currentLabel : '',
+      ].filter(Boolean);
       return (
-        <Card padding={4} variant="muted">
-          <VStack gap={3}>
-            <HStack gap={2} vAlign="center" wrap="wrap">
-              <StatusDot
-                variant={imported > 0 ? 'success' : dupes > 0 || filteredOut > 0 ? 'accent' : 'warning'}
-                label={
-                  imported > 0
-                    ? `${imported} added`
-                    : dupes > 0
-                      ? 'Already saved'
-                      : filteredOut > 0
-                        ? `${filteredOut} left out`
-                        : 'No bills found'
-                }
-              />
-              <Text weight="semibold">
-                {emailsScanned === 1 ? '1 email' : `${emailsScanned} emails`} checked, last {daysBack} days
-              </Text>
-            </HStack>
-
-            {items.length > 0 && (
-              <List density="compact" hasDividers>
-                {items.slice(0, 20).map((item, idx) => (
-                  <ListItem
-                    key={`${item.bill_id || item.filename || 'att'}-${idx}`}
-                    label={item.vendor_name || item.filename || item.subject || 'Invoice attachment'}
-                    description={
-                      item.status === 'imported'
-                        ? `${item.invoice_no ? `${item.invoice_no} · ` : ''}${item.filename || ''}`
-                        : item.plain_english_note || item.filename || ''
-                    }
-                    endContent={
-                      item.status === 'imported' ? (
-                        <Text weight="medium">{formatInr(item.total_amount)}</Text>
-                      ) : (
-                        <Text type="supporting" color="secondary">
-                          {gmailOutcome(item.status)}
-                        </Text>
-                      )
-                    }
-                  />
-                ))}
-              </List>
-            )}
-
-            <HStack gap={2} wrap="wrap">
-              {needsReview > 0 && (
-                <Button
-                  label={`Review in To-Do (${needsReview})`}
-                  variant="primary"
-                  size="sm"
-                  onClick={() => onJumpToNav('todo')}
-                />
-              )}
-              {imported > 0 && (
-                <Button
-                  label="View in Money & Tax"
-                  variant={needsReview > 0 ? 'secondary' : 'primary'}
-                  size="sm"
-                  onClick={() => onJumpToNav('money')}
-                />
-              )}
-              {daysBack < 90 && (
-                <Button
-                  label="Search last 90 days"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => onAsk('Fetch invoices from my Gmail from last 90 days')}
-                />
-              )}
-              {daysBack >= 90 && daysBack < 365 && (
-                <Button
-                  label="Search last 1 year"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => onAsk('Fetch invoices from my Gmail from last 365 days')}
-                />
-              )}
-              <Button
-                label="Manage inboxes"
-                variant="ghost"
-                size="sm"
-                onClick={() => onJumpToNav('setup')}
-              />
-            </HStack>
-          </VStack>
-        </Card>
+        <GmailSyncResultCard
+          emailsScanned={emailsScanned}
+          headerPeriod={headerPeriod}
+          extraNotes={extraNotes}
+          imported={imported}
+          dupes={dupes}
+          filteredOut={filteredOut}
+          needsReview={needsReview}
+          invoiceKind={invoiceKind}
+          monthChips={monthChips}
+          dateFromInitial={dateFrom}
+          dateToInitial={dateTo}
+          items={items}
+          isBusy={isBusy}
+          onAsk={onAsk}
+          onJumpToNav={onJumpToNav}
+        />
       );
     }
 
@@ -488,8 +447,14 @@ export function AskLemonPage({
       return (
         <GmailConnectCard
           accounts={accounts}
+          filingMonthLabel={
+            typeof data.filing_month_label === 'string' ? data.filing_month_label : undefined
+          }
+          currentMonthLabel={
+            typeof data.current_month_label === 'string' ? data.current_month_label : undefined
+          }
           isBusy={isBusy}
-          onBringBills={() => onAsk('Fetch my invoices from Gmail')}
+          onAsk={onAsk}
           onOpenSetup={onOpenConnections}
         />
       );
@@ -685,5 +650,222 @@ export function AskLemonPage({
         </LayoutContent>
       }
     />
+  );
+}
+
+interface GmailSyncResultItem {
+  bill_id?: string;
+  vendor_name?: string;
+  invoice_no?: string;
+  filename?: string;
+  subject?: string;
+  status?: string;
+  total_amount?: string;
+  plain_english_note?: string;
+}
+
+interface GmailSyncResultCardProps {
+  emailsScanned: number;
+  headerPeriod: string;
+  extraNotes: string[];
+  imported: number;
+  dupes: number;
+  filteredOut: number;
+  needsReview: number;
+  invoiceKind: string;
+  monthChips: string[];
+  dateFromInitial: string;
+  dateToInitial: string;
+  items: GmailSyncResultItem[];
+  isBusy: boolean;
+  onAsk: (question: string) => void;
+  onJumpToNav: (dest: NavDestination) => void;
+}
+
+function GmailSyncResultCard({
+  emailsScanned,
+  headerPeriod,
+  extraNotes,
+  imported,
+  dupes,
+  filteredOut,
+  needsReview,
+  invoiceKind,
+  monthChips,
+  dateFromInitial,
+  dateToInitial,
+  items,
+  isBusy,
+  onAsk,
+  onJumpToNav,
+}: GmailSyncResultCardProps) {
+  const defaults = defaultMailPeriodSelection();
+  const [pickingDates, setPickingDates] = useState(false);
+  const [dateFrom, setDateFrom] = useState(dateFromInitial || defaults.dateFrom);
+  const [dateTo, setDateTo] = useState(dateToInitial || defaults.dateTo);
+  const [dateError, setDateError] = useState('');
+
+  function submitRange() {
+    if (!dateFrom || !dateTo) {
+      setDateError('Pick both a start date and an end date.');
+      return;
+    }
+    if (dateFrom > dateTo) {
+      setDateError('The start date must be on or before the end date.');
+      return;
+    }
+    setDateError('');
+    setPickingDates(false);
+    onAsk(`Fetch bills from Gmail from ${dateFrom} to ${dateTo}`);
+  }
+
+  return (
+    <Card padding={4} variant="muted">
+      <VStack gap={3}>
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <StatusDot
+            variant={
+              imported > 0 ? 'success' : dupes > 0 || filteredOut > 0 ? 'accent' : 'warning'
+            }
+            label={
+              imported > 0
+                ? `${imported} added`
+                : dupes > 0
+                  ? 'Already saved'
+                  : filteredOut > 0
+                    ? `${filteredOut} left out`
+                    : 'No bills found'
+            }
+          />
+          <Text weight="semibold">
+            {emailsScanned === 1 ? '1 email' : `${emailsScanned} emails`} checked, {headerPeriod}
+          </Text>
+          {extraNotes.length > 0 && (
+            <Text type="supporting" color="secondary">
+              {extraNotes.join(' · ')}
+            </Text>
+          )}
+        </HStack>
+
+        {items.length > 0 && (
+          <List density="compact" hasDividers>
+            {items.slice(0, 20).map((item, idx) => (
+              <ListItem
+                key={`${item.bill_id || item.filename || 'att'}-${idx}`}
+                label={item.vendor_name || item.filename || item.subject || 'Invoice attachment'}
+                description={
+                  item.status === 'imported'
+                    ? `${item.invoice_no ? `${item.invoice_no} · ` : ''}${item.filename || ''}`
+                    : item.plain_english_note || item.filename || ''
+                }
+                endContent={
+                  item.status === 'imported' ? (
+                    <Text weight="medium">{formatInr(item.total_amount)}</Text>
+                  ) : (
+                    <Text type="supporting" color="secondary">
+                      {gmailOutcome(item.status)}
+                    </Text>
+                  )
+                }
+              />
+            ))}
+          </List>
+        )}
+
+        <HStack gap={2} wrap="wrap">
+          {needsReview > 0 && (
+            <Button
+              label={`Review in To-Do (${needsReview})`}
+              variant="primary"
+              size="sm"
+              onClick={() => onJumpToNav('todo')}
+            />
+          )}
+          {imported > 0 && (
+            <Button
+              label="View in Money & Tax"
+              variant={needsReview > 0 ? 'secondary' : 'primary'}
+              size="sm"
+              onClick={() => onJumpToNav('money')}
+            />
+          )}
+          {monthChips.slice(0, 2).map((label) => (
+            <Button
+              key={label}
+              label={`Fetch ${label}`}
+              variant="secondary"
+              size="sm"
+              isDisabled={isBusy}
+              onClick={() => onAsk(`Fetch ${label} GST bills from Gmail`)}
+            />
+          ))}
+          <Button
+            label="This quarter"
+            variant="secondary"
+            size="sm"
+            isDisabled={isBusy}
+            onClick={() => onAsk("Fetch this quarter's bills from Gmail")}
+          />
+          <Button
+            label={pickingDates ? 'Hide dates' : 'Pick dates'}
+            variant="ghost"
+            size="sm"
+            isDisabled={isBusy}
+            onClick={() => {
+              setDateError('');
+              setPickingDates((prev) => !prev);
+            }}
+          />
+          {invoiceKind === 'purchase' && (
+            <Button
+              label="Include sales invoices"
+              variant="ghost"
+              size="sm"
+              isDisabled={isBusy}
+              onClick={() =>
+                onAsk(`Fetch sales and purchase invoices from Gmail for ${headerPeriod}`)
+              }
+            />
+          )}
+          <Button
+            label="Manage inboxes"
+            variant="ghost"
+            size="sm"
+            onClick={() => onJumpToNav('setup')}
+          />
+        </HStack>
+
+        {pickingDates && (
+          <VStack gap={1.5}>
+            <HStack gap={2} vAlign="end" wrap="wrap">
+              <DateInput
+                label="From"
+                value={(dateFrom || undefined) as ISODateString | undefined}
+                onChange={(v) => {
+                  setDateError('');
+                  setDateFrom(v ?? '');
+                }}
+              />
+              <DateInput
+                label="To"
+                value={(dateTo || undefined) as ISODateString | undefined}
+                onChange={(v) => {
+                  setDateError('');
+                  setDateTo(v ?? '');
+                }}
+              />
+              <Button
+                label="Fetch range"
+                variant="primary"
+                size="sm"
+                isDisabled={isBusy}
+                onClick={submitRange}
+              />
+            </HStack>
+            {dateError && <StatusText variant="warning" label={dateError} />}
+          </VStack>
+        )}
+      </VStack>
+    </Card>
   );
 }

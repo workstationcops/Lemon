@@ -3,7 +3,7 @@ const OUTCOME: Record<string, string> = {
   sales_found: 'Your sale, not added',
   not_read: 'Not read yet',
   skipped_duplicate: 'Already saved',
-  skipped_other_month: 'Other month',
+  skipped_other_month: 'Other date',
 };
 const ORDER = ['imported', 'sales_found', 'not_read', 'skipped_other_month'];
 

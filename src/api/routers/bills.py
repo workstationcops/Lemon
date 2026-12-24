@@ -259,15 +259,16 @@ def with_live_rupee_rate(draft: PurchaseBillDraft) -> PurchaseBillDraft:
     inr_val = (draft.usd_amount * quote.rate).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
     )
-    return draft.model_copy(
-        update={
-            "fx_rate": quote.rate,
-            "fx_rate_source": quote.source_label,
-            "fx_rate_date": quote.effective_date,
-            "taxable_value": inr_val,
-            "total_amount": inr_val,
-        }
-    )
+    updates: dict[str, Any] = {
+        "fx_rate": quote.rate,
+        "fx_rate_source": quote.source_label,
+        "fx_rate_date": quote.effective_date,
+    }
+    if draft.taxable_value <= ZERO:
+        updates["taxable_value"] = inr_val
+    if draft.total_amount <= ZERO:
+        updates["total_amount"] = inr_val
+    return draft.model_copy(update=updates)
 
 
 def _unsupported_bill_file_message(filename: str, mime_type: str = "") -> str:
