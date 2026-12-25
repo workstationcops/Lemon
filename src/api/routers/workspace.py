@@ -37,6 +37,7 @@ from src.db.sample_company import SAMPLE_FX_RATE, sample_brand_profile
 from src.engine.gst import FIVE_CRORE_INR, GST_RATE_SLABS_PCT, _q, _q_fx
 from src.engine.gstr2b import reconcile_gstr2b
 from src.engine.monthly_dashboard import build_monthly_dashboard
+from src.engine.reading_record import reading_record
 from src.engine.reconcile_sales import reconcile_d2c_sales
 from src.engine.same_question import answer_named
 from src.ingest.excel_xlsx import (
@@ -844,6 +845,16 @@ def approve_clean_bills_endpoint(
             "workspace": ws.model_dump(mode="json"),
         },
     )
+
+
+@router.get("/api/v1/workspace/reading-record")
+def get_reading_record_endpoint(company_id: str | None = None) -> JSONResponse:
+    """How often Lemon read a bill right, and which details the founder corrected."""
+    try:
+        record = reading_record(get_workspace_store().get_saved_drafts(company_id=company_id))
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=record.model_dump(mode="json"))
 
 
 @router.get("/api/v1/workspace/bills/{bill_id}/history")

@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from src.ingest.bill_layout import parse_printed_date
 
@@ -25,6 +26,7 @@ INVOICE_DATE = "invoice_date"
 INVOICE_NO = "invoice_no"
 VENDOR_NAME = "vendor_name"
 TOTAL = "total_amount"
+VENDOR_GSTIN = "vendor_gstin"
 
 ZERO = Decimal("0.00")
 
@@ -192,6 +194,17 @@ def _has_amount(amount: Decimal, lines: Sequence[str]) -> bool:
     # "432100" on a page whose amounts all have paise is 4321.00 with its point lost.
     with_paise = sum(1 for raw in printed if re.search(r"\.\d\d$", raw))
     return bool(same) and not (amount % 100 == ZERO and with_paise >= 3)
+
+
+def is_on_page(detail: str, value: Any, lines: Sequence[str]) -> bool:
+    """True when the page shows this value as the date, the number, the total or the GST number."""
+    if detail == INVOICE_DATE:
+        return value in _printed_dates(lines).of_the_bill
+    if detail == INVOICE_NO:
+        return _bill_number_doubt(value, lines) is None
+    if detail == TOTAL:
+        return _has_amount(value, lines)
+    return any(value in _letters(line) for line in lines)
 
 
 def doubts(

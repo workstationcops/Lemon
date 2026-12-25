@@ -16,6 +16,7 @@ dependencies = [
     "playwright>=1.66.0",
     "rapidocr>=3.10.1",
     "onnxruntime>=1.32.0",
+    "zxing-cpp>=3.2.2",
 ]
 
 [project.optional-dependencies]
@@ -71,5 +72,6 @@ module = [
     "keyring.*",
     "pypdfium2.*",
     "rapidocr.*",
+    "zxingcpp.*",
 ]
 ignore_missing_imports = true

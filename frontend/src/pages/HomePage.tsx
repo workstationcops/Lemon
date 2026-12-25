@@ -13,6 +13,7 @@ import {ChevronRightIcon} from '@heroicons/react/24/outline';
 import {LemonMark} from '../components/LemonMark';
 import {RouteLoader} from '../components/RouteLoader';
 import {getMonthlyDashboard} from '../lib/api';
+import {isOptional} from '../lib/billQuestions';
 import {formatDay, formatInr, monthOfDay, plainText} from '../lib/constants';
 import type {
   FounderInboxResponse,
@@ -124,7 +125,8 @@ export function HomePage({
 
   const shown = dashboard?.active_return_period === activeReturnPeriod ? dashboard : null;
   const pending = inbox.snapshot.pending_count;
-  const toCheck = inbox.items.filter((item) => item.category !== 'deadline');
+  const toCheck = inbox.items.filter((item) => item.category !== 'deadline' && !isOptional(item));
+  const billToCompare = inbox.items.find(isOptional);
   const nextItems = toCheck.slice(0, SHOWN_ITEMS);
   const bookedByLemon = workspace.verified_bills.filter(
     (bill) =>
@@ -237,12 +239,22 @@ export function HomePage({
                   <Text>
                     Lemon booked {bookedByLemon} {bookedByLemon === 1 ? 'bill' : 'bills'} for you.
                   </Text>
-                  <Button
-                    label="See why, or undo"
-                    variant="ghost"
-                    size="sm"
-                    onClick={onOpenBooked}
-                  />
+                  <HStack gap={2} wrap="wrap">
+                    {billToCompare && (
+                      <Button
+                        label="Check one of them"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onOpenTodo(billToCompare.id)}
+                      />
+                    )}
+                    <Button
+                      label="See why, or undo"
+                      variant="ghost"
+                      size="sm"
+                      onClick={onOpenBooked}
+                    />
+                  </HStack>
                 </HStack>
               )}
 

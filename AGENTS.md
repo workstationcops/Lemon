@@ -36,6 +36,7 @@ src/
 │   ├── founder_inbox.py, inbox_sales.py        # To-Do cards and month snapshot
 │   ├── same_question.py       # Which waiting bills one answer can settle together
 │   ├── supplier_numbers.py    # A GST number misread on a photo, from the supplier's other bills
+│   ├── reading_record.py      # What the founder corrected, "Is this bill right?" once a week, the score
 │   └── invoices.py, launch_toolkit.py, browser_playbooks.py, shopify_sync.py, gstp_pod.py
 ├── db/                        # SQLite: base.py (read_saved, _write_tx), migrations.py, *_repo.py, store.py, backups
 ├── ingest/                    # Shopify, Razorpay, Shiprocket, marketplace, bank and GSTR-2B files
@@ -43,6 +44,7 @@ src/
 │                              # (document_gate.py: free checks on every email and file, before the download and before AI)
 │                              # (bill_layout.py: digital bills read by where the words stand; trusted only when proven)
 │                              # (page_reader.py: free reader for photos, on this computer; second_look.py: what it confirms)
+│                              # (invoice_qr.py: the e-invoice QR code as an exact second reader; its signature is not checked)
 └── export/                    # GSTN JSON (gstn_gstr1.py, gstn_gstr3b.py), Tally and CA packs, TDS register
                                # (month_books.py: the month's sales entries, same GST as the return)
 frontend/src/                  # React 19 + TypeScript on Astryx: pages/, components/, features/, lib/

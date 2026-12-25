@@ -18,6 +18,7 @@ import {
   VStack,
 } from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
+import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
 import {ResizeHandle, useResizable} from '@astryxdesign/core/Resizable';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Tab, TabList} from '@astryxdesign/core/TabList';
@@ -63,7 +64,9 @@ import {
 import {
   billAnswers,
   foreignBillText,
+  isOptional,
   questionFields,
+  readDetails,
   sameQuestionBills,
 } from '../lib/billQuestions';
 import {formatDay, formatIndiaDay, plainText} from '../lib/constants';
@@ -107,9 +110,10 @@ const ORDER_FIX_KINDS: OrderFixKind[] = [
   'refund_item',
 ];
 
-function todoSummary(toCheck: number, dates: number): string {
+function todoSummary(toCheck: number, optional: number, dates: number): string {
   const parts = [
     toCheck > 0 ? `${toCheck} to check` : 'Nothing to check',
+    ...(optional > 0 ? [`${optional} when you have time`] : []),
     ...(dates > 0 ? [`${dates} ${dates === 1 ? 'date' : 'dates'} coming up`] : []),
   ];
   return `${parts.join(', ')}. This list covers all months.`;
@@ -652,6 +656,12 @@ export function TodoInboxPage({
             answer,
           )
         : null;
+      let done = `${payload.is_booked ? 'Saved' : 'Booked'}: ${String(payload.vendor_name || 'the bill')}.`;
+      if (body.compared === 'skipped') {
+        done = 'Skipped.';
+      } else if (body.compared) {
+        done = isCorrected(item) ? 'Thank you. Your correction is saved.' : 'Thank you. Lemon read it right.';
+      }
       const booked = 1 + (others?.data.booked_bill_ids?.length ?? 0);
       const left = 1 + alsoDone.length - booked;
       showToast({
@@ -659,7 +669,7 @@ export function TodoInboxPage({
           ? `Saved ${booked} ${booked === 1 ? 'bill' : 'bills'}.${
               left > 0 ? ` ${left} still ${left === 1 ? 'needs' : 'need'} your check.` : ''
             }`
-          : `${payload.is_booked ? 'Saved' : 'Booked'}: ${String(payload.vendor_name || 'the bill')}.`,
+          : done,
         type: 'info',
         uniqueID: `bill-ok-${billId}`,
       });
@@ -826,6 +836,15 @@ export function TodoInboxPage({
     }
   }
 
+  /** True when what is typed on the card differs from what is saved. */
+  function isCorrected(item: FounderInboxItem): boolean {
+    const saved = billFieldsFromPayload((item.action_payload || {}).bill_fields);
+    return (
+      JSON.stringify(buildBillEditBody(item, editFields, null)) !==
+      JSON.stringify(buildBillEditBody(item, saved, null))
+    );
+  }
+
   function renderDetailPane(item: FounderInboxItem, showBack: boolean) {
     const p = item.action_payload || {};
     const fieldLabel =
@@ -862,7 +881,7 @@ export function TodoInboxPage({
     const isForeign = currency !== 'INR';
     const rateLabel = isForeign ? `1 ${currency} in rupees` : 'Exchange rate to rupees';
     const answers = isBillItem
-      ? billAnswers(item)
+      ? billAnswers(item, isCorrected(item))
       : {mainLabel: item.action_label, mainAnswer: '', mainBody: {}, others: []};
     const mainLabel =
       answers.mainAnswer && answeredTogether.length > 0
@@ -883,7 +902,9 @@ export function TodoInboxPage({
         : null;
     const impactLabel = foreignText?.impact ?? item.rupee_impact_label;
     // A bill to correct, where Lemon cannot say which field is wrong, opens with all of them.
-    const showsAllFields = item.action_kind === 'edit_bill' && askedFields.length === 0;
+    const comparedDetails = readDetails(item);
+    const showsAllFields =
+      item.action_kind === 'edit_bill' && askedFields.length === 0 && comparedDetails.length === 0;
 
     const body = (
       <VStack gap={4}>
@@ -1013,6 +1034,16 @@ export function TodoInboxPage({
           />
         )}
 
+        {comparedDetails.length > 0 && (
+          <MetadataList>
+            {comparedDetails.map(({label, value}) => (
+              <MetadataListItem key={label} label={label}>
+                {value}
+              </MetadataListItem>
+            ))}
+          </MetadataList>
+        )}
+
         {isBillItem && (
           <BillDocumentViewer
             billId={billId}
@@ -1037,7 +1068,11 @@ export function TodoInboxPage({
           <Collapsible
             key={`${item.id}-all-fields`}
             defaultIsOpen={showsAllFields}
-            trigger={<Text weight="medium">Edit other bill details</Text>}>
+            trigger={
+              <Text weight="medium">
+                {comparedDetails.length > 0 ? 'Correct a detail' : 'Edit other bill details'}
+              </Text>
+            }>
             <VStack paddingBlockStart={3}>
               <BillEditForm
                 fields={editFields}
@@ -1210,7 +1245,11 @@ export function TodoInboxPage({
               <VStack gap={0.5}>
                 <Heading level={1}>To-Do</Heading>
                 <Text type="supporting" color="secondary">
-                  {todoSummary(inbox.snapshot.pending_count, counts.deadline)}
+                  {todoSummary(
+                    inbox.snapshot.pending_count,
+                    inbox.items.filter(isOptional).length,
+                    counts.deadline,
+                  )}
                 </Text>
               </VStack>
               <HStack gap={3} vAlign="center" wrap="wrap">

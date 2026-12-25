@@ -1,9 +1,9 @@
 # Lemon Automated Feature Acceptance & Judge Report
 
 - **Overall Judge Verdict:** `PASS`
-- **Judge Mode:** `live_gemini-4-hydrogen`
-- **Judge Cost:** `Rs 4.9024`
-- **Summary:** All 142 acceptance scenarios across F01-F13 passed with balanced books (Dr == Cr), strictly respected safe end-states (auto_verified, needs_review, hard_integrity_block), and clear, actionable plain-English founder alerts.
+- **Judge Mode:** `offline_rubric_judge`
+- **Judge Cost:** `Rs 0.0000`
+- **Summary:** Offline rubric audit verified 144 end-to-end feature scenario(s) with 0 defects (the live Gemini judge runs automatically once AI is switched on with `lemon ai on`).
 
 ## Scenarios Checked
 
@@ -375,7 +375,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=aeb1f951ec2a2748`
+- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=cce7ec4f3a5fd81f`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -389,8 +389,8 @@
 
 ### [PASS] C3-PACKAGING-SECURITY — Lazy Frontend Bundle (<400 KB), Keyring Secrets, and Windows Desktop Packaging
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified lazy-split entry JS 58 KB (< 400 KB, 49 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
-- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=58533, lazy_js_chunks=49, secrets_ok=True, env_example_ok=True, packaging_ok=True`
+- **Detail:** Verified lazy-split entry JS 58 KB (< 400 KB, 50 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
+- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=58658, lazy_js_chunks=50, secrets_ok=True, env_example_ok=True, packaging_ok=True`
 
 ### [PASS] D1-DECISIONS-GATEWAY — Calibrated Gemini Decisions Gateway: Validators, Untrusted Framing, Cache, Budget & Dual Gate
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -581,6 +581,11 @@
 - **Detail:** Verified TDS pre-pay warning, 5-step Monthly Close bar, and safe preview-only chat cards.
 - **Numbers Verified:** `prepay_tds=400.00, close_steps=5`
 
+### [PASS] INVOICE-QR-1 — The e-invoice QR code puts a misread date right, and a total that differs from it is asked about
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Used the code where the page agrees, asked where it does not, ignored a payment code.
+- **Numbers Verified:** `mistakes=0`
+
 ### [PASS] MKT-GST-LINES-MONTHS-MERGE — Marketplace rows -> GST lines by month, real invoices, problems, merge & delete
 - **Feature:** `F12` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Marketplace Amazon rows produced GST lines in Nov and Dec 2026 with real invoice numbers, credit note, HSN Table 12, rate-problem reporting, idempotent merges, and confirmed month delete.
@@ -601,6 +606,11 @@
 - **Detail:** Vendor memory pre-filled Swiggy next month (no credit), tracked supplier WhatsApp nudge (already_nudged=1), and surfaced 5-day GSTR-3B deadline nudge on 2027-01-15.
 - **Numbers Verified:** `swiggy_prefilled=True, already_nudged=1, active_deadline_nudges=1`
 
+### [PASS] READING-RECORD-1 — Lemon asks about one booked bill a week and keeps the score of its own reading
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** 20 photos, two questions in two weeks: 1 of 2 right, and one bill number corrected.
+- **Numbers Verified:** `mistakes=0`
+
 ### [PASS] R1-RELEASE-VERSION-LOG-QUIT — Single Version, Masked Rotating Log, Quit Lemon CSRF/Callback & Alternate Loopback Ports
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified single version 0.14.0, masked rotating lemon.log with no console streams, CSRF-protected quit callback, and loopback ports 8001-8020 with foreign-origin blocking.
@@ -614,7 +624,7 @@
 ### [PASS] SAFETY-1 — Sample exploration leaves every row of the real company byte-for-byte untouched
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real company with 3 bills, sales and audit history stayed identical across sample seed, reload and leave.
-- **Numbers Verified:** `real_id=default, sample_id=sample-9b1c2e17-fb68-4aee-b049-5461319b314e, real_rows_identical=True`
+- **Numbers Verified:** `real_id=default, sample_id=sample-fbf54c3d-4c37-4048-8cf6-a386a67161a1, real_rows_identical=True`
 
 ### [PASS] SAFETY-2 — Confirmed reset saves a backup containing all 3 bills and restores them; no confirmation changes nothing
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -624,7 +634,7 @@
 ### [PASS] SAFETY-3 — Saving a real GSTIN while the sample is active opens a separate empty company
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real GSTIN went to a brand-new empty company with exactly one GSTIN while the sample stayed unchanged.
-- **Numbers Verified:** `sample_id=sample-6e5b88e1-7552-4831-a6af-ee82eeda7d25, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
+- **Numbers Verified:** `sample_id=sample-41a8dffc-9b2e-46e5-ba85-9de7312ef2c8, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
 
 ### [PASS] SAFETY-4 — A new company gets exactly the GSTIN typed and never the demo GSTIN
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -818,9 +828,3 @@
 - **Feature:** `F07` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Skincare brand derived PAN from GSTIN, got NIC 20237, walked the Udyam guide to completion and opened the GSTR-2B guide for February 2027 with no sample values.
 - **Numbers Verified:** `pan_matches_gstin=True, skincare_nic_ok=True, udyam_step_summaries_ok=True, udyam_completed=True, gstr2b_period_ok=True, no_sample_values=True`
-
-## Judge Findings
-
-- All scenarios in the dossier report passed=true and books_balanced=true.
-- Safe end-states are strictly enforced: hard_integrity_block for corrupted math, future-dated bills, and invalid partial-COD/non-INR/unapproved actions; needs_review for pending COD, weight disputes, Sec 17(5), and statutory reviews; auto_verified for clean reconciled books.
-- Founder alert messages are plain-English, specific, and actionable, citing exact rupee amounts, invoice/order IDs, and concrete next steps.

@@ -44,7 +44,7 @@ from src.engine.reverse_charge import (
     detect_reverse_charge,
     reverse_charge_tax,
 )
-from src.ingest.second_look import INVOICE_DATE, INVOICE_NO, TOTAL, VENDOR_NAME
+from src.ingest.second_look import INVOICE_DATE, INVOICE_NO, TOTAL, VENDOR_GSTIN, VENDOR_NAME
 from src.ingest.shopify_csv import normalize_state_code
 from src.schemas.bills import (
     SELL_OR_USE_QUESTION,
@@ -90,6 +90,10 @@ _UNCONFIRMED: dict[str, tuple[str, Callable[[PurchaseBillDraft], str]]] = {
             if draft.usd_amount > ZERO
             else format_inr(draft.total_amount)
         ),
+    ),
+    VENDOR_GSTIN: (
+        "GST_NUMBER_NOT_CONFIRMED",
+        lambda draft: f"the supplier's GST number {draft.vendor_gstin}",
     ),
 }
 COMPARE_IT = "Compare it with the bill, correct it if it is wrong, and save."
@@ -1371,6 +1375,9 @@ def _verify_bill(
     # Approving another question on this bill does not answer these: only saving the detail does.
     for detail, other in draft.unconfirmed.items():
         code, shown = _UNCONFIRMED[detail]
+        is_from_code = bool(other) and draft.qr_details.get(detail) == other
+        seen = format_inr(Decimal(other)) if is_from_code and detail == TOTAL else other
+        saw = f"{'the e-invoice QR code on it says' if is_from_code else 'another reader saw'} {seen}"
         _add_ex(
             exceptions,
             code=code,
@@ -1378,7 +1385,7 @@ def _verify_bill(
             bucket=TriageBucket.C,
             amount_diff=total_amount,
             narration=(
-                f"Lemon read {shown(draft)}, but another reader saw {other}. "
+                f"Lemon read {shown(draft)}, but {saw}. "
                 if other
                 else f"Lemon read {shown(draft)}, but a second look at the bill could not confirm it. "
             )

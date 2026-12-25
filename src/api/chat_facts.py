@@ -705,6 +705,7 @@ def collect_chat_facts(
             _todo_item(item)
             for item in inbox.items
             if item.category != FounderInboxCategory.DEADLINE
+            and not item.action_payload.get("is_optional")
         ),
         next_due_title=due[0][1] if due else "",
         next_due_date=due[0][0] if due else None,

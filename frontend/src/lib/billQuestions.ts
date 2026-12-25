@@ -11,6 +11,7 @@ const FIELDS_FOR_PROBLEM: Record<string, string[]> = {
   GST_RECORD_DATE_DIFFERS: ['invoice_date'],
   BILL_NUMBER_NOT_CONFIRMED: ['invoice_no'],
   SUPPLIER_NAME_NOT_CONFIRMED: ['vendor_name'],
+  GST_NUMBER_NOT_CONFIRMED: ['vendor_gstin'],
   TOTAL_NOT_CONFIRMED: ['taxable_value', 'cgst', 'sgst', 'igst', 'total_amount'],
   ZERO_OR_NEGATIVE_TOTAL: ['taxable_value', 'cgst', 'sgst', 'igst', 'total_amount'],
   BILL_ARITHMETIC_MISMATCH: [
@@ -51,11 +52,25 @@ export function questionFields(item: FounderInboxItem): string[] {
   return [...new Set(problemCodes(item).flatMap((code) => FIELDS_FOR_PROBLEM[code] ?? []))];
 }
 
+/** "Is this bill right?", about a bill that is in the books already. It waits for a quiet moment. */
+export function isOptional(item: FounderInboxItem): boolean {
+  return item.action_payload?.is_optional === true;
+}
+
+/** What Lemon read, to compare with the picture of the bill. */
+export function readDetails(item: FounderInboxItem): Array<{label: string; value: string}> {
+  const details = item.action_payload?.read_details;
+  return Array.isArray(details) ? (details as Array<{label: string; value: string}>) : [];
+}
+
 /**
  * The main button and the other answers of a bill card. "Approve & save" as a second button
  * would save the bill without what is typed on the card, so the main button stands for it.
  */
-export function billAnswers(item: FounderInboxItem): {
+export function billAnswers(
+  item: FounderInboxItem,
+  isCorrected = false,
+): {
   mainLabel: string;
   /** The answer behind the main button, when it is one of the answers on offer. */
   mainAnswer: string;
@@ -81,6 +96,9 @@ export function billAnswers(item: FounderInboxItem): {
     return {mainLabel: first.label, mainAnswer: first.label, mainBody: first.body, others: rest};
   }
   let mainLabel = item.action_kind === 'edit_bill' ? 'Save this bill' : item.action_label;
+  if (isOptional(item)) {
+    mainLabel = isCorrected ? 'Save my correction' : item.action_label;
+  }
   if (isYesCard && yes && yes.label !== PLAIN_YES) {
     mainLabel = yes.label;
   }

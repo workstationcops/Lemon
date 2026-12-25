@@ -13,6 +13,7 @@ from decimal import Decimal
 
 from src.engine.gst import format_fx_rate, format_inr
 from src.ingest.document_screen import has_orders_to_reader
+from src.ingest.second_look import INVOICE_DATE, INVOICE_NO, TOTAL, VENDOR_GSTIN
 from src.schema import (
     ExpenseCategory,
     PurchaseBillDraft,
@@ -172,8 +173,28 @@ def settle_questions(
     return left, " ".join(reasons)
 
 
+def _code_note(draft: PurchaseBillDraft) -> str:
+    """Which details Lemon had misread and took from the QR code."""
+    names = {
+        INVOICE_DATE: "the date",
+        INVOICE_NO: "the bill number",
+        TOTAL: "the total",
+        VENDOR_GSTIN: "the supplier's GST number",
+    }
+    corrected = [name for detail, name in names.items() if detail in draft.qr_corrected]
+    if not corrected:
+        return ""
+    *first, last = corrected
+    return f" Lemon took {', '.join(first)}{' and ' if first else ''}{last} from it."
+
+
 def plain_reason(draft: PurchaseBillDraft, *, gst_credit: Decimal) -> str:
     """Why a bill without any open question was booked."""
+    if draft.details_confirmed and draft.qr_details:
+        return (
+            "The amounts add up, and the e-invoice QR code on the bill shows the same date, "
+            "number and total." + _code_note(draft)
+        )
     if draft.details_confirmed:
         return "The amounts add up, and the date, bill number and total were checked twice."
     if draft.second_reading == "agreed":
@@ -183,6 +204,7 @@ def plain_reason(draft: PurchaseBillDraft, *, gst_credit: Decimal) -> str:
     if gst_credit > ZERO:
         return "Valid GST number, and the amounts add up."
     return "The amounts add up. There is no GST credit on it."
+
 
 def number_note(draft: PurchaseBillDraft) -> str:
     """What Lemon says when it used a known number, or nothing."""

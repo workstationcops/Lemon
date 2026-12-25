@@ -27,6 +27,7 @@ __all__ = [
     "PurchaseBillBatchRequest",
     "PurchaseBillResult",
     "PurchaseBillBatchResult",
+    "ReadingRecord",
 ]
 
 SUPPORTED_FOREIGN_CURRENCIES = ("USD", "EUR", "GBP", "AUD", "CAD", "SGD", "AED")
@@ -151,10 +152,18 @@ class PurchaseBillDraft(BaseModel):
     # what another reader saw instead, or "" when it saw nothing.
     unconfirmed: dict[str, str] = Field(default_factory=dict)
     details_confirmed: bool = False  # a second reader confirmed the date, number, name and total
+    # What the government's QR code on the bill says (see src/ingest/invoice_qr.py), and what had
+    # been read where Lemon used the code instead.
+    qr_details: dict[str, str] = Field(default_factory=dict)
+    qr_corrected: dict[str, str] = Field(default_factory=dict)
     # The supplier's GST number (see src/engine/supplier_numbers.py).
     gstin_from_photo: bool = False  # read on a photo or a scan, so a character can be misread
     gstin_as_read: str = ""  # what was read, when Lemon put the known number in its place
     known_gstin: str = ""  # the number on the supplier's other bills, for the founder to compare
+    # How well this bill was read (see src/engine/reading_record.py).
+    corrected: dict[str, str] = Field(default_factory=dict)  # what Lemon had read, per detail
+    compared: str = ""  # your answer to "Is this bill right?": "right", "wrong" or "skipped"
+    compared_on: date | None = None
     # The date in the GST records (GSTR-2B) that the founder compared with this bill already.
     gst_record_date: date | None = None
     # Saved on each bill, so every report books it the same way as the screen does.
@@ -162,6 +171,18 @@ class PurchaseBillDraft(BaseModel):
     fx_rule: str = "official"  # "official", or "bill" for the rate printed on the bill
     tampered: bool = False  # the page has hidden orders for whoever reads it
     held_by_founder: bool = False  # you pressed Undo: Lemon does not book it again by itself
+
+
+class ReadingRecord(BaseModel):
+    """How well Lemon read the saved bills."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bills_read: int = 0
+    bills_corrected: int = 0
+    corrected: dict[str, int] = Field(default_factory=dict)  # bills, per corrected detail
+    bills_compared: int = 0  # bills the founder compared because Lemon asked
+    compared_right: int = 0
 
 
 class PurchaseBillExtractRequest(BaseModel):

@@ -47,6 +47,7 @@ HIDDEN_IMPORTS = [
     "pdfplumber",
     "rapidocr",
     "onnxruntime",
+    "zxingcpp",
 ]
 
 DATAS = [

@@ -330,9 +330,9 @@ def _run_ai_cli(argv: Sequence[str]) -> int:
 # Commands after the program name. A new one is a parser plus one entry here.
 def _run_reader_check(argv: Sequence[str]) -> int:
     """Whether the free reader for photos works in this copy of Lemon."""
-    from src.ingest import page_reader
+    from src.ingest import invoice_qr, page_reader
 
-    is_working = page_reader.works()
+    is_working = page_reader.works() and invoice_qr.works()
     print(f"The free photo reader {'works' if is_working else 'does not work'}.")
     return 0 if is_working else 1
 

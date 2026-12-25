@@ -1,0 +1,1 @@
+import{ao as r}from"./index-BHiRaK2q.js";async function s(t){if(!/\.(xlsx|xls)$/i.test(t.name))return{ok:!0,csvText:await t.text()};const e=await r(t);return!e.ok||!e.data.csv_text?{ok:!1,csvText:"",error:e.data.error||e.error||"Lemon could not read this Excel file."}:{ok:!0,csvText:e.data.csv_text,sheetName:e.data.sheet_name,sheetCount:e.data.sheet_count}}export{s as r};

@@ -85,6 +85,7 @@ from src.schemas.bills import (
     PurchaseBillBatchRequest,
     PurchaseBillResult,
     PurchaseBillBatchResult,
+    ReadingRecord,
 )
 
 from src.schemas.gstr2b import (
@@ -466,6 +467,7 @@ __all__ = [
     "PurchaseBillBatchRequest",
     "PurchaseBillResult",
     "PurchaseBillBatchResult",
+    "ReadingRecord",
     "GSTR2BSection",
     "GSTR2BMatchStatus",
     "GSTR2BInvoice",

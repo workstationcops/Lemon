@@ -31,6 +31,12 @@ from src.engine.purchase_bills import (
     reconcile_purchase_bill_batch,
     verify_and_book_purchase_bill,
 )
+from src.engine.reading_record import (
+    COMPARED_RIGHT,
+    COMPARED_WRONG,
+    SKIPPED,
+    corrected_details,
+)
 from src.engine.supplier_numbers import (
     known_number,
     lacks_a_valid_number,
@@ -43,7 +49,7 @@ from src.engine.vendor_memory import (
     should_learn_from_bill,
 )
 from src.ingest.gstr2b_json import parse_gstr2b_json
-from src.ingest.second_look import INVOICE_DATE, INVOICE_NO, TOTAL, VENDOR_NAME
+from src.ingest.second_look import INVOICE_DATE, INVOICE_NO, TOTAL, VENDOR_GSTIN, VENDOR_NAME
 from src.schemas import AuditEventRecord, AutonomyMode, BrandProfile, ExpenseCategory, PurchaseBillDraft, PurchaseBillResult, ReverseChargeKind, SafeEndState, StoredPurchaseBill, WorkspaceBillApproveRequest, WorkspaceStateResponse, default_today_ist
 
 
@@ -784,6 +790,9 @@ class BillsRepository:
             )
             prev_period = str(row["return_period"] or "")
             prev_fy = str(row["invoice_fy"] or "")
+            if req.compared:
+                # It says that the reading is right, not what the bill is for.
+                req = req.model_copy(update={"founder_approved": existing_draft.founder_approved})
             updates: dict[str, Any] = {
                 "founder_approved": req.founder_approved,
                 "held_by_founder": existing_draft.held_by_founder and not req.founder_approved,
@@ -937,6 +946,7 @@ class BillsRepository:
                 INVOICE_NO: req.invoice_no is not None,
                 VENDOR_NAME: req.vendor_name is not None,
                 TOTAL: req.total_amount is not None or req.usd_amount is not None,
+                VENDOR_GSTIN: req.vendor_gstin is not None,
             }
             details_answered = bool(existing_draft.unconfirmed) and req.founder_approved and all(
                 sent[detail] for detail in existing_draft.unconfirmed
@@ -945,6 +955,19 @@ class BillsRepository:
                 updates["unconfirmed"] = {}
 
             updated_draft = existing_draft.model_copy(update=updates)
+            corrected = corrected_details(existing_draft, updated_draft)
+            updated_draft = updated_draft.model_copy(update={"corrected": corrected})
+            if corrected != existing_draft.corrected:
+                # The QR code said something else, so it is no longer named as the witness.
+                updated_draft = updated_draft.model_copy(update={"qr_details": {}})
+            if req.compared:
+                answer = COMPARED_WRONG if corrected else COMPARED_RIGHT
+                updated_draft = updated_draft.model_copy(
+                    update={
+                        "compared": SKIPPED if req.compared == SKIPPED else answer,
+                        "compared_on": default_today_ist(),
+                    }
+                )
             profile = self._db._read_brand_profile(conn, company_id=cid)
             if (
                 details_answered
@@ -1082,6 +1105,13 @@ class BillsRepository:
             else:
                 action = "bill_updated_still_held"
             detail_parts = [_bill_status_note(result)]
+            if req.compared and not change_summary:
+                action = "bill_compared" if req.compared != SKIPPED else "bill_not_compared"
+                detail_parts = [
+                    "You compared it with the bill, and it is right."
+                    if req.compared != SKIPPED
+                    else "Lemon asked if this bill is right, and you skipped it."
+                ]
             if change_summary:
                 detail_parts.append(f"Changed: {change_summary}.")
             self._db._insert_audit(

@@ -32,6 +32,7 @@ import {
 } from '@heroicons/react/24/outline';
 import {AutopilotSection} from '../features/setup/AutopilotSection';
 import {DueDatesSection} from '../features/setup/DueDatesSection';
+import {ReadingRecordSection} from '../features/setup/ReadingRecordSection';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
 import {forgetRememberedBusiness} from '../features/helpers/shared';
@@ -773,6 +774,7 @@ export function SetupPage({
           <Divider />
 
           <AutopilotSection profile={profile} onSaved={onMutated} />
+          <ReadingRecordSection profile={profile} />
 
           <Divider />
 

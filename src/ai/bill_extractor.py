@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import cache
 from itertools import product
 from typing import Any
 
@@ -26,7 +27,7 @@ from src.ai.bill_decisions import (
 from src.ai import datalab_reader, guard
 from src.ai.gateway import AIGateway
 from src.ai.gstr2b_decisions import _is_valid_gstin
-from src.ingest import page_reader, second_look
+from src.ingest import invoice_qr, page_reader, second_look
 from src.ingest.bill_layout import (
     PrintedBill,
     gst_fits_printed_rates,
@@ -1754,13 +1755,15 @@ def _look_again(
     is_foreign = draft.usd_amount > ZERO
 
     def check(lines: list[str] | None) -> tuple[second_look.Doubt, ...]:
-        return second_look.doubts(
+        found = second_look.doubts(
             lines or [],
             vendor_name=draft.vendor_name,
             invoice_no=draft.invoice_no,
             invoice_date=draft.invoice_date,
             total=draft.usd_amount if is_foreign else draft.total_amount,
         )
+        # The QR code settled these already, one way or the other.
+        return tuple(one for one in found if one.detail not in draft.qr_details)
 
     lines = read_lines(False)
     doubts = check(lines)
@@ -1769,9 +1772,10 @@ def _look_again(
         doubts = min(doubts, check(read_lines(True)), key=len)  # nothing fits: upside down?
     # Two AI readings that agree prove little when the page itself bears out nothing at all, or
     # when the free reader did not work. Then the founder looks.
-    can_settle = len(doubts) < everything and any(not one.is_for_founder for one in doubts)
+    has_witness = len(doubts) < everything or bool(draft.qr_details)
+    can_settle = has_witness and any(not one.is_for_founder for one in doubts)
     third = ask_third() if can_settle else None
-    left: dict[str, str] = {}
+    left = dict(draft.unconfirmed)
     for doubt in doubts:
         name = "usd_amount" if is_foreign and doubt.detail == second_look.TOTAL else doubt.detail
         if doubt.is_for_founder or third is None:
@@ -1807,17 +1811,21 @@ def look_at_saved_reading(draft: PurchaseBillDraft, file_bytes: bytes) -> Purcha
         text = "" if is_photo else file_bytes.decode("utf-8", errors="replace")
     has_own_text = bool(text) and not (is_pdf and page_reader.is_scan_with_text(file_bytes))
 
+    kind = "application/pdf" if is_pdf else "image/*"
+
+    @cache
     def read_lines(is_upside_down: bool) -> list[str] | None:
         if has_own_text:
             return text.splitlines()
-        return page_reader.read_page_lines(
-            file_bytes,
-            "application/pdf" if is_pdf else "image/*",
-            is_upside_down=is_upside_down,
-        )
+        return page_reader.read_page_lines(file_bytes, kind, is_upside_down=is_upside_down)
 
     return _look_again(
-        draft.model_copy(update={"gstin_from_photo": not has_own_text}),
+        invoice_qr.check_with_code(
+            draft.model_copy(update={"gstin_from_photo": not has_own_text}),
+            invoice_qr.read_invoice_codes(file_bytes, kind) if is_pdf or is_photo else (),
+            page_lines=lambda: read_lines(False) or [],
+            is_valid_gstin=_is_valid_gstin,
+        ),
         read_lines=read_lines,
         ask_third=lambda: None,
     )
@@ -2477,6 +2485,30 @@ def _extract_purchase_bill_core(
         page_reader.is_scan_with_text(file_bytes or b"")
     )
 
+    def _with_code(
+        read_draft: PurchaseBillDraft, page_lines: Callable[[], list[str]]
+    ) -> PurchaseBillDraft:
+        """The bill compared with the government's QR code on it, when it has one."""
+        checked = invoice_qr.check_with_code(
+            read_draft,
+            invoice_qr.read_invoice_codes(file_bytes or b"", mime_type),
+            page_lines=page_lines,
+            is_valid_gstin=_is_valid_gstin,
+            own_gstin=brand_gstin,
+        )
+        if (
+            checked.buyer_gstin_on_bill
+            and checked.qr_details
+            and checked.tax_classifier_reason == FOUNDER_NO_COMPANY_DETAILS_REASON
+            and not _personal_markers_matched(
+                filename=filename, subject=subject, sender=sender, raw_text=clean_text
+            )
+        ):
+            checked = checked.model_copy(  # the code names your company
+                update={"tax_classifier_needs_review": False, "tax_classifier_reason": ""}
+            )
+        return checked
+
     def _confirmed(
         read_draft: PurchaseBillDraft,
         read_decision: BillScreeningDecision,
@@ -2496,6 +2528,7 @@ def _extract_purchase_bill_core(
         ):
             return read_draft
 
+        @cache
         def read_lines(is_upside_down: bool) -> list[str] | None:
             if own_text:
                 return own_text.splitlines()
@@ -2505,7 +2538,10 @@ def _extract_purchase_bill_core(
 
         may_be_booked = read_draft.confidence >= SURE_ENOUGH
         return _look_again(
-            read_draft.model_copy(update={"gstin_from_photo": not own_text}),
+            _with_code(
+                read_draft.model_copy(update={"gstin_from_photo": not own_text}),
+                lambda: read_lines(False) or [],
+            ),
             read_lines=read_lines,
             ask_third=ask_third if may_be_booked else lambda: None,
         )
@@ -2619,6 +2655,12 @@ def _extract_purchase_bill_core(
         read_draft, read_decision = _finalize(draft, final_dec)
         if is_scan:
             read_draft = _confirmed(read_draft, read_decision, ask_third=_gemini_reading)
+        elif file_bytes and read_decision.is_relevant_gst_invoice:
+            read_draft = _with_code(read_draft, clean_text.splitlines)
+            if read_draft.qr_details:
+                read_draft = read_draft.model_copy(
+                    update={"details_confirmed": not read_draft.unconfirmed}
+                )
         return read_draft, read_decision
 
     if file_bytes:

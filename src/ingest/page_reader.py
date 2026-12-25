@@ -23,6 +23,9 @@ MAX_PAGES = 3  # the number, the date and the total of a scanned bill are on the
 _LONG_SIDE = 2000
 _PDF_DOTS_PER_INCH = 200
 _one_at_a_time = threading.Lock()  # a page takes a lot of memory for a few seconds
+# Two threads inside PDFium at once crash the whole program, and Lemon reads several files at
+# the same time. So every call to it, closing included, holds this lock.
+_pdfium = threading.Lock()
 _engine: Any = None
 
 
@@ -47,18 +50,30 @@ def _reader() -> Any:
     return _engine
 
 
-def _pages(file_bytes: bytes, mime_type: str) -> Iterator[Any]:
+def pages(
+    file_bytes: bytes, mime_type: str, *, dots_per_inch: int = _PDF_DOTS_PER_INCH
+) -> Iterator[Any]:
+    """The first pages as pictures."""
     from PIL import Image, ImageOps
 
     if mime_type == "application/pdf":
         import pypdfium2
 
-        document = pypdfium2.PdfDocument(file_bytes)
+        with _pdfium:
+            document = pypdfium2.PdfDocument(file_bytes)
+            count = min(len(document), MAX_PAGES)
         try:
-            for number in range(min(len(document), MAX_PAGES)):
-                yield document[number].render(scale=_PDF_DOTS_PER_INCH / 72).to_pil().convert("RGB")
+            for number in range(count):
+                with _pdfium:
+                    page = document[number]
+                    drawn = page.render(scale=dots_per_inch / 72)
+                    picture = drawn.to_pil().convert("RGB")
+                    drawn.close()
+                    page.close()
+                yield picture
         finally:
-            document.close()
+            with _pdfium:
+                document.close()
         return
     with Image.open(io.BytesIO(file_bytes)) as photo:
         # A phone saves the photo lying on its side, with a note on how to turn it.
@@ -101,7 +116,7 @@ def read_page_lines(
     lines: list[str] = []
     try:
         with _one_at_a_time:
-            for page in _pages(file_bytes, (mime_type or "").strip().lower()):
+            for page in pages(file_bytes, (mime_type or "").strip().lower()):
                 lines += page_lines(_seen(page.rotate(180) if is_upside_down else page))
     except Exception as exc:  # a damaged file or a missing part must never stop a bill
         log.warning("The free reader could not read a page: %s", type(exc).__name__)

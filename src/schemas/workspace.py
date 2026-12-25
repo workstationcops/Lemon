@@ -369,6 +369,8 @@ class WorkspaceBillApproveRequest(BaseModel):
         Literal["founder_category", "rcm_choice", "buyer_gstin_on_bill"], ...
     ] = ()
     """Answers to take back, so Lemon decides again."""
+    compared: Literal["", "yes", "skipped"] = ""
+    """The answer to "Is this bill right?". What is corrected with it says what was wrong."""
     fx_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("100000.00"))
     fx_rate_source: str | None = None
     fx_rate_date: date | None = None

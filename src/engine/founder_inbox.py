@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Sequence
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from src.engine.compliance_schemes import (
@@ -35,12 +35,14 @@ from src.engine.purchase_bills import (
     UNCONFIRMED_CODES,
     is_clean_bill_for_bulk_approval,
 )
+from src.engine.reading_record import bill_to_compare
 from src.engine.same_question import question_key
 from src.engine.vendor_reminders import (
     build_invoice_email_template,
     india_day,
     nudge_status_for,
 )
+from src.ingest.second_look import INVOICE_DATE, TOTAL
 from src.schema import (
     ComplianceProfileRequest,
     DeadlineCategory,
@@ -74,6 +76,7 @@ _UNCONFIRMED_TITLES = {
     "BILL_NUMBER_NOT_CONFIRMED": "Check the bill number from {}",
     "SUPPLIER_NAME_NOT_CONFIRMED": "Is this bill from {}?",
     "TOTAL_NOT_CONFIRMED": "Check the total on the bill from {}",
+    "GST_NUMBER_NOT_CONFIRMED": "Check the supplier GST number on {}",
 }
 
 
@@ -160,12 +163,32 @@ def _bill_arithmetic_gap(stored: StoredPurchaseBill) -> tuple[Decimal, Decimal]:
     return _q(total - total_excl), other
 
 
+def _code_choice(draft: PurchaseBillDraft) -> list[dict[str, object]]:
+    """One tap for what the QR code says, when nothing else about the bill is open.
+
+    Not for a total: with a new total, the amounts before GST and the GST have to change too.
+    """
+    says = draft.unconfirmed
+    if TOTAL in says or any(not value or draft.qr_details.get(detail) != value for detail, value in says.items()):
+        return []
+    values = {
+        detail: datetime.strptime(value, "%d-%m-%Y").date().isoformat()
+        if detail == INVOICE_DATE
+        else value
+        for detail, value in says.items()
+    }
+    label = f"Use {next(iter(says.values()))}" if len(says) == 1 else "Use what the QR code says"
+    return [{"label": label, "body": {"founder_approved": True, **values}}]
+
+
 def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
     result = stored.result
     draft = stored.draft
     codes = {e.code for e in result.exceptions}
-    if codes & {"TAMPERED_DOCUMENT", "SAME_INVOICE_DIFFERENT_AMOUNT", *UNCONFIRMED_CODES}:
+    if codes & {"TAMPERED_DOCUMENT", "SAME_INVOICE_DIFFERENT_AMOUNT"}:
         return []
+    if codes & UNCONFIRMED_CODES:
+        return _code_choice(draft)
     if result.sec_17_5_blocked or "SEC_17_5_BLOCKED_CREDIT" in codes:
         choices: list[dict[str, object]] = [
             {"label": "Yes, save without GST credit", "body": {"founder_approved": True}}
@@ -395,6 +418,61 @@ def _date_cards(
     return cards
 
 
+def _compare_card(stored: StoredPurchaseBill) -> FounderInboxItem:
+    """"Is this bill right?", about one bill that Lemon booked by itself."""
+    res = stored.result
+    vendor = res.vendor_name.strip() or "this supplier"
+    is_foreign = (stored.draft.currency or "INR").strip().upper() not in {"", "INR"}
+    question = (
+        "Lemon booked this bill by itself. Compare what it read with the bill below. Your answer "
+        "shows how often Lemon reads a bill right."
+    )
+    amount = (
+        f"{stored.draft.currency.strip().upper()} {_q(stored.draft.usd_amount)}"
+        if is_foreign
+        else _fmt_inr(res.total_amount)
+    )
+    read = [
+        ("Supplier", res.vendor_name.strip()),
+        *([] if is_foreign else [("GST number", res.vendor_gstin)]),
+        ("Bill number", res.invoice_no),
+        ("Date", _day(res.invoice_date) if res.invoice_date else ""),
+        ("Total", amount),
+    ]
+    return FounderInboxItem(
+        id=f"bill-compare-{stored.bill_id}",
+        category=FounderInboxCategory.APPROVAL,
+        urgency=FounderInboxUrgency.NORMAL,
+        title=f"Is this bill from {vendor} right?",
+        plain_reason=question,
+        rupee_impact=_q(res.total_amount),
+        rupee_impact_label=f"{_fmt_inr(res.total_amount)} total",
+        action_kind="edit_bill",
+        action_label="Yes, it is right",
+        action_payload={
+            **_bill_meta(stored),
+            "bill_id": stored.bill_id,
+            "vendor_name": vendor,
+            "invoice_no": res.invoice_no,
+            "bill_fields": _bill_fields(stored.draft),
+            "read_details": [
+                {"label": label, "value": value or "None found"} for label, value in read
+            ],
+            "is_optional": True,
+            "main_body": {"compared": "yes"},
+            "choices": [{"label": "Skip", "body": {"compared": "skipped"}}],
+            "read_category": res.category.value,
+            "read_reverse_charge": res.rcm_kind.value,
+            "clean_approvable": False,
+            "is_booked": True,
+        },
+        ca_technical_details=(
+            f"Bill {stored.bill_id} ({res.invoice_no or 'No Inv'}) | Booked by Autopilot | "
+            f"Read by {stored.draft.extractor_mode}"
+        ),
+    )
+
+
 def _late_bill_cards(
     checks: Sequence[WorkspaceGSTR2BSnapshot], *, date_asked: Collection[str]
 ) -> list[FounderInboxItem]:
@@ -622,6 +700,14 @@ def build_founder_inbox(
                         if len(unsure) == 1
                         else "".join(e.narration.removesuffix(COMPARE_IT) for e in unsure)
                         + "Compare them with the bill, correct what is wrong, and save."
+                    )
+                    + (
+                        " If Lemon read the bill right, ask the supplier why the code differs."
+                        if any(
+                            seen and draft.qr_details.get(detail) == seen
+                            for detail, seen in draft.unconfirmed.items()
+                        )
+                        else ""
                     )
                     + (
                         " The photo was hard to read, so check the amounts too."
@@ -1066,6 +1152,12 @@ def build_founder_inbox(
     date_cards = _date_cards(g2b_list, ws.verified_bills)
     items.extend(date_cards.values())
     items.extend(_late_bill_cards(g2b_list, date_asked=date_cards))
+    if not ws.active_return_period:  # one month alone does not show what was asked this week
+        to_compare = bill_to_compare(
+            (*ws.verified_bills, *ws.pending_bills), today=as_of or default_today_ist()
+        )
+        if to_compare is not None and to_compare.bill_id not in date_cards:
+            items.append(_compare_card(to_compare))
 
     # 2b. GSTR-2B supplier typo near-match suggestions -> 1-click "Are these the same invoice?"
     near_matches = [
@@ -1344,8 +1436,10 @@ def build_founder_inbox(
     at_risk_2b = sum((month.at_risk_itc_missing_or_mismatch for month in g2b_list), ZERO)
     money_at_risk = _q(at_risk_2b + sales_risk(sales_list))
 
-    action_items_count = sum(
-        1 for it in items if it.category != FounderInboxCategory.DEADLINE
+    # "Is this bill right?" waits for a quiet moment, so it never counts as something to do.
+    optional_count = sum(bool(it.action_payload.get("is_optional")) for it in items)
+    action_items_count = (
+        sum(1 for it in items if it.category != FounderInboxCategory.DEADLINE) - optional_count
     )
     high_action_count = sum(
         1
@@ -1358,12 +1452,12 @@ def build_founder_inbox(
     if needs_onboarding:
         headline = "Welcome to Lemon"
         subline = "Take 30 seconds to tell us about your brand, or explore with a sample store."
-    elif action_items_count == 0 and len(items) == 0:
+    elif action_items_count == 0 and len(items) == optional_count:
         headline = "You're all caught up"
         subline = "Your books are balanced and nothing needs your attention right now."
     elif action_items_count == 0:
         headline = "Your books look clean"
-        subline = f"Just {len(items)} upcoming date(s) to keep on your radar."
+        subline = f"Just {len(items) - optional_count} upcoming date(s) to keep on your radar."
     else:
         plural = "" if action_items_count == 1 else "s"
         headline = f"{action_items_count} quick thing{plural} to check"

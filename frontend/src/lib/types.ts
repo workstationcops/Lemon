@@ -1054,6 +1054,16 @@ export interface BillHistoryResponse {
   error?: string;
 }
 
+/** How well Lemon read the saved bills. */
+export interface ReadingRecord {
+  bills_read: number;
+  bills_corrected: number;
+  /** Bills, per detail that was corrected. */
+  corrected: Record<string, number>;
+  bills_compared: number;
+  compared_right: number;
+}
+
 export interface BulkApproveBillsResponse {
   status?: string;
   approved_count?: number;

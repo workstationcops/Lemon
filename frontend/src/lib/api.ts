@@ -61,6 +61,7 @@ import type {
   WorkspaceCompaniesResponse,
   WorkspaceRestoreResponse,
   WorkspaceStateResponse,
+  ReadingRecord,
 } from './types';
 import {lemonFetch} from './booksMark';
 import {readableSentence} from './constants';
@@ -1041,6 +1042,10 @@ export async function saveCompanyRules(rules: {
   fx_rule?: FxRule;
 }): Promise<ApiResult<WorkspaceStateResponse>> {
   return apiPost<WorkspaceStateResponse>('/api/v1/workspace/rules', rules);
+}
+
+export async function getReadingRecord(): Promise<ApiResult<ReadingRecord>> {
+  return apiGet<ReadingRecord>('/api/v1/workspace/reading-record');
 }
 
 export async function getBillHistory(
