@@ -151,6 +151,10 @@ class PurchaseBillDraft(BaseModel):
     # what another reader saw instead, or "" when it saw nothing.
     unconfirmed: dict[str, str] = Field(default_factory=dict)
     details_confirmed: bool = False  # a second reader confirmed the date, number, name and total
+    # The supplier's GST number (see src/engine/supplier_numbers.py).
+    gstin_from_photo: bool = False  # read on a photo or a scan, so a character can be misread
+    gstin_as_read: str = ""  # what was read, when Lemon put the known number in its place
+    known_gstin: str = ""  # the number on the supplier's other bills, for the founder to compare
     # The date in the GST records (GSTR-2B) that the founder compared with this bill already.
     gst_record_date: date | None = None
     # Saved on each bill, so every report books it the same way as the screen does.

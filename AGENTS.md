@@ -35,6 +35,7 @@ src/
 │   ├── gsp_bridge.py          # GSTR-1 / GSTR-3B figures from the saved month
 │   ├── founder_inbox.py, inbox_sales.py        # To-Do cards and month snapshot
 │   ├── same_question.py       # Which waiting bills one answer can settle together
+│   ├── supplier_numbers.py    # A GST number misread on a photo, from the supplier's other bills
 │   └── invoices.py, launch_toolkit.py, browser_playbooks.py, shopify_sync.py, gstp_pod.py
 ├── db/                        # SQLite: base.py (read_saved, _write_tx), migrations.py, *_repo.py, store.py, backups
 ├── ingest/                    # Shopify, Razorpay, Shiprocket, marketplace, bank and GSTR-2B files

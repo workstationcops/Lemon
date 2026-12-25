@@ -1,9 +1,9 @@
 # Lemon Automated Feature Acceptance & Judge Report
 
 - **Overall Judge Verdict:** `PASS`
-- **Judge Mode:** `offline_rubric_judge`
-- **Judge Cost:** `Rs 0.0000`
-- **Summary:** Offline rubric audit verified 141 end-to-end feature scenario(s) with 0 defects (the live Gemini judge runs automatically once AI is switched on with `lemon ai on`).
+- **Judge Mode:** `live_gemini-4-hydrogen`
+- **Judge Cost:** `Rs 4.9024`
+- **Summary:** All 142 acceptance scenarios across F01-F13 passed with balanced books (Dr == Cr), strictly respected safe end-states (auto_verified, needs_review, hard_integrity_block), and clear, actionable plain-English founder alerts.
 
 ## Scenarios Checked
 
@@ -375,7 +375,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=d28bb4e00c1f44f1`
+- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=aeb1f951ec2a2748`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -614,7 +614,7 @@
 ### [PASS] SAFETY-1 — Sample exploration leaves every row of the real company byte-for-byte untouched
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real company with 3 bills, sales and audit history stayed identical across sample seed, reload and leave.
-- **Numbers Verified:** `real_id=default, sample_id=sample-f376fba1-f89e-4edb-9567-113ea4812e2c, real_rows_identical=True`
+- **Numbers Verified:** `real_id=default, sample_id=sample-9b1c2e17-fb68-4aee-b049-5461319b314e, real_rows_identical=True`
 
 ### [PASS] SAFETY-2 — Confirmed reset saves a backup containing all 3 bills and restores them; no confirmation changes nothing
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -624,7 +624,7 @@
 ### [PASS] SAFETY-3 — Saving a real GSTIN while the sample is active opens a separate empty company
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real GSTIN went to a brand-new empty company with exactly one GSTIN while the sample stayed unchanged.
-- **Numbers Verified:** `sample_id=sample-2b1d2f01-d333-4682-8604-3bfbd8cef666, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
+- **Numbers Verified:** `sample_id=sample-6e5b88e1-7552-4831-a6af-ee82eeda7d25, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
 
 ### [PASS] SAFETY-4 — A new company gets exactly the GSTIN typed and never the demo GSTIN
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -680,6 +680,11 @@
 ### [PASS] SECOND-LOOK-1 — A date misread on a photo is asked about, and a right one is booked without a question
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Asked only about the misread date, then booked on the right one.
+- **Numbers Verified:** `mistakes=0`
+
+### [PASS] SUPPLIER-NUMBER-1 — A GST number misread on a photo is put right from the supplier's other bills
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** One digit was put right and explained. A torn number was offered and took one tap.
 - **Numbers Verified:** `mistakes=0`
 
 ### [PASS] FIX-TODO-CARDS — To-Do shows one fixable card per problem kind with single-count risk
@@ -813,3 +818,9 @@
 - **Feature:** `F07` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Skincare brand derived PAN from GSTIN, got NIC 20237, walked the Udyam guide to completion and opened the GSTR-2B guide for February 2027 with no sample values.
 - **Numbers Verified:** `pan_matches_gstin=True, skincare_nic_ok=True, udyam_step_summaries_ok=True, udyam_completed=True, gstr2b_period_ok=True, no_sample_values=True`
+
+## Judge Findings
+
+- All scenarios in the dossier report passed=true and books_balanced=true.
+- Safe end-states are strictly enforced: hard_integrity_block for corrupted math, future-dated bills, and invalid partial-COD/non-INR/unapproved actions; needs_review for pending COD, weight disputes, Sec 17(5), and statutory reviews; auto_verified for clean reconciled books.
+- Founder alert messages are plain-English, specific, and actionable, citing exact rupee amounts, invoice/order IDs, and concrete next steps.

@@ -1816,7 +1816,11 @@ def look_at_saved_reading(draft: PurchaseBillDraft, file_bytes: bytes) -> Purcha
             is_upside_down=is_upside_down,
         )
 
-    return _look_again(draft, read_lines=read_lines, ask_third=lambda: None)
+    return _look_again(
+        draft.model_copy(update={"gstin_from_photo": not has_own_text}),
+        read_lines=read_lines,
+        ask_third=lambda: None,
+    )
 
 
 def _names_company(text: str, *, brand_name: str, brand_gstin: str) -> bool:
@@ -2501,7 +2505,7 @@ def _extract_purchase_bill_core(
 
         may_be_booked = read_draft.confidence >= SURE_ENOUGH
         return _look_again(
-            read_draft,
+            read_draft.model_copy(update={"gstin_from_photo": not own_text}),
             read_lines=read_lines,
             ask_third=ask_third if may_be_booked else lambda: None,
         )

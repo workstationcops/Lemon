@@ -17,7 +17,7 @@ from src.engine.compliance_schemes import (
     build_compliance_calendar,
     extract_workspace_signals,
 )
-from src.engine.autopilot import HELD_CODE
+from src.engine.autopilot import HELD_CODE, number_note
 from src.engine.bank_text import day as _day
 from src.engine.gst import _q, _q_fx, format_fx_rate
 from src.engine.gstr2b import _norm_relaxed_inv
@@ -68,6 +68,7 @@ from src.schemas.bills import SELL_OR_USE_QUESTION
 
 ZERO = Decimal("0.00")
 ONE = Decimal("1.00")
+_GST_NUMBER_CODES = frozenset({"GST_CHARGED_WITHOUT_VENDOR_GSTIN", "INVALID_VENDOR_GSTIN"})
 _UNCONFIRMED_TITLES = {
     "DATE_NOT_CONFIRMED": "Check the date on the bill from {}",
     "BILL_NUMBER_NOT_CONFIRMED": "Check the bill number from {}",
@@ -218,8 +219,16 @@ def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
                 "body": {"founder_approved": True, "buyer_gstin_on_bill": True},
             },
         ]
-    if codes & {"GST_CHARGED_WITHOUT_VENDOR_GSTIN", "INVALID_VENDOR_GSTIN"}:
+    if codes & _GST_NUMBER_CODES:
+        known_number: list[dict[str, object]] = [
+            {
+                "label": f"The bill shows {draft.known_gstin}",
+                # Says nothing about the rest of the bill, so Lemon checks that as usual.
+                "body": {"founder_approved": False, "vendor_gstin": draft.known_gstin},
+            }
+        ]
         return [
+            *(known_number if draft.known_gstin else []),
             {
                 "label": "Save without GST credit",
                 "body": {"founder_approved": True, "claim_credit": False},
@@ -915,14 +924,9 @@ def build_founder_inbox(
         elif "BUYER_GSTIN_MISSING" in codes:
             special_title = f"Your GST number is not on the {vendor} bill"
             primary_codes = frozenset({"BUYER_GSTIN_MISSING"})
-        elif codes & {
-            "GST_CHARGED_WITHOUT_VENDOR_GSTIN",
-            "INVALID_VENDOR_GSTIN",
-        }:
+        elif codes & _GST_NUMBER_CODES:
             special_title = f"Check the supplier GST number on {vendor}"
-            primary_codes = frozenset(
-                {"GST_CHARGED_WITHOUT_VENDOR_GSTIN", "INVALID_VENDOR_GSTIN"}
-            )
+            primary_codes = _GST_NUMBER_CODES
         elif "BILL_ARITHMETIC_MISMATCH" in codes:
             special_title = f"Amounts do not add up on {vendor}"
             primary_codes = frozenset({"BILL_ARITHMETIC_MISMATCH"})
@@ -1007,8 +1011,13 @@ def build_founder_inbox(
             )
         )
 
-    # Say first why AI did not read a waiting bill (budget used up, key refused, ...).
-    ai_notes = {f"bill-{b.bill_id}": b.draft.ai_note for b in ws.pending_bills if b.draft.ai_note}
+    # Say first why AI did not read a waiting bill (budget used up, key refused, ...), or that
+    # Lemon used a GST number it knew.
+    ai_notes = {
+        f"bill-{b.bill_id}": note
+        for b in ws.pending_bills
+        if (note := " ".join(filter(None, (b.draft.ai_note, number_note(b.draft)))))
+    }
     items = [
         item.model_copy(update={"plain_reason": f"{ai_notes[item.id]} {item.plain_reason}"})
         if item.id in ai_notes and ai_notes[item.id] not in item.plain_reason

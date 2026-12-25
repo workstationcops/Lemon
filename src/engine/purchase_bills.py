@@ -24,6 +24,7 @@ from src.engine.autopilot import (
     CREDIT_NOTE_CODE,
     HELD_CODE,
     is_tampered,
+    number_note,
     plain_reason,
     settle_questions,
 )
@@ -577,6 +578,11 @@ def _verify_bill(
     if norm_vendor_gstin:
         gstin_res = validate_gstin(norm_vendor_gstin)
         vendor_gstin_valid = gstin_res.valid
+        advice = f"{gstin_res.error} Correct it, so that you can claim the credit."
+        if draft.known_gstin:
+            advice = (
+                f"This supplier's other bills show {draft.known_gstin}. Compare that with this bill."
+            )
         if not gstin_res.valid:
             if draft.claim_credit:
                 _add_ex(
@@ -586,8 +592,7 @@ def _verify_bill(
                     bucket=TriageBucket.C,
                     amount_diff=draft.total_amount,
                     narration=(
-                        f"The supplier's GST number {norm_vendor_gstin} is not right. "
-                        f"{gstin_res.error} Correct it, so that you can claim the credit."
+                        f"The supplier's GST number {norm_vendor_gstin} is not right. {advice}"
                     ),
                     bill_id=bill_id,
                 )
@@ -1168,7 +1173,10 @@ def _verify_bill(
                 bucket=TriageBucket.C,
                 amount_diff=itc_tax,
                 narration=(
-                    f"The bill charges Rs {itc_tax} GST but has no supplier GST number. "
+                    f"The bill charges Rs {itc_tax} GST, but Lemon found no supplier GST number "
+                    f"on it. This supplier's other bills show {draft.known_gstin}. Is it on this one?"
+                    if draft.known_gstin
+                    else f"The bill charges Rs {itc_tax} GST but has no supplier GST number. "
                     "Type the number, or save the bill without GST credit."
                 ),
                 bill_id=bill_id,
@@ -1678,6 +1686,8 @@ def _verify_bill(
         auto_reason = plain_reason(
             draft, gst_credit=_q(eligible_goods_itc + eligible_services_itc)
         )
+    if auto_reason and draft.gstin_as_read:
+        auto_reason = f"{auto_reason} {number_note(draft)}"
     if draft.ai_note and safe_end_state != SafeEndState.AUTO_VERIFIED:
         summary = f"{draft.ai_note} {summary}"
 

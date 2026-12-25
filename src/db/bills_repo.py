@@ -23,12 +23,18 @@ from src.db.migrations import DEFAULT_COMPANY_ID, date_to_indian_fy, date_to_ret
 from src.db.productivity_repo import ProductivityRepository, _row_to_vendor_memory
 from src.db.sample_company import is_sample_company, move_sample_bill_aside
 from src.db.workspace_repo import WorkspaceRepository
+from src.engine.autopilot import number_note
 from src.engine.gst import _q, _q_fx, format_fx_rate, format_inr
 from src.engine.gstr2b import ReportedInvoices
 from src.engine.purchase_bills import (
     is_clean_bill_for_bulk_approval,
     reconcile_purchase_bill_batch,
     verify_and_book_purchase_bill,
+)
+from src.engine.supplier_numbers import (
+    known_number,
+    lacks_a_valid_number,
+    with_known_number,
 )
 from src.engine.vendor_memory import (
     apply_vendor_memory_to_draft,
@@ -182,6 +188,142 @@ class BillsRepository:
         profile: BrandProfile,
         booking_date: date | None = None,
         now: str | None = None,
+    ) -> list[PurchaseBillDraft]:
+        """Check all bills against each other and write down what became of each one.
+
+        A bill that is now in the books can show what a hard-to-read GST number of the same
+        supplier should be. Then the bills are checked once more.
+        """
+        drafts = self._check_and_write(
+            conn, company_id=company_id, profile=profile, booking_date=booking_date, now=now
+        )
+        put_right = self._use_known_numbers(conn, company_id, drafts, profile.brand_gstin)
+        if put_right is None:
+            return drafts
+        drafts = self._check_and_write(
+            conn, company_id=company_id, profile=profile, booking_date=booking_date, now=now
+        )
+        for period in sorted(put_right):
+            refresh_gstr2b_check(
+                conn,
+                company_id=company_id,
+                profile=profile,
+                drafts=drafts,
+                booking_date=booking_date,
+                return_period=period,
+            )
+        return drafts
+
+    def _known_suppliers(
+        self, conn: sqlite3.Connection, company_id: str
+    ) -> list[tuple[str, str]]:
+        """Name and GST number of every supplier in the books or remembered by the founder."""
+        rows = conn.execute(
+            """
+            SELECT vendor_name, vendor_gstin FROM purchase_bills
+            WHERE company_id = ? AND safe_end_state = 'auto_verified' AND vendor_gstin != ''
+            UNION
+            SELECT vendor_name, vendor_gstin FROM vendor_memory
+            WHERE company_id = ? AND vendor_gstin != ''
+            """,
+            (company_id, company_id),
+        ).fetchall()
+        return [(str(row["vendor_name"]), str(row["vendor_gstin"])) for row in rows]
+
+    def _use_known_numbers(
+        self,
+        conn: sqlite3.Connection,
+        company_id: str,
+        drafts: Sequence[PurchaseBillDraft],
+        own_gstin: str,
+    ) -> set[str] | None:
+        """Put misread GST numbers right, or note the known one for the founder to compare.
+
+        Returns the months of the bills that were put right, or None when nothing has changed.
+        """
+        waiting = [draft for draft in drafts if lacks_a_valid_number(draft)]
+        if not waiting:
+            return None
+        suppliers = self._known_suppliers(conn, company_id)
+        periods: set[str] = set()
+        has_changed = False
+        for draft in waiting:
+            known = known_number(draft, suppliers, own_gstin=own_gstin)
+            row = conn.execute(
+                """
+                SELECT return_period, invoice_fy FROM purchase_bills
+                WHERE bill_id = ? AND company_id = ?
+                """,
+                (draft.bill_id, company_id),
+            ).fetchone()
+            better = draft.model_copy(update={"known_gstin": known.gstin})
+            if known.is_small_slip and not self._is_number_taken(
+                conn, company_id, draft, known.gstin, str(row["invoice_fy"] or "")
+            ):
+                better = with_known_number(draft, known.gstin)
+                periods.add(str(row["return_period"] or ""))
+                self._note_known_number(conn, company_id, better)
+            if better != draft:
+                has_changed = True
+                conn.execute(
+                    """
+                    UPDATE purchase_bills SET draft_json = ?, vendor_gstin = ?
+                    WHERE bill_id = ? AND company_id = ?
+                    """,
+                    (
+                        better.model_dump_json(),
+                        better.vendor_gstin.strip().upper(),
+                        draft.bill_id,
+                        company_id,
+                    ),
+                )
+        return periods if has_changed else None
+
+    def _note_known_number(
+        self, conn: sqlite3.Connection, company_id: str, draft: PurchaseBillDraft
+    ) -> None:
+        """Keep in the history which GST number was read and which one Lemon used."""
+        self._db._insert_audit(
+            conn,
+            company_id=company_id,
+            entity_type="purchase_bill",
+            entity_id=draft.bill_id,
+            action="bill_corrected_by_itself",
+            actor="lemon",
+            detail=f"{number_note(draft)} It was read as {draft.gstin_as_read}.",
+            created_at=_now_iso(),
+        )
+
+    def _is_number_taken(
+        self,
+        conn: sqlite3.Connection,
+        company_id: str,
+        draft: PurchaseBillDraft,
+        gstin: str,
+        invoice_fy: str,
+    ) -> bool:
+        """True when a bill with this GST number and bill number is saved, whatever its amount."""
+        try:
+            return self.check_unique_vendor_invoice_conflict(
+                conn,
+                company_id=company_id,
+                vendor_gstin=gstin,
+                invoice_no=draft.invoice_no,
+                invoice_fy=invoice_fy,
+                exclude_bill_id=draft.bill_id,
+                total_amount=draft.total_amount,
+            )
+        except DuplicateBillError:
+            return True
+
+    def _check_and_write(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        company_id: str,
+        profile: BrandProfile,
+        booking_date: date | None,
+        now: str | None,
     ) -> list[PurchaseBillDraft]:
         items = self._db._load_drafts_with_meta(conn, company_id=company_id)
         if not items:
@@ -378,7 +520,6 @@ class BillsRepository:
         now = _now_iso()
         bill_id = draft.bill_id.strip() or _new_uuid_id("bill")
         normalized_draft = draft.model_copy(update={"bill_id": bill_id})
-        norm_vendor_gstin = normalized_draft.vendor_gstin.strip().upper()
         norm_invoice_no = normalized_draft.invoice_no.strip()
 
         fy_start = self._db._read_company_fy_start(conn, cid)
@@ -428,6 +569,15 @@ class BillsRepository:
 
         profile = self._db._read_brand_profile(conn, company_id=cid)
         if existing is None:
+            if lacks_a_valid_number(normalized_draft):
+                # Before the search for a copy: a second photo of a bill you have is one, too.
+                known = known_number(
+                    normalized_draft,
+                    self._known_suppliers(conn, cid),
+                    own_gstin=profile.brand_gstin,
+                )
+                if known.is_small_slip:
+                    normalized_draft = with_known_number(normalized_draft, known.gstin)
             normalized_draft = normalized_draft.model_copy(
                 update={
                     "vendor_name": self._name_on_digital_bills(conn, cid, normalized_draft),
@@ -435,6 +585,7 @@ class BillsRepository:
                     "fx_rule": profile.fx_rule.value,
                 }
             )
+        norm_vendor_gstin = normalized_draft.vendor_gstin.strip().upper()
 
         number_is_taken = self.check_unique_vendor_invoice_conflict(
             conn,
@@ -533,6 +684,8 @@ class BillsRepository:
                 f"Duplicate purchase bill constraint violated for '{norm_invoice_no}' ({norm_vendor_gstin}): {exc}"
             ) from exc
 
+        if existing is None and normalized_draft.gstin_as_read:
+            self._note_known_number(conn, cid, normalized_draft)
         return _SavedDraft(
             bill_id=bill_id, period=bill_period, approved_by_memory=auto_approved_by_memory
         )
@@ -646,6 +799,9 @@ class BillsRepository:
                     updates["category_hint"] = None
             if req.vendor_gstin is not None:
                 updates["vendor_gstin"] = req.vendor_gstin.strip().upper()
+                if updates["vendor_gstin"] != existing_draft.vendor_gstin.strip().upper():
+                    # What the founder typed is never put right or compared again.
+                    updates.update(gstin_from_photo=False, gstin_as_read="", known_gstin="")
             if req.invoice_no is not None:
                 updates["invoice_no"] = req.invoice_no.strip()
             if req.clear_invoice_date:

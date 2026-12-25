@@ -45,6 +45,21 @@ the decimal point of the total, 36 of 37 other dates printed on the page, and 98
 of the name. The rule about delivery notes and orders came after that score. Not noticed: a mix of
 two bills on one photo when only one of the two dates has a clear label.
 
+A supplier's GST number is the same on all of their bills, so a known supplier helps with a photo
+that is hard to read. This is free and needs no AI. A number that fails its own check character is
+compared with the supplier's other booked bills:
+
+- When at most two characters of the company's part differ, and the state and the registration are
+  the same, Lemon uses the known number, says so, and checks the rest of the bill as usual.
+- When it is less clear, or no number was read, To-Do offers the known one: "The bill shows ...".
+  That button answers nothing but the number.
+- Lemon never touches a valid number, a number that a digital bill prints, or one the founder
+  typed, and it never fills in a missing one by itself.
+
+On 67 readings of 24 genuine bills (three AI readers) 12 GST numbers were wrong. With the
+supplier's other bills known, 4 were put right, 3 were offered, 5 were asked about as before, and
+none of the 55 right ones was changed.
+
 The GST records are a last, free check. When the month's GSTR-2B file is added, the date the
 supplier filed is compared with the date in the books. Lemon asks once, with the bill on screen,
 and never takes the other date by itself. It stays quiet when it saw its own date on the page and
@@ -56,7 +71,7 @@ bills, Lemon trusted 139 readings and all 139 were right. A third opinion could 
 3 of the others.
 
 Code: `src/ai/bill_extractor.py`, `src/ai/datalab_reader.py`, `src/ingest/page_reader.py`,
-`src/ingest/second_look.py`, `src/engine/purchase_bills.py`.
+`src/ingest/second_look.py`, `src/engine/supplier_numbers.py`, `src/engine/purchase_bills.py`.
 
 ## Answering a question in Ask Lemon
 

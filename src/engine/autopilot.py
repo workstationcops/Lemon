@@ -183,3 +183,12 @@ def plain_reason(draft: PurchaseBillDraft, *, gst_credit: Decimal) -> str:
     if gst_credit > ZERO:
         return "Valid GST number, and the amounts add up."
     return "The amounts add up. There is no GST credit on it."
+
+def number_note(draft: PurchaseBillDraft) -> str:
+    """What Lemon says when it used a known number, or nothing."""
+    if not draft.gstin_as_read:
+        return ""
+    return (
+        "The supplier's GST number was hard to read, so Lemon used "
+        f"{draft.vendor_gstin} from their other bills."
+    )
