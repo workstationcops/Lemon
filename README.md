@@ -44,7 +44,8 @@ next free loopback port in `8001–8020`). Lemon only binds to loopback
 - Keeps your purchase bills, sales, and GST working papers in one local SQLite database.
 - Reconciles Shopify, Shiprocket, Razorpay, and bank statement CSV files, plus marketplace
   sales reports from Amazon and Flipkart.
-- Checks GSTR-2B against your books, flags ITC leaks, and prepares GSTR-1 / GSTR-3B files.
+- Checks GSTR-2B against your books, flags ITC leaks and bill dates that differ, and prepares
+  GSTR-1 / GSTR-3B files.
 - Gives you a plain-English To-Do list each month and a 1-click CA Audit Pack ZIP.
 
 ---
@@ -132,6 +133,8 @@ there and see what you have spent. From a terminal: `lemon-cli.exe ai on`,
 the same place, or with `lemon-cli.exe secrets set DATALAB_API_KEY`. Lemon uses Datalab's fast mode
 (about ₹0.20 a page), and its balanced mode (about ₹0.65 more) only when a figure is missing, does
 not add up or is not printed on the page. Both count in the same monthly budget.
+
+**How AI is used, and what it costs:** [docs/HOW_AI_IS_USED.md](docs/HOW_AI_IS_USED.md).
 
 **Bills from Gmail:** ask for a kind and a month, for example "fetch purchase invoices for
 December from my Gmail". Lemon adds only bills with your company's name or GST number on them.

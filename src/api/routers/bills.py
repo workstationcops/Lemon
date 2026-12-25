@@ -26,6 +26,7 @@ from src.ai.bill_extractor import (
     extract_and_screen_purchase_bill,
     extract_bill_fields_from_text,
     extract_purchase_bill,
+    look_at_saved_reading,
     is_own_sales_invoice,
 )
 from src.ai.fx_rates import FxRateQuote, lookup_usd_inr_rate
@@ -429,6 +430,7 @@ def read_once(
     found = readings.find_reading(key)
     if found is not None:
         draft, screening = found
+        draft = look_at_saved_reading(draft, raw_bytes)
         return (
             draft.model_copy(update={"bill_id": bill_id or draft.bill_id, "ai_cost_inr": ZERO}),
             BillScreeningDecision(
@@ -575,7 +577,7 @@ async def upload_purchase_bill_endpoint(
             and result.safe_end_state is SafeEndState.NEEDS_REVIEW
         ):
             summary = (
-                f"{summary} Prompt-injection suspected — held safely for human review."
+                f"{summary} Some words on it look like an order to software, so Lemon waits for your check."
             )
         result = result.model_copy(
             update={"warnings": merged_warnings, "plain_english_summary": summary}

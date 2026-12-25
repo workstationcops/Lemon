@@ -58,7 +58,10 @@ BILL_FIELDS: dict[str, dict[str, str]] = {
         "bank_or_card_statement, loan_document, proposal_or_quote, personal_consumer_receipt, "
         "other_non_invoice"
     ),
-    "invoice_no": _text("Invoice, bill or credit note number, exactly as printed"),
+    "invoice_no": _text(
+        "Invoice, bill or credit note number, exactly as printed. Put ? for each character that a "
+        "punched hole, stamp or fold hides, and never guess it"
+    ),
     "invoice_date": _text("Date of the document as YYYY-MM-DD. Indian dates are day first"),
     "place_of_supply": _text("Place of supply: the state name or code"),
     "hsn_or_sac": _text("HSN or SAC code of the main item, digits only"),
@@ -75,7 +78,8 @@ BILL_FIELDS: dict[str, dict[str, str]] = {
     "total_amount": _amount("Grand total of the document"),
     "reverse_charge_printed": {
         "type": "boolean",
-        "description": "True only when the page says that GST is payable on reverse charge",
+        "description": "True only when the page says that GST is payable on reverse charge. False when it "
+        "answers No or N, or leaves a printed Y/N choice unmarked",
     },
 }
 PAGE_SCHEMA = json.dumps({"type": "object", "properties": BILL_FIELDS})

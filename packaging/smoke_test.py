@@ -147,6 +147,8 @@ def run(folder: Path) -> None:
             )
             if b"GEMINI_API_KEY" not in status.stdout:
                 raise SmokeFailure("lemon-cli secrets status printed no keys")
+            # Without its model files the free reader would leave every photo to the founder.
+            subprocess.run([str(cli), "reader-check"], env=env, check=True, timeout=120)  # noqa: S603
             # Once more with the Windows credential store, which the packed app must load.
             subprocess.run(  # noqa: S603
                 [str(cli), "secrets", "status"],

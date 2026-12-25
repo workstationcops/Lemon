@@ -688,6 +688,7 @@ def _gst_credit_open_points(recon: dict[str, Any]) -> str:
         ),
         f"{reminders} ({risk} at risk)" if reminders else "",
         some(codes.count("BOOK_BILL_HARD_BLOCKED"), "bill to finish", "bills to finish"),
+        some(len(recon.get("date_questions") or []), "bill date to check", "bill dates to check"),
         some(codes.count("LATE_SUPPLIER_CREDIT_CONFIRM"), "older bill to confirm", "older bills to confirm"),
     ]
     named = [point for point in points if point]

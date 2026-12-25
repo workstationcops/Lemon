@@ -317,8 +317,12 @@ def recorded_answers(found: list[Page]) -> Iterator[list[str]]:
             is_live_reference=True,
         )
 
+    def look_again(file_bytes: bytes, mime_type: str, **_: bool) -> list[str] | None:
+        return next((list(page.lines) for page in by_name.values() if page.data == file_bytes), None)
+
     with (
         patch.object(AIGateway, "read_bill_file", read),
+        patch("src.ingest.page_reader.read_page_lines", look_again),
         patch("src.api.routers.bills.look_up_rupee_rate", rate),
     ):
         yield paid

@@ -154,6 +154,11 @@ class ChatBill(BaseModel):
     waiting: bool = False
     # What Lemon sorted the bill into: stock, packaging, ads, courier, software, ...
     kind: str = "other"
+    # What was bought, in the words of the bill.
+    description: str = ""
+    tax_code: str = ""  # the HSN or SAC printed on it
+    is_credit_note: bool = False
+    stopped: bool = False  # not only waiting: Lemon says not to book it as it is
     summary: str = ""
     tds_note: str = ""
 

@@ -24,8 +24,12 @@ from src.db.productivity_repo import ProductivityRepository, _row_to_vendor_memo
 from src.db.sample_company import is_sample_company, move_sample_bill_aside
 from src.db.workspace_repo import WorkspaceRepository
 from src.engine.gst import _q, _q_fx, format_fx_rate, format_inr
-from src.engine.gstr2b import _norm_relaxed_inv
-from src.engine.purchase_bills import is_clean_bill_for_bulk_approval, reconcile_purchase_bill_batch
+from src.engine.gstr2b import ReportedInvoices
+from src.engine.purchase_bills import (
+    is_clean_bill_for_bulk_approval,
+    reconcile_purchase_bill_batch,
+    verify_and_book_purchase_bill,
+)
 from src.engine.vendor_memory import (
     apply_vendor_memory_to_draft,
     derive_memory_fields_from_bill,
@@ -33,6 +37,7 @@ from src.engine.vendor_memory import (
     should_learn_from_bill,
 )
 from src.ingest.gstr2b_json import parse_gstr2b_json
+from src.ingest.second_look import INVOICE_DATE, INVOICE_NO, TOTAL, VENDOR_NAME
 from src.schemas import AuditEventRecord, AutonomyMode, BrandProfile, ExpenseCategory, PurchaseBillDraft, PurchaseBillResult, ReverseChargeKind, SafeEndState, StoredPurchaseBill, WorkspaceBillApproveRequest, WorkspaceStateResponse, default_today_ist
 
 
@@ -671,6 +676,10 @@ class BillsRepository:
                 updates["buyer_gstin_on_bill"] = req.buyer_gstin_on_bill
             for choice in req.clear_choices:
                 updates[choice] = None
+            if req.gst_record_date is not None:
+                updates["gst_record_date"] = req.gst_record_date
+            if updates.get("invoice_date", existing_draft.invoice_date) != existing_draft.invoice_date:
+                updates["details_confirmed"] = False  # nobody saw the new date on the page
 
             if req.fx_rate is not None:
                 updates["fx_rate"] = _q_fx(req.fx_rate)
@@ -767,7 +776,40 @@ class BillsRepository:
             if req.total_amount is not None and not rupees_recomputed:
                 updates["total_amount"] = _q(req.total_amount)
 
+            sent = {
+                INVOICE_DATE: req.invoice_date is not None or req.clear_invoice_date,
+                INVOICE_NO: req.invoice_no is not None,
+                VENDOR_NAME: req.vendor_name is not None,
+                TOTAL: req.total_amount is not None or req.usd_amount is not None,
+            }
+            details_answered = bool(existing_draft.unconfirmed) and req.founder_approved and all(
+                sent[detail] for detail in existing_draft.unconfirmed
+            )
+            if details_answered:
+                updates["unconfirmed"] = {}
+
             updated_draft = existing_draft.model_copy(update=updates)
+            profile = self._db._read_brand_profile(conn, company_id=cid)
+            if (
+                details_answered
+                and not existing_draft.founder_approved
+                and req.founder_category is None
+                and req.rcm_choice is None
+            ):
+                # The card asked about these details, and about the amounts of a bill that was hard
+                # to read. Any other question is still to be asked.
+                not_approved = updated_draft.model_copy(update={"founder_approved": False})
+                if (
+                    verify_and_book_purchase_bill(
+                        not_approved.model_copy(update={"confidence": Decimal("1.00")}),
+                        brand_state=profile.brand_state,
+                        brand_gstin=profile.brand_gstin,
+                        booking_date=req.booking_date,
+                        _skip_ledger_post=True,
+                    ).safe_end_state
+                    is SafeEndState.NEEDS_REVIEW
+                ):
+                    updated_draft = not_approved
             fy_start = self._db._read_company_fy_start(conn, cid)
             norm_vendor_gstin = updated_draft.vendor_gstin.strip().upper()
             norm_invoice_no = updated_draft.invoice_no.strip()
@@ -792,7 +834,6 @@ class BillsRepository:
             )
 
             now = _now_iso()
-            profile = self._db._read_brand_profile(conn, company_id=cid)
             try:
                 conn.execute(
                     """
@@ -1168,15 +1209,11 @@ class BillsRepository:
             ).fetchone()
             if g2b_row is not None:
                 doc = parse_gstr2b_json(str(g2b_row["gstr2b_json"] or ""))
-                match_keys = {
-                    (
-                        row.supplier_gstin.strip().upper(),
-                        _norm_relaxed_inv(row.invoice_no),
-                    )
-                    for row in (*doc.invoices, *doc.credit_debit_notes)
-                    if row.invoice_no.strip()
-                }
-                if match_keys:
+                rows_in_file = (*doc.invoices, *doc.credit_debit_notes)
+                reported = ReportedInvoices(
+                    (row.supplier_gstin, row.invoice_no, row.invoice_date) for row in rows_in_file
+                )
+                if rows_in_file:
                     candidates = conn.execute(
                         """
                         SELECT bill_id, draft_json, result_json, updated_at,
@@ -1197,11 +1234,9 @@ class BillsRepository:
                         )
                         if draft.invoice_date is None:
                             continue
-                        key = (
-                            draft.vendor_gstin.strip().upper(),
-                            _norm_relaxed_inv(draft.invoice_no),
-                        )
-                        if key not in match_keys:
+                        if not reported.has(
+                            draft.vendor_gstin, draft.invoice_no, draft.invoice_date
+                        ):
                             continue
                         result = PurchaseBillResult.model_validate_json(raw_result)
                         if (

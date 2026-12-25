@@ -7,6 +7,8 @@ and lemon-cli.exe (a console program for secrets and other commands).
 
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files
+
 ROOT = Path(SPECPATH).resolve().parent
 
 # Every router that exists, so a new one cannot be forgotten.
@@ -43,12 +45,16 @@ HIDDEN_IMPORTS = [
     "win32ctypes",
     "defusedxml",
     "pdfplumber",
+    "rapidocr",
+    "onnxruntime",
 ]
 
 DATAS = [
     (str(ROOT / "src" / "api" / "static"), "src/api/static"),
     (str(ROOT / "datasets"), "datasets"),
     (str(ROOT / "feature_list.json"), "."),
+    # The free page reader: its settings and its model files, so it never downloads anything.
+    *collect_data_files("rapidocr"),
 ]
 
 EXCLUDES = [

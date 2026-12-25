@@ -15,6 +15,7 @@ Enforces:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -42,8 +43,10 @@ from src.engine.reverse_charge import (
     detect_reverse_charge,
     reverse_charge_tax,
 )
+from src.ingest.second_look import INVOICE_DATE, INVOICE_NO, TOTAL, VENDOR_NAME
 from src.ingest.shopify_csv import normalize_state_code
 from src.schemas.bills import (
+    SELL_OR_USE_QUESTION,
     STANDARD_GST_SLABS_PCT,
     SUPPORTED_FOREIGN_CURRENCIES,
     is_credit_note_title,
@@ -66,6 +69,30 @@ ONE = Decimal("1.00")
 HUNDRED = Decimal("100")
 RATE_18 = Decimal("0.18")
 CONFIDENCE_AUTO_APPROVE_THRESHOLD = Decimal("0.90")
+# The question for each detail of a photo that only one reader saw: its code, and how Lemon shows
+# what it read.
+_UNCONFIRMED: dict[str, tuple[str, Callable[[PurchaseBillDraft], str]]] = {
+    INVOICE_DATE: (
+        "DATE_NOT_CONFIRMED",
+        lambda draft: f"the date {draft.invoice_date:%d-%m-%Y}" if draft.invoice_date else "no date",
+    ),
+    INVOICE_NO: ("BILL_NUMBER_NOT_CONFIRMED", lambda draft: f"the bill number {draft.invoice_no}"),
+    VENDOR_NAME: (
+        "SUPPLIER_NAME_NOT_CONFIRMED",
+        lambda draft: f"the supplier's name {draft.vendor_name}",
+    ),
+    TOTAL: (
+        "TOTAL_NOT_CONFIRMED",
+        lambda draft: "a total of "
+        + (
+            f"{draft.currency} {draft.usd_amount}"
+            if draft.usd_amount > ZERO
+            else format_inr(draft.total_amount)
+        ),
+    ),
+}
+COMPARE_IT = "Compare it with the bill, correct it if it is wrong, and save."
+UNCONFIRMED_CODES = frozenset(code for code, _ in _UNCONFIRMED.values())
 ROUNDING_TOLERANCE = Decimal("0.05")
 RUPEE_ROUNDING = Decimal("1.00")
 MAX_PRINTED_ROUND_OFF = Decimal("10.00")
@@ -1333,6 +1360,24 @@ def _verify_bill(
             bill_id=bill_id,
         )
 
+    # Approving another question on this bill does not answer these: only saving the detail does.
+    for detail, other in draft.unconfirmed.items():
+        code, shown = _UNCONFIRMED[detail]
+        _add_ex(
+            exceptions,
+            code=code,
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=total_amount,
+            narration=(
+                f"Lemon read {shown(draft)}, but another reader saw {other}. "
+                if other
+                else f"Lemon read {shown(draft)}, but a second look at the bill could not confirm it. "
+            )
+            + COMPARE_IT,
+            bill_id=bill_id,
+        )
+
     has_missing_date_rate_pair = any(
         exception.code == "FX_RATE_NEEDED" for exception in exceptions
     ) and any(exception.code == "MISSING_INVOICE_DATE" for exception in exceptions)
@@ -1379,7 +1424,11 @@ def _verify_bill(
             bill_id=bill_id,
         )
 
-    if draft.tax_classifier_needs_review and not draft.founder_approved:
+    # A plain "approve" does not say what it was bought for, and the GST credit hangs on that.
+    is_unanswered = (
+        draft.tax_classifier_reason == SELL_OR_USE_QUESTION and draft.founder_category is None
+    )
+    if draft.tax_classifier_needs_review and (is_unanswered or not draft.founder_approved):
         existing_codes = {exception.code for exception in exceptions}
         company_name_reason = draft.tax_classifier_reason.strip().startswith(
             "Your company's name"

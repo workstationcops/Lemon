@@ -7,6 +7,11 @@ const FIELDS_FOR_PROBLEM: Record<string, string[]> = {
   UNSUPPORTED_CURRENCY: ['currency', 'taxable_value', 'total_amount'],
   FX_RATE_NEEDED: ['invoice_date'],
   FUTURE_INVOICE_DATE: ['invoice_date'],
+  DATE_NOT_CONFIRMED: ['invoice_date'],
+  GST_RECORD_DATE_DIFFERS: ['invoice_date'],
+  BILL_NUMBER_NOT_CONFIRMED: ['invoice_no'],
+  SUPPLIER_NAME_NOT_CONFIRMED: ['vendor_name'],
+  TOTAL_NOT_CONFIRMED: ['taxable_value', 'cgst', 'sgst', 'igst', 'total_amount'],
   ZERO_OR_NEGATIVE_TOTAL: ['taxable_value', 'cgst', 'sgst', 'igst', 'total_amount'],
   BILL_ARITHMETIC_MISMATCH: [
     'taxable_value',
@@ -54,6 +59,8 @@ export function billAnswers(item: FounderInboxItem): {
   mainLabel: string;
   /** The answer behind the main button, when it is one of the answers on offer. */
   mainAnswer: string;
+  /** What the main button sends on top of what is typed on the card. */
+  mainBody: object;
   others: BillChoice[];
 } {
   const raw = item.action_payload?.choices;
@@ -68,6 +75,11 @@ export function billAnswers(item: FounderInboxItem): {
   const isYesCard =
     item.action_kind === 'approve_bill' || item.action_kind === 'acknowledge_blocked';
   const yes = choices.find(saysOnlyYes);
+  const [first, ...rest] = choices;
+  if (isYesCard && !yes && first?.body && typeof first.body === 'object' && 'founder_category' in first.body) {
+    // "Approve" would not answer what the bill is for, so the first answer is the main button.
+    return {mainLabel: first.label, mainAnswer: first.label, mainBody: first.body, others: rest};
+  }
   let mainLabel = item.action_kind === 'edit_bill' ? 'Save this bill' : item.action_label;
   if (isYesCard && yes && yes.label !== PLAIN_YES) {
     mainLabel = yes.label;
@@ -75,6 +87,8 @@ export function billAnswers(item: FounderInboxItem): {
   return {
     mainLabel,
     mainAnswer: isYesCard && yes ? yes.label : '',
+    // Some questions also need to know that they were answered, whatever the answer is.
+    mainBody: (item.action_payload?.main_body as object | undefined) ?? {},
     others: choices.filter(
       (choice) => !saysOnlyYes(choice) || (!isYesCard && choice.label !== PLAIN_YES),
     ),

@@ -26,6 +26,7 @@ from src.ai.answer_parts import (
 )
 from src.ai.question_topics import (
     AD_BRANDS,
+    BILL_KIND_WORDS,
     PAID_COMPANIES,
     FOOD_RE,
     asked_return_period,
@@ -49,9 +50,11 @@ def _named_suppliers(question: str, bills: tuple[ChatBill, ...]) -> list[str]:
     for brand, names in AD_BRANDS.items():
         if brand in asked:
             wanted.update(names)
+    # "Software" asks for a kind of bill, not for Razorpay Software Private Limited.
+    kinds = {word for words in BILL_KIND_WORDS.values() for word in words}
     scores: dict[str, int] = {}
     for name in dict.fromkeys(bill.vendor_name for bill in bills):
-        key = name_words(name)
+        key = name_words(name) - kinds or name_words(name)
         if key & wanted:
             scores[name] = len(key & wanted)
     best = max(scores.values(), default=0)

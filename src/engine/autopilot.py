@@ -19,7 +19,7 @@ from src.schema import (
     ReconciliationException,
     SafeEndState,
 )
-from src.schemas.bills import PRINTED_FX_RATE
+from src.schemas.bills import PRINTED_FX_RATE, SELL_OR_USE_QUESTION
 
 ZERO = Decimal("0.00")
 MIN_CONFIDENCE = Decimal("0.90")
@@ -125,6 +125,8 @@ def _answer(
             return ""
         if _known(draft) and draft.founder_category is not None:
             return ""
+        if why == SELL_OR_USE_QUESTION:
+            return None
         sac = re.sub(r"[^0-9]", "", draft.hsn_or_sac or "")
         if len(sac) >= 4 and category in _SPECIFIC_CATEGORIES and not sac.startswith(
             _RISKY_SAC_PREFIXES
@@ -172,6 +174,8 @@ def settle_questions(
 
 def plain_reason(draft: PurchaseBillDraft, *, gst_credit: Decimal) -> str:
     """Why a bill without any open question was booked."""
+    if draft.details_confirmed:
+        return "The amounts add up, and the date, bill number and total were checked twice."
     if draft.second_reading == "agreed":
         return "Read twice, and both readings agree. The amounts add up."
     if _known(draft):

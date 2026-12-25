@@ -1,4 +1,4 @@
-"""Ship readiness: AI can be switched on, uses Helium, has a monthly budget and is honest.
+"""Ship readiness: AI can be switched on, uses Hydrogen, has a monthly budget and is honest.
 
 All HTTP traffic is served through ``httpx.MockTransport`` (zero network calls).
 """
@@ -133,13 +133,13 @@ class AICase(unittest.TestCase):
 
 
 class ModelAndPriceTests(AICase):
-    def test_default_model_is_helium_with_xhigh_and_no_temperature(self) -> None:
+    def test_default_model_is_hydrogen_with_light_thinking_and_no_temperature(self) -> None:
         self.switch_on()
         gw = self.gateway()
         gw.complete("hello")
-        self.assertIn("/models/gemini-helium:generateContent", str(self.requests[0].url))
+        self.assertIn("/models/gemini-4-hydrogen:generateContent", str(self.requests[0].url))
         config = json.loads(self.requests[0].content)["generationConfig"]
-        self.assertEqual(config, {"thinkingConfig": {"thinkingLevel": "XHIGH"}})
+        self.assertEqual(config, {"thinkingConfig": {"thinkingLevel": "LOW"}})
 
     def test_helium_price_counts_thinking_as_output(self) -> None:
         self.assertEqual(
@@ -524,7 +524,7 @@ class ApiTests(AICase):
         )
         self.assertFalse(body["enabled"])
         self.assertEqual(body["monthly_budget_inr"], "1000.00")
-        self.assertIn("Gemini Helium", body["model_label"])
+        self.assertIn("Gemini 4 Hydrogen", body["model_label"])
 
         refused = self.client.post("/api/v1/ai/settings", json={"enabled": True})
         self.assertEqual(refused.status_code, 422)
@@ -577,7 +577,7 @@ class ApiTests(AICase):
         self.assertTrue(good["ok"])
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(self.requests[0].method, "GET")
-        self.assertTrue(str(self.requests[0].url).endswith("/v1beta/models/gemini-helium"))
+        self.assertTrue(str(self.requests[0].url).endswith("/v1beta/models/gemini-4-hydrogen"))
         self.check_transport = self.transport(httpx.Response(403))
         bad = self.client.post("/api/v1/ai/check-key").json()
         self.assertFalse(bad["ok"])

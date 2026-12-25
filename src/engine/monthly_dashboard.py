@@ -270,6 +270,9 @@ def _build_close_bar(
             portal_detail = _count(
                 portal_open, "possible invoice typo", "possible invoice typos"
             )
+        elif gstr2b_snap.date_questions:
+            portal_open = len(gstr2b_snap.date_questions)
+            portal_detail = _count(portal_open, "bill date to check", "bill dates to check")
         elif gstr2b_snap.late_bills:
             portal_open = len(gstr2b_snap.late_bills)
             portal_detail = _count(portal_open, "older bill to confirm", "older bills to confirm")

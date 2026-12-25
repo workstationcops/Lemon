@@ -18,7 +18,11 @@ from src.schemas.bills import (
     PurchaseBillResult,
     ReverseChargeKind,
 )
-from src.schemas.gstr2b import GSTR2BNearMatchSuggestion, VendorWhatsAppNudge
+from src.schemas.gstr2b import (
+    GSTR2BDateQuestion,
+    GSTR2BNearMatchSuggestion,
+    VendorWhatsAppNudge,
+)
 
 __all__ = [
     "CompanyRecord",
@@ -217,6 +221,7 @@ class WorkspaceGSTR2BSnapshot(BaseModel):
     whatsapp_nudges: tuple[VendorWhatsAppNudge, ...] = ()
     late_bills: tuple[LateSupplierBill, ...] = ()
     near_match_suggestions: tuple[GSTR2BNearMatchSuggestion, ...] = ()
+    date_questions: tuple[GSTR2BDateQuestion, ...] = ()
     plain_english_summary: str = ""
     created_at: str = ""
     company_id: str = "default"
@@ -358,6 +363,8 @@ class WorkspaceBillApproveRequest(BaseModel):
     rcm_choice: ReverseChargeKind | None = None
     claim_credit: bool | None = None
     buyer_gstin_on_bill: bool | None = None
+    gst_record_date: date | None = None
+    """The date in the GST records that the founder compared with the bill."""
     clear_choices: tuple[
         Literal["founder_category", "rcm_choice", "buyer_gstin_on_bill"], ...
     ] = ()

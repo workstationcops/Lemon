@@ -16,6 +16,7 @@ from src.schemas.gst import Posting, ReconciliationException, Voucher
 __all__ = [
     "SUPPORTED_FOREIGN_CURRENCIES",
     "PRINTED_FX_RATE",
+    "SELL_OR_USE_QUESTION",
     "STANDARD_GST_SLABS_PCT",
     "PurchaseBillSource",
     "ExpenseCategory",
@@ -31,6 +32,11 @@ __all__ = [
 SUPPORTED_FOREIGN_CURRENCIES = ("USD", "EUR", "GBP", "AUD", "CAD", "SGD", "AED")
 # Where the rate came from when the supplier printed it. Nobody has compared it with the real one.
 PRINTED_FX_RATE = "Printed on invoice"
+# Medicines, food or gifts: the bill says what was bought, and only the founder knows what for.
+SELL_OR_USE_QUESTION = (
+    "Did you buy this to sell or to make your products, or for your own use? For your own use, Lemon "
+    "does not claim the GST. Choose it once, and Lemon remembers it for this supplier."
+)
 STANDARD_GST_SLABS_PCT = (
     Decimal("0"),
     Decimal("3"),
@@ -141,6 +147,12 @@ class PurchaseBillDraft(BaseModel):
     # Whether your company's name or GST number is printed on the bill. None: nobody looked.
     company_on_bill: bool | None = None
     second_reading: str = ""  # "agreed" or "differed", when a photo was read twice
+    # Details of a photo that no second reader confirmed (see src/ingest/second_look.py), each with
+    # what another reader saw instead, or "" when it saw nothing.
+    unconfirmed: dict[str, str] = Field(default_factory=dict)
+    details_confirmed: bool = False  # a second reader confirmed the date, number, name and total
+    # The date in the GST records (GSTR-2B) that the founder compared with this bill already.
+    gst_record_date: date | None = None
     # Saved on each bill, so every report books it the same way as the screen does.
     autopilot: bool = False
     fx_rule: str = "official"  # "official", or "bill" for the rate printed on the bill

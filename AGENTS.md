@@ -4,6 +4,7 @@
 ```text
 AGENTS.md, README.md, progress.txt, feature_list.json, handoff_state.json
 .github/workflows/ci.yml       # Gate on Windows and Linux, then Windows build, smoke test, installer
+docs/HOW_AI_IS_USED.md         # The order of free and paid steps, their cost, which model and why
 packaging/                     # PyInstaller spec, Inno Setup script, smoke_test.py (runs the packed app)
 datasets/                      # HSN master, official GST rate reference, sample brand files
 src/
@@ -40,6 +41,7 @@ src/
 │                              # (file_sorter.py: what a file is, from its contents; document_screen.py: whose bill it is)
 │                              # (document_gate.py: free checks on every email and file, before the download and before AI)
 │                              # (bill_layout.py: digital bills read by where the words stand; trusted only when proven)
+│                              # (page_reader.py: free reader for photos, on this computer; second_look.py: what it confirms)
 └── export/                    # GSTN JSON (gstn_gstr1.py, gstn_gstr3b.py), Tally and CA packs, TDS register
                                # (month_books.py: the month's sales entries, same GST as the return)
 frontend/src/                  # React 19 + TypeScript on Astryx: pages/, components/, features/, lib/

@@ -97,6 +97,9 @@ def stand_in_reader(bills: Sequence[MadeUpBill]) -> Iterator[list[tuple[str, str
     photos = {one.name: one for one in bills if one.is_scan}
     paid: list[tuple[str, str]] = []
 
+    def printed(bill: MadeUpBill) -> str:
+        return extract_text_from_pdf_bytes(as_pdf(DESIGNS[bill.design](bill.paper)))[0]
+
     def read(
         self: AIGateway, file_bytes: bytes, *, mode: str, filename: str, mime_type: str
     ) -> tuple[BillReading, Decimal] | None:
@@ -104,11 +107,19 @@ def stand_in_reader(bills: Sequence[MadeUpBill]) -> Iterator[list[tuple[str, str
         bill = photos.get(filename)
         if bill is None:
             return None  # a digital bill the free rules could not read: with AI on this costs money
-        text, _ = extract_text_from_pdf_bytes(as_pdf(DESIGNS[bill.design](bill.paper)))
-        reading = BillReading(fields=dict(bill.fields), text=text, pages=1, quality=Decimal("4"))
+        reading = BillReading(
+            fields=dict(bill.fields), text=printed(bill), pages=1, quality=Decimal("4")
+        )
         return reading, PRICE[mode]
 
-    with patch.object(AIGateway, "read_bill_file", read):
+    def look_again(file_bytes: bytes, mime_type: str, **_: bool) -> list[str] | None:
+        bill = next((one for one in photos.values() if one.data == file_bytes), None)
+        return printed(bill).splitlines() if bill is not None else None
+
+    with (
+        patch.object(AIGateway, "read_bill_file", read),
+        patch("src.ingest.page_reader.read_page_lines", look_again),
+    ):
         yield paid
 
 

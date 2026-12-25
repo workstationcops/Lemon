@@ -14,7 +14,12 @@ from typing import Any
 from src.db.base import ZERO, DatabaseCore, _now_iso, read_saved
 from src.db.migrations import date_to_return_period, normalize_return_period
 from src.engine.gst import _q
-from src.engine.gstr2b import _norm_relaxed_inv, _sec_16_4_deadline, reconcile_gstr2b
+from src.engine.gstr2b import (
+    ReportedInvoices,
+    _norm_relaxed_inv,
+    _sec_16_4_deadline,
+    reconcile_gstr2b,
+)
 from src.ingest.gstr2b_json import parse_gstr2b_json
 from src.schemas import (
     BrandProfile,
@@ -98,6 +103,7 @@ def gstr2b_snapshot(
         whatsapp_nudges=recon.whatsapp_nudges,
         late_bills=tuple(late_bills),
         near_match_suggestions=recon.near_match_suggestions,
+        date_questions=recon.date_questions,
         plain_english_summary=recon.plain_english_summary,
         created_at=str(row["created_at"]),
         company_id=str(row["company_id"]),
@@ -358,12 +364,22 @@ def act_on_gstr2b_near_match(
             )
         draft_rows = db._load_drafts_with_meta(conn, company_id=cid)
         target_norm = _norm_relaxed_inv(target_books_inv)
+        # Last year's bill can have the same number: the question is about the bill in the check.
+        asked_days = {
+            item.invoice_date
+            for item in saved_recon.items
+            if item.status == GSTR2BMatchStatus.MISSING_IN_2B
+            and item.supplier_gstin.strip().upper() == gstin_u
+            and _norm_relaxed_inv(item.invoice_no) == target_norm
+        }
         matched_draft: PurchaseBillDraft | None = None
         matched_fy = ""
         exact_candidate: tuple[PurchaseBillDraft, str] | None = None
         relaxed_candidate: tuple[PurchaseBillDraft, str] | None = None
         for _, draft, _, _, _b_period, b_fy in draft_rows:
             if draft.vendor_gstin.strip().upper() != gstin_u:
+                continue
+            if asked_days and draft.invoice_date not in asked_days:
                 continue
             if draft.invoice_no.strip().upper() == target_books_inv.upper():
                 exact_candidate = (draft, b_fy)
@@ -471,10 +487,6 @@ def act_on_gstr2b_near_match(
         }
 
 
-def _invoice_key(supplier_gstin: str, invoice_no: str) -> tuple[str, str]:
-    return supplier_gstin.strip().upper(), _norm_relaxed_inv(invoice_no)
-
-
 def list_gstr2b_months(
     db: DatabaseCore,
     *,
@@ -508,13 +520,13 @@ def list_gstr2b_months(
                     )
             checks = _newest_checks(conn, cid, limit)
     day = today or default_today_ist()
-    reported_later: set[tuple[str, str]] = set()
+    reported_later = ReportedInvoices()
     months: list[WorkspaceGSTR2BSnapshot] = []
     for index, (row, recon) in enumerate(checks):
         open_reminders = tuple(
             nudge
             for nudge in recon.whatsapp_nudges
-            if _invoice_key(nudge.vendor_gstin, nudge.invoice_no) not in reported_later
+            if not reported_later.has(nudge.vendor_gstin, nudge.invoice_no, nudge.invoice_date)
             and (nudge.invoice_date is None or day <= _sec_16_4_deadline(nudge.invoice_date))
         )
         open_near_matches = tuple(
@@ -522,8 +534,12 @@ def list_gstr2b_months(
             for sug in _filter_still_open_near_matches(
                 recon, recon.near_match_suggestions, recon.dismissed_near_matches
             )
-            if _invoice_key(sug.supplier_gstin, sug.gstr2b_invoice_no) not in reported_later
-            and _invoice_key(sug.supplier_gstin, sug.books_invoice_no) not in reported_later
+            if not reported_later.has(
+                sug.supplier_gstin, sug.gstr2b_invoice_no, sug.gstr2b_invoice_date
+            )
+            and not reported_later.has(
+                sug.supplier_gstin, sug.books_invoice_no, sug.books_invoice_date
+            )
             and (sug.books_invoice_date is None or day <= _sec_16_4_deadline(sug.books_invoice_date))
         )
         at_risk = recon.at_risk_itc_missing_or_mismatch - sum(
@@ -544,9 +560,7 @@ def list_gstr2b_months(
                 }
             )
         )
-        reported_later.update(
-            _invoice_key(item.supplier_gstin, item.invoice_no)
-            for item in recon.items
-            if item.gstr2b_taxable > ZERO or item.gstr2b_tax > ZERO
-        )
+        for item in recon.items:
+            if item.gstr2b_taxable > ZERO or item.gstr2b_tax > ZERO:
+                reported_later.add(item.supplier_gstin, item.invoice_no, item.invoice_date)
     return months

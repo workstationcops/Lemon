@@ -9,7 +9,7 @@ codes tucked strictly into `ca_technical_details`.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import date
 from decimal import Decimal
 
@@ -29,7 +29,12 @@ from src.engine.inbox_sales import (
     sales_risk,
 )
 from src.engine.inbox_sales import format_inr as _fmt_inr
-from src.engine.purchase_bills import BLOCKED_SAC_CODES, is_clean_bill_for_bulk_approval
+from src.engine.purchase_bills import (
+    BLOCKED_SAC_CODES,
+    COMPARE_IT,
+    UNCONFIRMED_CODES,
+    is_clean_bill_for_bulk_approval,
+)
 from src.engine.same_question import question_key
 from src.engine.vendor_reminders import (
     build_invoice_email_template,
@@ -59,9 +64,16 @@ from src.schema import (
     WorkspaceStateResponse,
     default_today_ist,
 )
+from src.schemas.bills import SELL_OR_USE_QUESTION
 
 ZERO = Decimal("0.00")
 ONE = Decimal("1.00")
+_UNCONFIRMED_TITLES = {
+    "DATE_NOT_CONFIRMED": "Check the date on the bill from {}",
+    "BILL_NUMBER_NOT_CONFIRMED": "Check the bill number from {}",
+    "SUPPLIER_NAME_NOT_CONFIRMED": "Is this bill from {}?",
+    "TOTAL_NOT_CONFIRMED": "Check the total on the bill from {}",
+}
 
 
 def _month_year_from_date(dt: date) -> str:
@@ -151,7 +163,7 @@ def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
     result = stored.result
     draft = stored.draft
     codes = {e.code for e in result.exceptions}
-    if codes & {"TAMPERED_DOCUMENT", "SAME_INVOICE_DIFFERENT_AMOUNT"}:
+    if codes & {"TAMPERED_DOCUMENT", "SAME_INVOICE_DIFFERENT_AMOUNT", *UNCONFIRMED_CODES}:
         return []
     if result.sec_17_5_blocked or "SEC_17_5_BLOCKED_CREDIT" in codes:
         choices: list[dict[str, object]] = [
@@ -267,6 +279,20 @@ def _bill_choices(stored: StoredPurchaseBill) -> list[dict[str, object]]:
             ]
     if "FUTURE_INVOICE_DATE" in codes:
         return []
+    if (
+        "TAX_CLASSIFICATION_NEEDS_REVIEW" in codes
+        and draft.tax_classifier_reason == SELL_OR_USE_QUESTION
+    ):
+        return [
+            {
+                "label": "To sell or make products",
+                "body": {"founder_approved": True, "founder_category": "inventory_goods"},
+            },
+            {
+                "label": "Own use, no GST credit",
+                "body": {"founder_approved": True, "founder_category": "blocked_sec_17_5"},
+            },
+        ]
     return [{"label": "Approve & save", "body": {"founder_approved": True}}]
 
 
@@ -275,9 +301,98 @@ def _card_months(card: FounderInboxItem) -> list[str]:
     return [str(month) for month in months] if isinstance(months, list) else []
 
 
-def _late_bill_cards(checks: Sequence[WorkspaceGSTR2BSnapshot]) -> list[FounderInboxItem]:
+def _bill_meta(stored: StoredPurchaseBill) -> dict[str, object]:
+    """What every card about one bill sends along, so the page can show the bill."""
+    draft, res = stored.draft, stored.result
+    return {
+        "source": draft.source.value,
+        "filename": draft.filename,
+        "has_document": stored.has_document,
+        "vendor_gstin": draft.vendor_gstin,
+        "total_amount": str(_q(res.total_amount)),
+        "taxable_value": str(_q(res.taxable_value)),
+        "invoice_date": draft.invoice_date.isoformat() if draft.invoice_date else "",
+        "extractor_mode": draft.extractor_mode,
+        "safe_end_state": res.safe_end_state.value,
+        "raw_excerpt": draft.raw_excerpt,
+        "vendor_memory_id": draft.vendor_memory_id,
+        "vendor_memory_label": draft.vendor_memory_label,
+        "vendor_memory_tds_section": draft.vendor_memory_tds_section,
+    }
+
+
+def _date_cards(
+    checks: Sequence[WorkspaceGSTR2BSnapshot], booked: Sequence[StoredPurchaseBill]
+) -> dict[str, FounderInboxItem]:
+    """One card for each booked bill that the supplier filed with another date, by bill."""
+    by_id = {stored.bill_id: stored for stored in booked}
+    cards: dict[str, FounderInboxItem] = {}
+    for check in checks:
+        for asked in check.date_questions:
+            stored = by_id.get(asked.bill_id)
+            if stored is None or asked.bill_id in cards:
+                continue
+            filed = asked.filed_date.isoformat()
+            reason = (
+                f"Your books say {_day(asked.books_date)} for bill {asked.invoice_no}, but the "
+                f"supplier filed it as {_day(asked.filed_date)} in the GST records. Look at the "
+                "bill, correct the date if it is wrong, and save."
+            )
+            if asked.is_other_month:
+                reason += " The date decides which month the bill belongs to."
+            cards[asked.bill_id] = FounderInboxItem(
+                id=f"bill-date-{asked.bill_id}",
+                category=FounderInboxCategory.APPROVAL,
+                urgency=(
+                    FounderInboxUrgency.HIGH
+                    if asked.is_other_month
+                    else FounderInboxUrgency.NORMAL
+                ),
+                title=f"Check the date of {asked.vendor_name} bill {asked.invoice_no}",
+                plain_reason=reason,
+                rupee_impact=_q(asked.gst),
+                rupee_impact_label=f"{_fmt_inr(asked.gst)} GST",
+                action_kind="edit_bill",
+                action_label="Save this bill",
+                action_payload={
+                    **_bill_meta(stored),
+                    "bill_id": asked.bill_id,
+                    "vendor_name": asked.vendor_name,
+                    "invoice_no": asked.invoice_no,
+                    "bill_fields": _bill_fields(stored.draft),
+                    "problems": [{"code": "GST_RECORD_DATE_DIFFERS", "text": reason}],
+                    # Saving says that the founder compared the dates, whichever one is right.
+                    "main_body": {"gst_record_date": filed},
+                    "choices": [
+                        {
+                            "label": f"Use {_day(asked.filed_date)}",
+                            "body": {
+                                "founder_approved": True,
+                                "invoice_date": filed,
+                                "gst_record_date": filed,
+                            },
+                        }
+                    ],
+                    "read_category": stored.result.category.value,
+                    "read_reverse_charge": stored.result.rcm_kind.value,
+                    "clean_approvable": False,
+                    "is_booked": True,
+                },
+                ca_technical_details=(
+                    f"GSTR-2B {check.return_period}: GST_RECORD_DATE_DIFFERS | Bill: "
+                    f"{asked.bill_id} | Books: {asked.books_date.isoformat()} | Filed: {filed}"
+                ),
+            )
+    return cards
+
+
+def _late_bill_cards(
+    checks: Sequence[WorkspaceGSTR2BSnapshot], *, date_asked: Collection[str]
+) -> list[FounderInboxItem]:
     cards: list[FounderInboxItem] = []
     for g2b, late in ((check, bill) for check in checks for bill in check.late_bills):
+        if late.bill_id in date_asked:
+            continue  # a bill with the wrong date only looks late
         reported_period = g2b.return_period.strip()
         bill_period = late.return_period.strip()
         period = bill_period or reported_period
@@ -433,21 +548,7 @@ def build_founder_inbox(
         draft = stored.draft
         vendor = res.vendor_name.strip() or stored.bill_id
         tax_sum = _q(res.cgst + res.sgst + res.igst)
-        common_bill_meta = {
-            "source": draft.source.value,
-            "filename": draft.filename,
-            "has_document": stored.has_document,
-            "vendor_gstin": draft.vendor_gstin,
-            "total_amount": str(_q(res.total_amount)),
-            "taxable_value": str(_q(res.taxable_value)),
-            "invoice_date": draft.invoice_date.isoformat() if draft.invoice_date else "",
-            "extractor_mode": draft.extractor_mode,
-            "safe_end_state": res.safe_end_state.value,
-            "raw_excerpt": draft.raw_excerpt,
-            "vendor_memory_id": draft.vendor_memory_id,
-            "vendor_memory_label": draft.vendor_memory_label,
-            "vendor_memory_tds_section": draft.vendor_memory_tds_section,
-        }
+        common_bill_meta = _bill_meta(stored)
         clean_ok, _clean_reason = is_clean_bill_for_bulk_approval(
             draft,
             res,
@@ -489,6 +590,51 @@ def build_founder_inbox(
                     ca_technical_details=(
                         f"Bill {stored.bill_id} ({draft.invoice_no or 'No Inv'}) | {code} | "
                         "Not in the books."
+                    ),
+                )
+            )
+            continue
+
+        unsure = [e for e in res.exceptions if e.code in UNCONFIRMED_CODES]
+        if unsure:
+            # Before every other question: their buttons save the bill with its date and number.
+            items.append(
+                FounderInboxItem(
+                    id=f"bill-{stored.bill_id}",
+                    category=FounderInboxCategory.APPROVAL,
+                    urgency=FounderInboxUrgency.HIGH,
+                    title=(
+                        _UNCONFIRMED_TITLES[unsure[0].code].format(vendor)
+                        if len(unsure) == 1
+                        else f"Check {len(unsure)} details on the bill from {vendor}"
+                    ),
+                    plain_reason=(
+                        unsure[0].narration
+                        if len(unsure) == 1
+                        else "".join(e.narration.removesuffix(COMPARE_IT) for e in unsure)
+                        + "Compare them with the bill, correct what is wrong, and save."
+                    )
+                    + (
+                        " The photo was hard to read, so check the amounts too."
+                        if "LOW_EXTRACTION_CONFIDENCE" in codes
+                        else ""
+                    ),
+                    rupee_impact=_q(res.total_amount),
+                    rupee_impact_label=f"{_fmt_inr(res.total_amount)} total",
+                    action_kind="edit_bill",
+                    action_label="Save this bill",
+                    action_payload={
+                        **common_bill_meta,
+                        "bill_id": stored.bill_id,
+                        "vendor_name": vendor,
+                        "invoice_no": draft.invoice_no,
+                        **payload_extras,
+                        "problems": [{"code": e.code, "text": e.narration} for e in unsure],
+                    },
+                    ca_technical_details=(
+                        f"Bill {stored.bill_id} ({draft.invoice_no or 'No Inv'}) | "
+                        f"{', '.join(e.code for e in unsure)} | "
+                        f"Vendor GSTIN: {draft.vendor_gstin or 'None'}"
                     ),
                 )
             )
@@ -783,6 +929,12 @@ def build_founder_inbox(
         elif "FUTURE_INVOICE_DATE" in codes:
             special_title = f"Check the date on {vendor}"
             primary_codes = frozenset({"FUTURE_INVOICE_DATE"})
+        elif (
+            "TAX_CLASSIFICATION_NEEDS_REVIEW" in codes
+            and draft.tax_classifier_reason == SELL_OR_USE_QUESTION
+        ):
+            special_title = f"What did you buy from {vendor}?"
+            primary_codes = frozenset({"TAX_CLASSIFICATION_NEEDS_REVIEW"})
 
         if special_title:
             primary_exc = next(
@@ -902,7 +1054,9 @@ def build_founder_inbox(
             title = f"{card.title} ({month_label(card_months[0])})"
             card = card.model_copy(update={"title": title})
         items.append(card)
-    items.extend(_late_bill_cards(g2b_list))
+    date_cards = _date_cards(g2b_list, ws.verified_bills)
+    items.extend(date_cards.values())
+    items.extend(_late_bill_cards(g2b_list, date_asked=date_cards))
 
     # 2b. GSTR-2B supplier typo near-match suggestions -> 1-click "Are these the same invoice?"
     near_matches = [

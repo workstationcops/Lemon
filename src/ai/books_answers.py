@@ -120,6 +120,10 @@ def _bill_fact(stored: StoredPurchaseBill, *, waiting: bool) -> ChatBill:
         booked=result.posted_to_ledger,
         waiting=waiting,
         kind=_BILL_KINDS.get(result.category, "other"),
+        description=result.description or "",
+        tax_code=result.hsn_or_sac or "",
+        is_credit_note=result.is_credit_note,
+        stopped=result.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK,
         summary=result.plain_english_summary,
         tds_note=result.tds_194c_advisory or "",
     )

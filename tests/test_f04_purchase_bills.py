@@ -380,7 +380,11 @@ class TestF04PurchaseBills(unittest.TestCase):
                 json=fake_payload,
                 request=httpx.Request("POST", "https://example.invalid"),
             )
-            with patch("httpx.Client.post", return_value=mock_resp):
+            seen = ["Shree Ganesh Packaging Works", "SGP/2627/1200 dt 13-12-2026", "Total 5250.00"]
+            with (
+                patch("httpx.Client.post", return_value=mock_resp),
+                patch("src.ingest.page_reader.read_page_lines", return_value=seen),
+            ):
                 live_draft = extract_purchase_bill(
                     file_bytes=b"\x89PNG\r\n\x1a\nimg",
                     mime_type="image/png",

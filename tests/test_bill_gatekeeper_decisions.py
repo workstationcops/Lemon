@@ -12,8 +12,10 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -61,6 +63,7 @@ from src.ai.gmail_connector import (
 )
 from src.api.main import app, set_gmail_client, set_workspace_store
 from src.db.store import WorkspaceStore
+from src.ai.bill_extractor import HALF_SUSPECTED_NOTE
 from src.engine.purchase_bills import verify_and_book_purchase_bill
 from src.schema import (
     BrandProfileUpdateRequest,
@@ -1414,6 +1417,58 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
             # The free rules see this on their own, so nothing is paid to find out.
             self.assertFalse(decision_own.used_decisions)
             self.assertEqual(decision_own.gatekeeper_cost_inr, ZERO)
+
+    def test_a_half_suspected_photo_is_read_but_never_booked_alone(self) -> None:
+        """A real chemist's bill scored 0.44 for a status word of the seller's billing software.
+
+        Lemon showed it empty and blamed a missing total. A photo it is sure about stays unread.
+        """
+        read = json.dumps(
+            {
+                "is_gst_purchase_invoice": True,
+                "document_type": "gst_purchase_invoice",
+                "buyer_gstin": BRAND_GSTIN,
+                "buyer_gstin_on_bill": True,
+                "vendor_name": "Shree Ganesh Packaging Works",
+                "vendor_gstin": "27AABCP3322K1ZI",
+                "invoice_no": "SGP/2627/1200",
+                "invoice_date": "2026-12-10",
+                "hsn_or_sac": "481910",
+                "description": "Corrugated boxes",
+                "taxable_value": 1000,
+                "cgst": 90,
+                "sgst": 90,
+                "total_amount": 1180,
+                "confidence": 0.97,
+            }
+        )
+        reply = SimpleNamespace(text=read, cost_inr=0.9)
+        for score, is_read in ((Decimal("0.44"), True), (Decimal("0.89"), True), (Decimal("0.90"), False)):
+            with self.subTest(score=score), tempfile.TemporaryDirectory() as tmp:
+                gw = self._live_gateway(tmp, {"answers": _answers(injection=score)})
+                with patch.object(gw, "read_bill_file", return_value=None), patch.object(
+                    gw, "complete_multimodal", return_value=reply
+                ) as reader:
+                    draft, decision = extract_and_screen_purchase_bill(
+                        file_bytes=b"\xff\xd8\xff\xe0 photo",
+                        mime_type="image/jpeg",
+                        filename="bill.jpg",
+                        brand_name=BRAND_NAME,
+                        brand_gstin=BRAND_GSTIN,
+                        gateway=gw,
+                        founder_chose_file=True,
+                    )
+                self.assertEqual(reader.called, is_read)
+                self.assertEqual(draft.total_amount, Decimal("1180") if is_read else ZERO)
+                self.assertIn("PROMPT_INJECTION_SUSPECTED", decision.warnings)
+                self.assertLessEqual(draft.confidence, Decimal("0.45"))
+                result = verify_and_book_purchase_bill(
+                    draft, brand_state="MH", brand_gstin=BRAND_GSTIN, today=date(2026, 12, 20)
+                )
+                self.assertNotEqual(result.safe_end_state, SafeEndState.AUTO_VERIFIED)
+                if is_read:
+                    self.assertEqual(result.safe_end_state, SafeEndState.NEEDS_REVIEW)
+                    self.assertIn(HALF_SUSPECTED_NOTE, [e.narration for e in result.exceptions])
 
     def test_extractor_offline_deterministic_and_injection_quarantine(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

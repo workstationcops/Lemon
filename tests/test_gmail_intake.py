@@ -595,16 +595,18 @@ class TestDatalabReader(IntakeCase):
         gateway: AIGateway | None = None,
         **answers: Any,
     ) -> tuple[PurchaseBillDraft, BillScreeningDecision]:
-        return extract_and_screen_purchase_bill(
-            raw_text=text,
-            file_bytes=picture(940, 1256),
-            mime_type=mime,
-            filename="scan.png" if mime == "image/png" else "bill.pdf",
-            source=PurchaseBillSource.GMAIL_SYNC,
-            brand_name=BRAND,
-            brand_gstin=GSTIN,
-            gateway=gateway or self.live_gateway(datalab, **answers),
-        )
+        seen = bill_text().splitlines()  # the picture is blank, so the free reader is stood in for
+        with patch("src.ingest.page_reader.read_page_lines", return_value=seen):
+            return extract_and_screen_purchase_bill(
+                raw_text=text,
+                file_bytes=picture(940, 1256),
+                mime_type=mime,
+                filename="scan.png" if mime == "image/png" else "bill.pdf",
+                source=PurchaseBillSource.GMAIL_SYNC,
+                brand_name=BRAND,
+                brand_gstin=GSTIN,
+                gateway=gateway or self.live_gateway(datalab, **answers),
+            )
 
     def ledger(self) -> list[tuple[str, Decimal]]:
         rows = [json.loads(line) for line in (self.folder / "cost.jsonl").read_text().splitlines()]
@@ -641,6 +643,42 @@ class TestDatalabReader(IntakeCase):
         # The address in the answer is never followed, so the key cannot leak to it.
         self.assertEqual({r.url.host for r in datalab.requests}, {"www.datalab.to"})
         self.assertEqual(datalab.requests[-1].method, "DELETE")
+
+    def test_a_number_the_free_reader_does_not_see_is_settled_by_gemini_or_asked(self) -> None:
+        misread = bill_text(number="SGP/2627/997"), bill_fields(invoice_no="SGP/2627/997")
+        for gemini_number, open_question in (
+            ("SGP/2627/997", {}),  # two against one: it stands
+            ("SGP/2627/991", {"invoice_no": "SGP/2627/991"}),
+            (None, {"invoice_no": ""}),  # Gemini did not answer
+        ):
+            answer = AIGatewayResponse(
+                text=json.dumps(bill_fields(invoice_no=gemini_number)),
+                model="gemini",
+                prompt_tokens=1,
+                output_tokens=1,
+                cost_inr=0.92,
+                latency_s=1.0,
+                offline=False,
+            )
+            asked = {"return_value": answer} if gemini_number else {"side_effect": TimeoutError()}
+            with (
+                self.subTest(gemini_number=gemini_number),
+                patch.object(AIGateway, "complete_multimodal", **asked) as gemini,
+            ):
+                draft, _ = self.read(FakeDatalab(*misread))
+                self.assertEqual(gemini.call_count, 1)
+                self.assertEqual(draft.unconfirmed, open_question)
+                self.assertEqual(draft.details_confirmed, not open_question)
+                self.assertEqual(draft.invoice_no, "SGP/2627/997")
+                cost = Decimal("0.92" if gemini_number else "0.17")
+                self.assertGreaterEqual(draft.ai_cost_inr, cost)
+
+    def test_no_ai_overrules_a_date_that_the_page_clearly_labels(self) -> None:
+        misread = bill_text(day="2026-12-11"), bill_fields(invoice_date="2026-12-11")
+        with patch.object(AIGateway, "complete_multimodal") as gemini:
+            draft, _ = self.read(FakeDatalab(*misread))
+        gemini.assert_not_called()
+        self.assertEqual(draft.unconfirmed, {"invoice_date": "14-12-2026"})
 
     def test_balanced_is_asked_only_when_fast_does_not_hold_up(self) -> None:
         for problem, fast in (

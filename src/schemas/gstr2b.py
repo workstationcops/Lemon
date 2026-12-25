@@ -24,6 +24,7 @@ __all__ = [
     "GSTR2BDocument",
     "VendorWhatsAppNudge",
     "GSTR2BMatchItem",
+    "GSTR2BDateQuestion",
     "GSTR2BNearMatchSuggestion",
     "GSTR2BNearMatchActionRequest",
     "GSTR2BReconRequest",
@@ -165,6 +166,26 @@ class GSTR2BMatchItem(BaseModel):
     gstr3b_table: str = ""
 
 
+class GSTR2BDateQuestion(BaseModel):
+    """A booked bill that the supplier filed with another date."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bill_id: str
+    vendor_name: str = ""
+    invoice_no: str = ""
+    books_date: date
+    filed_date: date
+    gst: Decimal = Field(default=Decimal("0.00"))
+
+    @property
+    def is_other_month(self) -> bool:
+        return (self.books_date.year, self.books_date.month) != (
+            self.filed_date.year,
+            self.filed_date.month,
+        )
+
+
 class GSTR2BNearMatchSuggestion(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -282,6 +303,7 @@ class GSTR2BReconResult(BaseModel):
     gstr3b_table_heads: dict[str, GSTR2BTaxHeads] = Field(default_factory=dict)
     near_match_suggestions: tuple[GSTR2BNearMatchSuggestion, ...] = ()
     dismissed_near_matches: tuple[str, ...] = ()
+    date_questions: tuple[GSTR2BDateQuestion, ...] = ()
     credit_choice_notes: tuple[str, ...] = ()
     bills_signature: str = ""
 

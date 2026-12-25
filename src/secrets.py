@@ -613,9 +613,9 @@ _WHAT_IS_SENT: tuple[str, ...] = (
     "When Lemon looks for bills in your email: the sender, subject, first words and file names of "
     "emails that may hold one, so that it can leave the others alone.",
     "Questions you type, with a summary of your books: your business name and GST number, totals "
-    "of sales, GST and bills, names of suppliers with their invoice numbers and amounts, and "
-    "numbers of orders with a refund or an open point. It has no names or addresses of your "
-    "customers.",
+    "of sales, GST and bills, names of suppliers with their invoice numbers, amounts and what was "
+    "bought, and numbers of orders with a refund or an open point. It has no names or addresses "
+    "of your customers.",
     "Unmatched bank statement lines, product names that need an HSN code, and supplier "
     "invoice details that nearly match your GST records.",
     "When Lemon uses a website for you, what you asked, your business name, state and GST number, "

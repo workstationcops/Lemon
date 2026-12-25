@@ -659,7 +659,7 @@ export function TodoInboxPage({
           ? `Saved ${booked} ${booked === 1 ? 'bill' : 'bills'}.${
               left > 0 ? ` ${left} still ${left === 1 ? 'needs' : 'need'} your check.` : ''
             }`
-          : `Booked: ${String(payload.vendor_name || 'the bill')}.`,
+          : `${payload.is_booked ? 'Saved' : 'Booked'}: ${String(payload.vendor_name || 'the bill')}.`,
         type: 'info',
         uniqueID: `bill-ok-${billId}`,
       });
@@ -762,7 +762,11 @@ export function TodoInboxPage({
           return;
         }
       }
-      const body = buildBillEditBody(item, editFields, liveFxQuote);
+      const {mainAnswer, mainBody} = billAnswers(item);
+      const body: Record<string, unknown> = {
+        ...mainBody,
+        ...buildBillEditBody(item, editFields, liveFxQuote),
+      };
       if (item.action_kind === 'fix_bill_field') {
         const missingField = String(p.missing_field || '');
         if (missingField && !isRupeeBill) {
@@ -778,7 +782,7 @@ export function TodoInboxPage({
           }
         }
       }
-      await submitBillBody(item, body, billAnswers(item).mainAnswer);
+      await submitBillBody(item, body, mainAnswer);
       return;
     }
 
@@ -859,7 +863,7 @@ export function TodoInboxPage({
     const rateLabel = isForeign ? `1 ${currency} in rupees` : 'Exchange rate to rupees';
     const answers = isBillItem
       ? billAnswers(item)
-      : {mainLabel: item.action_label, mainAnswer: '', others: []};
+      : {mainLabel: item.action_label, mainAnswer: '', mainBody: {}, others: []};
     const mainLabel =
       answers.mainAnswer && answeredTogether.length > 0
         ? `${answers.mainLabel} (${answeredTogether.length + 1} bills)`

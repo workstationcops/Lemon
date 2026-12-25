@@ -491,8 +491,8 @@ class TestC3Secrets(unittest.TestCase):
             "LEMON_DB_PATH",
             "AI_FALLBACK_API_KEY",
             "LEMON_BANKING_BASE_URL",
-            "AI_MODEL_CHAT=gemini-helium",
-            "AI_THINKING_LEVEL=XHIGH",
+            "AI_MODEL_CHAT=gemini-4-hydrogen",
+            "AI_THINKING_LEVEL=LOW",
             "LEMON_AI_MONTHLY_BUDGET_INR=1000.00",
             "LEMON_DECISIONS_BUDGET_INR=50.00",
         ):

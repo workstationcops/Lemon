@@ -293,7 +293,9 @@ def apply_vendor_memory_to_draft(
             if is_inr
             else draft.usd_amount > Decimal("0.00") and draft.fx_rate > Decimal("0.00")
         )
-        read_clearly = draft.confidence >= CONFIDENCE_AUTO_APPROVE_THRESHOLD
+        read_clearly = (
+            draft.confidence >= CONFIDENCE_AUTO_APPROVE_THRESHOLD and not draft.unconfirmed
+        )
         if has_inv and has_total and math_ok and read_clearly:
             updates["founder_approved"] = True
 
