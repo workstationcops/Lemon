@@ -17,6 +17,7 @@ import shutil
 import tempfile
 import threading
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -39,9 +40,11 @@ from src.api.routers.workspace import (
 from src.db.bills_repo import DuplicateBillError
 from src.engine.gst import format_inr
 from src.ingest import file_sorter as sorter
+from src.ingest.joined_bills import split_joined_bills
 from src.ingest.purchase_bills import infer_mime_type
 from src.schema import (
     ExternalInvoiceImportRequest,
+    GSTR2BMatchStatus,
     GSTR2BReconRequest,
     MarketplaceCSVImportRequest,
     PurchaseBillDraft,
@@ -249,9 +252,22 @@ class _Run:
 
     # --- sorting -----------------------------------------------------------------------------
 
+    def _take_apart(self, one: IntakeFile, raw: bytes) -> list[IntakeFile]:
+        """One line for each bill in a PDF that holds several. Empty for any other file."""
+        parts = []
+        for number, bill in enumerate(split_joined_bills(raw), start=1):
+            path = self.batch.folder / f"{one.id}-{number}"
+            path.write_bytes(bill.pdf_bytes)
+            parts.append(
+                IntakeFile(id=path.name, filename=bill.filename(one.filename), path=path)
+            )
+        return parts
+
     def _sort(self) -> None:
         seen: dict[str, str] = {}
-        for one in self.batch.files:
+        waiting = list(self.batch.files)
+        while waiting:
+            one = waiting.pop(0)
             one.state = "working"
             one.summary = "Looking inside…"
             raw = one.path.read_bytes()
@@ -270,6 +286,12 @@ class _Run:
             except Exception:
                 logger.exception("Could not sort an added file")
                 _finish(one, CHECK, sorter.DAMAGED_REASON)
+                continue
+            parts = self._take_apart(one, raw) if found.kind == sorter.BILL else []
+            if parts:
+                place = self.batch.files.index(one)
+                self.batch.files[place : place + 1] = parts
+                waiting = parts + waiting
                 continue
             one.sorted_as = found
             one.sheet_note = found.sheet_note
@@ -330,8 +352,15 @@ class _Run:
 
     def _read_bills(self, bills: list[IntakeFile]) -> None:
         """Read several at once, save them in groups. Digital bills first: they are free and
-        quick, and their supplier names help with the photos that come after them."""
-        bills = sorted(bills, key=lambda one: not _sorted(one).text)
+        quick, and their supplier names help with the photos that come after them. A payment
+        receipt comes last, so that the bill it belongs to is the one that is kept."""
+        bills = sorted(
+            bills,
+            key=lambda one: (
+                not _sorted(one).text,
+                _sorted(one).text.lstrip()[:7].lower() == "receipt",
+            ),
+        )
         waiting: list[_ReadBill] = []
         with ThreadPoolExecutor(max_workers=READERS_AT_ONCE) as pool:
             for job in [pool.submit(self._read_bill, one) for one in bills]:
@@ -671,6 +700,21 @@ def _rupee_signs(text: str) -> str:
     return re.sub(r"\bRs\.? ?(?=[\d-])", "₹", text)
 
 
+def _who_sent_them(recon: dict[str, Any]) -> str:
+    """The suppliers of the bills that are only in the government's file, most bills first."""
+    names: dict[str, str] = {}
+    bills: Counter[str] = Counter()
+    for item in recon.get("items") or []:
+        if item["status"] == GSTR2BMatchStatus.ONLY_IN_2B.value:
+            names[item["supplier_gstin"]] = item["supplier_name"].title() or item["supplier_gstin"]
+            bills[item["supplier_gstin"]] += 1
+    shown = [f"{names[who]} ({count})" for who, count in bills.most_common(4)]
+    others = len(bills) - len(shown)
+    if others:
+        shown.append(f"{others} other {'supplier' if others == 1 else 'suppliers'}")
+    return ", ".join(shown)
+
+
 def _gst_credit_open_points(recon: dict[str, Any]) -> str:
     """What is still open after the GST credit file was matched. Empty when all is matched."""
     codes = [str(one.get("code") or "") for one in recon.get("exceptions") or []]
@@ -690,12 +734,20 @@ def _gst_credit_open_points(recon: dict[str, Any]) -> str:
         some(codes.count("BOOK_BILL_HARD_BLOCKED"), "bill to finish", "bills to finish"),
         some(len(recon.get("date_questions") or []), "bill date to check", "bill dates to check"),
         some(codes.count("LATE_SUPPLIER_CREDIT_CONFIRM"), "older bill to confirm", "older bills to confirm"),
+        some(
+            codes.count("RCM_BILL_PENDING_APPROVAL"),
+            "bill from abroad to confirm",
+            "bills from abroad to confirm",
+        ),
     ]
     named = [point for point in points if point]
     sentences = [f"Waiting in To-Do: {', '.join(named)}."] if named else []
     missing = Decimal(str(recon.get("unbooked_only_in_2b_itc") or "0"))
     if missing > 0:
-        sentences.append(f"{format_inr(missing)} more is for bills you have not added yet.")
+        sentences.append(
+            f"{format_inr(missing)} more is for bills you have not added yet: "
+            f"{_who_sent_them(recon)}. Download them from the supplier and add them here."
+        )
     if not sentences and codes:
         sentences.append("A few entries need a check before filing.")
     return " ".join(sentences)

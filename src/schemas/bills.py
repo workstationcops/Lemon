@@ -83,11 +83,14 @@ class ReverseChargeKind(str, Enum):
 
 
 _CREDIT_NOTE_RE = re.compile(r"\bcredit\s+note\b", re.IGNORECASE)
+_REFUND_TITLE_RE = re.compile(r"\W*refund(?:\s+(?:note|receipt|invoice))?\W*", re.IGNORECASE)
 
 
 def is_credit_note_title(text: str) -> bool:
-    """True when the heading of a document says it is a credit note."""
+    """True when the heading of a document says it is a credit note or a refund."""
     lines = [line for line in (text or "").replace(" | ", "\n").splitlines() if line.strip()]
+    if lines and _REFUND_TITLE_RE.fullmatch(lines[0]):
+        return True
     return _CREDIT_NOTE_RE.search("\n".join(lines[:4])[:160]) is not None
 
 

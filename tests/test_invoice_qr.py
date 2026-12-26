@@ -184,6 +184,17 @@ class TestComparing(unittest.TestCase):
                 self.assertEqual(getattr(found, detail), getattr(self.draft(), detail))
                 self.assertEqual((found.unconfirmed, found.qr_corrected), ({detail: shown}, {}))
 
+    def test_a_bill_registered_a_day_before_it_was_printed(self) -> None:
+        """The GST portal goes by the registered day, so Lemon does too."""
+        found = self.compared(self.draft(), signed(DocDt="13/12/2026"))
+        self.assertEqual((found.invoice_date, found.unconfirmed), (date(2026, 12, 13), {}))
+        self.assertEqual(found.qr_corrected, {"invoice_date": "14-12-2026"})
+        for changed in ({"TotInvVal": 8500}, {"DocNo": "SGP/2627/12"}, {"SellerGstin": STRANGER}):
+            with self.subTest(changed):  # not surely the same bill, so the date stays open too
+                other = self.compared(self.draft(), signed(DocDt="13/12/2026", **changed))
+                self.assertEqual(other.invoice_date, date(2026, 12, 14))
+                self.assertIn("invoice_date", other.unconfirmed)
+
     def test_what_was_not_read_comes_from_the_code(self) -> None:
         nothing = self.draft(invoice_no="", invoice_date=None, vendor_gstin="27AABCP33")
         found = self.compared(nothing, lines=[])

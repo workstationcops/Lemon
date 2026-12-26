@@ -24,6 +24,7 @@ from src.ingest.document_screen import (
 )
 from src.ingest.excel_xlsx import ExcelParseError, spreadsheet_bytes_to_csv
 from src.ingest.external_invoices_csv import _recognize_invoice_header
+from src.ingest.gstr2b_excel import gstr2b_workbook_to_json, is_gstr2b_workbook
 from src.ingest.purchase_bills import MAX_UPLOAD_BYTES, inspect_pdf_bytes
 from src.ingest.razorpay_csv import RAZORPAY_KNOWN_COLUMNS, RAZORPAY_REQUIRED
 from src.ingest.sales_files import SalesFileError, read_csv_rows
@@ -61,8 +62,8 @@ OWN_SALES_REASON = (
     "Your own sales invoice. Sales are already counted from your store and marketplace files."
 )
 GSTR2B_EXCEL_REASON = (
-    'This is the Excel copy of GSTR-2B. On the GST portal choose "Download GSTR-2B JSON" '
-    "and add that file."
+    "This looks like GSTR-2B, but not as the GST portal makes it. Download it from the portal "
+    "again, as Excel or JSON, and add that file."
 )
 STATEMENT_PDF_REASON = (
     "This is a statement as a PDF. Download it from your bank as Excel or CSV and add that file."
@@ -132,6 +133,11 @@ def sort_file(
         return SortedFile(UNKNOWN, CHECK, "Unzip it first, then drop the folder here.")
 
     is_workbook = raw.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0"))
+    if is_workbook and is_gstr2b_workbook(raw):
+        try:
+            return SortedFile(GSTR2B, ADD, text=gstr2b_workbook_to_json(raw))
+        except ExcelParseError as exc:
+            return SortedFile(GSTR2B, CHECK, str(exc))
     if is_workbook or low.endswith((".xls", ".xlsx")):
         try:
             sheet = spreadsheet_bytes_to_csv(raw)
@@ -452,7 +458,7 @@ def _guesses(keys: set[str], name: str, text: str) -> list[tuple[str, str]]:
 
 
 def _is_gstr2b_sheet(name: str, text: str) -> bool:
-    """The Excel copy of GSTR-2B has a table of its own, which no reader here takes."""
+    """One sheet of GSTR-2B, or a copy made by another program. The portal's own is read before."""
     head = text[:3000].lower()
     return bool(re.search(r"gstr-?\s?2b", f"{name.lower()} {head}")) and bool(
         re.search(r"itc|supplier", head)

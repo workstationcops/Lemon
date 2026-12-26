@@ -5,7 +5,7 @@ import base64
 import binascii
 import hashlib
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
@@ -32,6 +32,7 @@ from src.ai.bill_extractor import (
 from src.ai.fx_rates import FxRateQuote, lookup_usd_inr_rate
 from src.ai.gateway import AIGateway
 from src.ai.gmail_connector import FetchedGmailAttachment
+from src.db.bills_repo import DuplicateBillError
 from src.engine.gst import format_inr
 from src.engine.purchase_bills import (
     reconcile_purchase_bill_batch,
@@ -39,6 +40,7 @@ from src.engine.purchase_bills import (
 )
 from src.engine.vendor_memory import apply_vendor_memory_to_draft
 from src.ingest.document_gate import holds_no_bill, is_email_decoration, was_not_read
+from src.ingest.joined_bills import split_joined_bills
 from src.ingest.purchase_bills import (
     ALLOWED_UPLOAD_EXTS,
     ALLOWED_UPLOAD_MIMES,
@@ -532,6 +534,12 @@ async def upload_purchase_bill_endpoint(
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         return _bill_upload_error("Uploaded file exceeds 10 MB maximum size.")
 
+    joined = split_joined_bills(raw_bytes) if mime_type == "application/pdf" else []
+    if joined:
+        return _bill_upload_error(
+            f"This PDF holds {len(joined)} bills. Add it with Add files: Lemon then takes it apart."
+        )
+
     store = get_workspace_store() if save_to_workspace else None
     profile = store.get_brand_profile() if store is not None else None
     resolved_brand_gstin = brand_gstin.strip() or (profile.brand_gstin if profile else "")
@@ -841,6 +849,21 @@ def gmail_disconnect_endpoint(connected_account_id: str) -> JSONResponse:
             detail=f"Disconnected Gmail account {resp.connected_account_id}.",
         )
     return _safe_response(resp)
+
+
+def _taken_apart(att: FetchedGmailAttachment) -> list[FetchedGmailAttachment]:
+    """An emailed PDF with several bills in it becomes one attachment for each bill."""
+    if att.mime_type != "application/pdf":
+        return [att]
+    return [
+        replace(
+            att,
+            gmail_attachment_id=f"{att.gmail_attachment_id}#{number}",
+            filename=bill.filename(att.filename),
+            file_bytes=bill.pdf_bytes,
+        )
+        for number, bill in enumerate(split_joined_bills(att.file_bytes), start=1)
+    ] or [att]
 
 
 def _run_gmail_sync(
@@ -1192,6 +1215,7 @@ def _run_gmail_sync(
         filtered_out_count += 1
         _add_item(left_out_file, "skipped_filtered", f"{why}.")
 
+    attachments = [part for one in attachments for part in _taken_apart(one)]
     msgs_with_invoice_pdf = {
         a.gmail_message_id
         for a in attachments
@@ -1463,9 +1487,13 @@ def _run_gmail_sync(
         )
         if payload.save_to_workspace:
             # The saved answer counts: it knows your choices in Setup and your suppliers.
-            result, _ = store.save_purchase_bill(
-                draft, booking_date=booking_dt, actor=connector_actor
-            )
+            try:
+                result, _ = store.save_purchase_bill(
+                    draft, booking_date=booking_dt, actor=connector_actor
+                )
+            except DuplicateBillError as exc:
+                _already_saved(att, exc.bill_id, draft)
+                continue
         else:
             result = verify_and_book_purchase_bill(
                 draft,

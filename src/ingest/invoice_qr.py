@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 
 ZERO = Decimal("0.00")
 ONE = Decimal("1.00")
+DAYS_APART = 3
 _DOTS_PER_INCH = (200, 300)  # a small code on a clean page needs the finer picture
 
 
@@ -128,7 +129,8 @@ def check_with_code(
     """Compare a reading with the code on the same bill, and put right what was misread.
 
     A detail that differs is taken from the code when nothing was read, or when the page shows it
-    too. Otherwise the page and the code say different things, and the detail stays open.
+    too. So is a date a few days off, when the number, the total and the supplier are the same.
+    Otherwise the page and the code say different things, and the detail stays open.
     """
     code = _code_of(draft, [one for one in codes if is_valid_gstin(one.supplier_gstin)])
     if code is None or draft.tampered or draft.usd_amount > ZERO:
@@ -136,13 +138,25 @@ def check_with_code(
     read: Mapping[str, Any] = {detail: getattr(draft, detail) for detail in code.details}
     updates: dict[str, Any] = {}
     unconfirmed = dict(draft.unconfirmed)
+    is_this_bill = all(
+        _is_same(detail, read[detail], code.details[detail])
+        for detail in (INVOICE_NO, TOTAL, VENDOR_GSTIN)
+    )
     for detail, coded in code.details.items():
         if _is_same(detail, read[detail], coded):
             continue
         says_nothing = not read[detail] or (
             detail == VENDOR_GSTIN and not is_valid_gstin(read[detail])
         )
-        if says_nothing or second_look.is_on_page(detail, coded, page_lines()):
+        # Some suppliers print the day after the one they registered. The GST portal goes by
+        # the registered day, also for the month of the credit.
+        is_near = (
+            detail == INVOICE_DATE
+            and is_this_bill
+            and bool(read[detail])
+            and abs((read[detail] - coded).days) <= DAYS_APART
+        )
+        if says_nothing or is_near or second_look.is_on_page(detail, coded, page_lines()):
             updates[detail] = coded
         else:
             unconfirmed[detail] = _shown(coded)

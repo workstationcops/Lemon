@@ -43,6 +43,8 @@ src/
 │                              # (file_sorter.py: what a file is, from its contents; document_screen.py: whose bill it is)
 │                              # (document_gate.py: free checks on every email and file, before the download and before AI)
 │                              # (bill_layout.py: digital bills read by where the words stand; trusted only when proven)
+│                              # (joined_bills.py: one PDF with several bills, taken apart into one PDF for each)
+│                              # (gstr2b_excel.py: the portal's Excel copy of GSTR-2B, checked against its own sums)
 │                              # (page_reader.py: free reader for photos, on this computer; second_look.py: what it confirms)
 │                              # (invoice_qr.py: the e-invoice QR code as an exact second reader; its signature is not checked)
 └── export/                    # GSTN JSON (gstn_gstr1.py, gstn_gstr3b.py), Tally and CA packs, TDS register
@@ -55,6 +57,7 @@ checks/
 ├── made_up_month.py           # An invented brand's month with hand-worked answers: messy folder, 18 emails
 ├── made_up_bills.py, bill_pages.py   # 1,000 invented bills in 17 invoice designs, each with its right answer
 ├── live_scan_trial.py         # Paid, only on request: the real photo reader on blurred made-up bills, hard stop in rupees
+├── real_month_papers.py       # Invented papers laid out like real ones: joined PDFs, receipts, GSTR-2B in Excel
 ├── recheck_saved_bills.py     # Today's rules for bills an older Lemon saved (says first, changes with --apply)
 ├── screen_check.py            # Every page in a real browser: cut-off text, covered buttons, repeated month
 ├── fixed_day.py               # `today_is(day)`: tests with dated books run on a fixed day

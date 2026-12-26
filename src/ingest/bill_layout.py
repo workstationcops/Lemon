@@ -11,7 +11,7 @@ from __future__ import annotations
 import io
 import re
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from itertools import islice
@@ -24,6 +24,8 @@ from src.schemas.bills import STANDARD_GST_SLABS_PCT, is_credit_note_title
 
 ZERO = Decimal("0.00")
 PAISA = Decimal("0.01")
+A_FEW_PAISE = Decimal("0.10")
+HALF_A_RUPEE = Decimal("0.50")
 MAX_PAGES = 10
 FIRST_GST_DAY = date(2017, 7, 1)
 LAST_DAY = date(2100, 12, 31)
@@ -93,17 +95,44 @@ class PrintedBill:
 # --- words to cells ------------------------------------------------------------------------------
 
 
+def without_dot_leaders(page: Any) -> Any:
+    """The page without the rows of dots between a label and its value.
+
+    Some bills print the dots across the whole line and the words on top of them. The words then
+    come out as ".In..v.o..ic..e". Three dots in a row are kept: people type those.
+    """
+    lines: dict[int, list[dict[str, Any]]] = {}
+    for char in page.chars:
+        if char["text"] == ".":
+            lines.setdefault(round(char["bottom"]), []).append(char)
+    leaders: set[int] = set()
+    for dots in lines.values():
+        run: list[dict[str, Any]] = []
+        for dot in [*sorted(dots, key=lambda one: one["x0"]), None]:
+            if run and (dot is None or dot["x0"] - run[-1]["x0"] > run[-1]["size"] * 6 / 10):
+                if len(run) > 4:
+                    leaders.update(id(one) for one in run)
+                run = []
+            if dot is not None:
+                run.append(dot)
+    return page.filter(lambda one: id(one) not in leaders) if leaders else page
+
+
 def pdf_rows(pdf_bytes: bytes) -> list[Row]:
     """The cells of every line, from top to bottom. Empty for a scan or a damaged file."""
     rows: list[Row] = []
     try:
         with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
             for page in pdf.pages[:MAX_PAGES]:
-                words = page.extract_words(extra_attrs=["size"])
-                rows += _rows(words, start=len(rows))
+                rows += page_rows(page, start=len(rows))
     except Exception:  # a broken PDF can fail anywhere inside the library; the caller has its text
         return []
     return rows
+
+
+def page_rows(page: Any, *, start: int) -> list[Row]:
+    words = without_dot_leaders(page).extract_words(extra_attrs=["size"])
+    return _rows(words, start=start)
 
 
 def _unwrap(lines: list[list[dict[str, Any]]]) -> list[list[dict[str, Any]]]:
@@ -185,8 +214,8 @@ _DATE_FORMATS = (
 
 _BUYER_RE = re.compile(
     r"^(?:bill(?:ed|ing)?\s*(?:to|address)|invoice\s*to|invoiced\s*to|sold[\s-]*to|"
-    r"ship(?:ped|ping)?[\s-]*(?:to|address)|buyer|customer|consignee|recipient|client|company\b|"
-    r"to\s*,?$|m/?s\b)",
+    r"ship(?:ped|ping)?[\s-]*(?:to|address)|account\s+billed|buyer|customer|consignee|recipient|client|company\b|"
+    r"to\s*,?$|m/?s\b|(?:[a-z]+\s+){0,2}\(\s*(?:receiver|recipient|buyer|customer)\s*\))",
     re.IGNORECASE,
 )
 _SELLER_RE = re.compile(
@@ -205,7 +234,8 @@ _BARE_NUMBER_RE = re.compile(r"^(?:#|no\.?)\s*[:.]?\s*(?=$|\S*\d)", re.IGNORECAS
 _NUMBER_RE = re.compile(r"^[A-Z0-9][A-Z0-9/_.\-]{0,24}$", re.IGNORECASE)
 _DATE_LABEL_RE = re.compile(
     r"^(?P<what>(?:tax\s+)?(?:invoice|bill|document|doc|receipt|credit\s*note|credit|return|issue|"
-    r"folio)\s+)?(?:date|dated)\b(?P<issue>\s+of\s+issue)?\.?\s*[:.\-]*\s*",
+    r"folio)\s+)?(?:date|dated)\b(?P<issue>\s+of\s+issue)?\.?\s*[:.\-]*\s*"
+    r"|^(?P<made>(?:invoice|bill)\s+(?:created|issued|raised|generated))\b(?:\s+on)?\s*[:.\-]*\s*",
     re.IGNORECASE,
 )
 _OTHER_NUMBER_RE = re.compile(
@@ -228,10 +258,20 @@ _AMOUNT_RE = re.compile(rf"^(?:{_SIGN}\s+)?amount(?:\s+{_SIGN})?$", re.IGNORECAS
 _BEFORE_TAX_RE = re.compile(
     r"^(?:sub[\s-]*total|(?:tot(?:al)?\.?\s+)?(?:taxable|tax'ble|assessable)(?:\s+(?:value|am(?:oun)?t))?|"
     r"net\s+value|"
-    r"basic\s+(?:value|amount)|total\s+before\s+tax)\b",
+    r"basic\s+(?:value|amount)|(?:total|amount)\s+before\s+tax)\b",
     re.IGNORECASE,
 )
 _ROUND_RE = re.compile(r"\b(?:round(?:ed|ing)?(?:\s*-?\s*off)?|adjustment)\b", re.IGNORECASE)
+_CREDITED_RE = re.compile(r"^(?:credited|refunded)\s+(?=(?:sub[\s-]*)?total\b)", re.IGNORECASE)
+_LESS_RE = re.compile(
+    r"(?<![a-z])(?:discounts?|coupons?|promo(?:tion)?|rebate|savings|offer|less|off)(?![a-z])",
+    re.IGNORECASE,
+)
+# Taken off what is paid now, but not off the price.
+_PAID_ALREADY_RE = re.compile(
+    r"\b(?:tds|tcs|tax|advance|deposit|paid|retention|balance|credit)\b", re.IGNORECASE
+)
+_PERCENT_HEAD_RE = re.compile(r"%|\brate\b", re.IGNORECASE)
 _HEADS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("cgst", re.compile(r"\bcgst\d*(?:\.\d+)?\b|\bcentral\s+(?:gst|tax)\b", re.IGNORECASE)),
     ("sgst", re.compile(r"\b(?:sgst|utgst)\d*(?:\.\d+)?\b|\bstate\s+(?:gst|tax)\b", re.IGNORECASE)),
@@ -258,9 +298,25 @@ _TITLE_RE = re.compile(
 _NOT_A_NAME_RE = re.compile(
     r"@|www\.|https?:|\b(?:gstin|gst\s*(?:no|registration)|pan|cin|phone|mobile|email|e-mail|"
     r"address|state|place\s+of\s+supply|date|dated|plot|floor|road|street|nagar|marg|estate|"
-    r"sector|building|tower|shop\s+(?:no\.?\s*)?\d|unit\s+\d|near|opp|payment|status|account|"
-    r"terms|order|original\s+for|registered\s+office|page)\b|\b[1-9]\d{5}\b|:",
+    r"sector|building|bldg|tower|s\.?r\.?\s*no|shop\s+(?:no\.?\s*)?\d|unit\s+\d|near|opp|payment|status|account|"
+    r"terms|order|formerly|original\s+for|registered\s+office|page)\b|\b[1-9]\d{5}\b|:",
     re.IGNORECASE,
+)
+_TITLE_FOR_RE = re.compile(
+    r"^\W*(?:(?:tax|gst)\s+)?(?:invoice|bill|receipt|statement)\s+(?:for|to|of)\b", re.IGNORECASE
+)
+_OTHER_FIRM_RE = re.compile(  # "Authorised dealer of Bright Paints Ltd"
+    r"\b(?:dealers?|distributors?|stockists?|agents?|franchisee?|authori[sz]ed|partners?|powered|"
+    r"member|division|unit)\b",
+    re.IGNORECASE,
+)
+_COLUMN_RE = re.compile(
+    r"^(?:(?:item|service|product|goods)\s+)?(?:descriptions?|particulars|items?|details|qty|quantity|"
+    r"rate|amount|hsn|sac|code|unit|uom|price)(?:\s*[/(&].*|\s+(?:code|of\s+.*))?$",
+    re.IGNORECASE,
+)
+_LEGAL_NAME_RE = re.compile(
+    r"\b(?:ltd|limited|llp|inc|llc|gmbh|corp|corporation|plc|b\.?v)\b", re.IGNORECASE
 )
 _FIRM_RE = re.compile(
     r"\b(?:ltd|limited|llp|inc|llc|gmbh|corp|corporation|company|co|associates|enterprises?|"
@@ -317,9 +373,19 @@ def _strip(heads: Row, cells: Row) -> list[Priced]:
     return found
 
 
+def _with_words_below(rows: Sequence[Row], label: str, x0: float) -> str:
+    """A narrow column prints "(+)" beside the amount, and "CGST @" and "9%" on the lines below."""
+    for row in rows:
+        if any(_MONEY_RE.match(cell.text) for cell in row):
+            break
+        label = " ".join([label, *(cell.text for cell in row if abs(cell.x0 - x0) <= 2)])
+    return label
+
+
 def _priced(rows: Sequence[Row]) -> list[Priced]:
     found: list[Priced] = []
     for number, cells in enumerate(rows):
+        starts = {cell.text.strip(" :"): cell.x0 for cell in reversed(cells)}
         strip = _strip(rows[number - 1], cells) if number else []
         if strip:
             found += strip
@@ -344,6 +410,8 @@ def _priced(rows: Sequence[Row]) -> list[Priced]:
             else:
                 groups[-1][2].append(amount)
         for name, earlier, amounts in groups:
+            if name in starts and not any(letter.isalpha() for letter in name):
+                name = _with_words_below(rows[number + 1 : number + 5], name, starts[name])
             for place, amount in enumerate(amounts):
                 found.append(Priced(name, amount, place, len(amounts), earlier, cells[0].row))
     return found
@@ -451,6 +519,22 @@ def _bill_number(page: _Page, *, is_credit_note: bool) -> tuple[str, str, bool]:
     return (numbers[0] if numbers else ""), against, is_sure and bool(numbers)
 
 
+def bill_number_on(rows: Sequence[Row]) -> str:
+    """The number of the bill on one page, or "" when the page prints none.
+
+    The number of a payment receipt does not count: a receipt can be stapled to its bill.
+    """
+    page = _Page(rows, own_name="", own_gstin="")
+    number, _, _ = _bill_number(page, is_credit_note=_is_credit_note(page))
+    for cell in page.cells:
+        label = _NUMBER_LABEL_RE.match(cell.text)
+        if label is None or label["what"].lower() in {"receipt", "voucher"}:
+            continue
+        if number in islice(page.beside_or_below(cell, cell.text[label.end() :].strip(" :,;")), 6):
+            return number
+    return ""
+
+
 def _is_bill_number(value: str) -> bool:
     return (
         bool(_NUMBER_RE.match(value))
@@ -466,7 +550,8 @@ def _bill_date(page: _Page) -> date | None:
     for cell in page.cells:
         label = _DATE_LABEL_RE.match(cell.text)
         rest = cell.text[label.end() :] if label else ""
-        strength = 2 if label and (label["what"] or label["issue"]) else 1
+        is_strong = label and (label["what"] or label["issue"] or label["made"])
+        strength = 2 if is_strong else 1
         if label is None:
             # "Invoice No: 12 Date: 01/02/2026" in one cell
             inside = re.search(r"\b(?:invoice|bill)?\s*date\s*[:.]\s*(.+)$", cell.text, re.IGNORECASE)
@@ -519,12 +604,24 @@ def _other_buyer(page: _Page) -> str:
     return billed.pop() if len(billed) == 1 else ""
 
 
+def _is_company(text: str) -> bool:
+    return bool(_LEGAL_NAME_RE.search(text)) and not _OTHER_FIRM_RE.search(text)
+
+
+def _is_label(page: _Page, cell: Cell) -> bool:
+    """True for "TDS/TAN" in "TDS/TAN  : ABCD01234E": its value starts with the colon."""
+    right = [one for one in page.rows[page._place(cell)] if one.x0 > cell.x0]
+    return bool(right) and right[0].text.startswith(":")
+
+
 def _looks_like_name(page: _Page, text: str) -> bool:
     return (
         sum(letter.isalpha() for letter in text) >= 3
         and len(text) <= 80
         and not page.is_own(text)
         and not _TITLE_RE.match(text)
+        and not _TITLE_FOR_RE.match(text)
+        and not _COLUMN_RE.match(text)
         and not _NOT_A_NAME_RE.search(text)
         and not _BUYER_RE.match(text)
         and not _NUMBER_LABEL_RE.match(text)
@@ -558,9 +655,15 @@ def _seller(page: _Page, gst_number: str) -> tuple[str, bool]:
                     told = told or (value if is_outright else "")
                     break
     top = [cell for row in page.rows[: max(8, len(page.rows) // 3)] for cell in row]
-    named = [
-        cell for cell in top if _looks_like_name(page, cell.text) and not page.is_under_buyer(cell)
-    ]
+
+    def may_be_seller(cell: Cell) -> bool:
+        return (
+            _looks_like_name(page, cell.text)
+            and not page.is_under_buyer(cell)
+            and not _is_label(page, cell)
+        )
+
+    named = [cell for cell in top if may_be_seller(cell)]
     is_heading = False
     if named:
         largest = max(cell.size for cell in named)
@@ -568,10 +671,20 @@ def _seller(page: _Page, gst_number: str) -> tuple[str, bool]:
         votes.append((heads[0].text, heads[0]))
         usual = sorted(cell.size for cell in page.cells)[len(page.cells) // 2]
         is_heading = len(heads) == 1 and 10 * largest >= 12 * usual
+    firms = [cell for cell in named if _is_company(cell.text)]
     if gst_number:
         for cell in page.cells:
             if gst_number not in cell.text.upper():
                 continue
+            # The seller's block can stand anywhere: name, address, then the GST number.
+            firms += [
+                one
+                for one in page.cells
+                if 0 < cell.row - one.row <= 8
+                and abs(one.x0 - cell.x0) <= 12
+                and _is_company(one.text)
+                and may_be_seller(one)
+            ]
             above = [
                 one
                 for one in named
@@ -582,9 +695,32 @@ def _seller(page: _Page, gst_number: str) -> tuple[str, bool]:
     for name, _ in votes:
         if len({(place.row, place.x0) for other, place in votes if same(name, other)}) > 1:
             return name, True
-    if told or not votes:
-        return told, bool(told)
+    if told:
+        return told, True
+    is_firm = bool(votes) and bool(_FIRM_RE.search(votes[0][0]))
+    if not is_firm and firms and all(same(firms[0].text, one.text) for one in firms):
+        return firms[0].text, True  # the only company named there that is not this one
+    if not votes:
+        return "", False
     return votes[0][0], bool(_FIRM_RE.search(votes[0][0])) or is_heading
+
+
+def with_letterhead(seen: PrintedBill, pieces: Sequence[str], *, own_name: str) -> PrintedBill:
+    """The same bill with the supplier named in the picture at its top, when that is one company."""
+    rows = [[Cell(piece.strip(), 0, 0, number, 1)] for number, piece in enumerate(pieces)]
+    if not rows:
+        return seen
+    page = _Page(rows, own_name=own_name, own_gstin="")
+    names = {
+        cell.text
+        for cell in page.cells
+        if _is_company(cell.text) and _looks_like_name(page, cell.text)
+    }
+    if len(names) != 1:
+        return seen
+    return replace(
+        seen, vendor_name=names.pop(), doubts=tuple(one for one in seen.doubts if one != "supplier")
+    )
 
 
 def _what_was_bought(page: _Page) -> tuple[str, str]:
@@ -660,8 +796,8 @@ class _Sum:
     adds_up: bool = False
 
 
-def _printed_total(priced: Sequence[Priced]) -> tuple[Amount | None, bool]:
-    """The total to pay, and whether every place that prints it says the same."""
+def _printed_total(priced: Sequence[Priced]) -> tuple[Amount | None, set[Decimal]]:
+    """The total to pay, and the other amounts that are printed as a total."""
 
     def values(pattern: re.Pattern[str]) -> list[Amount]:
         return [
@@ -678,36 +814,139 @@ def _printed_total(priced: Sequence[Priced]) -> tuple[Amount | None, bool]:
         found = values(pattern)
         if found:
             last = found[-1]
-            return last, all(abs(one.value - last.value) < 1 for one in found)
+            return last, {one.value for one in found if abs(one.value - last.value) >= 1}
     # A table can end in a line of totals: the last one is what has to be paid.
     ends = [one for one in priced if _TOTAL_RE.match(one.label) and one.place == one.of - 1]
-    return (ends[-1].amount, True) if ends else (None, False)
+    return (ends[-1].amount, set()) if ends else (None, set())
 
 
-def _taxes(priced: Sequence[Priced]) -> dict[str, list[tuple[Decimal, Decimal | None]]]:
-    """The GST lines under each head: (amount, printed percent)."""
-    found: dict[str, list[tuple[Decimal, Decimal | None]]] = {"cgst": [], "sgst": [], "igst": []}
+_TaxLine = tuple[Decimal, Decimal | None]  # the amount, and the printed percent
+_Taxes = dict[str, list[_TaxLine]]
+
+
+def _tax_readings(page: _Page, priced: Sequence[Priced]) -> list[_Taxes]:
+    """The ways to read the GST lines. The one that adds up to the printed total is right."""
+    found: _Taxes = {"cgst": [], "sgst": [], "igst": []}
+    once: _Taxes = {"cgst": [], "sgst": [], "igst": []}
+    seen: set[tuple[str, Decimal]] = set()
     for one in priced:
         if one.place > 0 or one.amount.value <= ZERO:
             continue
         for head, pattern in _HEADS:
             if pattern.search(one.label):
                 rate = _RATE_RE.search(one.label) or _RATE_RE.search(one.before[-8:])
-                found[head].append((one.amount.value, Decimal(rate[1]) if rate else None))
+                line = (one.amount.value, Decimal(rate[1]) if rate else None)
+                found[head].append(line)
+                if (one.label, one.amount.value) not in seen:
+                    once[head].append(line)
+                seen.add((one.label, one.amount.value))
+    readings = [found]
+    if once != found:
+        readings.append(once)  # a second page can print the same sums again
+    table = _tax_table(page)
+    if any(table.values()):
+        readings.append(table)
+    return readings
+
+
+def _tax_table(page: _Page) -> _Taxes:
+    """GST printed in columns: "CGST %", "CGST Amt", "SGST %", "SGST Amt" over a line of figures."""
+    found: _Taxes = {"cgst": [], "sgst": [], "igst": []}
+    for place, heads in enumerate(page.rows):
+        columns = {
+            number: (head, bool(_PERCENT_HEAD_RE.search(cell.text)))
+            for number, cell in enumerate(heads)
+            for head, pattern in _HEADS
+            if pattern.search(cell.text) and not re.search(r"\d", cell.text)
+        }
+        if len(heads) < 3 or all(is_rate for _, is_rate in columns.values()):
+            continue
+        figures = 0  # how many amounts the lines of this table hold
+        for row in page.rows[place + 1 :]:
+            on_line = sum(1 for cell in row if _MONEY_RE.match(cell.text))
+            if not on_line:
+                continue  # words that go on from the line above
+            figures = figures or on_line
+            if on_line != figures:
+                break
+            amounts: dict[str, Decimal] = {}
+            rates: dict[str, Decimal] = {}
+            for cell in row:
+                middle = cell.x0 + cell.x1
+                nearest = min(
+                    range(len(heads)),
+                    key=lambda one: abs(heads[one].x0 + heads[one].x1 - middle),
+                )
+                if nearest not in columns or cell.x1 < heads[nearest].x0 or cell.x0 > heads[nearest].x1:
+                    continue
+                head, is_rate = columns[nearest]
+                money = _MONEY_RE.match(cell.text)
+                percent = re.fullmatch(r"(\d{1,2}(?:\.\d{1,3})?)\s*%?", cell.text)
+                if is_rate and percent:
+                    rates[head] = Decimal(percent[1])
+                elif money and not is_rate:
+                    amounts[head] = _amount(money).value
+            for head, value in amounts.items():
+                if value > ZERO:
+                    found[head].append((value, rates.get(head)))
     return found
 
 
 def _solve(page: _Page, *, has_gst_number: bool) -> _Sum:
     """The one set of printed amounts that adds up to the printed total."""
     priced = _priced(page.rows)
-    total, is_one_total = _printed_total(priced)
+    credited = [
+        replace(
+            one,
+            label=one.label[found.end() :],
+            amount=replace(one.amount, value=abs(one.amount.value)),
+        )
+        for one in priced
+        if (found := _CREDITED_RE.match(one.label))
+    ]
+    priced = credited or priced  # a refund repeats the bill, and then says how much came back
+    results = [
+        _sum_with(page, priced, taxes, has_gst_number=has_gst_number)
+        for taxes in _tax_readings(page, priced)
+    ]
+    right = [one for one in results if one.adds_up]
+    with_gst = [one for one in results if one.cgst or one.sgst or one.igst]
+    return (right or with_gst or results)[0]
+
+
+def _less(priced: Sequence[Priced]) -> Decimal:
+    """The discount between the last subtotal and the total, such as a coupon."""
+    after = [one for one in priced if _BEFORE_TAX_RE.match(one.label)]
+    if not after:
+        return ZERO
+    found = ZERO
+    for one in priced:
+        if one.row <= after[-1].row or one.of > 1:
+            continue
+        if _TOTAL_RE.match(one.label) or _DUE_RE.match(one.label):
+            break
+        if _ROUND_RE.search(one.label) or _PAID_ALREADY_RE.search(one.label):
+            continue
+        if _LESS_RE.search(one.label):
+            found += abs(one.amount.value)
+    return found
+
+
+def _sum_with(
+    page: _Page, priced: Sequence[Priced], taxes: _Taxes, *, has_gst_number: bool
+) -> _Sum:
+    total, other_totals = _printed_total(priced)
+    sums = {head: sum((amount for amount, _ in lines), ZERO) for head, lines in taxes.items()}
+    tax = sum(sums.values(), ZERO)
+    named = [one.amount.value for one in priced if _BEFORE_TAX_RE.match(one.label) and one.place == 0]
+    if total is None and named and tax > ZERO:
+        # Without the word "total": the amount that is the value and its GST together.
+        both = [one.amount for one in priced if one.amount.value == named[-1] + tax]
+        total = both[0] if both else None
     if total is None:
         return _Sum()
     currencies = {one.amount.currency for one in priced if one.amount.currency}
     currency = total.currency or (currencies.pop() if len(currencies) == 1 else "INR")
-    taxes = _taxes(priced)
-    sums = {head: sum((amount for amount, _ in lines), ZERO) for head, lines in taxes.items()}
-    tax = sum(sums.values(), ZERO)
     rounds = [one.amount.value for one in priced if _ROUND_RE.search(one.label)]
     is_less = any(
         _ROUND_RE.search(one.label) and "less" in f"{one.before} {one.label}".lower()
@@ -730,9 +969,12 @@ def _solve(page: _Page, *, has_gst_number: bool) -> _Sum:
         return _Sum(
             total=value, currency=sign, adds_up=len(abroad) == 1 and fits_rate and tax == ZERO
         )
-    named = [one.amount.value for one in priced if _BEFORE_TAX_RE.match(one.label) and one.place == 0]
     printed = {one.amount.value for one in priced}
     wanted = total.value - tax - round_off
+    if named and wanted not in named and named[-1] - _less(priced) == wanted:
+        named.append(wanted)
+    elif named and wanted not in named and tax and abs(named[-1] - wanted) <= A_FEW_PAISE:
+        wanted = named[-1]  # the supplier rounded each GST line, and the total separately
     result = _Sum(
         taxable=wanted, round_off=round_off, total=total.value, currency=currency,
         cgst=sums["cgst"], sgst=sums["sgst"], igst=sums["igst"],
@@ -740,6 +982,8 @@ def _solve(page: _Page, *, has_gst_number: bool) -> _Sum:
     if named and wanted not in named:
         # Say what the page says. The booking rules then stop a bill that does not add up.
         return _with(result, taxable=named[-1])
+    # "Gross amount" is the value before GST on some bills, and the total on others.
+    is_one_total = other_totals <= ({wanted} if tax else set())
     if currency != "INR":
         return _with(result, adds_up=is_one_total and tax == ZERO)
     if tax == ZERO:
@@ -747,7 +991,7 @@ def _solve(page: _Page, *, has_gst_number: bool) -> _Sum:
         speaks_of_gst = has_gst_number or bool(page.all_rates())
         items = wanted in printed
         return _with(result, adds_up=is_one_total and items and not speaks_of_gst)
-    rates_fit = _rates_fit(wanted, taxes, page)
+    rates_fit = _rates_fit(wanted, taxes, page, may_round_to_rupee=True)
     is_named = wanted in named or wanted in printed or rates_fit
     is_legal = rates_fit or (
         wanted in named and not page.all_rates() and _is_a_legal_rate(tax, wanted)
@@ -770,16 +1014,23 @@ def _is_a_legal_rate(tax: Decimal, taxable: Decimal) -> bool:
 
 
 def _rates_fit(
-    taxable: Decimal, taxes: dict[str, list[tuple[Decimal, Decimal | None]]], page: _Page
+    taxable: Decimal, taxes: _Taxes, page: _Page, *, may_round_to_rupee: bool = False
 ) -> bool:
-    """Every GST line, divided by its own rate, gives its part of the value. The parts add up."""
+    """Every GST line, divided by its own rate, gives its part of the value. The parts add up.
+
+    Some suppliers round each GST line to a whole rupee. That is only allowed for on a digital
+    bill: on a photo it would hide a misread figure.
+    """
     lines = taxes["igst"] or taxes["cgst"]
     parts = 1 if taxes["igst"] else 2
     if taxable <= ZERO or not lines:
         return False
     if all(rate for _, rate in lines):
         value = sum((amount * 100 / rate for amount, rate in lines if rate), ZERO)
-        far_off = sum((PAISA * 100 / rate for _, rate in lines if rate), PAISA)
+        steps = [HALF_A_RUPEE if may_round_to_rupee and one % 1 == 0 else PAISA for one, _ in lines]
+        far_off = sum(
+            (step * 100 / rate for step, (_, rate) in zip(steps, lines, strict=True) if rate), PAISA
+        )
         if abs(value - taxable) <= far_off:
             return True
     printed = page.all_rates()
@@ -820,7 +1071,7 @@ def gst_fits_printed_rates(text: str, taxable: Decimal, *, cgst: Decimal, igst: 
     if not rows:
         return False
     page = _Page(rows, own_name="", own_gstin="")
-    taxes = _taxes(_priced(rows))
+    taxes = _tax_readings(page, _priced(rows))[0]
     lines = taxes["igst"] if igst else taxes["cgst"]
     is_same_gst = sum((amount for amount, _ in lines), ZERO) == (igst or cgst)
     return bool(lines) and is_same_gst and _rates_fit(taxable, taxes, page)

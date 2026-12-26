@@ -33,6 +33,7 @@ from src.ingest.bill_layout import (
     gst_fits_printed_rates,
     parse_printed_date,
     read_pdf_bill,
+    with_letterhead,
 )
 from src.ingest.purchase_bills import extract_text_from_pdf_bytes
 from src.ingest.document_screen import (
@@ -1033,6 +1034,7 @@ def _with_layout(rules: PurchaseBillDraft, seen: PrintedBill, text: str) -> Purc
     the best figures found so far.
     """
     updates: dict[str, Any] = {
+        "vendor_name": seen.vendor_name[:120],  # none is better than the first words on the page
         "vendor_gstin": seen.vendor_gstin,
         "is_credit_note": seen.is_credit_note or rules.is_credit_note,
         "against_invoice_no": seen.against[:40],
@@ -1040,7 +1042,6 @@ def _with_layout(rules: PurchaseBillDraft, seen: PrintedBill, text: str) -> Purc
         "confidence": SURE_READING if seen.proven else min(rules.confidence, UNPROVEN_CONFIDENCE),
     }
     for name, value in (
-        ("vendor_name", seen.vendor_name[:120]),
         ("invoice_no", seen.invoice_no),
         ("invoice_date", seen.invoice_date),
         ("hsn_or_sac", seen.hsn_or_sac),
@@ -1953,6 +1954,10 @@ def _extract_purchase_bill_core(
         if file_bytes and mime_type == "application/pdf":
             seen = read_pdf_bill(file_bytes, own_name=brand_name, own_gstin=brand_gstin)
             if seen is not None:
+                if seen.vendor_gstin and not seen.vendor_name:
+                    seen = with_letterhead(
+                        seen, page_reader.read_letterhead(file_bytes), own_name=brand_name
+                    )
                 rules_draft = _with_layout(rules_draft, seen, clean_text)
                 if (
                     run_screening

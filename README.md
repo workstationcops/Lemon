@@ -202,7 +202,7 @@ Follow these five quiet steps at the start of every month:
 2. **Upload sales and settlement CSVs** — drop your Shopify, Shiprocket, Razorpay, Amazon,
    or Flipkart exports (plus bank statement CSVs) so Lemon matches every rupee and flags
    missing settlements or marketplace sales reports.
-3. **Upload GSTN GSTR-2B JSON** — compare portal credit with your saved bills and hold or
+3. **Upload GSTR-2B from the GST portal (Excel or JSON)** — compare portal credit with your saved bills and hold or
    reject mismatched invoices before claiming ITC.
 4. **Clear To-Do items** — review each plain-English reminder in **To-Do** until nothing
    needs attention.

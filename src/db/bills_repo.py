@@ -456,6 +456,52 @@ class BillsRepository:
 
 
 
+    def _refuse_same_bill_by_name(
+        self,
+        conn: sqlite3.Connection,
+        draft: PurchaseBillDraft,
+        *,
+        company_id: str,
+        invoice_fy: str,
+        exclude_bill_id: str,
+    ) -> None:
+        """A supplier abroad has no GST number, so its name says who it is.
+
+        They send the bill, and then a payment receipt with the same number and amount on it. The
+        receipt is not a second bill.
+        """
+
+        def name_of(one: PurchaseBillDraft) -> str:
+            return "".join(letter for letter in one.vendor_name.lower() if letter.isalnum())
+
+        def amount_of(one: PurchaseBillDraft) -> tuple[str, Decimal]:
+            """As printed. The rupee value of a foreign bill depends on the day's rate."""
+            if one.usd_amount:
+                return one.currency.strip().upper(), abs(one.usd_amount)
+            return "INR", abs(one.total_amount)
+
+        number = draft.invoice_no.strip().upper()
+        if draft.vendor_gstin.strip() or not number or "?" in number or not name_of(draft):
+            return
+        if amount_of(draft)[1] == ZERO:
+            return
+        rows = conn.execute(
+            """
+            SELECT bill_id, draft_json FROM purchase_bills
+            WHERE company_id = ? AND vendor_gstin = '' AND UPPER(TRIM(invoice_no)) = ?
+              AND invoice_fy = ? AND bill_id != ?
+            """,
+            (company_id, number, invoice_fy, exclude_bill_id),
+        ).fetchall()
+        for row in rows:
+            saved = PurchaseBillDraft.model_validate_json(str(row["draft_json"]))
+            if (
+                name_of(saved) == name_of(draft)
+                and amount_of(saved) == amount_of(draft)
+                and saved.is_credit_note == draft.is_credit_note
+            ):
+                raise DuplicateBillError(number, "", invoice_fy, str(row["bill_id"]))
+
     def save_purchase_bill(
         self,
         draft: PurchaseBillDraft,
@@ -602,6 +648,14 @@ class BillsRepository:
             exclude_bill_id=bill_id,
             total_amount=normalized_draft.total_amount,
         )
+        if existing is None:
+            self._refuse_same_bill_by_name(
+                conn,
+                normalized_draft,
+                company_id=cid,
+                invoice_fy=invoice_fy,
+                exclude_bill_id=bill_id,
+            )
 
         # Smart Vendor Memory: automatically pre-fill new bills from last month's vendor rule
         auto_approved_by_memory = False

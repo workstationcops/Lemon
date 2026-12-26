@@ -6,11 +6,13 @@ mistakes than the AI does, so what both of them saw is really on the page. See `
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
+import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import pdfplumber
@@ -27,6 +29,9 @@ _one_at_a_time = threading.Lock()  # a page takes a lot of memory for a few seco
 # the same time. So every call to it, closing included, holds this lock.
 _pdfium = threading.Lock()
 _engine: Any = None
+# PDFium writes a random mark and the time into every file it saves.
+_FILE_MARK_RE = re.compile(rb"/ID\[<[0-9A-F]{32}><[0-9A-F]{32}>\]")
+_SAVED_AT_RE = re.compile(rb"(?<=/CreationDate\(D:)\d{14}")
 
 
 def _reader() -> Any:
@@ -80,6 +85,29 @@ def pages(
         yield ImageOps.exif_transpose(photo).convert("RGB")
 
 
+def pick_pages(pdf_bytes: bytes, parts: Sequence[Sequence[int]]) -> list[bytes]:
+    """New PDFs with some of the pages of this one. The same pages always give the same bytes."""
+    import pypdfium2
+
+    found = []
+    with _pdfium:
+        document = pypdfium2.PdfDocument(pdf_bytes)
+        try:
+            for numbers in parts:
+                part = pypdfium2.PdfDocument.new()
+                part.import_pages(document, list(numbers))
+                raw = io.BytesIO()
+                part.save(raw)
+                part.close()
+                name = hashlib.md5(pdf_bytes + repr(list(numbers)).encode(), usedforsecurity=False)
+                mark = name.hexdigest().upper().encode()
+                plain = _FILE_MARK_RE.sub(b"/ID[<%b><%b>]" % (mark, mark), raw.getvalue())
+                found.append(_SAVED_AT_RE.sub(b"20000101000000", plain))
+        finally:
+            document.close()
+    return found
+
+
 def _seen(page: Any, *, is_turned: bool = False) -> list[SeenText]:
     import numpy
 
@@ -122,6 +150,17 @@ def read_page_lines(
         log.warning("The free reader could not read a page: %s", type(exc).__name__)
         return None
     return lines
+
+
+def read_letterhead(pdf_bytes: bytes) -> list[str]:
+    """What is printed on the top quarter of the first page, pictures included, piece by piece."""
+    try:
+        with _one_at_a_time:
+            page = next(pages(pdf_bytes, "application/pdf"))
+            return [one.text for one in _seen(page.crop((0, 0, page.width, page.height // 4)))]
+    except Exception as exc:  # a damaged file or a missing part must never stop a bill
+        log.warning("The free reader could not read a letterhead: %s", type(exc).__name__)
+        return []
 
 
 def works() -> bool:

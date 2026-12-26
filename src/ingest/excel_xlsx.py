@@ -466,10 +466,40 @@ def _rows_to_csv_text(rows: list[list[str]]) -> str:
     return buf.getvalue()
 
 
+def xlsx_sheet_names(raw_bytes: bytes) -> tuple[str, ...]:
+    """The names of the sheets, without reading them. Empty when this is no readable workbook."""
+    try:
+        with zipfile.ZipFile(BytesIO(raw_bytes), "r") as zf:
+            parts = [
+                _read_zip_member_bounded(zf, zf.getinfo(name), MAX_XLSX_UNCOMPRESSED_BYTES)[0]
+                for name in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels")
+            ]
+        return tuple(name for name, _, _ in _parse_workbook_sheets(*parts)[0])
+    except (zipfile.BadZipFile, KeyError, ExcelParseError, ET.ParseError):
+        return ()
+
+
 def xlsx_bytes_to_csv_text(
     raw_bytes: bytes, *, sheet_name: str | None = None
 ) -> ExcelConversionResult:
     """Convert raw Excel .xlsx bytes into clean UTF-8 CSV text using exact Decimal math."""
+    all_sheet_names, sheets = read_xlsx_sheets(raw_bytes, sheet_name=sheet_name)
+    best_name, best_rows = max(
+        sheets, key=lambda one: (_score_sheet_headers(one[1]), len(one[1]))
+    )  # max() keeps the first of two equal sheets
+    return ExcelConversionResult(
+        csv_text=_rows_to_csv_text(best_rows),
+        sheet_name=best_name,
+        sheet_names=all_sheet_names,
+        row_count=len(best_rows),
+        col_count=len(best_rows[0]) if best_rows else 0,
+    )
+
+
+def read_xlsx_sheets(
+    raw_bytes: bytes, *, sheet_name: str | None = None
+) -> tuple[tuple[str, ...], list[tuple[str, list[list[str]]]]]:
+    """The names of the visible sheets, and every sheet with rows in it: (name, rows)."""
     if not raw_bytes:
         raise ExcelParseError(
             "This Excel file is empty. Export it again and upload the new file.",
@@ -578,8 +608,8 @@ def xlsx_bytes_to_csv_text(
         else:
             target_candidates = visible_sheets
 
-        parsed_sheets: list[tuple[str, list[list[str]], int, int]] = []
-        for idx, (s_name, s_path, _) in enumerate(target_candidates):
+        parsed_sheets: list[tuple[str, list[list[str]]]] = []
+        for s_name, s_path, _ in target_candidates:
             info = infos.get(s_path)
             if info is None:
                 continue
@@ -599,27 +629,14 @@ def xlsx_bytes_to_csv_text(
                     code="CORRUPT_XLSX",
                 ) from exc
             if rows:
-                header_score = _score_sheet_headers(rows)
-                parsed_sheets.append((s_name, rows, header_score, -idx))
+                parsed_sheets.append((s_name, rows))
 
         if not parsed_sheets:
             raise ExcelParseError(
                 "All sheets in this Excel file are empty. Export the sheet with data and upload again.",
                 code="NO_DATA_SHEET",
             )
-
-        best_name, best_rows, _, _ = max(
-            parsed_sheets,
-            key=lambda item: (item[2], len(item[1]), item[3]),
-        )
-        col_count = len(best_rows[0]) if best_rows else 0
-        return ExcelConversionResult(
-            csv_text=_rows_to_csv_text(best_rows),
-            sheet_name=best_name,
-            sheet_names=all_sheet_names,
-            row_count=len(best_rows),
-            col_count=col_count,
-        )
+        return all_sheet_names, parsed_sheets
 
 
 def is_xlsx_filename(filename: str) -> bool:
