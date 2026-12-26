@@ -196,6 +196,7 @@ class BrowserTask:
     wants_window: threading.Event = field(default_factory=threading.Event)
     replies: queue.Queue[_Reply] = field(default_factory=queue.Queue)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    is_ending: bool = False  # the answer is being saved, and nobody else may end the task
 
     @property
     def is_over(self) -> bool:
@@ -228,19 +229,22 @@ class BrowserTask:
             )
 
     def finish(self, status: Literal["done", "stopped", "failed"], answer: str) -> None:
+        """End the task. The answer is saved first: a screen that sees "done" loads the chat."""
         with self.lock:
-            if self.is_over:
+            if self.is_over or self.is_ending:
                 return
-            if self.steps and self.steps[-1].status == "running":
-                self.steps.pop()
-            self.question = None
-            self.status = status
+            self.is_ending = True
             self.answer = answer.strip()
         if self.on_finish is not None:
             try:
                 self.on_finish(self.goal, self.answer, self.cost)
             except Exception as exc:  # noqa: BLE001 - the answer is on the screen all the same
                 logger.warning("The website answer was not saved: %s", type(exc).__name__)
+        with self.lock:
+            if self.steps and self.steps[-1].status == "running":
+                self.steps.pop()
+            self.question = None
+            self.status = status
 
 
 class _Worker:

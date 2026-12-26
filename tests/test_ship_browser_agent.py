@@ -17,7 +17,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from src.ai import guard
-from src.ai.browser_agent import AllowedSites, BrowserAgent, CannotStart
+from src.ai.browser_agent import AllowedSites, BrowserAgent, BrowserTask, CannotStart
 from src.ai.browser_copilot import detect_local_browsers, is_safe_action_target
 from src.ai.browser_rules import (
     changes_something,
@@ -176,6 +176,30 @@ class WhatLemonDoesTest(BrowserAgentCase):
         self.assertEqual((view.website, view.ai_cost_inr), ("shop.example.com", Decimal("0.51")))
         self.assertIn("Box A costs ₹12", gateway.prompts[1])
         self.assertEqual(self.finished[0][1], "The cheapest box costs ₹12.")
+
+    def test_the_answer_is_saved_before_the_task_says_it_is_over(self) -> None:
+        """The screen loads the chat again when it sees "done". On a slow disk it came too early."""
+        for ending in ("done", "stopped"):
+            with self.subTest(ending):
+                seen: list[str] = []
+                task = BrowserTask(
+                    goal="find a box", on_finish=lambda *_: seen.append(task.view().status)  # noqa: B023
+                )
+                task.finish(ending, " Box A. ")  # type: ignore[arg-type]
+                task.finish("failed", "Too late.")
+                self.assertEqual(seen, ["working"])
+                self.assertEqual((task.view().status, task.view().answer), (ending, "Box A."))
+
+    def test_nobody_else_ends_a_task_while_its_answer_is_saved(self) -> None:
+        saved: list[str] = []
+
+        def save(_goal: str, answer: str, _cost: Decimal) -> None:
+            saved.append(answer)
+            task.finish("stopped", "Stopped.")  # the founder presses Stop at that moment
+
+        task = BrowserTask(goal="find a box", on_finish=save)
+        task.finish("done", "Box A.")
+        self.assertEqual((saved, task.view().status), (["Box A."], "done"))
 
     def test_a_website_the_founder_did_not_name_needs_a_yes_before_it_is_read(self) -> None:
         window = FakeWindow({})
