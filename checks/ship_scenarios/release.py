@@ -245,8 +245,8 @@ def scenario_live_gsp_filing_removed_and_readme_honest() -> ScenarioOutcome:
             and "stage-or-file" not in lowered
             and "gsp_api_key" not in lowered
             and "gsp_api_secret" not in lowered
-            and "AI is off by default" in readme
-            and "consent screen" in readme
+            and "on natively every time Lemon starts" in readme
+            and "Setup" in readme
             and "Gemini" in readme
             and "Google" in readme
             and "lemon-cli.exe" in readme

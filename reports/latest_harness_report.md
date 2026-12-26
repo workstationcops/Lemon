@@ -3,7 +3,7 @@
 - **Overall Judge Verdict:** `PASS`
 - **Judge Mode:** `offline_rubric_judge`
 - **Judge Cost:** `Rs 0.0000`
-- **Summary:** Offline rubric audit verified 110 end-to-end feature scenario(s) with 0 defects (the live Gemini judge runs automatically once AI is switched on with `lemon ai on`).
+- **Summary:** Offline rubric audit verified 145 end-to-end feature scenario(s) with 0 defects (the live Gemini judge runs automatically once AI is switched on with `lemon ai on`).
 
 ## Scenarios Checked
 
@@ -117,7 +117,7 @@
 - **Detail:** Confirmed broken math/GSTIN never bypassable, other-state CGST blocked, and duplicate bills never double-posted.
 - **Numbers Verified:** `broken_posted=False, other_state_blocked_itc=50.00, dup_batch_goods_itc=50.00`
 - **Alerts Verified:**
-  - Taxable Rs 10000.00 + GST Rs 500.00 + other charges Rs 0.00 = Rs 10500.00, but the bill total is Rs 9000.00. Rs 1500.00 is unexplained. If the bill has charges without GST (insurance, TCS), enter them as other charges.
+  - Taxable Rs 10000.00 + GST Rs 500.00 + other charges Rs 0.00 = Rs 10500.00, but the bill total is Rs 9000.00. Rs 1500.00 is unexplained. Check that the total was read correctly, and that the taxable amount is the one after any discount.
 
 ### [PASS] F04-S3 — F04 API Endpoints, Disallowed File & Overflow Guards & Cockpit UI Presence
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -131,7 +131,7 @@
 
 ### [PASS] F04-S5 — Gmail Connector Read-Only Tool Allowlist, SSRF/Path Guards & Setup Steps
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified read-only Gmail allowlist blocks GMAIL_SEND_EMAIL, SSRF base_url and invalid account IDs are rejected, and missing COMPOSIO_API_KEY serves 3 clean setup steps.
+- **Detail:** Verified read-only Gmail allowlist blocks GMAIL_SEND_EMAIL, SSRF base_url and invalid account IDs are rejected, and a computer without a Composio sign-in gets 3 clean steps.
 - **Numbers Verified:** `setup_steps_count=3, write_tool_blocked=True, ssrf_blocked=True, disconnect_traversal_blocked=True`
 
 ### [PASS] F04-A2 — Sprint A2: Local CSRF Security, Bill AI Hardening, Upload Screening & Packaging
@@ -190,7 +190,7 @@
 ### [PASS] F06-A1 — Sprint A1 Period Partitioning, Vendor Uniqueness, 24-Thread Concurrency & ZIP Backup/Restore
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified PRAGMA user_version>=2, Nov/Dec GSTR-2B period isolation, 2-vendor INV-001 uniqueness, 24-thread BEGIN IMMEDIATE concurrency, and SHA-256 ZIP backup/restore.
-- **Numbers Verified:** `schema_version=9, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
+- **Numbers Verified:** `schema_version=11, dec_missing_in_2b=0, total_bills_restored=15, conc_errors=0`
 
 ### [PASS] FOUNDER-UX — Calm Founder OS Inbox, Welcome Trigger & Plain-English Intent Routing
 - **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -375,7 +375,7 @@
 ### [PASS] F13-B2 — 1-Click SHA-256 Verified Complete CA Audit Pack ZIP & Honest ROC Data Room
 - **Feature:** `F13` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Verified 1-click Complete CA Audit Pack ZIP: valid GSTR-1/3B schemas, Tally XML masters/GUIDs/Dr==Cr, balanced Trial Balance, PDF byte match, every MANIFEST SHA-256 digest and honest ROC Deadline Tracker & CA Audit Data Room positioning.
-- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=a610aa2844f82337`
+- **Numbers Verified:** `pack_http=200, files_count=16, manifest_checksums=16, original_bills_count=1, tally_vouchers=5, trial_balance_dr=146761.23, zip_sha256_prefix=8c05fd48f49f17eb`
 
 ### [PASS] F13-B3 — Frontend Reliability, Dynamic Filing Period, Company/GSTIN Switcher & Verified Backup/Restore
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -389,8 +389,8 @@
 
 ### [PASS] C3-PACKAGING-SECURITY — Lazy Frontend Bundle (<400 KB), Keyring Secrets, and Windows Desktop Packaging
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Verified lazy-split entry JS 48 KB (< 400 KB, 37 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
-- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=48199, lazy_js_chunks=37, secrets_ok=True, env_example_ok=True, packaging_ok=True`
+- **Detail:** Verified lazy-split entry JS 58 KB (< 400 KB, 50 lazy chunks), keyring/config secret roundtrip with masked status, clean .env.example, and Windows packaging artifacts.
+- **Numbers Verified:** `bundle_ok=True, entry_js_bytes=58658, lazy_js_chunks=50, secrets_ok=True, env_example_ok=True, packaging_ok=True`
 
 ### [PASS] D1-DECISIONS-GATEWAY — Calibrated Gemini Decisions Gateway: Validators, Untrusted Framing, Cache, Budget & Dual Gate
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -422,10 +422,10 @@
 - **Detail:** Verified Block 5 founder intent routing (Hinglish GST route, ambiguous clarify, zero duplicate Decisions calls), subtle browser OTP safety block on helper and action endpoints, and Block 6 GSTR-2B near-match advisory suggestions with auto_claim_allowed=False and verified ITC totals unchanged.
 - **Numbers Verified:** `founder_gst_route_ok=True, ambiguous_clarify_ok=True, chat_zero_duplicate_ok=True, browser_ask_helper_ok=True, browser_action_block_ok=True, gstr2b_reconcile_suggestion_ok=True, gstr2b_upload_suggestion_ok=True, suggestions_attached=1, verified_itc_preserved=True, mock_http_calls=5`
 
-### [PASS] AI-SWITCH-CONSENT-ON — AI stays off without consent and really calls Gemini only after consent + switch on
+### [PASS] AI-SWITCH-CONSENT-ON — Gemini and Datalab start on natively once keys are saved and respect manual off
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
-- **Detail:** Without consent the settings API returned HTTP 422 and the gateway stayed offline; with saved key + consent + on, the next gateway call hit the mock transport exactly once.
-- **Numbers Verified:** `refused_status=422, consent_required=True, offline_stayed_off=True, enabled_after_consent=True, mock_calls=1`
+- **Detail:** Without keys Lemon stayed offline; saving Gemini and Datalab keys turned both on natively immediately; manual off stopped calls; turning back on succeeded with zero extra dialog.
+- **Numbers Verified:** `no_key_offline=True, native_gemini_on=True, native_datalab_on=True, mock_calls=1, manual_off_ok=True, re_enabled=True`
 
 ### [PASS] AI-HELIUM-EXACT-COST — Gemini Helium 10k input + 5k output tokens at Rs 85/USD costs Rs 4.4625 (Rs 4.46)
 - **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -486,6 +486,11 @@
 - **Detail:** October and December show the same GST in all three files, and a return counts in the month it came back.
 - **Numbers Verified:** `102026={'return': ['360.00', '25.00', '25.00'], 'trial_balance': ['360.00', '25.00', '25.00'], 'tally': ['360.00', '25.00', '25.00']}, 122026={'return': ['-260.00', '125.00', '125.00'], 'trial_balance': ['-260.00', '125.00', '125.00'], 'tally': ['-260.00', '125.00', '125.00']}, sales_after_returns={'102026': '3410.00', '122026': '2890.00'}`
 
+### [PASS] HOME-1 — Home names the GST that waits in To-Do, and confirming the bill adds exactly that
+- **Feature:** `F10` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** Home showed GST due on 20 Jan 2027, Rs 0 to pay and Rs 596.70 waiting. Confirming the foreign bill moved the Rs 596.70 into the GST to pay.
+- **Numbers Verified:** `due_date_shown=True, waiting_gst_named=True, gst_grew_by_that_amount=True, nothing_waits_afterwards=True, supplier_part_of_held_credit=True`
+
 ### [PASS] CHAT-FACTS-TDS-FORMS — Chat states current tax rules, real GST to pay & Form 144 for non-resident TDS
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified live-rate USD RCM example, deterministic GST-to-pay amount for December 2026, current rent TDS rules, and Form 144 export for post-April-2026 non-resident TDS.
@@ -494,12 +499,92 @@
 ### [PASS] CHAT-MONTHS — Ask Lemon answers from the right month with the numbers the screens show
 - **Feature:** `F06` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Each answer names its month and matches Monthly Filing and To-Do.
-- **Numbers Verified:** `How much GST do I owe?=For December 2026 you need to pay Rs 205.00 GST., How much GST do I owe for 10/2026=For October 2026 you need to pay Rs 150.00 GST., How much GST credit do I have for December?=For December 2026 you can claim Rs 200.00 GST credit., How much did I sell in November?=For November 2026 your Shopify sales after returns are Rs 5,250.00 (includes GST)., What is my revenue this year?=From April 2026 to March 2027 your saved sales after returns are Rs 16,905.00 (includes GST)., How much did I refund last month?=For December 2026 you refunded Rs 210.00., What is waiting for me?=7 things are waiting in To-Do:, Show me my unpaid orders=2 paid orders have not reached your bank yet (October to December 2026): Rs 2,730.00., Is my December return ready to file?=Your December 2026 return is not ready yet., How much TDS do I have to pay this month?=Nothing is saved for January 2027 yet. These numbers are for December 2026., Sales from October to December=From October to December 2026 your sales after returns are Rs 16,905.00 (includes GST)., Sales this quarter=No sales are saved for January to March 2027., Refund for order #4005=Order #4005 was refunded Rs 210.00, counted in December 2026., How do I add a bill?=Press "Add bill or file" here in the chat, or open Money & Tax and press "Add bill or CSV"., screen_orders=7 of 8, screen_to_do_count=7, wrong_answers=[]`
+- **Numbers Verified:** `How much GST do I owe?=For December 2026 you need to pay Rs 205.00 GST., How much GST do I owe for 10/2026=For October 2026 you need to pay Rs 150.00 GST., How much GST credit do I have for December?=For December 2026 you can claim Rs 200.00 GST credit., How much did I sell in November?=For November 2026 your Shopify sales after returns are Rs 5,250.00 (includes GST)., What is my revenue this year?=From April 2026 to March 2027 your saved sales after returns are Rs 16,905.00 (includes GST)., How much did I refund last month?=For December 2026 you refunded Rs 210.00., What is waiting for me?=7 things are waiting in To-Do:, Show me my unpaid orders=2 paid orders have not reached your bank yet (October to December 2026): Rs 2,730.00., Is my December return ready to file?=Your December 2026 return is not ready yet., How much TDS do I have to pay this month?=Nothing is saved for January 2027 yet. These numbers are for December 2026., Sales from October to December=From October to December 2026 your sales after returns are Rs 16,905.00 (includes GST)., Sales this quarter=No sales are saved for January to March 2027., Refund for order #4005=Order #4005 was refunded Rs 210.00, counted in December 2026., How do I add a bill?=Press "Add files" on Home and drop the bill, or drop the file anywhere on the page. Lemon sees what it is and puts it in the right place., screen_orders=7 of 8, screen_to_do_count=7, wrong_answers=[]`
+
+### [PASS] FX-CHAT-1 — Foreign FX rate difference resolves in 1 click and chat fetches exact date ranges
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** A USD bill with a rate difference waited calmly with two 1-click choices, booked cleanly at the Rule 34(2) rate, and chat translated '1 Oct to 15 Nov' into exact Gmail bounds.
+- **Numbers Verified:** `surfaces_fx_rate_difference_not_hard_block=True, exposes_two_1click_rate_choices=True, rule34_choice_books_cleanly=True, chat_passes_exact_date_bounds=True, books_balanced=True`
+
+### [PASS] FX-PRINTED-1 — A printed exchange rate is compared with the real one and a currency change waits for a new rate
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** A bill printing Rs 85 a dollar was offered at the real Rs 92.54 too, booked with GST of Rs 1,315.92, and then held for a euro rate instead of reusing the dollar one.
+- **Numbers Verified:** `both_rates_offered=True, real_rate_booked=True, currency_change_held=True`
+
+### [PASS] BANK-FX-1 — Bank reconciliation matches foreign bills with AS 11 FX gain/loss and parks out-of-band debits
+- **Feature:** `F11` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Matched both a +3.2% FX loss and a -1.5% FX gain to Foreign_Exchange_Gain_Loss with a balanced Dr == Cr ledger while keeping a +9% debit safely in suspense.
+- **Numbers Verified:** `loss_and_gain_matched=True, out_of_band_left_in_suspense=True, net_fx_gain_loss_posted=True, books_balanced=True`
+
+### [PASS] GMAIL-1 — Connect Gmail: approve once, then two inboxes with one button each
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** One approval in Composio, then each inbox took one button and Google's own page. Both inboxes are listed, and the access key never reached the screen.
+- **Numbers Verified:** `approval_page_only_the_first_time=True, google_page_follows_the_approval=True, both_sign_ins_finished=True, both_inboxes_listed=True, no_key_on_any_screen=True`
+
+### [PASS] GMAIL-2 — A Gmail fetch adds only this company's bills of the month asked for
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** 30 bills were added. Two logos, a photo nobody had read, another company's bill and a November bill stayed out of the December books, each with its reason.
+- **Numbers Verified:** `all_30_bills_over_two_pages_added=True, logos_and_banners_ignored=True, unread_photo_not_saved_as_a_zero_bill=True, other_company_left_out=True, other_month_left_out=True, says_that_ai_is_off=True, books_balance=True`
+
+### [PASS] WEB-1 — Ask Lemon uses a website, and asks before it sends anything
+- **Feature:** `F07` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** The request started from Ask Lemon, waited for a yes before pressing Send enquiry, then reported the reference and kept the answer in the chat.
+- **Numbers Verified:** `ai_off_explains_itself=True, chat_recognises_a_website_request=True, asks_before_sending=True, sends_after_a_yes=True, answer_is_kept_in_the_chat=True`
+
+### [PASS] GST-RECORD-DATES-1 — A bill date that differs from the GST records is asked about once, and last year's bill with the same number stays out of it
+- **Feature:** `F05` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** One question, one answer, and the full GST credit is claimed.
+- **Numbers Verified:** `mistakes=0`
+
+### [PASS] HELPERS-INVOICE — Serum invoice charges 18% on clean paper
+- **Feature:** `F07` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** All figures match.
+- **Numbers Verified:** `taxable=847.46, cgst=76.27, sgst=76.27, grand_total=1000.00, rupee_sign=True, plain_date=True, internal_wording=False`
+
+### [PASS] HELPERS-UNKNOWN — Unknown product is blocked until its code is saved
+- **Feature:** `F07` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
+- **Detail:** All figures match.
+- **Numbers Verified:** `blocked_state=hard_integrity_block, blocked_preview=, blocked_total=0.00, names_the_product=True, own_code_gst=['76.27', '76.27']`
+
+### [PASS] HELPERS-PRICE — Discount hint and gift box GST
+- **Feature:** `F07` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** All figures match.
+- **Numbers Verified:** `price_to_pay=2549.00, rate=0.05, hint=['With this discount the price before GST falls to ₹2,427.62, so GST is 5%, not 18%. If Shopify still charges 18%, you collect ₹267.45 too much.'], box_rate=0.18, box_gst=228.66`
+
+### [PASS] HELPERS-ADS — Software GST and Meta ads TDS
+- **Feature:** `F07` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** All figures match.
+- **Numbers Verified:** `software_gst=596.70, tds=2400.00, rate=0.02, pay_by=2027-01-07, report_by=2027-01-31, form=Form 140`
+
+### [PASS] HELPERS-LAUNCH — GST papers and brand name for a new brand
+- **Feature:** `F07` | **Status:** `hard_integrity_block` | **Books Balanced:** `True`
+- **Detail:** All figures match.
+- **Numbers Verified:** `company_missing=7, proprietor_missing=5, everything_missing=0, registration_required=False, fee_per_class=9000.00, look_alikes=0`
+
+### [PASS] HELPERS-DEADLINES — Next due dates and saved product codes
+- **Feature:** `F07` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** All figures match.
+- **Numbers Verified:** `has_five_dates=True, catalogue_rate=0.18, odd_rate_usable=False`
 
 ### [PASS] F03-HSN-RATES — Official GST 2.0 HSN Rates: Nil Notebooks, Split Headings & Everyday Product Words
 - **Feature:** `F03` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Verified official GST 2.0 rates through lookup_hsn, compute_d2c_gst and match_hsn_products for notebooks, diaries, gym gear, sports goods, pet food, apparel slabs, face cream, shampoo and cotton bedsheets.
 - **Numbers Verified:** `notebook@200.00=0.00, diary@236.00=0.18, dumbbells@999.00=0.18, yoga mat@999.00=0.18, cricket bat@999.00=0.05, dog food@999.00=0.18, t-shirt@999.00=0.05, t-shirt@2999.00=0.18, face cream@499.00=0.18, shampoo@399.00=0.05, cotton bedsheet@1200.00=0.05`
+
+### [PASS] INT-GSTR2B-NEAR-MATCH — GSTR-2B 'Are these the same invoice?' links invoice number and unlocks ITC
+- **Feature:** `F05` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Confirmed near-match linked bill to GSTR-2B and unlocked Rs 1,800 ITC.
+- **Numbers Verified:** `unlocked_itc_inr=1800.00`
+
+### [PASS] INT-TDS-DASH-CHAT — TDS pre-pay threshold alert, 5-step close bar, and preview-only chat actions
+- **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Verified TDS pre-pay warning, 5-step Monthly Close bar, and safe preview-only chat cards.
+- **Numbers Verified:** `prepay_tds=400.00, close_steps=5`
+
+### [PASS] INVOICE-QR-1 — The e-invoice QR code puts a misread date right, and a total that differs from it is asked about
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Used the code where the page agrees, asked where it does not, ignored a payment code.
+- **Numbers Verified:** `mistakes=0`
 
 ### [PASS] MKT-GST-LINES-MONTHS-MERGE — Marketplace rows -> GST lines by month, real invoices, problems, merge & delete
 - **Feature:** `F12` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -510,6 +595,26 @@
 - **Feature:** `F09` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** December is answered and exported; November is refused plainly.
 - **Numbers Verified:** `gst_first_line=No sales are saved for January 2027 yet. The GST you pay in January is for December 2026., gst_period=122026, gst_to_pay=596.70, tally_vouchers=3, tally_dates=['20261210', '20261231'], zoho_numbers=['SHP-USD-122026'], match_status=auto_verified, match_rows=1, november={'tally_xml': [422, 'No bills are saved for November 2026.'], 'zoho_csv': [422, 'No bills are saved for November 2026.'], 'gstr2b_csv': [422, 'Your GST credit file (GSTR-2B) for November 2026 is not uploaded yet. Upload it first.'], 'gstr3b_json': [422, 'Your GST credit file (GSTR-2B) for November 2026 is not uploaded yet. Upload it first.']}`
+
+### [PASS] S-PROD-01 — Live 1-Click Sync + External Unicommerce Invoices + Blinkit PO
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** 1-click live sync pulled Shopify/Razorpay/Shiprocket, Unicommerce mapped exact GST invoice UNI/26-27/8001, and Blinkit PO imported cleanly (GSTR-1 invoices=['UNI/26-27/8001']).
+- **Numbers Verified:** `orders_pulled=1, external_mappings=1, gstr1_invoices=['UNI/26-27/8001']`
+
+### [PASS] S-PROD-02 — Smart Vendor Memory + Batch Supplier Reminders + 5-Day Deadline Nudges
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Vendor memory pre-filled Swiggy next month (no credit), tracked supplier WhatsApp nudge (already_nudged=1), and surfaced 5-day GSTR-3B deadline nudge on 2027-01-15.
+- **Numbers Verified:** `swiggy_prefilled=True, already_nudged=1, active_deadline_nudges=1`
+
+### [PASS] READING-RECORD-1 — Lemon asks about one booked bill a week and keeps the score of its own reading
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** 20 photos, two questions in two weeks: 1 of 2 right, and one bill number corrected.
+- **Numbers Verified:** `mistakes=0`
+
+### [PASS] REAL-MONTH-1 — A joined PDF, a payment receipt and GSTR-2B in Excel give the right books
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Took the PDF apart, kept the receipt out, read the Excel and named the missing bills.
+- **Numbers Verified:** `bills=4, mistakes=0`
 
 ### [PASS] R1-RELEASE-VERSION-LOG-QUIT — Single Version, Masked Rotating Log, Quit Lemon CSRF/Callback & Alternate Loopback Ports
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -524,7 +629,7 @@
 ### [PASS] SAFETY-1 — Sample exploration leaves every row of the real company byte-for-byte untouched
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real company with 3 bills, sales and audit history stayed identical across sample seed, reload and leave.
-- **Numbers Verified:** `real_id=default, sample_id=sample-10838d51-8890-43e3-8ed9-7fd5f7f3bb02, real_rows_identical=True`
+- **Numbers Verified:** `real_id=default, sample_id=sample-7c5a3873-5575-4145-8c86-4079b397f3be, real_rows_identical=True`
 
 ### [PASS] SAFETY-2 — Confirmed reset saves a backup containing all 3 bills and restores them; no confirmation changes nothing
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -534,7 +639,7 @@
 ### [PASS] SAFETY-3 — Saving a real GSTIN while the sample is active opens a separate empty company
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Real GSTIN went to a brand-new empty company with exactly one GSTIN while the sample stayed unchanged.
-- **Numbers Verified:** `sample_id=sample-feaccded-acc9-4708-a36a-d27e8166a7fe, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
+- **Numbers Verified:** `sample_id=sample-431d9ef3-7e2a-4287-98be-40fc94b8f08e, own_id=default, sample_still_demo_gstin=True, own_gstins=29AAGCB1234D1Z3`
 
 ### [PASS] SAFETY-4 — A new company gets exactly the GSTIN typed and never the demo GSTIN
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -549,7 +654,12 @@
 ### [PASS] SAFETY-6 — A version 6 database upgrades to the latest schema with the same bills and totals
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
 - **Detail:** Built a version 6 database from the first six migrations, upgraded it to the latest schema with a v6 snapshot and identical bill rows/totals.
-- **Numbers Verified:** `version_before=6, version_after=9, bills_preserved=3`
+- **Numbers Verified:** `version_before=6, version_after=11, bills_preserved=3`
+
+### [PASS] SAFETY-7 — Erase everything leaves a new company with no old data, and the safety copy restores it
+- **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Erase needed confirmation, opened on the welcome steps with no old books, and the safety copy restored all 3 bills.
+- **Numbers Verified:** `erase_status=200, restore_status=200`
 
 ### [PASS] ship_answers_refunds — Refunds are taken back at the right rate
 - **Feature:** `F02` | **Status:** `needs_review` | **Books Balanced:** `True`
@@ -582,6 +692,16 @@
   - The Shopify orders file has no orders in it. Choose the right dates in Shopify and export again.
   - Row 2 of the Shopify orders file: 'abc' in the column 'Total' is not a number. Fix it or export the file again.
 
+### [PASS] SECOND-LOOK-1 — A date misread on a photo is asked about, and a right one is booked without a question
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Asked only about the misread date, then booked on the right one.
+- **Numbers Verified:** `mistakes=0`
+
+### [PASS] SUPPLIER-NUMBER-1 — A GST number misread on a photo is put right from the supplier's other bills
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** One digit was put right and explained. A torn number was offered and took one tap.
+- **Numbers Verified:** `mistakes=0`
+
 ### [PASS] FIX-TODO-CARDS — To-Do shows one fixable card per problem kind with single-count risk
 - **Feature:** `F06` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Grouped 3 missing-state orders and a wrong customer GST number into fixable cards, showed the late bill confirm card and Amazon marketplace cards, and counted Rs 150 risk once.
@@ -591,6 +711,61 @@
 - **Feature:** `F06` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** Nine months (April to December 2026) with 30 orders each made 9 state cards, 1 wrong customer number card, 1 COD card, 1 payouts card and 1 courier records card with Rs 340200.00 at risk; correcting the states removed the 9 state cards.
 - **Numbers Verified:** `cards=13, state_cards=9, customer_cards=1, cod_cards=1, payout_cards=1, courier_cards=1, money_at_risk=340200.00, cards_after_state_fix=4, state_cards_after_fix=0, money_at_risk_after_fix=340200.00`
+
+### [PASS] TWELVE-FILES-ONE-BY-ONE — A courier file added days after the orders, and a bank .xls that is really text
+- **Feature:** `F02` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** The courier file found its order, COD moved to paid, and both bank lines were read.
+- **Numbers Verified:** `cod_pending_before=1050.00, cod_paid_after=1050.00, orders_not_doubled=1, bank_rows_read=2`
+
+### [PASS] TWELVE-PAY-THE-LANDLORD — Rent of Rs 60,000 to a landlord without a GST number or PAN
+- **Feature:** `F03` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Lemon says to keep Rs 12,000 TDS and pay Rs 48,000, without GST the landlord never charged.
+- **Numbers Verified:** `warning=crossed, tds=12000.00, pay_landlord=48000.00`
+
+### [PASS] TWELVE-SHOPIFY-60-DAYS — Syncing October in January, when Shopify only shares the last 60 days
+- **Feature:** `F08` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Lemon refused the half month and asked for the Shopify CSV instead of saving wrong sales.
+- **Numbers Verified:** `orders_saved=0, founder_is_told=True, asked=['scopes']`
+
+### [PASS] INTAKE-4 — Digital bills in 17 designs are read for free, or not trusted
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** 289 bills were read without AI. Every trusted one was right to the paisa.
+- **Numbers Verified:** `mistakes=0`
+
+### [PASS] INTAKE-1 — One messy folder is sorted by contents, with no red error and nothing counted twice
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** 32 files, 14 bills booked, 0 questions, 1 trick bill stopped, TDS Rs 17160.00.
+- **Numbers Verified:** `mistakes=0`
+
+### [PASS] INTAKE-2 — Two months of 18 emails ask at most two questions and never the same one again
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Questions: 0 in the first month, 0 in the second.
+- **Numbers Verified:** `mistakes=0`
+
+### [PASS] INTAKE-3 — TDS comes from the saved bills and follows Undo
+- **Feature:** `F03` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** The total matched the answers worked out by hand, before and after Undo.
+- **Numbers Verified:** `mistakes=0`
+
+### [PASS] CALM-1 — One answer settles every bill with the same question
+- **Feature:** `F06` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Three dinners were booked with one yes and no GST credit, and open pages were told.
+- **Numbers Verified:** `mistakes=0`
+
+### [PASS] UX-EXCEL-DIRECT — Direct Excel (.xlsx) Shopify conversion & HDFC bank import with legacy .xls guard
+- **Feature:** `F02` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Shopify .xlsx converted to CSV, HDFC .xlsx reconciled directly, legacy .xls rejected in plain English.
+- **Numbers Verified:** `convert_status=200, bank_status=422, legacy_xls_status=422`
+
+### [PASS] UX-BILLS-POWER-HISTORY — Manual cash receipt, GST bill entry, and verified-bill edit with audit trail
+- **Feature:** `F04` | **Status:** `auto_verified` | **Books Balanced:** `True`
+- **Detail:** Saved cash receipt and GST bill; edited verified bill updated ITC to Rs 270.00 and recorded bill_saved -> bill_edited history.
+- **Numbers Verified:** `updated_itc=270.00, history_events=2`
+
+### [PASS] UX-TODO-BULK-CLEAN — Bulk approve-clean approves safe bills while holding Sec 17(5) and failed-AI bills
+- **Feature:** `F04` | **Status:** `needs_review` | **Books Balanced:** `True`
+- **Detail:** Approved only UX-BLK-OK cleanly while keeping Sec 17(5) meal and failed-AI bill in To-Do.
+- **Numbers Verified:** `approved_count=1, pending_after=2`
 
 ### [PASS] W2-CHAT-UI-ASK-LEMON — Ask Lemon quotes real GST payable vs total sales, routes concrete questions and honest GSTIN copy
 - **Feature:** `F13` | **Status:** `auto_verified` | **Books Balanced:** `True`
@@ -627,7 +802,7 @@
 ### [PASS] W2-BILL-AI-FX-UI — Bill AI reads RCM/round-off/other charges with actual model name, uploads apply real FX, UI edits all fields
 - **Feature:** `F04` | **Status:** `needs_review` | **Books Balanced:** `True`
 - **Detail:** USD upload locked Rs 92.50 Rule 34(2) FX immediately; Gemini extraction populated RCM/round-off/other charges/buyer-GSTIN and recorded gemini-helium; To-Do and Monthly Filing UI wires all fields and exclusions.
-- **Numbers Verified:** `upload_http=422, upload_fx_rate=92.50, upload_taxable_inr=925.00, extractor_mode=live_gemini-helium, reverse_charge_printed=True, round_off=-0.41, other_charges=10.00, buyer_gstin_on_bill=False`
+- **Numbers Verified:** `upload_http=200, upload_fx_rate=92.50, upload_taxable_inr=925.00, extractor_mode=live_gemini-helium, reverse_charge_printed=True, round_off=-0.41, other_charges=10.00, buyer_gstin_on_bill=False`
 
 ### [PASS] W2-SALES-MONTHS-RATES — Shopify months split, merges by order number, per-rate GST lines & legal invoice numbers
 - **Feature:** `F02` | **Status:** `auto_verified` | **Books Balanced:** `True`

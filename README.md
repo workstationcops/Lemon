@@ -10,20 +10,26 @@ next free loopback port in `8001–8020`). Lemon only binds to loopback
 ## What Stays on Your Computer vs What Leaves It
 
 - Your local SQLite books live at `%LOCALAPPDATA%\Lemon\lemon.db` and stay on your PC.
-- **AI is off by default.** AI features stay off until you save your own Gemini key and
-  agree on the consent screen. Without AI, Lemon works fully by hand at ₹0.
-- **When AI is on, this goes to Google (Gemini) under your own key:**
+- **Gemini and Datalab stay on natively every time Lemon starts.** Without any saved key,
+  Lemon works fully by hand at ₹0. Once you save your own Gemini key or Datalab key in Setup
+  (or via the command line), they stay on automatically whenever Lemon opens — and you can
+  switch AI off at any time in Setup.
+- **When Gemini is on, this goes to Google (Gemini) under your own key:**
   - bills you give Lemon (photos, PDFs and text, also ones from your email), with supplier
     names, GSTINs and amounts, plus your business name and GSTIN;
   - your questions, with a summary of your books: your business name and GSTIN, totals, supplier
     names with their invoice numbers and amounts, and numbers of orders with a refund or an open
     point, but no names or addresses of your customers;
+  - the sender, subject, first words and file names of emails that may hold a bill, so that Lemon
+    can leave the others alone;
   - bank statement lines Lemon could not match, product names that need an HSN code, and
     supplier invoices that nearly match your GST records;
   - in the government website helper, your question and the visible text of the page.
 
   On Google's free tier, Google may use what you send to improve its products. On the paid
   tier it does not. Your passwords, logins and the books database itself are never sent.
+- **Datalab (optional).** If you add a Datalab key and AI is on, photos, scans and PDF bills that
+  Lemon cannot read by itself go to Datalab. Lemon asks Datalab to delete its copy after reading.
 - **Exchange rates.** For a bill in a foreign currency, Lemon asks two public rate services
   (`api.frankfurter.dev` and `cdn.jsdelivr.net`) for the rate of that day. They see the
   currency and the date, nothing else about the bill.
@@ -38,7 +44,8 @@ next free loopback port in `8001–8020`). Lemon only binds to loopback
 - Keeps your purchase bills, sales, and GST working papers in one local SQLite database.
 - Reconciles Shopify, Shiprocket, Razorpay, and bank statement CSV files, plus marketplace
   sales reports from Amazon and Flipkart.
-- Checks GSTR-2B against your books, flags ITC leaks, and prepares GSTR-1 / GSTR-3B files.
+- Checks GSTR-2B against your books, flags ITC leaks and bill dates that differ, and prepares
+  GSTR-1 / GSTR-3B files.
 - Gives you a plain-English To-Do list each month and a 1-click CA Audit Pack ZIP.
 
 ---
@@ -117,10 +124,22 @@ Lemon works offline at ₹0 by default. Optional online features such as Gemini-
 reading, direct Gmail/IMAP bill sync, or Shopify sync stay off until you add the matching
 key.
 
-**AI:** open **Setup -> Connected Accounts**, paste your Gemini key, read what is sent to
+**AI:** open **Setup -> AI Assistant**, paste your Gemini key, read what is sent to
 Google and switch AI on. A saved key alone does not switch it on. You set a monthly budget
 there and see what you have spent. From a terminal: `lemon-cli.exe ai on`,
 `lemon-cli.exe ai budget`.
+
+**Photos and scans:** Gemini reads them. For cheaper and more exact reading, add a Datalab key in
+the same place, or with `lemon-cli.exe secrets set DATALAB_API_KEY`. Lemon uses Datalab's fast mode
+(about ₹0.20 a page), and its balanced mode (about ₹0.65 more) only when a figure is missing, does
+not add up or is not printed on the page. Both count in the same monthly budget.
+
+**How AI is used, and what it costs:** [docs/HOW_AI_IS_USED.md](docs/HOW_AI_IS_USED.md).
+
+**Bills from Gmail:** ask for a kind and a month, for example "fetch purchase invoices for
+December from my Gmail". Lemon adds only bills with your company's name or GST number on them.
+Logos, other companies, other months and files it could not read stay out of the books, and
+the answer says how many and why.
 
 Never keep live keys in a plaintext `.env` file or commit them to git. Store them safely:
 
@@ -141,7 +160,7 @@ From a source checkout, `lemon ...` works the same way as `lemon-cli.exe ...`.
 - After running `migrate-env --scrub`, your old `.env` secret lines are blanked while
   comments and non-secret settings are kept.
 
-Supported secret keys: `GEMINI_API_KEY`, `AI_FALLBACK_API_KEY`, `COMPOSIO_API_KEY`,
+Supported secret keys: `GEMINI_API_KEY`, `AI_FALLBACK_API_KEY`, `DATALAB_API_KEY`, `COMPOSIO_API_KEY`,
 `LEMON_IMAP_APP_PASSWORD`, `SHOPIFY_ADMIN_TOKEN`, `LEMON_BANKING_API_KEY`, and
 `LEMON_BANKING_API_SECRET`.
 
@@ -167,8 +186,8 @@ To take a safe backup:
 To restore on this PC or a new laptop:
 
 1. Install and open Lemon on the new computer.
-2. Go to **Setup -> Backup, Appearance & Sample**, paste the backup ZIP's SHA-256 checksum
-   into the optional field, and click **Restore from Backup (.zip)**.
+2. Go to **Setup -> Backup, Appearance & Sample** and click **Restore from Backup (.zip)**.
+   To check the file first, open **More restore options** and paste its SHA-256 checksum.
 3. Choose the backup ZIP and confirm. Lemon checks the checksum and replaces your local
    books only when the backup is valid.
 
@@ -178,12 +197,12 @@ To restore on this PC or a new laptop:
 
 Follow these five quiet steps at the start of every month:
 
-1. **Add or sync purchase bills** — upload PDFs/photos in Ask Lemon, or sync bills from
+1. **Add or sync purchase bills** — press **Add bill or file** on **Home**, or sync bills from
    your Gmail/IMAP inbox, and approve anything waiting in **To-Do**.
 2. **Upload sales and settlement CSVs** — drop your Shopify, Shiprocket, Razorpay, Amazon,
    or Flipkart exports (plus bank statement CSVs) so Lemon matches every rupee and flags
    missing settlements or marketplace sales reports.
-3. **Upload GSTN GSTR-2B JSON** — compare portal credit with your saved bills and hold or
+3. **Upload GSTR-2B from the GST portal (Excel or JSON)** — compare portal credit with your saved bills and hold or
    reject mismatched invoices before claiming ITC.
 4. **Clear To-Do items** — review each plain-English reminder in **To-Do** until nothing
    needs attention.

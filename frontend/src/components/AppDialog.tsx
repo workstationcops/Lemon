@@ -1,6 +1,6 @@
 import type {ReactNode} from 'react';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
-import {Layout, LayoutContent} from '@astryxdesign/core/Layout';
+import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
 import {VStack} from '@astryxdesign/core/Stack';
 
 interface AppDialogProps {
@@ -10,6 +10,8 @@ interface AppDialogProps {
   onClose: () => void;
   width: number;
   purpose?: 'form';
+  /** Buttons that stay on screen while a long list scrolls. */
+  footer?: ReactNode;
   children: ReactNode;
 }
 
@@ -21,6 +23,7 @@ export function AppDialog({
   onClose,
   width,
   purpose,
+  footer,
   children,
 }: AppDialogProps) {
   function handleOpenChange(open: boolean) {
@@ -37,14 +40,13 @@ export function AppDialog({
       padding={5}
       purpose={purpose}>
       <Layout
-        header={
-          <DialogHeader title={title} subtitle={subtitle} onOpenChange={handleOpenChange} />
-        }
+        header={<DialogHeader title={title} subtitle={subtitle} onOpenChange={handleOpenChange} />}
         content={
           <LayoutContent>
             <VStack gap={4}>{children}</VStack>
           </LayoutContent>
         }
+        footer={footer ? <LayoutFooter>{footer}</LayoutFooter> : undefined}
       />
     </Dialog>
   );

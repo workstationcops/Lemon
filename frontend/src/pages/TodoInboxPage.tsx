@@ -1,133 +1,104 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
+import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
-import {DateInput} from '@astryxdesign/core/DateInput';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
-import {FormLayout} from '@astryxdesign/core/FormLayout';
 import {Icon} from '@astryxdesign/core/Icon';
+import {Kbd} from '@astryxdesign/core/Kbd';
 import {
   HStack,
   Layout,
   LayoutContent,
+  LayoutFooter,
   LayoutHeader,
   LayoutPanel,
   StackItem,
   VStack,
 } from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
+import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
 import {ResizeHandle, useResizable} from '@astryxdesign/core/Resizable';
-import {Selector} from '@astryxdesign/core/Selector';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {useClipboard, useMediaQuery} from '@astryxdesign/core/hooks';
+import {useClipboard, useHotkeys, useMediaQuery} from '@astryxdesign/core/hooks';
 import {useToast} from '@astryxdesign/core/Toast';
-import type {ISODateString} from '@astryxdesign/core/utils';
 import {
   ArrowLeftIcon,
   CheckCircleIcon,
   ChevronRightIcon,
 } from '@heroicons/react/24/outline';
+import {
+  BillEditForm,
+  billFieldsFromPayload,
+  buildBillApproveBody,
+  computeInrPreview,
+  emptyBillEditFields,
+  fieldsForCurrency,
+  PRINTED_FX_RATE,
+} from '../components/BillEditForm';
 import {StatusText} from '../components/StatusText';
+import {BatchVendorRemindersDialog} from '../components/BatchVendorRemindersDialog';
+import {BulkApproveDialog} from '../components/BulkApproveDialog';
 import {BillDocumentViewer} from '../components/BillDocumentViewer';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {OrderFixForm} from '../components/OrderFixForm';
+import {SameQuestionList} from '../components/SameQuestionList';
 import {
   ProductCodesForm,
   savedMessage,
 } from '../components/ProductCodesForm';
-import {apiDelete, apiPost, lookupFxRate, saveCreditChoice} from '../lib/api';
-import {formatDay, formatInr, plainText} from '../lib/constants';
+import {
+  answerSameQuestion,
+  apiDelete,
+  apiPost,
+  approveCleanBills,
+  confirmGstr2bNearMatch,
+  logVendorNudges,
+  lookupFxRate,
+  saveCreditChoice,
+} from '../lib/api';
+import {
+  billAnswers,
+  foreignBillText,
+  isOptional,
+  questionFields,
+  readDetails,
+  sameQuestionBills,
+} from '../lib/billQuestions';
+import {formatDay, formatIndiaDay, plainText} from '../lib/constants';
 import {SETUP_ANCHOR_KEY} from '../lib/types';
 import type {
   CreditChoice,
   FounderInboxItem,
   FounderInboxResponse,
   FxQuoteResponse,
-  HelperId,
   MoneyTab,
   NavDestination,
   OrderFixKind,
+  SetupSection,
 } from '../lib/types';
 
 interface TodoInboxPageProps {
   inbox: FounderInboxResponse;
   onMutated: () => Promise<void>;
-  onJumpToMoneyTab: (tab: MoneyTab, helper?: HelperId, returnPeriod?: string) => void;
+  onJumpToMoneyTab: (tab: MoneyTab, returnPeriod?: string) => void;
   onJumpToNav: (dest: NavDestination) => void;
+  onOpenSetup: (section: SetupSection) => void;
+  onTypeBill: () => void;
+  /** The item to open first, when the founder came here for one thing. */
+  focusItemId?: string;
+  /** Little room, because Ask Lemon is open beside the page. */
+  isCompact?: boolean;
 }
 
 type FilterBucket = 'all' | 'approval' | 'money_recovery' | 'deadline';
 
-const TEXT_BILL_FIELDS: Array<{key: string; label: string}> = [
-  {key: 'vendor_name', label: 'Vendor name'},
-  {key: 'vendor_gstin', label: 'Vendor GST number'},
-  {key: 'invoice_no', label: 'Invoice number'},
-  {key: 'invoice_date', label: 'Invoice date'},
-  {key: 'place_of_supply', label: 'Place of supply (state code)'},
-  {key: 'hsn_or_sac', label: 'HSN or SAC code'},
-  {key: 'description', label: 'Description'},
-  {key: 'currency', label: 'Currency'},
-  {key: 'usd_amount', label: 'Amount in foreign currency'},
-  {key: 'fx_rate', label: 'Exchange rate to rupees'},
-  {key: 'taxable_value', label: 'Taxable value (₹)'},
-  {key: 'cgst', label: 'CGST (₹)'},
-  {key: 'sgst', label: 'SGST (₹)'},
-  {key: 'igst', label: 'IGST (₹)'},
-  {key: 'other_charges', label: 'Other charges (₹)'},
-  {key: 'round_off', label: 'Round off (₹)'},
-  {key: 'total_amount', label: 'Invoice total (₹)'},
-];
-
-const BILL_EDIT_KEYS = [
-  ...TEXT_BILL_FIELDS.map((field) => field.key),
-  'founder_category',
-  'rcm_choice',
-  'claim_credit',
-  'buyer_gstin_on_bill',
-];
-
-const FOUNDER_CATEGORY_OPTIONS = [
-  {value: 'inventory_goods', label: 'Stock / inventory goods'},
-  {value: 'packaging_goods', label: 'Packaging goods'},
-  {value: 'meta_ads_service', label: 'Meta ads service'},
-  {value: 'logistics_service', label: 'Logistics service'},
-  {value: 'payment_gateway_service', label: 'Payment gateway service'},
-  {value: 'foreign_saas_rcm', label: 'Foreign software (reverse charge)'},
-  {value: 'blocked_sec_17_5', label: 'Meals / blocked expense'},
-  {value: 'other_overhead', label: 'Other business expense'},
-];
-
-const RCM_CHOICE_OPTIONS = [
-  {value: 'none', label: 'No reverse charge'},
-  {value: 'import_of_services', label: 'Foreign software / import of services'},
-  {value: 'legal_services', label: 'Legal services'},
-  {value: 'goods_transport', label: 'Goods transport'},
-  {value: 'commercial_rent', label: 'Commercial rent'},
-  {value: 'residential_rent', label: 'Residential rent'},
-  {value: 'security_services', label: 'Security services'},
-  {value: 'sponsorship', label: 'Sponsorship'},
-  {value: 'director_fees', label: 'Director fees'},
-  {value: 'other_reverse_charge', label: 'Other reverse charge'},
-];
-
-const BUYER_GSTIN_ON_BILL_OPTIONS = [
-  {value: 'true', label: 'Yes, my GST number is printed'},
-  {value: 'false', label: 'No, my GST number is not printed'},
-];
-
-const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD', 'AED'];
-
-const FOREIGN_BILL_FIELDS = ['usd_amount', 'fx_rate'];
-
-/** Shows what Lemon read, for a choice the founder has not made. */
-function lemonChose(options: Array<{value: string; label: string}>, value: unknown): string {
-  const label = options.find((option) => option.value === value)?.label;
-  return label ? `Lemon chose: ${label}` : 'Select…';
-}
+/** Enter says yes to a bill. A card that changes an invoice number always needs a click. */
+const CLEAN_ENTER_ACTIONS = new Set(['approve_bill', 'acknowledge_blocked']);
 
 const ORDER_FIX_KINDS: OrderFixKind[] = [
   'buyer_state',
@@ -139,42 +110,17 @@ const ORDER_FIX_KINDS: OrderFixKind[] = [
   'refund_item',
 ];
 
+function todoSummary(toCheck: number, optional: number, dates: number): string {
+  const parts = [
+    toCheck > 0 ? `${toCheck} to check` : 'Nothing to check',
+    ...(optional > 0 ? [`${optional} when you have time`] : []),
+    ...(dates > 0 ? [`${dates} ${dates === 1 ? 'date' : 'dates'} coming up`] : []),
+  ];
+  return `${parts.join(', ')}. This list covers all months.`;
+}
+
 function payloadStrings(value: unknown): string[] {
   return Array.isArray(value) ? value.map((entry) => String(entry)) : [];
-}
-
-function emptyBillEditFields(): Record<string, string> {
-  const fields: Record<string, string> = {};
-  for (const key of BILL_EDIT_KEYS) {
-    fields[key] = '';
-  }
-  fields.currency = 'INR';
-  fields.claim_credit = 'true';
-  return fields;
-}
-
-function toEditString(value: unknown): string {
-  if (value === null || value === undefined) {
-    return '';
-  }
-  if (typeof value === 'boolean') {
-    return value ? 'true' : 'false';
-  }
-  return String(value);
-}
-
-function billFieldsFromPayload(rawBillFields: unknown): Record<string, string> {
-  const fields = emptyBillEditFields();
-  if (!rawBillFields || typeof rawBillFields !== 'object') {
-    return fields;
-  }
-  const source = rawBillFields as Record<string, unknown>;
-  for (const key of BILL_EDIT_KEYS) {
-    if (key in source) {
-      fields[key] = toEditString(source[key]);
-    }
-  }
-  return fields;
 }
 
 function buildBillEditBody(
@@ -183,74 +129,11 @@ function buildBillEditBody(
   liveFxQuote: FxQuoteResponse | null,
 ): Record<string, unknown> {
   const payload = item.action_payload || {};
-  const originalFields = billFieldsFromPayload(payload.bill_fields);
-  const body: Record<string, unknown> = {founder_approved: true};
-  for (const key of [
-    'vendor_name',
-    'vendor_gstin',
-    'invoice_no',
-    'place_of_supply',
-    'hsn_or_sac',
-    'description',
-    'currency',
-  ]) {
-    body[key] = (fields[key] || '').trim();
-  }
-  const invoiceDate = (fields.invoice_date || '').trim();
-  if (invoiceDate) {
-    body.invoice_date = invoiceDate;
-  } else if (originalFields.invoice_date) {
-    body.clear_invoice_date = true;
-  }
-  for (const key of [
-    'usd_amount',
-    'fx_rate',
-    'taxable_value',
-    'cgst',
-    'sgst',
-    'igst',
-    'other_charges',
-    'round_off',
-    'total_amount',
-  ]) {
-    const value = (fields[key] || '').trim();
-    if (value !== '') {
-      body[key] = value;
-    } else if (originalFields[key] !== '') {
-      body[key] = '0.00';
-    }
-  }
-  const founderCategory = (fields.founder_category || '').trim();
-  if (founderCategory) {
-    body.founder_category = founderCategory;
-  }
-  const rcmChoice = (fields.rcm_choice || '').trim();
-  if (rcmChoice) {
-    body.rcm_choice = rcmChoice;
-  }
-  body.claim_credit = fields.claim_credit !== 'false';
-  const buyerGstinFlag = (fields.buyer_gstin_on_bill || '').trim();
-  if (buyerGstinFlag === 'true') {
-    body.buyer_gstin_on_bill = true;
-  } else if (buyerGstinFlag === 'false') {
-    body.buyer_gstin_on_bill = false;
-  }
-  const fxRate = (fields.fx_rate || '').trim();
-  if (fxRate && liveFxQuote && fxRate === liveFxQuote.rate) {
-    body.fx_rate_source = liveFxQuote.source_label;
-    body.fx_rate_date = liveFxQuote.effective_date;
-  } else if (
-    fxRate &&
-    typeof payload.fx_rate_source === 'string' &&
-    payload.fx_rate_source &&
-    fxRate === originalFields.fx_rate
-  ) {
-    body.fx_rate_source = payload.fx_rate_source;
-    if (typeof payload.fx_rate_date === 'string' && payload.fx_rate_date) {
-      body.fx_rate_date = payload.fx_rate_date;
-    }
-  }
-  return body;
+  return buildBillApproveBody(billFieldsFromPayload(payload.bill_fields), fields, {
+    liveFxQuote,
+    fxRateSource: typeof payload.fx_rate_source === 'string' ? payload.fx_rate_source : undefined,
+    fxRateDate: typeof payload.fx_rate_date === 'string' ? payload.fx_rate_date : undefined,
+  });
 }
 
 export function TodoInboxPage({
@@ -258,12 +141,17 @@ export function TodoInboxPage({
   onMutated,
   onJumpToMoneyTab,
   onJumpToNav,
+  onOpenSetup,
+  onTypeBill,
+  focusItemId = '',
+  isCompact = false,
 }: TodoInboxPageProps) {
   const showToast = useToast();
   const clipboard = useClipboard();
-  const isNarrow = useMediaQuery('(max-width: 767px)');
+  const isSmallScreen = useMediaQuery('(max-width: 767px)');
+  const isNarrow = isSmallScreen || isCompact;
   const [bucket, setBucket] = useState<FilterBucket>('all');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(focusItemId || null);
   const [fieldDraft, setFieldDraft] = useState('');
   const [editFields, setEditFields] = useState<Record<string, string>>(() =>
     emptyBillEditFields(),
@@ -275,7 +163,38 @@ export function TodoInboxPage({
   const [isBusy, setIsBusy] = useState(false);
   const [busyChoice, setBusyChoice] = useState('');
   const [cardError, setCardError] = useState('');
-  const paneResizable = useResizable({defaultSize: 420, minWidth: 320, maxWidth: 600});
+  // Bills with the same question that the founder took out of this answer.
+  const [leftOutIds, setLeftOutIds] = useState<string[]>([]);
+  const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
+  const [isBulkApproving, setIsBulkApproving] = useState(false);
+  const [batchRemindersOpen, setBatchRemindersOpen] = useState(false);
+  // The bill is kept with its card's words, so the question always names the right one.
+  const [billToRemove, setBillToRemove] = useState<{id: string; about: string} | null>(null);
+  const listRef = useRef<HTMLElement | null>(null);
+  const errorItemRef = useRef('');
+  const paneResizable = useResizable({defaultSize: 480, minSize: 360, maxSize: 720});
+
+  const supplierNudgeCount = useMemo(
+    () =>
+      new Set(
+        inbox.items
+          .filter((item) => item.action_kind === 'copy_whatsapp')
+          .map((item) => String(item.action_payload?.vendor_gstin || item.id)),
+      ).size,
+    [inbox.items],
+  );
+
+  const cleanApprovableItems = useMemo(
+    () =>
+      inbox.items.filter(
+        (item) =>
+          item.action_kind === 'approve_bill' &&
+          item.action_payload?.clean_approvable === true &&
+          typeof item.action_payload?.bill_id === 'string' &&
+          item.action_payload.bill_id.length > 0,
+      ),
+    [inbox.items],
+  );
 
   const filteredItems = useMemo(() => {
     if (bucket === 'all') {
@@ -324,11 +243,45 @@ export function TodoInboxPage({
             p.extractor_mode === 'gemini_error_fallback' ||
             p.extractor_mode === 'offline_vision_stub' ||
             p.extractor_mode === 'empty_input')) ||
-        (p.source === 'gmail_sync' && p.safe_end_state === 'hard_integrity_block') ||
         isOwnSalesGmail
       );
     }).length;
   }, [inbox.items, inbox.brand_profile]);
+
+  async function markSupplierItemNudged(
+    item: FounderInboxItem,
+    channel: 'whatsapp' | 'email',
+  ) {
+    const p = item.action_payload || {};
+    setIsBusy(true);
+    const res = await logVendorNudges([
+      {
+        return_period: String(p.return_period || ''),
+        vendor_gstin: String(p.vendor_gstin || ''),
+        vendor_name: String(p.vendor_name || item.title),
+        invoice_no: String(p.invoice_no || ''),
+        channel,
+        stuck_itc: String(p.stuck_itc || '0.00'),
+      },
+    ]);
+    setIsBusy(false);
+    if (!res.ok) {
+      showToast({
+        body: res.data.error || res.error || 'Could not save reminder tracking.',
+        type: 'error',
+        uniqueID: `nudge-err-${item.id}`,
+      });
+      return;
+    }
+    showToast({
+      body: `Saved: you reminded ${String(p.vendor_name || 'the supplier')} by ${
+        channel === 'whatsapp' ? 'WhatsApp' : 'email'
+      }.`,
+      type: 'info',
+      uniqueID: `nudge-ok-${item.id}`,
+    });
+    await onMutated();
+  }
 
   async function cleanupFailedImports() {
     setIsBusy(true);
@@ -363,21 +316,17 @@ export function TodoInboxPage({
       `/api/v1/workspace/bills/${encodeURIComponent(billId)}`,
     );
     setIsBusy(false);
+    setBillToRemove(null);
     if (res.ok) {
       setSelectedId(null);
       showToast({
-        body: 'Removed bill from workspace.',
+        body: 'Removed the bill from your books.',
         type: 'info',
         uniqueID: `todo-del-${billId}`,
       });
       await onMutated();
     } else {
       setCardError(res.error || 'Could not remove bill right now.');
-      showToast({
-        body: res.error || 'Could not remove bill right now.',
-        type: 'error',
-        uniqueID: `todo-del-err-${billId}`,
-      });
     }
   }
 
@@ -396,6 +345,27 @@ export function TodoInboxPage({
     [filteredItems, selectedId],
   );
 
+  const savedFields = billFieldsFromPayload(selectedItem?.action_payload?.bill_fields);
+  const isBillEdited = Object.keys(savedFields).some((key) => editFields[key] !== savedFields[key]);
+  // What is typed on this card belongs to this bill, so then the answer is for this bill alone.
+  const sameQuestion =
+    selectedItem && !isBillEdited ? sameQuestionBills(selectedItem, inbox.items) : [];
+  const answeredTogether = sameQuestion.filter((one) => !leftOutIds.includes(one.id));
+
+  /** After a card is done the next one is ready, so a list can be worked through in order. */
+  function selectAfter(itemId: string, alsoDone: string[] = []) {
+    if (isNarrow) {
+      setSelectedId(null);
+      return;
+    }
+    const index = filteredItems.findIndex((it) => it.id === itemId);
+    const isOpen = (it: FounderInboxItem) => it.id !== itemId && !alsoDone.includes(it.id);
+    const next =
+      filteredItems.slice(index + 1).find(isOpen) ??
+      filteredItems.slice(0, Math.max(index, 0)).reverse().find(isOpen);
+    setSelectedId(next ? next.id : null);
+  }
+
   function resetRateLookup() {
     fxRequestRef.current += 1;
     setLiveFxQuote(null);
@@ -412,16 +382,35 @@ export function TodoInboxPage({
     setFxLoading(false);
     if (res.ok && res.data.is_live_reference && res.data.rate) {
       setLiveFxQuote(res.data);
-      setFieldDraft(res.data.rate);
-      setEditFields((prev) => ({...prev, fx_rate: res.data.rate}));
+      const missingField =
+        typeof selectedItem?.action_payload?.missing_field === 'string'
+          ? selectedItem.action_payload.missing_field
+          : '';
+      if (missingField === 'fx_rate') {
+        setFieldDraft(res.data.rate);
+      }
+      setEditFields((prev) => {
+        const preview = computeInrPreview(prev.usd_amount, res.data.rate);
+        return {
+          ...prev,
+          fx_rate: res.data.rate,
+          ...(preview !== null ? {taxable_value: preview, total_amount: preview} : {}),
+        };
+      });
     } else {
       setFxFailed(true);
     }
   }
 
+  useEffect(() => setLeftOutIds([]), [selectedItem?.id]);
+
   useEffect(() => {
     resetRateLookup();
-    setCardError('');
+    // Keep the message when the same card comes back refreshed after a save.
+    if (errorItemRef.current !== (selectedItem?.id ?? '')) {
+      setCardError('');
+      errorItemRef.current = '';
+    }
     if (!selectedItem) {
       setFieldDraft('');
       setEditFields(emptyBillEditFields());
@@ -448,7 +437,7 @@ export function TodoInboxPage({
     if (
       selectedItem.action_kind === 'fix_bill_field' &&
       missingField === 'fx_rate' &&
-      !payload.fx_rate_source &&
+      (!payload.fx_rate_source || payload.fx_rate_source === PRINTED_FX_RATE) &&
       currency !== 'INR'
     ) {
       void lookupRate(
@@ -459,13 +448,32 @@ export function TodoInboxPage({
   }, [selectedItem]);
 
   function updateBillField(key: string, value: string) {
-    setEditFields((prev) => ({...prev, [key]: value}));
+    const currentCurrency = (editFields.currency || 'INR').trim().toUpperCase();
+    setEditFields((prev) => {
+      const next = {...prev, [key]: value};
+      const cur = (next.currency || 'INR').trim().toUpperCase();
+      if (cur !== 'INR' && (key === 'usd_amount' || key === 'fx_rate')) {
+        const preview = computeInrPreview(next.usd_amount, next.fx_rate);
+        if (preview !== null) {
+          next.taxable_value = preview;
+          next.total_amount = preview;
+        }
+      }
+      return next;
+    });
     const payload = selectedItem?.action_payload || {};
     if (
       selectedItem?.action_kind === 'fix_bill_field' &&
       payload.missing_field === key
     ) {
       setFieldDraft(value);
+    }
+    if (
+      key === 'invoice_date' &&
+      currentCurrency !== 'INR' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ) {
+      void lookupRate(currentCurrency, value);
     }
   }
 
@@ -475,20 +483,127 @@ export function TodoInboxPage({
     const isOriginal = currency === (original.currency || 'INR').toUpperCase();
     // A rate typed for one currency is wrong for another one.
     resetRateLookup();
-    updateBillField('currency', currency);
-    updateBillField('fx_rate', isOriginal ? original.fx_rate : '');
-    if (
-      selectedItem?.action_kind === 'fix_bill_field' &&
-      payload.missing_field === 'fx_rate' &&
-      currency !== 'INR' &&
-      !(isOriginal && payload.fx_rate_source)
-    ) {
+    setEditFields((prev) => fieldsForCurrency(prev, original, currency));
+    if (payload.missing_field === 'fx_rate') {
+      setFieldDraft(isOriginal ? original.fx_rate : '');
+    }
+    if (currency !== 'INR' && !(isOriginal && payload.fx_rate_source)) {
       void lookupRate(
         currency,
-        typeof payload.invoice_date === 'string' ? payload.invoice_date : '',
+        editFields.invoice_date ||
+          (typeof payload.invoice_date === 'string' ? payload.invoice_date : ''),
       );
     }
   }
+
+  async function handleConfirmBulkApprove() {
+    const ids = cleanApprovableItems.map((it) => String(it.action_payload?.bill_id || '')).filter(Boolean);
+    if (ids.length === 0) {
+      setConfirmBulkOpen(false);
+      return;
+    }
+    setIsBulkApproving(true);
+    const res = await approveCleanBills(ids);
+    setIsBulkApproving(false);
+    setConfirmBulkOpen(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not approve clean bills right now.',
+        type: 'error',
+        uniqueID: 'bulk-approve-err',
+      });
+      return;
+    }
+    const approved = res.data.approved_count ?? 0;
+    const skipped = res.data.skipped_count ?? 0;
+    showToast({
+      body:
+        skipped > 0
+          ? `Approved ${approved} bill${approved === 1 ? '' : 's'}. ${skipped} still need${skipped === 1 ? 's' : ''} your check.`
+          : `Approved ${approved} bill${approved === 1 ? '' : 's'}.`,
+      type: 'info',
+      uniqueID: 'bulk-approve-ok',
+    });
+    setSelectedId(null);
+    await onMutated();
+  }
+
+  function moveSelection(delta: number) {
+    if (filteredItems.length === 0) return;
+    const currentIdx = filteredItems.findIndex((it) => it.id === selectedId);
+    const nextIdx =
+      currentIdx < 0
+        ? 0
+        : Math.max(0, Math.min(filteredItems.length - 1, currentIdx + delta));
+    setSelectedId(filteredItems[nextIdx].id);
+    requestAnimationFrame(() => {
+      const row = listRef.current?.querySelectorAll('li')[nextIdx];
+      row?.scrollIntoView({block: 'nearest'});
+      // Focus goes with the highlight. If it stayed on a button above, Enter would press that.
+      const rowButton = row?.matches('button, [tabindex]')
+        ? row
+        : row?.querySelector<HTMLElement>('button, [tabindex]');
+      (rowButton as HTMLElement | null | undefined)?.focus({preventScroll: true});
+    });
+  }
+
+  const hotkeysDisabled =
+    isBusy ||
+    busyChoice !== '' ||
+    confirmBulkOpen ||
+    isBulkApproving ||
+    batchRemindersOpen ||
+    billToRemove !== null ||
+    filteredItems.length === 0;
+  useHotkeys([
+    {
+      keys: 'arrowdown',
+      isDisabled: hotkeysDisabled,
+      onPress: () => moveSelection(1),
+    },
+    {
+      keys: 'j',
+      isDisabled: hotkeysDisabled,
+      onPress: () => moveSelection(1),
+    },
+    {
+      keys: 'arrowup',
+      isDisabled: hotkeysDisabled,
+      onPress: () => moveSelection(-1),
+    },
+    {
+      keys: 'k',
+      isDisabled: hotkeysDisabled,
+      onPress: () => moveSelection(-1),
+    },
+    {
+      keys: 'enter',
+      isDisabled:
+        hotkeysDisabled ||
+        !selectedItem ||
+        !CLEAN_ENTER_ACTIONS.has(selectedItem.action_kind),
+      onPress: (event) => {
+        // A key held down must not approve the next bills too.
+        if (event.repeat) return;
+        // Enter on a button presses that button, except on the rows of this list.
+        const target = event.target as HTMLElement | null;
+        if (
+          target?.closest('button, a, [role="button"], [role="tab"]') &&
+          !listRef.current?.contains(target)
+        ) {
+          return;
+        }
+        if (selectedItem) {
+          void runPrimaryAction(selectedItem);
+        }
+      },
+    },
+    {
+      keys: 'escape',
+      isDisabled: !(isNarrow && selectedItem !== null),
+      onPress: () => setSelectedId(null),
+    },
+  ]);
 
   async function runLateCreditChoice(item: FounderInboxItem, choice: CreditChoice) {
     const payload = item.action_payload || {};
@@ -510,7 +625,7 @@ export function TodoInboxPage({
       type: 'info',
       uniqueID: `late-credit-${item.id}`,
     });
-    setSelectedId(null);
+    selectAfter(item.id);
     await onMutated();
     setBusyChoice('');
   }
@@ -518,6 +633,7 @@ export function TodoInboxPage({
   async function submitBillBody(
     item: FounderInboxItem,
     body: Record<string, unknown>,
+    answer = '',
   ) {
     const payload = item.action_payload || {};
     const billId = String(payload.bill_id || '');
@@ -531,35 +647,53 @@ export function TodoInboxPage({
       bill?: {plain_english_summary?: string};
       error?: string;
     }>(`/api/v1/workspace/bills/${encodeURIComponent(billId)}/approve`, body);
-    setIsBusy(false);
     if (res.status === 200) {
+      const alsoDone = answer ? answeredTogether : [];
+      const others = alsoDone.length
+        ? await answerSameQuestion(
+            alsoDone.map((one) => String(one.action_payload?.bill_id || '')),
+            String(payload.question_key || ''),
+            answer,
+          )
+        : null;
+      let done = `${payload.is_booked ? 'Saved' : 'Booked'}: ${String(payload.vendor_name || 'the bill')}.`;
+      if (body.compared === 'skipped') {
+        done = 'Skipped.';
+      } else if (body.compared) {
+        done = isCorrected(item) ? 'Thank you. Your correction is saved.' : 'Thank you. Lemon read it right.';
+      }
+      const booked = 1 + (others?.data.booked_bill_ids?.length ?? 0);
+      const left = 1 + alsoDone.length - booked;
       showToast({
-        body: res.data.bill?.plain_english_summary || 'Saved and verified in your books.',
+        body: others
+          ? `Saved ${booked} ${booked === 1 ? 'bill' : 'bills'}.${
+              left > 0 ? ` ${left} still ${left === 1 ? 'needs' : 'need'} your check.` : ''
+            }`
+          : done,
         type: 'info',
         uniqueID: `bill-ok-${billId}`,
       });
-      setSelectedId(null);
-      await onMutated();
-    } else {
-      setCardError(
-        plainText(
-          res.data.bill?.plain_english_summary ||
-            res.error ||
-            'Please double-check that detail before saving.',
-        ),
+      selectAfter(
+        item.id,
+        alsoDone.map((one) => one.id),
       );
-      showToast({
-        body:
-          res.data.bill?.plain_english_summary ||
-          res.error ||
-          'Please double-check that detail before saving.',
-        type: 'error',
-        uniqueID: `bill-err-${billId}`,
-      });
+      await onMutated();
+      setIsBusy(false);
+      return;
     }
+    const message =
+      plainText(res.data.bill?.plain_english_summary || res.error) ||
+      'Please double-check that detail before saving.';
+    if (res.data.bill) {
+      // The edits are saved, and the bill still has a question. Show the card as it is now.
+      errorItemRef.current = item.id;
+      await onMutated();
+    }
+    setCardError(message);
+    setIsBusy(false);
   }
 
-  async function runChoice(item: FounderInboxItem, choiceBody: unknown) {
+  async function runChoice(item: FounderInboxItem, answer: string, choiceBody: unknown) {
     const body: Record<string, unknown> =
       choiceBody && typeof choiceBody === 'object'
         ? {...(choiceBody as Record<string, unknown>)}
@@ -567,11 +701,51 @@ export function TodoInboxPage({
     if (!('founder_approved' in body)) {
       body.founder_approved = true;
     }
-    await submitBillBody(item, body);
+    await submitBillBody(item, body, answer);
+  }
+
+  async function runNearMatchDecision(
+    item: FounderInboxItem,
+    decision: 'confirm' | 'dismiss',
+  ) {
+    const p = item.action_payload || {};
+    setIsBusy(true);
+    setCardError('');
+    const res = await confirmGstr2bNearMatch({
+      supplier_gstin: String(p.supplier_gstin || ''),
+      books_invoice_no: String(p.books_invoice_no || ''),
+      gstr2b_invoice_no: String(p.gstr2b_invoice_no || ''),
+      decision,
+      return_period: String(p.return_period || ''),
+      company_id: inbox.brand_profile.brand_id || undefined,
+    });
+    if (!res.ok) {
+      setIsBusy(false);
+      const msg = res.data.error || res.error || 'Could not update this invoice match.';
+      setCardError(msg);
+      return;
+    }
+    showToast({
+      body:
+        decision === 'confirm'
+          ? res.data.founder_approved === false
+            ? `Linked invoice ${res.data.new_invoice_no || String(p.gstr2b_invoice_no || '')}. Review and approve the bill in To-Do to unlock its credit.`
+            : `Linked invoice ${res.data.new_invoice_no || String(p.gstr2b_invoice_no || '')} and updated GST credit.`
+          : 'Kept as two separate invoices.',
+      type: 'info',
+      uniqueID: `near-match-ok-${item.id}`,
+    });
+    selectAfter(item.id);
+    await onMutated();
+    setIsBusy(false);
   }
 
   async function runPrimaryAction(item: FounderInboxItem) {
     const p = item.action_payload || {};
+    if (item.action_kind === 'confirm_gstr2b_near_match') {
+      await runNearMatchDecision(item, 'confirm');
+      return;
+    }
     if (
       item.action_kind === 'approve_bill' ||
       item.action_kind === 'acknowledge_blocked' ||
@@ -587,14 +761,22 @@ export function TodoInboxPage({
         ).trim();
         if (!fieldValue) {
           showToast({
-            body: `Please enter ${(p.field_label as string) || 'the missing detail'} first.`,
+            body: `Please enter ${
+              p.missing_field === 'fx_rate'
+                ? `1 ${editFields.currency || 'USD'} in rupees`
+                : (p.field_label as string) || 'the missing detail'
+            } first.`,
             type: 'error',
             uniqueID: 'todo-field-required',
           });
           return;
         }
       }
-      const body = buildBillEditBody(item, editFields, liveFxQuote);
+      const {mainAnswer, mainBody} = billAnswers(item);
+      const body: Record<string, unknown> = {
+        ...mainBody,
+        ...buildBillEditBody(item, editFields, liveFxQuote),
+      };
       if (item.action_kind === 'fix_bill_field') {
         const missingField = String(p.missing_field || '');
         if (missingField && !isRupeeBill) {
@@ -610,7 +792,7 @@ export function TodoInboxPage({
           }
         }
       }
-      await submitBillBody(item, body);
+      await submitBillBody(item, body, mainAnswer);
       return;
     }
 
@@ -629,23 +811,38 @@ export function TodoInboxPage({
 
     const itemPeriod = typeof p.return_period === 'string' ? p.return_period : '';
     if (item.action_kind === 'review_cod') {
-      onJumpToMoneyTab('this_month', undefined, itemPeriod);
+      onJumpToMoneyTab('this_month', itemPeriod);
       return;
     }
     if (item.action_kind === 'open_filing') {
-      onJumpToMoneyTab('filing', undefined, itemPeriod);
+      onJumpToMoneyTab('filing', itemPeriod);
+      return;
+    }
+    if (item.action_kind === 'open_tds') {
+      onJumpToMoneyTab('tds', itemPeriod);
       return;
     }
     if (item.action_kind === 'open_roc' || item.action_kind === 'open_compliance') {
-      onJumpToMoneyTab('helpers', 'schemes_roc');
+      onOpenSetup('ca');
       return;
     }
     if (item.action_kind === 'open_setup') {
       if (p.section === 'marketplaces') {
         window.sessionStorage.setItem(SETUP_ANCHOR_KEY, 'marketplaces');
+        onOpenSetup('uploads');
+        return;
       }
-      onJumpToNav('setup');
+      onOpenSetup('business');
     }
+  }
+
+  /** True when what is typed on the card differs from what is saved. */
+  function isCorrected(item: FounderInboxItem): boolean {
+    const saved = billFieldsFromPayload((item.action_payload || {}).bill_fields);
+    return (
+      JSON.stringify(buildBillEditBody(item, editFields, null)) !==
+      JSON.stringify(buildBillEditBody(item, saved, null))
+    );
   }
 
   function renderDetailPane(item: FounderInboxItem, showBack: boolean) {
@@ -683,16 +880,34 @@ export function TodoInboxPage({
     const currency = (editFields.currency || 'INR').toUpperCase();
     const isForeign = currency !== 'INR';
     const rateLabel = isForeign ? `1 ${currency} in rupees` : 'Exchange rate to rupees';
-    const rawChoices = Array.isArray(item.action_payload.choices)
-      ? (item.action_payload.choices as Array<Record<string, unknown>>)
-      : [];
-    const choices = rawChoices.map((choice) => ({
-      label: typeof choice.label === 'string' ? choice.label : 'Use this',
-      body: choice.body,
-    }));
+    const answers = isBillItem
+      ? billAnswers(item, isCorrected(item))
+      : {mainLabel: item.action_label, mainAnswer: '', mainBody: {}, others: []};
+    const mainLabel =
+      answers.mainAnswer && answeredTogether.length > 0
+        ? `${answers.mainLabel} (${answeredTogether.length + 1} bills)`
+        : answers.mainLabel;
+    const askedFields = questionFields(item);
+    // A file with hidden orders in it can be removed, never approved or corrected.
+    const isTampered = item.action_kind === 'remove_bill';
+    const askToRemove = () =>
+      setBillToRemove({id: billId, about: String(p.vendor_name || '') || item.title});
+    const missingField =
+      item.action_kind === 'fix_bill_field' && typeof p.missing_field === 'string'
+        ? p.missing_field
+        : '';
+    const foreignText =
+      missingField === 'fx_rate'
+        ? foreignBillText(item, editFields.usd_amount, currency, fieldDraft.trim())
+        : null;
+    const impactLabel = foreignText?.impact ?? item.rupee_impact_label;
+    // A bill to correct, where Lemon cannot say which field is wrong, opens with all of them.
+    const comparedDetails = readDetails(item);
+    const showsAllFields =
+      item.action_kind === 'edit_bill' && askedFields.length === 0 && comparedDetails.length === 0;
 
-    return (
-      <VStack gap={4} padding={5}>
+    const body = (
+      <VStack gap={4}>
         {showBack && (
           <HStack>
             <Button
@@ -717,14 +932,14 @@ export function TodoInboxPage({
                     : 'When you have time'
               }
             />
-            {item.rupee_impact_label && (
+            {impactLabel && (
               <Text type="supporting" color="secondary" weight="medium">
-                {item.rupee_impact_label}
+                {impactLabel}
               </Text>
             )}
           </HStack>
           <Heading level={2}>{item.title}</Heading>
-          <Text>{plainText(item.plain_reason)}</Text>
+          <Text>{foreignText?.reason ?? plainText(item.plain_reason)}</Text>
           {item.action_kind === 'review_cod' && orderIds.length > 0 && (
             <Text type="supporting" color="secondary">
               Orders: {orderIds.slice(0, 20).join(', ')}
@@ -764,33 +979,17 @@ export function TodoInboxPage({
           />
         )}
 
-        {isBillItem && (
-          <BillDocumentViewer
-            billId={billId}
-            filename={filename}
-            hasDocument={hasDoc}
-            rawExcerpt={rawExcerpt}
+        {isBillItem && typeof p.vendor_memory_label === 'string' && p.vendor_memory_label.trim() && (
+          <Banner
+            status="info"
+            collapsible={false}
+            title={`Pre-filled from last month: ${p.vendor_memory_label}`}
+            description={
+              typeof p.vendor_memory_tds_section === 'string' && p.vendor_memory_tds_section
+                ? `Lemon remembered how you handled this supplier and also flagged TDS (${p.vendor_memory_tds_section}).`
+                : 'Lemon remembered how you handled this supplier last month. Confirm or edit any field below.'
+            }
           />
-        )}
-
-        {isBillItem && choices.length > 0 && (
-          <VStack gap={2}>
-            <Text type="supporting" color="secondary" weight="medium">
-              One-click choices
-            </Text>
-            <HStack gap={2} wrap="wrap">
-              {choices.map((choice, idx) => (
-                <Button
-                  key={`${item.id}-choice-${idx}`}
-                  label={choice.label}
-                  variant="secondary"
-                  size="sm"
-                  isLoading={isBusy}
-                  onClick={() => void runChoice(item, choice.body)}
-                />
-              ))}
-            </HStack>
-          </VStack>
         )}
 
         {item.action_kind === 'fix_bill_field' && (
@@ -804,7 +1003,7 @@ export function TodoInboxPage({
                 const missingField =
                   typeof p.missing_field === 'string' ? p.missing_field : '';
                 if (missingField) {
-                  setEditFields((prev) => ({...prev, [missingField]: value}));
+                  updateBillField(missingField, value);
                 }
               }}
             />
@@ -824,96 +1023,144 @@ export function TodoInboxPage({
           </VStack>
         )}
 
+        {isBillItem && askedFields.length > 0 && (
+          <BillEditForm
+            fields={editFields}
+            readCategory={p.read_category}
+            readReverseCharge={p.read_reverse_charge}
+            onlyFields={askedFields}
+            onChangeField={updateBillField}
+            onChangeCurrency={changeCurrency}
+          />
+        )}
+
+        {comparedDetails.length > 0 && (
+          <MetadataList>
+            {comparedDetails.map(({label, value}) => (
+              <MetadataListItem key={label} label={label}>
+                {value}
+              </MetadataListItem>
+            ))}
+          </MetadataList>
+        )}
+
         {isBillItem && (
-          <VStack gap={2}>
-            <Text weight="medium">Edit every bill detail before saving</Text>
-            <FormLayout>
-              {TEXT_BILL_FIELDS.filter(
-                (field) => isForeign || !FOREIGN_BILL_FIELDS.includes(field.key),
-              ).map((field) =>
-                field.key === 'currency' ? (
-                  <Selector
-                    key={field.key}
-                    label={field.label}
-                    options={
-                      CURRENCIES.includes(currency) ? CURRENCIES : [...CURRENCIES, currency]
-                    }
-                    value={currency}
-                    onChange={(value) => value && changeCurrency(value)}
-                  />
-                ) : field.key === 'invoice_date' ? (
-                  <DateInput
-                    key={field.key}
-                    label={field.label}
-                    value={(editFields.invoice_date || undefined) as ISODateString | undefined}
-                    hasClear
-                    onChange={(value) => updateBillField('invoice_date', value ?? '')}
-                  />
-                ) : (
-                  <TextInput
-                    key={field.key}
-                    label={
-                      field.key === 'fx_rate'
-                        ? rateLabel
-                        : field.key === 'usd_amount' && isForeign
-                          ? `Amount in ${currency}`
-                          : field.label
-                    }
-                    value={editFields[field.key] || ''}
-                    onChange={(value) => updateBillField(field.key, value)}
-                  />
-                ),
-              )}
-              <Selector
-                label="Expense category"
-                options={FOUNDER_CATEGORY_OPTIONS}
-                placeholder={lemonChose(FOUNDER_CATEGORY_OPTIONS, p.read_category)}
-                value={editFields.founder_category || null}
-                hasClear
-                onChange={(value) => updateBillField('founder_category', value ?? '')}
+          <BillDocumentViewer
+            billId={billId}
+            filename={filename}
+            hasDocument={hasDoc}
+            rawExcerpt={rawExcerpt}
+          />
+        )}
+
+        {isBillItem && sameQuestion.length > 0 && (
+          <SameQuestionList
+            bills={sameQuestion}
+            tickedIds={answeredTogether.map((one) => one.id)}
+            isDisabled={isBusy}
+            onChangeTicked={(ids) =>
+              setLeftOutIds(sameQuestion.map((one) => one.id).filter((id) => !ids.includes(id)))
+            }
+          />
+        )}
+
+        {isBillItem && !isTampered && (
+          <Collapsible
+            key={`${item.id}-all-fields`}
+            defaultIsOpen={showsAllFields}
+            trigger={
+              <Text weight="medium">
+                {comparedDetails.length > 0 ? 'Correct a detail' : 'Edit other bill details'}
+              </Text>
+            }>
+            <VStack paddingBlockStart={3}>
+              <BillEditForm
+                fields={editFields}
+                readCategory={p.read_category}
+                readReverseCharge={p.read_reverse_charge}
+                exceptFields={missingField ? [missingField] : askedFields}
+                onChangeField={updateBillField}
+                onChangeCurrency={changeCurrency}
               />
-              <Selector
-                label="Who pays the GST?"
-                options={RCM_CHOICE_OPTIONS}
-                placeholder={lemonChose(RCM_CHOICE_OPTIONS, p.read_reverse_charge)}
-                value={editFields.rcm_choice || null}
-                hasClear
-                onChange={(value) => updateBillField('rcm_choice', value ?? '')}
-              />
-              <Selector
-                label="Is your GSTIN printed on this bill?"
-                options={BUYER_GSTIN_ON_BILL_OPTIONS}
-                placeholder="Not checked"
-                value={editFields.buyer_gstin_on_bill || null}
-                hasClear
-                onChange={(value) =>
-                  updateBillField('buyer_gstin_on_bill', value ?? '')
-                }
-              />
-              <CheckboxInput
-                label="Claim GST credit on this bill"
-                value={editFields.claim_credit !== 'false'}
-                onChange={(checked) =>
-                  updateBillField('claim_credit', checked ? 'true' : 'false')
-                }
-              />
-            </FormLayout>
-          </VStack>
+            </VStack>
+          </Collapsible>
         )}
 
         {item.action_kind === 'copy_whatsapp' && waText && (
-          <VStack gap={1}>
-            <Text type="supporting" color="secondary" weight="medium">
-              Message ready to paste in WhatsApp:
-            </Text>
-            <Text type="supporting" color="secondary">
-              {waText}
-            </Text>
+          <VStack gap={2}>
+            {typeof p.nudge_status === 'string' && p.nudge_status !== 'not_nudged' && (
+              <Banner
+                status={p.nudge_status === 'nudged' ? 'success' : 'warning'}
+                collapsible={false}
+                title={
+                  p.nudge_status === 'nudged'
+                    ? `You reminded them on ${formatIndiaDay(String(p.last_nudged_at || ''))}`
+                    : `Time to ask again. Last reminder: ${formatIndiaDay(String(p.last_nudged_at || ''))}`
+                }
+                description={
+                  p.nudge_status === 'nudged'
+                    ? 'This card goes away once they file and you add your next GST credit file.'
+                    : 'They still have not filed this bill.'
+                }
+              />
+            )}
+            <VStack gap={1}>
+              <Text type="supporting" color="secondary" weight="medium">
+                Message ready to paste in WhatsApp or email:
+              </Text>
+              <Text type="supporting" color="secondary">
+                {waText}
+              </Text>
+            </VStack>
           </VStack>
         )}
 
+        <CADetailsDisclosure details={item.ca_technical_details} />
+
+        {isBillItem && !isTampered && (
+          <HStack>
+            <Button
+              label="Remove this bill"
+              variant="ghost"
+              size="sm"
+              isDisabled={isBusy}
+              onClick={askToRemove}
+            />
+          </HStack>
+        )}
+      </VStack>
+    );
+
+    // The buttons stay on screen while a long bill scrolls.
+    const footer = hasOwnForm ? undefined : (
+      <LayoutFooter hasDivider padding={4}>
         <HStack gap={2} wrap="wrap">
-          {lateChoices.length > 0
+          {isTampered ? (
+            <>
+              <Button
+                label={item.action_label}
+                variant="primary"
+                isLoading={isBusy}
+                onClick={askToRemove}
+              />
+              <Button label="Type the real bill" variant="secondary" onClick={onTypeBill} />
+            </>
+          ) : item.action_kind === 'confirm_gstr2b_near_match' ? (
+            <>
+              <Button
+                label={item.action_label || 'Yes, same invoice'}
+                variant="primary"
+                isLoading={isBusy}
+                onClick={() => void runNearMatchDecision(item, 'confirm')}
+              />
+              <Button
+                label="No, keep separate"
+                variant="secondary"
+                isDisabled={isBusy}
+                onClick={() => void runNearMatchDecision(item, 'dismiss')}
+              />
+            </>
+          ) : lateChoices.length > 0
             ? lateChoices.map((c, idx) => (
                 <Button
                   key={c.choice}
@@ -926,21 +1173,21 @@ export function TodoInboxPage({
               ))
             : !hasOwnForm && (
                 <Button
-                  label={item.action_label}
+                  label={mainLabel}
                   variant="primary"
                   isLoading={isBusy}
                   onClick={() => void runPrimaryAction(item)}
                 />
               )}
-          {isBillItem && (
+          {answers.others.map((choice) => (
             <Button
-              label="Remove bill"
-              variant="ghost"
-              size="sm"
-              isLoading={isBusy}
-              onClick={() => void removeBill(billId)}
+              key={`${item.id}-${choice.label}`}
+              label={choice.label}
+              variant="secondary"
+              isDisabled={isBusy}
+              onClick={() => void runChoice(item, choice.label, choice.body)}
             />
-          )}
+          ))}
           {item.action_kind === 'copy_whatsapp' && typeof p.wa_me_url === 'string' && (
             <Button
               label="Open WhatsApp"
@@ -948,18 +1195,46 @@ export function TodoInboxPage({
               href={p.wa_me_url}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => void markSupplierItemNudged(item, 'whatsapp')}
+            />
+          )}
+          {item.action_kind === 'copy_whatsapp' &&
+            typeof p.mailto_url === 'string' &&
+            p.mailto_url.length > 0 && (
+              <Button
+                label="Open Email"
+                variant="secondary"
+                href={p.mailto_url}
+                onClick={() => void markSupplierItemNudged(item, 'email')}
+              />
+            )}
+          {item.action_kind === 'copy_whatsapp' && (
+            <Button
+              label="I reminded them"
+              variant="ghost"
+              size="sm"
+              isLoading={isBusy}
+              onClick={() => void markSupplierItemNudged(item, 'whatsapp')}
             />
           )}
         </HStack>
+      </LayoutFooter>
+    );
 
-        <CADetailsDisclosure details={item.ca_technical_details} />
-      </VStack>
+    return (
+      <Layout
+        height="fill"
+        padding={0}
+        content={<LayoutContent padding={5}>{body}</LayoutContent>}
+        footer={footer}
+      />
     );
   }
 
   const isMobileDetail = isNarrow && selectedItem !== null;
 
   return (
+    <>
     <Layout
       height="fill"
       padding={0}
@@ -970,10 +1245,31 @@ export function TodoInboxPage({
               <VStack gap={0.5}>
                 <Heading level={1}>To-Do</Heading>
                 <Text type="supporting" color="secondary">
-                  {inbox.headline} — {inbox.subline}
+                  {todoSummary(
+                    inbox.snapshot.pending_count,
+                    inbox.items.filter(isOptional).length,
+                    counts.deadline,
+                  )}
                 </Text>
               </VStack>
-              <HStack gap={3} vAlign="center">
+              <HStack gap={3} vAlign="center" wrap="wrap">
+                {supplierNudgeCount > 0 && (
+                  <Button
+                    label={`Remind suppliers (${supplierNudgeCount})`}
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setBatchRemindersOpen(true)}
+                  />
+                )}
+                {cleanApprovableItems.length > 0 && (
+                  <Button
+                    label={`Approve all clean bills (${cleanApprovableItems.length})`}
+                    variant="secondary"
+                    size="sm"
+                    isLoading={isBulkApproving}
+                    onClick={() => setConfirmBulkOpen(true)}
+                  />
+                )}
                 {failedCount > 0 && (
                   <Button
                     label={`Clear failed imports (${failedCount})`}
@@ -983,9 +1279,6 @@ export function TodoInboxPage({
                     onClick={() => void cleanupFailedImports()}
                   />
                 )}
-                <Text type="supporting" color="secondary" hasTabularNumbers>
-                  At risk: {formatInr(inbox.snapshot.money_at_risk_inr)}
-                </Text>
               </HStack>
             </HStack>
 
@@ -1030,7 +1323,7 @@ export function TodoInboxPage({
         </LayoutHeader>
       }
       content={
-        <LayoutContent role="main" padding={0}>
+        <LayoutContent role="main" padding={0} isScrollable={false}>
           {isMobileDetail && selectedItem ? (
             renderDetailPane(selectedItem, true)
           ) : (
@@ -1060,31 +1353,52 @@ export function TodoInboxPage({
                     />
                   </VStack>
                 ) : (
-                  <List density="spacious" hasDividers>
-                    {filteredItems.map((item) => (
-                      <ListItem
-                        key={item.id}
-                        itemKey={item.id}
-                        isSelected={!isNarrow && selectedItem?.id === item.id}
-                        onClick={() => setSelectedId(item.id)}
-                        startContent={
-                          <StatusDot
-                            variant={item.urgency === 'high' ? 'warning' : 'neutral'}
-                            label={item.urgency}
-                          />
-                        }
-                        label={item.title}
-                        description={
-                          <Text type="supporting" color="secondary">
-                            {item.rupee_impact_label || plainText(item.plain_reason)}
-                          </Text>
-                        }
-                        endContent={
-                          <Icon icon={ChevronRightIcon} size="sm" color="secondary" />
-                        }
-                      />
-                    ))}
-                  </List>
+                  <VStack ref={listRef}>
+                    <List density="spacious" hasDividers>
+                      {filteredItems.map((item) => (
+                        <ListItem
+                          key={item.id}
+                          itemKey={item.id}
+                          isSelected={!isNarrow && selectedItem?.id === item.id}
+                          onClick={() => setSelectedId(item.id)}
+                          startContent={
+                            <StatusDot
+                              variant={item.urgency === 'high' ? 'warning' : 'neutral'}
+                              label={item.urgency}
+                            />
+                          }
+                          label={<Text>{item.title}</Text>}
+                          description={
+                            <Text type="supporting" color="secondary">
+                              {item.rupee_impact_label || plainText(item.plain_reason)}
+                            </Text>
+                          }
+                          endContent={
+                            <Icon icon={ChevronRightIcon} size="sm" color="secondary" />
+                          }
+                        />
+                      ))}
+                    </List>
+                  </VStack>
+                )}
+                {!isNarrow && filteredItems.length > 0 && (
+                  <HStack gap={3} vAlign="center" padding={3}>
+                    <HStack gap={1} vAlign="center">
+                      <Kbd keys="↑" />
+                      <Kbd keys="↓" />
+                      <Text type="supporting" color="secondary">
+                        Move
+                      </Text>
+                    </HStack>
+                    {selectedItem && CLEAN_ENTER_ACTIONS.has(selectedItem.action_kind) && (
+                      <HStack gap={1} vAlign="center">
+                        <Kbd keys="Enter" />
+                        <Text type="supporting" color="secondary">
+                          {answeredTogether.length > 0 ? 'Approve these bills' : 'Approve this bill'}
+                        </Text>
+                      </HStack>
+                    )}
+                  </HStack>
                 )}
               </StackItem>
 
@@ -1096,7 +1410,7 @@ export function TodoInboxPage({
                     resizable={paneResizable}
                     label="Resize details pane"
                   />
-                  <LayoutPanel resizable={paneResizable} padding={0} isScrollable>
+                  <LayoutPanel resizable={paneResizable} padding={0} isScrollable={false}>
                     {renderDetailPane(selectedItem, false)}
                   </LayoutPanel>
                 </>
@@ -1106,5 +1420,27 @@ export function TodoInboxPage({
         </LayoutContent>
       }
     />
+    <BulkApproveDialog
+      bills={cleanApprovableItems}
+      isOpen={confirmBulkOpen}
+      isApproving={isBulkApproving}
+      onApprove={() => void handleConfirmBulkApprove()}
+      onClose={() => setConfirmBulkOpen(false)}
+    />
+    <AlertDialog
+      isOpen={billToRemove !== null}
+      onOpenChange={(isOpen) => !isOpen && setBillToRemove(null)}
+      title="Remove this bill?"
+      description={`${billToRemove?.about ?? ''}: this bill leaves your books. To bring it back, add the file again.`}
+      actionLabel="Remove bill"
+      isActionLoading={isBusy}
+      onAction={() => void removeBill(billToRemove?.id ?? '')}
+    />
+    <BatchVendorRemindersDialog
+      isOpen={batchRemindersOpen}
+      onClose={() => setBatchRemindersOpen(false)}
+      onUpdated={onMutated}
+    />
+    </>
   );
 }

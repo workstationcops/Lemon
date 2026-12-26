@@ -224,6 +224,18 @@ export function buildFilingPeriodOptions(
   }));
 }
 
+/** The day in India of a saved time: "24 Dec". */
+export function formatIndiaDay(timestamp: string): string {
+  const moment = new Date(timestamp);
+  return Number.isNaN(moment.getTime())
+    ? ''
+    : moment.toLocaleDateString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        timeZone: 'Asia/Kolkata',
+      });
+}
+
 /** "2026-12-05" -> "5 Dec 2026"; other text is returned unchanged. */
 export function formatDay(isoDate: string | null | undefined): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec((isoDate || '').trim());
@@ -232,6 +244,12 @@ export function formatDay(isoDate: string | null | undefined): string {
     return isoDate || '';
   }
   return `${Number.parseInt(match[3], 10)} ${month.slice(0, 3)} ${match[1]}`;
+}
+
+/** The month a day belongs to, as the menu keeps it: month first, then the year. */
+export function monthOfDay(isoDate: string | null | undefined): string {
+  const match = /^(\d{4})-(\d{2})-\d{2}/.exec((isoDate || '').trim());
+  return match ? `${match[2]}${match[1]}` : '';
 }
 
 /** A saved moment as "5 Dec 2026, 5:16 pm" in the time of this computer. */

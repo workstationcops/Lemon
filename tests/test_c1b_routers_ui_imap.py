@@ -19,7 +19,7 @@ from src.ai.gmail_connector import ComposioGmailClient
 from src.ai.imap_connector import (
     ALLOWED_IMAP_HOSTS,
     LocalIMAPClient,
-    _format_imap_since,
+    _imap_window,
     _sanitize_attachment_filename,
     _sanitize_imap_error,
     plain_mail_error,
@@ -371,7 +371,7 @@ class TestC1bRoutersUiAndImap(unittest.TestCase):
                 self.assertIn(expected, plain_mail_error(error, secret="my secret app pw"))
 
         self.assertEqual(
-            _format_imap_since(0, today=__import__("datetime").date(2026, 11, 17)),
+            _imap_window(1, None, today=__import__("datetime").date(2026, 11, 18))[0],
             "17-Nov-2026",
         )
         self.assertEqual(
@@ -498,6 +498,22 @@ class TestC1bRoutersUiAndImap(unittest.TestCase):
                 self.assertEqual(res2["imported_count"], 0)
                 self.assertEqual(res2["duplicate_skipped_count"], 1)
                 self.assertEqual(ws["total_bills"], 1)
+
+                december = api.post(
+                    "/api/v1/gmail/imap/sync",
+                    json={"return_period": "122026", "save_to_workspace": False},
+                ).json()
+                december = december.get("result", december)
+                self.assertEqual(december["date_to"], "2026-12-31")
+                searched = [
+                    args for command, args in created_conns[-1].uid_calls if command == "SEARCH"
+                ][0]
+                self.assertEqual(
+                    searched[:5], (None, "SINCE", "30-Nov-2026", "BEFORE", "11-Jan-2027")
+                )
+                self.assertIn(('NOT', 'SUBJECT', '"bank statement"'), [
+                    searched[i : i + 3] for i in range(len(searched))
+                ])
 
                 r_generic = api.post(
                     "/api/v1/gmail/sync",

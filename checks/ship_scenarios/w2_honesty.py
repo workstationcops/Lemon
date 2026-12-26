@@ -652,6 +652,10 @@ def _scenario_w2_bill_ai_fx_and_full_edit_ui() -> ScenarioOutcome:
             todo_source = (
                 ROOT / "frontend" / "src" / "pages" / "TodoInboxPage.tsx"
             ).read_text(encoding="utf-8")
+            bill_form_source = (
+                ROOT / "frontend" / "src" / "components" / "BillEditForm.tsx"
+            ).read_text(encoding="utf-8")
+            combined_todo_source = f"{todo_source}\n{bill_form_source}"
             filing_source = (
                 ROOT / "frontend" / "src" / "pages" / "MonthlyFilingTab.tsx"
             ).read_text(encoding="utf-8")
@@ -659,6 +663,7 @@ def _scenario_w2_bill_ai_fx_and_full_edit_ui() -> ScenarioOutcome:
                 "bill_fields",
                 "choices",
                 "edit_bill",
+                "BillEditForm",
                 "vendor_name",
                 "other_charges",
                 "round_off",
@@ -678,7 +683,7 @@ def _scenario_w2_bill_ai_fx_and_full_edit_ui() -> ScenarioOutcome:
                 and ai_draft.buyer_gstin_on_bill is False
                 and "gemini-helium" in ai_draft.extractor_mode
                 and "2.5" not in ai_draft.extractor_mode
-                and all(token in todo_source for token in ui_tokens)
+                and all(token in combined_todo_source for token in ui_tokens)
                 and all(
                     token in filing_source
                     for token in (

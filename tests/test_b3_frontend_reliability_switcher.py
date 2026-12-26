@@ -574,15 +574,21 @@ class TestB3FrontendReliabilityAndWiring(unittest.TestCase):
             "pages/SetupPage.tsx",
             "pages/MonthlyFilingTab.tsx",
             "pages/MoneyAndTaxPage.tsx",
-            "pages/HelpersTab.tsx",
+            "pages/TDSTab.tsx",
             "features/helpers/AdsSoftwareHelper.tsx",
-            "features/helpers/DeadlinesHelper.tsx",
+            "features/helpers/HelperDialogs.tsx",
+            "features/helpers/MoreTools.tsx",
+            "features/setup/DueDatesSection.tsx",
+            "features/tds/PayCheckDialog.tsx",
+            "components/SameQuestionList.tsx",
             "features/helpers/InvoiceHelper.tsx",
             "features/helpers/LaunchHelper.tsx",
             "features/helpers/PriceHelper.tsx",
             "features/helpers/ProductCodesHelper.tsx",
             "components/ProductTypePicker.tsx",
             "pages/AskLemonPage.tsx",
+            "pages/HomePage.tsx",
+            "pages/TodoInboxPage.tsx",
             "components/AppErrorBoundary.tsx",
             "components/CompanySwitcherDialog.tsx",
         ]
@@ -621,14 +627,7 @@ class TestB3FrontendReliabilityAndWiring(unittest.TestCase):
             self.assertIn(token, monthly_source)
 
         setup_source = (FRONTEND_SRC / "pages" / "SetupPage.tsx").read_text(encoding="utf-8")
-        helper_source = (FRONTEND_SRC / "features" / "helpers" / "DeadlinesHelper.tsx").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("Download Complete CA Audit Pack (.zip)", helper_source)
-        self.assertIn(
-            "Yearly deadlines and CA pack",
-            (FRONTEND_SRC / "pages" / "HelpersTab.tsx").read_text(encoding="utf-8"),
-        )
+        self.assertIn("<DueDatesSection", setup_source)
         for source in (setup_source, monthly_source):
             self.assertIn("Download Complete CA Audit Pack (.zip)", source)
             self.assertIn("ROC Deadline Tracker & CA Audit Data Room", source)
@@ -658,15 +657,12 @@ class TestB3FrontendReliabilityAndWiring(unittest.TestCase):
         setup_source = (FRONTEND_SRC / "pages" / "SetupPage.tsx").read_text(encoding="utf-8")
         self.assertIn("'Backup, Appearance & Sample'", setup_source)
         self.assertIn("<Heading level={2}>Backup, Appearance & Sample</Heading>", setup_source)
+        # The month is chosen in the menu on the left only, so two pages never show two months.
         self.assertIn(
-            "const derivedAuditPeriod = activeReturnPeriod || getCurrentReturnPeriod();",
+            "const auditPeriod = activeReturnPeriod || getCurrentReturnPeriod();",
             setup_source,
         )
-        self.assertIn(
-            "setAuditPeriod(activeReturnPeriod || getCurrentReturnPeriod());",
-            setup_source,
-        )
-        self.assertIn("}, [activeReturnPeriod]);", setup_source)
+        self.assertNotIn("setAuditPeriod", setup_source)
         self.assertIn(
             "const result = await downloadCaFile(format, activeReturnPeriod);",
             setup_source,

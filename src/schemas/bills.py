@@ -4,6 +4,7 @@ All monetary values, tax rates, and quantities use exact Decimal precision.
 Floats are strictly forbidden in this module.
 """
 
+import re
 from datetime import date
 from decimal import Decimal
 from enum import Enum
@@ -14,6 +15,9 @@ from src.schemas.gst import Posting, ReconciliationException, Voucher
 
 __all__ = [
     "SUPPORTED_FOREIGN_CURRENCIES",
+    "PRINTED_FX_RATE",
+    "SELL_OR_USE_QUESTION",
+    "STANDARD_GST_SLABS_PCT",
     "PurchaseBillSource",
     "ExpenseCategory",
     "ReverseChargeKind",
@@ -23,9 +27,26 @@ __all__ = [
     "PurchaseBillBatchRequest",
     "PurchaseBillResult",
     "PurchaseBillBatchResult",
+    "ReadingRecord",
 ]
 
 SUPPORTED_FOREIGN_CURRENCIES = ("USD", "EUR", "GBP", "AUD", "CAD", "SGD", "AED")
+# Where the rate came from when the supplier printed it. Nobody has compared it with the real one.
+PRINTED_FX_RATE = "Printed on invoice"
+# Medicines, food or gifts: the bill says what was bought, and only the founder knows what for.
+SELL_OR_USE_QUESTION = (
+    "Did you buy this to sell or to make your products, or for your own use? For your own use, Lemon "
+    "does not claim the GST. Choose it once, and Lemon remembers it for this supplier."
+)
+STANDARD_GST_SLABS_PCT = (
+    Decimal("0"),
+    Decimal("3"),
+    Decimal("5"),
+    Decimal("12"),
+    Decimal("18"),
+    Decimal("28"),
+    Decimal("40"),
+)
 
 
 class PurchaseBillSource(str, Enum):
@@ -34,6 +55,7 @@ class PurchaseBillSource(str, Enum):
     TEXT_PASTE = "text_paste"
     SAMPLE_PACK = "sample_pack"
     GMAIL_SYNC = "gmail_sync"
+    MANUAL_ENTRY = "manual_entry"
 
 
 class ExpenseCategory(str, Enum):
@@ -60,6 +82,18 @@ class ReverseChargeKind(str, Enum):
     OTHER = "other_reverse_charge"
 
 
+_CREDIT_NOTE_RE = re.compile(r"\bcredit\s+note\b", re.IGNORECASE)
+_REFUND_TITLE_RE = re.compile(r"\W*refund(?:\s+(?:note|receipt|invoice))?\W*", re.IGNORECASE)
+
+
+def is_credit_note_title(text: str) -> bool:
+    """True when the heading of a document says it is a credit note or a refund."""
+    lines = [line for line in (text or "").replace(" | ", "\n").splitlines() if line.strip()]
+    if lines and _REFUND_TITLE_RE.fullmatch(lines[0]):
+        return True
+    return _CREDIT_NOTE_RE.search("\n".join(lines[:4])[:160]) is not None
+
+
 class PurchaseBillDraft(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -75,7 +109,7 @@ class PurchaseBillDraft(BaseModel):
     description: str = ""
     currency: str = "INR"
     usd_amount: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
-    fx_rate: Decimal = Field(default=Decimal("85.00"), ge=Decimal("0.00"), le=Decimal("100000.00"))
+    fx_rate: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("100000.00"))
     fx_rate_source: str = ""
     fx_rate_date: date | None = None
     taxable_value: Decimal = Field(default=Decimal("0.00"), ge=-MAX_SAFE_MONEY, le=MAX_SAFE_MONEY)
@@ -94,6 +128,7 @@ class PurchaseBillDraft(BaseModel):
     received_on: date | None = None
     is_rcm_hint: bool = False
     sec_17_5_hint: bool = False
+    is_credit_note: bool = False  # amounts stay as printed here; the books take them off
     confidence: Decimal = Field(
         default=Decimal("1.00"), ge=Decimal("0.00"), le=Decimal("1.00")
     )
@@ -107,7 +142,50 @@ class PurchaseBillDraft(BaseModel):
     tax_classifier_needs_review: bool = False
     tax_classifier_reason: str = ""
     ai_note: str = ""  # plain words when AI reading could not run for this bill
+    vendor_memory_id: str = ""
+    vendor_memory_label: str = ""
+    vendor_memory_tds_section: str = ""
+    rates_proven: bool = False  # each GST line fits the rate printed next to it
     credit_choice: dict[str, str] = Field(default_factory=dict)
+    against_invoice_no: str = ""  # the bill a credit note corrects, as printed on the note
+    # Whether your company's name or GST number is printed on the bill. None: nobody looked.
+    company_on_bill: bool | None = None
+    second_reading: str = ""  # "agreed" or "differed", when a photo was read twice
+    # Details of a photo that no second reader confirmed (see src/ingest/second_look.py), each with
+    # what another reader saw instead, or "" when it saw nothing.
+    unconfirmed: dict[str, str] = Field(default_factory=dict)
+    details_confirmed: bool = False  # a second reader confirmed the date, number, name and total
+    # What the government's QR code on the bill says (see src/ingest/invoice_qr.py), and what had
+    # been read where Lemon used the code instead.
+    qr_details: dict[str, str] = Field(default_factory=dict)
+    qr_corrected: dict[str, str] = Field(default_factory=dict)
+    # The supplier's GST number (see src/engine/supplier_numbers.py).
+    gstin_from_photo: bool = False  # read on a photo or a scan, so a character can be misread
+    gstin_as_read: str = ""  # what was read, when Lemon put the known number in its place
+    known_gstin: str = ""  # the number on the supplier's other bills, for the founder to compare
+    # How well this bill was read (see src/engine/reading_record.py).
+    corrected: dict[str, str] = Field(default_factory=dict)  # what Lemon had read, per detail
+    compared: str = ""  # your answer to "Is this bill right?": "right", "wrong" or "skipped"
+    compared_on: date | None = None
+    # The date in the GST records (GSTR-2B) that the founder compared with this bill already.
+    gst_record_date: date | None = None
+    # Saved on each bill, so every report books it the same way as the screen does.
+    autopilot: bool = False
+    fx_rule: str = "official"  # "official", or "bill" for the rate printed on the bill
+    tampered: bool = False  # the page has hidden orders for whoever reads it
+    held_by_founder: bool = False  # you pressed Undo: Lemon does not book it again by itself
+
+
+class ReadingRecord(BaseModel):
+    """How well Lemon read the saved bills."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bills_read: int = 0
+    bills_corrected: int = 0
+    corrected: dict[str, int] = Field(default_factory=dict)  # bills, per corrected detail
+    bills_compared: int = 0  # bills the founder compared because Lemon asked
+    compared_right: int = 0
 
 
 class PurchaseBillExtractRequest(BaseModel):
@@ -170,7 +248,7 @@ class PurchaseBillResult(BaseModel):
     category: ExpenseCategory
     currency: str = "INR"
     usd_amount: Decimal = Field(default=Decimal("0.00"))
-    fx_rate: Decimal = Field(default=Decimal("85.00"))
+    fx_rate: Decimal = Field(default=Decimal("0.00"))
     fx_rate_source: str = ""
     fx_rate_date: date | None = None
     taxable_value: Decimal = Field(default=Decimal("0.00"))
@@ -199,6 +277,10 @@ class PurchaseBillResult(BaseModel):
     warnings: tuple[str, ...] = ()
     vouchers_posted: int = 0
     trial_balance: tuple[Posting, ...] = ()
+    auto_booked_reason: str = ""  # one line, when Lemon booked the bill without asking
+    held_by_founder: bool = False
+    is_credit_note: bool = False  # its amounts are negative: they come off your books
+    against_invoice_no: str = ""  # the supplier's bill a credit note corrects, when it says so
 
 
 class PurchaseBillBatchResult(BaseModel):

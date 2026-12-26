@@ -40,6 +40,10 @@ __all__ = [
     "FlipkartSalesParseResult",
     "FlipkartSettlementRow",
     "FlipkartSettlementParseResult",
+    "ChannelSalesRow",
+    "ChannelSalesParseResult",
+    "ChannelSettlementRow",
+    "ChannelSettlementParseResult",
     "MarketplaceCSVImportRequest",
     "MarketplaceCSVImportResponse",
     "MarketplaceSalesRunRecord",
@@ -54,6 +58,7 @@ class SalesChannel(str, Enum):
     ZEPTO_B2B_PO = "zepto_b2b_po"
     MYNTRA = "myntra"
     MEESHO = "meesho"
+    NYKAA = "nykaa"
     WAREHOUSE_STOCK_TRANSFER = "warehouse_stock_transfer"
 
 
@@ -556,6 +561,104 @@ class FlipkartSettlementParseResult(BaseModel):
     total_marketplace_fee_gst: Decimal = Field(default=Decimal("0.00"))
     total_tcs: Decimal = Field(default=Decimal("0.00"))
     total_tds_194o: Decimal = Field(default=Decimal("0.00"))
+    total_bank_settlement: Decimal = Field(default=Decimal("0.00"))
+    warnings: tuple[str, ...] = ()
+    exceptions: tuple[ReconciliationException, ...] = ()
+
+
+class ChannelSalesRow(BaseModel):
+    """Normalized sales/return/PO row parsed from Blinkit, Zepto, Meesho, or Nykaa files."""
+
+    model_config = ConfigDict(frozen=True)
+
+    row_number: int
+    channel: SalesChannel
+    operating_model: ChannelOperatingModel
+    seller_gstin: str = ""
+    buyer_gstin: str = ""
+    order_id: str = ""
+    po_number: str = ""
+    invoice_number: str = ""
+    invoice_date: date
+    is_return: bool = False
+    credit_note_no: str = ""
+    credit_note_date: date | None = None
+    sku: str = ""
+    hsn_code: str = ""
+    quantity: Decimal = Field(default=Decimal("1"))
+    ship_from_state: str = ""
+    ship_to_state: str = ""
+    taxable_value: Decimal = Field(default=Decimal("0.00"))
+    cgst: Decimal = Field(default=Decimal("0.00"))
+    sgst: Decimal = Field(default=Decimal("0.00"))
+    igst: Decimal = Field(default=Decimal("0.00"))
+    cess: Decimal = Field(default=Decimal("0.00"))
+    total_tax: Decimal = Field(default=Decimal("0.00"))
+    invoice_amount: Decimal = Field(default=Decimal("0.00"))
+    tcs_amount: Decimal = Field(default=Decimal("0.00"))
+    tds_194o_amount: Decimal = Field(default=Decimal("0.00"))
+    short_receipt_deduction: Decimal = Field(default=Decimal("0.00"))
+
+
+class ChannelSalesParseResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    safe_end_state: SafeEndState
+    channel: SalesChannel
+    operating_model: ChannelOperatingModel
+    rows: tuple[ChannelSalesRow, ...] = ()
+    sale_rows: int = 0
+    return_rows: int = 0
+    cancelled_rows_skipped: int = 0
+    b2b_row_count: int = 0
+    b2c_row_count: int = 0
+    gross_taxable_value: Decimal = Field(default=Decimal("0.00"))
+    returns_taxable_value: Decimal = Field(default=Decimal("0.00"))
+    net_taxable_value: Decimal = Field(default=Decimal("0.00"))
+    net_cgst: Decimal = Field(default=Decimal("0.00"))
+    net_sgst: Decimal = Field(default=Decimal("0.00"))
+    net_igst: Decimal = Field(default=Decimal("0.00"))
+    net_cess: Decimal = Field(default=Decimal("0.00"))
+    net_total_tax: Decimal = Field(default=Decimal("0.00"))
+    tcs_total: Decimal = Field(default=Decimal("0.00"))
+    tds_194o_total: Decimal = Field(default=Decimal("0.00"))
+    short_receipt_total: Decimal = Field(default=Decimal("0.00"))
+    warnings: tuple[str, ...] = ()
+    exceptions: tuple[ReconciliationException, ...] = ()
+
+
+class ChannelSettlementRow(BaseModel):
+    """Normalized settlement/payout row parsed from Blinkit, Zepto, Meesho, or Nykaa files."""
+
+    model_config = ConfigDict(frozen=True)
+
+    row_number: int
+    channel: SalesChannel
+    utr_or_ref: str = ""
+    payment_date: date | None = None
+    order_or_po_id: str = ""
+    invoice_number: str = ""
+    gross_amount: Decimal = Field(default=Decimal("0.00"))
+    commission_fee: Decimal = Field(default=Decimal("0.00"))
+    commission_gst: Decimal = Field(default=Decimal("0.00"))
+    tcs_deducted: Decimal = Field(default=Decimal("0.00"))
+    tds_deducted: Decimal = Field(default=Decimal("0.00"))
+    short_receipt_deduction: Decimal = Field(default=Decimal("0.00"))
+    net_payout_amount: Decimal = Field(default=Decimal("0.00"))
+
+
+class ChannelSettlementParseResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    safe_end_state: SafeEndState
+    channel: SalesChannel
+    rows: tuple[ChannelSettlementRow, ...] = ()
+    total_gross_amount: Decimal = Field(default=Decimal("0.00"))
+    total_commission_fee: Decimal = Field(default=Decimal("0.00"))
+    total_commission_gst: Decimal = Field(default=Decimal("0.00"))
+    total_tcs: Decimal = Field(default=Decimal("0.00"))
+    total_tds: Decimal = Field(default=Decimal("0.00"))
+    total_short_receipt: Decimal = Field(default=Decimal("0.00"))
     total_bank_settlement: Decimal = Field(default=Decimal("0.00"))
     warnings: tuple[str, ...] = ()
     exceptions: tuple[ReconciliationException, ...] = ()

@@ -2,6 +2,8 @@ import {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
+import {Card} from '@astryxdesign/core/Card';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
 import {FormLayout} from '@astryxdesign/core/FormLayout';
 import {Icon} from '@astryxdesign/core/Icon';
@@ -21,19 +23,27 @@ import {useMediaQuery} from '@astryxdesign/core/hooks';
 import {useToast} from '@astryxdesign/core/Toast';
 import {
   ArrowLeftIcon,
+  ArrowUpTrayIcon,
   BuildingOffice2Icon,
   BriefcaseIcon,
   LinkIcon,
+  SparklesIcon,
   SwatchIcon,
 } from '@heroicons/react/24/outline';
+import {AutopilotSection} from '../features/setup/AutopilotSection';
+import {DueDatesSection} from '../features/setup/DueDatesSection';
+import {ReadingRecordSection} from '../features/setup/ReadingRecordSection';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
+import {forgetRememberedBusiness} from '../features/helpers/shared';
 import {QuitLemonSection} from '../features/setup/QuitLemonSection';
 import {
   apiGet,
   apiPost,
   downloadCompleteCAAuditPack,
   downloadWorkspaceBackup,
+  eraseEverything,
+  getErasePreview,
   getResetPreview,
   leaveSample,
   listAutoBackups,
@@ -46,10 +56,8 @@ import {downloadCaFile, TALLY_IMPORT_HINT, type CaFileFormat} from '../lib/caFil
 import {
   ENTITY_TYPE_OPTIONS,
   INDIAN_STATES,
-  monthOptions,
   TURNOVER_PRESETS,
   formatMoment,
-  formatMonth,
   getCurrentReturnPeriod,
   getLastFinancialYear,
   isCorporateEntity,
@@ -60,6 +68,8 @@ import type {
   BrandProfile,
   CAAuditPackDownloadResult,
   EntityType,
+  ErasePreviewResponse,
+  HelperId,
   ResetPreviewResponse,
   SetupSection,
   WorkspaceBackupDownloadResult,
@@ -68,14 +78,19 @@ import type {
   WorkspaceStateResponse,
 } from '../lib/types';
 
+const LiveStoreSyncSection = lazy(() =>
+  import('../features/setup/LiveStoreSyncSection').then((m) => ({
+    default: m.LiveStoreSyncSection,
+  })),
+);
+const VendorMemorySection = lazy(() =>
+  import('../features/setup/VendorMemorySection').then((m) => ({
+    default: m.VendorMemorySection,
+  })),
+);
 const GmailConnectSection = lazy(() =>
   import('../features/setup/GmailConnectSection').then((m) => ({
     default: m.GmailConnectSection,
-  })),
-);
-const ShopifyConnectSection = lazy(() =>
-  import('../features/setup/ShopifyConnectSection').then((m) => ({
-    default: m.ShopifyConnectSection,
   })),
 );
 const BankingConnectSection = lazy(() =>
@@ -86,6 +101,11 @@ const BankingConnectSection = lazy(() =>
 const AISection = lazy(() =>
   import('../features/setup/AISection').then((m) => ({
     default: m.AISection,
+  })),
+);
+const WebsitesSection = lazy(() =>
+  import('../features/setup/WebsitesSection').then((m) => ({
+    default: m.WebsitesSection,
   })),
 );
 const MarketplacesConnectSection = lazy(() =>
@@ -101,10 +121,12 @@ interface SetupPageProps {
   colorMode: 'light' | 'dark';
   activeReturnPeriod: string;
   companiesData: WorkspaceCompaniesResponse | null;
+  /** Little room, because Ask Lemon is open beside the page. */
+  isCompact?: boolean;
   onChangeSection: (section: SetupSection) => void;
   onChangeColorMode: (mode: 'light' | 'dark') => void;
-  onChangeReturnPeriod: (period: string) => void;
   onOpenCompanySwitcher: () => void;
+  onOpenHelper: (helper: HelperId) => void;
   onMutated: () => Promise<void>;
   onWorkspaceReplaced: () => Promise<void>;
 }
@@ -116,6 +138,8 @@ const NAV_SECTIONS: Array<{
 }> = [
   {id: 'business', label: 'Your Business', icon: BuildingOffice2Icon},
   {id: 'connections', label: 'Connected Accounts', icon: LinkIcon},
+  {id: 'uploads', label: 'Upload Files', icon: ArrowUpTrayIcon},
+  {id: 'ai', label: 'AI Assistant', icon: SparklesIcon},
   {id: 'ca', label: 'My CA / CS', icon: BriefcaseIcon},
   {id: 'preferences', label: 'Backup, Appearance & Sample', icon: SwatchIcon},
 ];
@@ -127,19 +151,23 @@ export function SetupPage({
   colorMode,
   activeReturnPeriod,
   companiesData,
+  isCompact = false,
   onChangeSection,
   onChangeColorMode,
-  onChangeReturnPeriod,
   onOpenCompanySwitcher,
+  onOpenHelper,
   onMutated,
   onWorkspaceReplaced,
 }: SetupPageProps) {
   const showToast = useToast();
-  const isNarrow = useMediaQuery('(max-width: 767px)');
-  const [mobileShowContent, setMobileShowContent] = useState(false);
+  const isSmallScreen = useMediaQuery('(max-width: 767px)');
+  const isNarrow = isSmallScreen || isCompact;
+  // A phone starts at the list of sections, unless another page asked for one of them.
+  const [mobileShowContent, setMobileShowContent] = useState(
+    () => activeSection !== 'business' || window.innerWidth >= 768,
+  );
   const [anchorId] = useState(() => window.sessionStorage.getItem(SETUP_ANCHOR_KEY));
-  const derivedAuditPeriod = activeReturnPeriod || getCurrentReturnPeriod();
-  const auditPeriodTouchedRef = useRef(false);
+  const auditPeriod = activeReturnPeriod || getCurrentReturnPeriod();
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const companyCount = companiesData?.companies.length ?? 1;
   const activeCompanyId = companiesData?.active_company_id || profile.brand_id || 'default';
@@ -163,7 +191,6 @@ export function SetupPage({
   );
   const [caNote, setCaNote] = useState('');
   const [caSha, setCaSha] = useState('');
-  const [auditPeriod, setAuditPeriod] = useState(derivedAuditPeriod);
   const [auditPackResult, setAuditPackResult] = useState<CAAuditPackDownloadResult | null>(
     null,
   );
@@ -185,10 +212,67 @@ export function SetupPage({
   const [isAutoRestoreBusy, setIsAutoRestoreBusy] = useState(false);
   const [resetPreview, setResetPreview] = useState<ResetPreviewResponse | null>(null);
   const [isResetBusy, setIsResetBusy] = useState(false);
+  const [erasePreview, setErasePreview] = useState<ErasePreviewResponse | null>(null);
+  const [isEraseBusy, setIsEraseBusy] = useState(false);
   const [isLeavingSample, setIsLeavingSample] = useState(false);
   const [isRemovingSampleEntries, setIsRemovingSampleEntries] = useState(false);
   const [confirmRemoveSampleEntries, setConfirmRemoveSampleEntries] = useState(false);
   const [actionNotice, setActionNotice] = useState('');
+  const [desktopRemindersEnabled, setDesktopRemindersEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('lemon_desktop_deadline_notifications') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  async function handleToggleDesktopReminders(checked: boolean) {
+    if (!checked) {
+      setDesktopRemindersEnabled(false);
+      try {
+        window.localStorage.setItem('lemon_desktop_deadline_notifications', '0');
+      } catch {
+        // Ignore storage errors
+      }
+      showToast({
+        body: 'Desktop filing reminders turned off. In-app reminders stay on.',
+        type: 'info',
+        uniqueID: 'desktop-nudge-off',
+      });
+      return;
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        setDesktopRemindersEnabled(false);
+        showToast({
+          body: 'Browser notification permission was blocked. In-app deadline banners will still show 5 days before each due date.',
+          type: 'info',
+          uniqueID: 'desktop-nudge-denied',
+        });
+        return;
+      }
+    } else if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+      setDesktopRemindersEnabled(false);
+      showToast({
+        body: 'Allow notifications for Lemon in your browser settings to enable desktop alerts.',
+        type: 'error',
+        uniqueID: 'desktop-nudge-blocked',
+      });
+      return;
+    }
+    setDesktopRemindersEnabled(true);
+    try {
+      window.localStorage.setItem('lemon_desktop_deadline_notifications', '1');
+    } catch {
+      // Ignore storage errors
+    }
+    showToast({
+      body: 'Local desktop reminders enabled for 5 days before the 7th, 11th, 14th, and 20th.',
+      type: 'info',
+      uniqueID: 'desktop-nudge-on',
+    });
+  }
 
   useEffect(() => {
     setBrandName(profile.brand_name);
@@ -203,15 +287,8 @@ export function SetupPage({
   }, [workspace.seeded]);
 
   useEffect(() => {
-    auditPeriodTouchedRef.current = false;
-    setAuditPeriod(derivedAuditPeriod);
     setAuditPackResult(null);
-  }, [workspace.seeded, workspace.active_company_id]);
-
-  useEffect(() => {
-    auditPeriodTouchedRef.current = false;
-    setAuditPeriod(activeReturnPeriod || getCurrentReturnPeriod());
-  }, [activeReturnPeriod]);
+  }, [workspace.seeded, workspace.active_company_id, activeReturnPeriod]);
 
   useEffect(() => {
     void refreshAutoBackups();
@@ -223,7 +300,7 @@ export function SetupPage({
       return undefined;
     }
     window.sessionStorage.removeItem(SETUP_ANCHOR_KEY);
-    onChangeSection('connections');
+    onChangeSection('uploads');
     setMobileShowContent(true);
     let tries = 0;
     const timer = window.setInterval(() => {
@@ -254,6 +331,32 @@ export function SetupPage({
       return `${Math.max(1, Math.round(bytes / 1024))} KB`;
     }
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function erasePreviewText(preview: ErasePreviewResponse): string {
+    const count = (n: number, one: string, many: string) => (n > 0 ? [`${n} ${n === 1 ? one : many}`] : []);
+    const items = [
+      ...count(preview.bills, 'bill', 'bills'),
+      ...count(preview.sales_months, 'month of sales', 'months of sales'),
+      ...count(preview.bank_statements, 'bank statement', 'bank statements'),
+      ...count(preview.marketplace_uploads, 'marketplace upload', 'marketplace uploads'),
+      ...count(preview.tds_entries, 'TDS entry', 'TDS entries'),
+      ...count(preview.chat_messages, 'chat message', 'chat messages'),
+    ];
+    const names = preview.company_names.join(', ');
+    return [
+      names
+        ? `This removes ${names}, with the GST number and history.`
+        : 'This removes the business details and history.',
+      items.length > 0 ? `It also removes ${items.join(', ')}.` : '',
+      preview.logins.length > 0
+        ? `Saved logins for ${preview.logins.join(', ')} are deleted.`
+        : '',
+      'Your Gemini, Datalab, and Composio Gmail sign-in stay connected.',
+      'A safety copy of the books is saved on this computer first. You can bring it back under Automatic backups.',
+    ]
+      .filter(Boolean)
+      .join(' ');
   }
 
   function resetPreviewSummary(preview: ResetPreviewResponse): string {
@@ -329,17 +432,8 @@ export function SetupPage({
   }
 
   async function downloadCompleteAuditPack() {
-    const cleanPeriod = auditPeriod.trim();
-    if (!/^(0[1-9]|1[0-2])\d{4}$/.test(cleanPeriod)) {
-      showToast({
-        body: `Type the month as 2 digits and the year, for example ${getCurrentReturnPeriod()}.`,
-        type: 'error',
-        uniqueID: 'setup-audit-period-err',
-      });
-      return;
-    }
     setIsBusy(true);
-    const res = await downloadCompleteCAAuditPack(cleanPeriod, profile.brand_id || undefined);
+    const res = await downloadCompleteCAAuditPack(auditPeriod, profile.brand_id || undefined);
     setIsBusy(false);
     if (!res.ok) {
       showToast({
@@ -461,6 +555,51 @@ export function SetupPage({
     });
     await onWorkspaceReplaced();
     await refreshAutoBackups();
+  }
+
+  async function beginErase() {
+    setIsBusy(true);
+    const res = await getErasePreview();
+    setIsBusy(false);
+    if (!res.ok) {
+      showToast({
+        body: res.error || 'Could not check what would be erased right now.',
+        type: 'error',
+        uniqueID: 'setup-erase-preview-err',
+      });
+      return;
+    }
+    setErasePreview(res.data);
+  }
+
+  async function confirmErase() {
+    setIsEraseBusy(true);
+    const res = await eraseEverything({confirm: true});
+    if (!res.ok) {
+      setIsEraseBusy(false);
+      setErasePreview(null);
+      showToast({
+        body: res.error || 'Could not erase. Nothing was changed.',
+        type: 'error',
+        uniqueID: 'setup-erase-err',
+      });
+      return;
+    }
+    forgetRememberedBusiness();
+    if (res.data.still_connected.length > 0) {
+      setIsEraseBusy(false);
+      setErasePreview(null);
+      showToast({
+        body: `Erased, but ${res.data.still_connected.join(', ')} is still connected. Disconnect it in Setup before you sync.`,
+        type: 'error',
+        isAutoHide: false,
+        uniqueID: 'setup-erase-connected',
+      });
+      await onWorkspaceReplaced();
+      return;
+    }
+    // Start the app afresh, so nothing of the old business stays on screen.
+    window.location.assign('/');
   }
 
   async function handleRemoveSampleEntries() {
@@ -634,6 +773,11 @@ export function SetupPage({
 
           <Divider />
 
+          <AutopilotSection profile={profile} onSaved={onMutated} />
+          <ReadingRecordSection profile={profile} />
+
+          <Divider />
+
           <VStack gap={2}>
             <Heading level={4}>Companies & State GSTINs</Heading>
             <Text color="secondary">
@@ -650,6 +794,12 @@ export function SetupPage({
               />
             </HStack>
           </VStack>
+
+          <Divider />
+
+          <Suspense fallback={<RouteLoader label="Loading your suppliers…" />}>
+            <VendorMemorySection profile={profile} />
+          </Suspense>
         </VStack>
       );
     }
@@ -661,16 +811,72 @@ export function SetupPage({
             <VStack gap={1}>
               <Heading level={2}>Connected Accounts</Heading>
               <Text color="secondary">
-                Bring in bills from your email, check your Shopify products, and upload bank and
-                marketplace files.
+                Connect your store and your email once. Lemon then brings in orders, payouts and
+                supplier bills for you.
               </Text>
             </VStack>
 
+            <LiveStoreSyncSection
+              profile={profile}
+              activeReturnPeriod={activeReturnPeriod}
+              onSynced={onMutated}
+            />
             <GmailConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
-            <ShopifyConnectSection profile={profile} isSampleMode={workspace.seeded} onSynced={onMutated} />
+
+            <Card variant="muted" padding={4}>
+              <VStack gap={3}>
+                <VStack gap={1}>
+                  <Heading level={4}>GST on your Shopify products</Heading>
+                  <Text type="supporting" color="secondary">
+                    Find products in your store with a wrong or missing GST rate.
+                  </Text>
+                </VStack>
+                <HStack>
+                  <Button
+                    label="Check my products"
+                    variant="secondary"
+                    onClick={() => onOpenHelper('shopify_check')}
+                  />
+                </HStack>
+              </VStack>
+            </Card>
+          </VStack>
+        </Suspense>
+      );
+    }
+
+    if (activeSection === 'uploads') {
+      return (
+        <Suspense fallback={<RouteLoader label="Loading uploads…" />}>
+          <VStack gap={4} width="100%">
+            <VStack gap={1}>
+              <Heading level={2}>Upload Files</Heading>
+              <Text color="secondary">
+                Drop any file on any page and Lemon sorts it. Use this page only to add one kind of
+                file by hand.
+              </Text>
+            </VStack>
+
             <BankingConnectSection profile={profile} isSampleMode={workspace.seeded} onUpdated={onMutated} />
             <MarketplacesConnectSection profile={profile} onUpdated={onMutated} />
+          </VStack>
+        </Suspense>
+      );
+    }
+
+    if (activeSection === 'ai') {
+      return (
+        <Suspense fallback={<RouteLoader label="Loading AI settings…" />}>
+          <VStack gap={4} width="100%">
+            <VStack gap={1}>
+              <Heading level={2}>AI Assistant</Heading>
+              <Text color="secondary">
+                Decide if Lemon may use AI, how much it may cost, and which websites it may use.
+              </Text>
+            </VStack>
+
             <AISection />
+            <WebsitesSection />
           </VStack>
         </Suspense>
       );
@@ -682,35 +888,18 @@ export function SetupPage({
           <VStack gap={1}>
             <Heading level={2}>My CA / CS</Heading>
             <Text color="secondary">
-              Download clean accounting exports or prepare a verified yearly handoff package with
-              ₹0 platform commission.
+              One file with everything your CA needs for a month, and a pack for the yearly papers.
             </Text>
           </VStack>
 
           <VStack gap={3}>
-            <Heading level={4}>Complete CA Audit Pack (.zip)</Heading>
+            <Heading level={4}>Everything for one month</Heading>
             <Text color="secondary">
-              One SHA-256-verified ZIP for your CA or CS with GSTR-1 &amp; GSTR-3B offline JSONs,
-              the GSTR-2B check, sales, returns, payout and purchase registers, TDS statements
-              (Form 140 and Form 144), Tally Prime XML, balanced Trial Balance, stored original bills, and
-              the SHA-256 MANIFEST.txt.
+              Both GST returns, the supplier credit check, sales, payouts and bills, TDS statements,
+              the Tally file and your original bills. You get the month you have
+              chosen in Lemon.
             </Text>
-            <HStack gap={2} wrap="wrap" vAlign="end">
-              <Selector
-                label="Month"
-                options={monthOptions([
-                  ...(workspace.available_return_periods ?? []),
-                  auditPeriod,
-                ])}
-                value={auditPeriod}
-                onChange={(period) => {
-                  if (period) {
-                    auditPeriodTouchedRef.current = true;
-                    setAuditPeriod(period);
-                    onChangeReturnPeriod(period);
-                  }
-                }}
-              />
+            <HStack>
               <Button
                 label="Download Complete CA Audit Pack (.zip)"
                 variant="primary"
@@ -735,100 +924,109 @@ export function SetupPage({
             )}
           </VStack>
 
+          <Collapsible
+            defaultIsOpen={false}
+            trigger={<Text weight="medium">Download single files instead</Text>}>
+            <VStack gap={2} paddingBlockStart={2}>
+              <HStack gap={2} wrap="wrap">
+                <Button
+                  label="Tally Prime XML"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void downloadCAPack('tally_xml')}
+                />
+                <Button
+                  label="Zoho Books CSV"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void downloadCAPack('zoho_csv')}
+                />
+                <Button
+                  label="Supplier credit check (CSV)"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void downloadCAPack('gstr2b_csv')}
+                />
+                <Button
+                  label="GSTR-3B Summary"
+                  variant="secondary"
+                  size="sm"
+                  isLoading={isBusy}
+                  onClick={() => void downloadCAPack('gstr3b_json')}
+                />
+              </HStack>
+              <Text type="supporting" color="secondary">
+                {TALLY_IMPORT_HINT}
+              </Text>
+            </VStack>
+          </Collapsible>
+
           <Divider />
 
-          <VStack gap={2}>
-            <Heading level={4}>Accounting files for {formatMonth(activeReturnPeriod)}</Heading>
-            <HStack gap={2} wrap="wrap">
-              <Button
-                label="Tally Prime XML"
-                variant="primary"
-                size="sm"
-                isLoading={isBusy}
-                onClick={() => void downloadCAPack('tally_xml')}
-              />
-              <Button
-                label="Zoho Books CSV"
-                variant="secondary"
-                size="sm"
-                isLoading={isBusy}
-                onClick={() => void downloadCAPack('zoho_csv')}
-              />
-              <Button
-                label="Portal Match CSV"
-                variant="secondary"
-                size="sm"
-                isLoading={isBusy}
-                onClick={() => void downloadCAPack('gstr2b_csv')}
-              />
-              <Button
-                label="GSTR-3B Summary"
-                variant="secondary"
-                size="sm"
-                isLoading={isBusy}
-                onClick={() => void downloadCAPack('gstr3b_json')}
-              />
-            </HStack>
-            <Text type="supporting" color="secondary">
-              {TALLY_IMPORT_HINT}
-            </Text>
-          </VStack>
+          <DueDatesSection profile={profile} isSampleMode={workspace.seeded} />
 
           <Divider />
 
-          <VStack gap={3}>
-            <Heading level={4}>ROC Deadline Tracker & CA Audit Data Room (0% commission)</Heading>
-            <Text color="secondary">
-              Lemon tracks MCA/ROC deadlines and prepares your SHA-256-verified CA Audit Data
-              Room. Lemon does not file forms directly on the MCA portal — share the ZIP with
-              your independent CA or CS.
-            </Text>
-            <FormLayout>
-              <TextInput
-                label="Your CA or Company Secretary's name"
-                placeholder="e.g. Sharma & Associates"
-                value={caName}
-                onChange={setCaName}
-              />
-              <Selector
-                label="Practitioner role"
-                options={[
-                  {value: 'statutory_auditor_ca', label: 'Chartered Accountant (CA)'},
-                  {value: 'company_secretary_cs', label: 'Company Secretary (CS)'},
-                ]}
-                value={caRole}
-                onChange={(v) =>
-                  v && setCaRole(v as 'statutory_auditor_ca' | 'company_secretary_cs')
+          <Collapsible
+            defaultIsOpen={false}
+            trigger={<Text weight="medium">Yearly papers for your CA or Company Secretary</Text>}>
+            <VStack gap={3} paddingBlockStart={2}>
+              <Heading level={4}>ROC Deadline Tracker & CA Audit Data Room</Heading>
+              <Text color="secondary">
+                Lemon tracks the yearly company deadlines (MCA/ROC) and packs your books into one ZIP
+                with a check code. Lemon does not file forms directly on the MCA portal — share the ZIP with
+                your independent CA or CS.
+              </Text>
+              <FormLayout>
+                <TextInput
+                  label="Your CA or Company Secretary's name"
+                  placeholder="e.g. Sharma & Associates"
+                  value={caName}
+                  onChange={setCaName}
+                />
+                <Selector
+                  label="Practitioner role"
+                  options={[
+                    {value: 'statutory_auditor_ca', label: 'Chartered Accountant (CA)'},
+                    {value: 'company_secretary_cs', label: 'Company Secretary (CS)'},
+                  ]}
+                  value={caRole}
+                  onChange={(v) =>
+                    v && setCaRole(v as 'statutory_auditor_ca' | 'company_secretary_cs')
+                  }
+                />
+              </FormLayout>
+
+              <HStack>
+                <Button
+                  label="Package verified books for my CA"
+                  variant="secondary"
+                  isLoading={isBusy}
+                  onClick={() => void packageDataRoom()}
+                />
+              </HStack>
+
+              {caNote && (
+                <Banner
+                  status="success"
+                  collapsible={false}
+                  title="Data room ready"
+                  description={caNote}
+                />
+              )}
+
+              <CADetailsDisclosure
+                details={
+                  `Entity: ${isCorporateEntity(profile.entity_type) ? 'Corporate / LLP' : 'Non-corporate'} | ` +
+                  `Verified bills attached: ${workspace.auto_verified_bills_count}` +
+                  (caSha ? ` | Bundle SHA-256: ${caSha}` : '')
                 }
               />
-            </FormLayout>
-
-            <HStack>
-              <Button
-                label="Package verified books for my CA"
-                variant="secondary"
-                isLoading={isBusy}
-                onClick={() => void packageDataRoom()}
-              />
-            </HStack>
-
-            {caNote && (
-              <Banner
-                status="success"
-                collapsible={false}
-                title="Data room ready"
-                description={caNote}
-              />
-            )}
-
-            <CADetailsDisclosure
-              details={
-                `Entity: ${isCorporateEntity(profile.entity_type) ? 'Corporate / LLP' : 'Non-corporate'} | ` +
-                `Verified bills attached: ${workspace.auto_verified_bills_count}` +
-                (caSha ? ` | Bundle SHA-256: ${caSha}` : '')
-              }
-            />
-          </VStack>
+            </VStack>
+          </Collapsible>
         </VStack>
       );
     }
@@ -849,6 +1047,13 @@ export function SetupPage({
           onChange={(checked) => onChangeColorMode(checked ? 'dark' : 'light')}
         />
 
+        <Switch
+          label="Local desktop filing reminders"
+          description="Show a gentle local notification 5 days before the 7th (TDS), 11th (GSTR-1), 14th (GSTR-2B), and 20th (GSTR-3B) while Lemon is open."
+          value={desktopRemindersEnabled}
+          onChange={(checked) => void handleToggleDesktopReminders(checked)}
+        />
+
         <Divider />
 
         <VStack gap={3}>
@@ -865,14 +1070,6 @@ export function SetupPage({
             value={backupPassword}
             onChange={setBackupPassword}
           />
-          <TextInput
-            label="Check code of the backup file"
-            description="Shown under the details after a download. Lemon uses it to make sure the file was not changed."
-            isOptional
-            placeholder="Paste the code (SHA-256)"
-            value={restoreChecksum}
-            onChange={setRestoreChecksum}
-          />
           <HStack gap={2} wrap="wrap">
             <Button
               label="Download Backup (.zip)"
@@ -887,6 +1084,24 @@ export function SetupPage({
               onClick={() => restoreInputRef.current?.click()}
             />
           </HStack>
+          <Collapsible
+            defaultIsOpen={false}
+            trigger={
+              <Text type="supporting" color="secondary" weight="medium">
+                More restore options
+              </Text>
+            }>
+            <VStack paddingBlockStart={2}>
+              <TextInput
+                label="Check code of the backup file"
+                description="Shown under the details after a download. Lemon uses it to make sure the file was not changed."
+                isOptional
+                placeholder="Paste the code (SHA-256)"
+                value={restoreChecksum}
+                onChange={setRestoreChecksum}
+              />
+            </VStack>
+          </Collapsible>
           <input
             ref={restoreInputRef}
             type="file"
@@ -988,8 +1203,8 @@ export function SetupPage({
             />
           </HStack>
           <Text color="secondary">
-            Lemon saves an automatic backup before a reset, restore or sample refresh. Newest
-            backups are kept so you can roll back safely.
+            Lemon saves an automatic backup before an erase, reset, restore or sample refresh.
+            Newest backups are kept so you can roll back safely.
           </Text>
           {autoBackups.length === 0 ? (
             <Text color="secondary">
@@ -1027,8 +1242,8 @@ export function SetupPage({
           <Heading level={4}>Sample brand &amp; workspace reset</Heading>
           <Text color="secondary">
             The sample clothing brand lives in its own separate company, so trying it never touches
-            your own bills or sales. Resetting this company saves an automatic backup first and
-            keeps its name, GSTIN and audit history.
+            your own bills or sales. Reset workspace saves an automatic backup first, then
+            clears this company’s books and keeps its name, GSTIN and audit history.
           </Text>
           <HStack gap={2} wrap="wrap">
             {workspace.is_sample_company ? (
@@ -1068,6 +1283,24 @@ export function SetupPage({
               real business books. Removing them keeps your own rows untouched.
             </Text>
           )}
+        </VStack>
+
+        <Divider />
+
+        <VStack gap={3}>
+          <Heading level={4}>Start again with a new company</Heading>
+          <Text color="secondary">
+            Erases every company, its books and its saved store logins, then opens the welcome
+            steps so you can enter a new registration. A safety copy of the books is saved first.
+          </Text>
+          <HStack gap={2} wrap="wrap">
+            <Button
+              label="Erase everything & start fresh"
+              variant="destructive"
+              isLoading={isBusy}
+              onClick={() => void beginErase()}
+            />
+          </HStack>
         </VStack>
 
         <Divider />
@@ -1132,6 +1365,22 @@ export function SetupPage({
           actionVariant="destructive"
           isActionLoading={isResetBusy}
           onAction={() => void confirmResetWorkspace()}
+        />
+
+        <AlertDialog
+          isOpen={erasePreview !== null}
+          onOpenChange={(open) => {
+            if (!open && !isEraseBusy) {
+              setErasePreview(null);
+            }
+          }}
+          title="Erase everything and start fresh?"
+          description={erasePreview ? erasePreviewText(erasePreview) : ''}
+          actionLabel="Erase & start fresh"
+          cancelLabel="Keep my books"
+          actionVariant="destructive"
+          isActionLoading={isEraseBusy}
+          onAction={() => void confirmErase()}
         />
 
         <AlertDialog

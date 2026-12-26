@@ -797,12 +797,17 @@ class TestW2Honesty(unittest.TestCase):
         todo_source = (
             ROOT / "frontend" / "src" / "pages" / "TodoInboxPage.tsx"
         ).read_text(encoding="utf-8")
+        bill_form_source = (
+            ROOT / "frontend" / "src" / "components" / "BillEditForm.tsx"
+        ).read_text(encoding="utf-8")
+        combined_todo_source = f"{todo_source}\n{bill_form_source}"
         self.assertIn("bill_fields", todo_source)
         self.assertIn("choices", todo_source)
         self.assertIn("/api/v1/workspace/bills/", todo_source)
         self.assertIn("edit_bill", todo_source)
+        self.assertIn("BillEditForm", todo_source)
         for field in expected_fields:
-            self.assertIn(field, todo_source, f"TodoInboxPage missing input for {field}")
+            self.assertIn(field, combined_todo_source, f"TodoInboxPage missing input for {field}")
 
         filing_source = (
             ROOT / "frontend" / "src" / "pages" / "MonthlyFilingTab.tsx"

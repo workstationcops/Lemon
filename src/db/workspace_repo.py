@@ -22,7 +22,7 @@ from src.db.auto_backups import BackupFailedError, find_auto_backup
 from src.db.base import MAX_BACKUP_ZIP_BYTES, ZERO, _new_id, _new_uuid_id, _now_iso, read_saved
 from src.db.base import DatabaseCore
 from src.db.gstr2b_check import bills_signature, gstr2b_snapshot, refresh_outdated_gstr2b_check
-from src.db.migrations import DEFAULT_COMPANY_ID, LATEST_SCHEMA_VERSION, create_db_snapshot, date_to_indian_fy, date_to_return_period, get_schema_version, normalize_return_period, run_migrations
+from src.db.migrations import DEFAULT_COMPANY_ID, LATEST_SCHEMA_VERSION, create_db_snapshot, date_to_indian_fy, date_to_return_period, get_schema_version, insert_blank_company, normalize_return_period, run_migrations
 from src.db.sample_company import (
     SAMPLE_BRAND_NAME,
     SAMPLE_ENTITY_TYPE,
@@ -346,6 +346,12 @@ class WorkspaceRepository:
                 "DELETE FROM tds_vendor_fy_totals WHERE company_id = ?",
                 "DELETE FROM sales_order_fixes WHERE company_id = ?",
                 "DELETE FROM sales_credit_note_numbers WHERE company_id = ?",
+                "DELETE FROM sales_invoice_mappings WHERE company_id = ?",
+                "DELETE FROM vendor_memory WHERE company_id = ?",
+                "DELETE FROM vendor_nudge_log WHERE company_id = ?",
+                "DELETE FROM deadline_nudge_dismissals WHERE company_id = ?",
+                "DELETE FROM reading_cache WHERE company_id = ?",
+                "DELETE FROM catalog_checks WHERE company_id = ?",
             ):
                 conn.execute(sql, (cid,))
             self._db._set_sample_mode(conn, False, company_id=cid)
@@ -363,6 +369,88 @@ class WorkspaceRepository:
                 created_at=now,
             )
         return self.get_workspace_state(company_id=resolved_cid)
+
+
+
+    def erase_preview(self) -> dict[str, Any]:
+        """Count the founder's own entries that erasing everything would remove.
+
+        The sample brand goes too, but its rows are not the founder's, so they are not counted.
+        """
+        with self._db._connect() as conn:
+            sample_ids = {
+                str(row["company_id"])
+                for row in conn.execute(
+                    "SELECT company_id FROM companies WHERE is_sample = 1"
+                ).fetchall()
+            }
+
+            def _count(sql: str) -> int:
+                return sum(
+                    int(row[1])
+                    for row in conn.execute(sql).fetchall()
+                    if str(row[0]) not in sample_ids
+                )
+
+            names = [
+                str(row["brand_name"]).strip()
+                for row in conn.execute(
+                    "SELECT brand_name FROM companies WHERE is_sample = 0 "
+                    "ORDER BY created_at, company_id"
+                ).fetchall()
+            ]
+            return {
+                "company_names": [name for name in names if name],
+                "bills": _count(
+                    "SELECT company_id, COUNT(*) FROM purchase_bills GROUP BY company_id"
+                ),
+                "sales_months": _count(
+                    "SELECT company_id, COUNT(DISTINCT return_period) FROM sales_recon_runs "
+                    "GROUP BY company_id"
+                ),
+                "bank_statements": _count(
+                    "SELECT company_id, COUNT(*) FROM bank_recon_runs GROUP BY company_id"
+                ),
+                "marketplace_uploads": _count(
+                    "SELECT company_id, COUNT(*) FROM marketplace_sales_runs GROUP BY company_id"
+                ),
+                "tds_entries": _count(
+                    "SELECT company_id, COUNT(*) FROM tds_register_entries GROUP BY company_id"
+                ),
+                "chat_messages": _count(
+                    "SELECT company_id, COUNT(*) FROM chat_messages GROUP BY company_id"
+                ),
+            }
+
+    def erase_everything(self, *, actor: str = "founder") -> str:
+        """Snapshot first, then empty every table, as on a new install. Returns the copy's name."""
+        snapshot = self._snapshot_or_fail("before_erase")
+        now = _now_iso()
+        with self._db._write_tx() as conn:
+            conn.execute("PRAGMA defer_foreign_keys=ON")
+            # Read the table list from the database, so a table added later is erased too.
+            tables = [
+                str(row[0])
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
+                ).fetchall()
+            ]
+            for table in tables:
+                conn.execute(f'DELETE FROM "{table}"')  # noqa: S608 - the database's own names
+            insert_blank_company(conn, now)
+            self._activate_company_meta(conn, DEFAULT_COMPANY_ID)
+            self._db._insert_audit(
+                conn,
+                company_id=DEFAULT_COMPANY_ID,
+                entity_type="workspace",
+                entity_id=DEFAULT_COMPANY_ID,
+                action="workspace_erased",
+                actor=actor,
+                detail=f"Erased everything. Safety copy saved as {snapshot.name}.",
+                created_at=now,
+            )
+        return snapshot.name
 
 
 
@@ -525,6 +613,12 @@ class WorkspaceRepository:
             "DELETE FROM sales_settlements WHERE company_id = ?",
             "DELETE FROM bank_recon_runs WHERE company_id = ?",
             "DELETE FROM marketplace_sales_runs WHERE company_id = ?",
+            "DELETE FROM sales_invoice_mappings WHERE company_id = ?",
+            "DELETE FROM vendor_memory WHERE company_id = ?",
+            "DELETE FROM vendor_nudge_log WHERE company_id = ?",
+            "DELETE FROM deadline_nudge_dismissals WHERE company_id = ?",
+            "DELETE FROM reading_cache WHERE company_id = ?",
+            "DELETE FROM catalog_checks WHERE company_id = ?",
         ):
             conn.execute(sql, (cid,))
 
@@ -672,11 +766,10 @@ class WorkspaceRepository:
         )
         welcome_msg = (
             f"Saved Dec 2026 books for {profile.brand_name} ({profile.brand_state}). "
-            f"You have Rs {batch.verified_goods_itc + batch.verified_services_itc} in booked GST credit, "
-            f"Rs {recon.safe_claimable_itc_table_4a5} safely matched in GSTR-2B, "
-            f"Rs {sales_summary.cod_pending_total} COD pending with Shiprocket, and "
-            f"{batch.needs_review_count} bill(s) waiting for your approval on the right. "
-            "Ask me any plain-English question below!"
+            f"You can claim Rs {recon.safe_claimable_itc_table_4a5} of GST credit from your suppliers. "
+            f"Shiprocket still owes you Rs {sales_summary.cod_pending_total} of cash on delivery. "
+            f"{batch.needs_review_count} bills wait for your yes in To-Do. "
+            "Ask me anything about these books."
         )
         msg_seq = self._db._next_seq(conn, "chat_messages", "seq_order", company_id=cid)
         conn.execute(
@@ -1077,6 +1170,13 @@ class WorkspaceRepository:
             "marketplace_sales_runs": "SELECT COUNT(*) FROM marketplace_sales_runs",
             "sales_order_fixes": "SELECT COUNT(*) FROM sales_order_fixes",
             "sales_credit_note_numbers": "SELECT COUNT(*) FROM sales_credit_note_numbers",
+            "sales_invoice_mappings": "SELECT COUNT(*) FROM sales_invoice_mappings",
+            "vendor_memory": "SELECT COUNT(*) FROM vendor_memory",
+            "vendor_nudge_log": "SELECT COUNT(*) FROM vendor_nudge_log",
+            "deadline_nudge_dismissals": "SELECT COUNT(*) FROM deadline_nudge_dismissals",
+            "company_rules": "SELECT COUNT(*) FROM company_rules",
+            "reading_cache": "SELECT COUNT(*) FROM reading_cache",
+            "catalog_checks": "SELECT COUNT(*) FROM catalog_checks",
         }
         counts: dict[str, int] = {}
         for table, sql in count_queries.items():

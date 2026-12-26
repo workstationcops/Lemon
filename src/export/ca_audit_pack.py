@@ -52,6 +52,7 @@ from src.export.tds_register import (
     export_form_144_csv,
 )
 from src.schema import (
+    BankMatchLine,
     BrandProfile,
     CAAuditPackFileEntry,
     CAAuditPackMetadata,
@@ -858,6 +859,25 @@ def build_sha256_manifest_text(
     return "\n".join(lines) + "\n"
 
 
+def export_bank_lines_to_sort_csv(lines: Sequence[BankMatchLine]) -> str:
+    """Bank lines Lemon could not match, for the CA to place in the right account."""
+    return _write_csv(
+        ["Date", "Narration", "Reference", "Money Out", "Money In", "Balance", "Note"],
+        [
+            [
+                line.txn_date.isoformat(),
+                _sanitize_csv_cell(line.narration),
+                _sanitize_csv_cell(line.utr),
+                _money(line.debit),
+                _money(line.credit),
+                _money(line.balance) if line.balance is not None else "",
+                _sanitize_csv_cell(line.plain_english_note),
+            ]
+            for line in lines
+        ],
+    )
+
+
 def _empty_gstr2b_recon_csv() -> str:
     buf = StringIO()
     writer = csv.writer(buf, lineterminator="\n")
@@ -904,6 +924,7 @@ def build_complete_ca_audit_pack_zip(
     generated_at: datetime | None = None,
     period_credit_notes: Sequence[CreditNote] | None = None,
     marketplace_sales: Mapping[str, Sequence[GSPOutwardSupplyLine]] | None = None,
+    bank_lines_to_sort: Sequence[BankMatchLine] = (),
 ) -> tuple[bytes, CAAuditPackMetadata]:
     """Build the Complete CA Audit Pack ZIP bytes and verified SHA-256 metadata."""
     _ = as_of_date, opening_credit_ledger
@@ -1135,6 +1156,12 @@ def build_complete_ca_audit_pack_zip(
             "Books & Tally",
         ),
     }
+
+    if bank_lines_to_sort:
+        files_map[f"02_registers/bank_lines_to_sort_{period}.csv"] = (
+            export_bank_lines_to_sort_csv(bank_lines_to_sort).encode("utf-8"),
+            "Registers",
+        )
 
     original_bills_attached_count = 0
     used_attachment_names: set[str] = set()

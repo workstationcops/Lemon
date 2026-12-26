@@ -57,6 +57,18 @@ def matched_note(flow: ExpectedBankFlow, how: str) -> str:
     return f"{note} Matched by name, amount and date." if how == "name" else note
 
 
+def matched_fx_note(
+    flow: ExpectedBankFlow, booked: Decimal, debited: Decimal, fx_diff: Decimal
+) -> str:
+    reference = bank_text(flow.reference)
+    ref_part = f" ({reference})" if reference else ""
+    kind = "loss" if fx_diff > ZERO else "gain"
+    return (
+        f"Matched the {flow_label(flow)}{ref_part}: booked {rupees(booked)}, bank debited "
+        f"{rupees(debited)} ({rupees(abs(fx_diff))} foreign exchange {kind} booked automatically)."
+    )
+
+
 def money_out_hint(narration: str) -> str:
     """What to do with a payment Lemon does not know. A tax payment has no bill."""
     is_tax = not _TAX_WORDS.isdisjoint(_WORD_RE.findall(narration.upper()))

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import calendar
 import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -24,6 +25,7 @@ from src.engine.gst import VALID_STATE_CODES, _is_safe_decimal, _q, validate_gst
 from src.engine.purchase_bills import reconcile_purchase_bill_batch
 from src.ingest.shopify_csv import normalize_state_code
 from src.schema import (
+    GSTR2BDateQuestion,
     GSTR2BDocument,
     GSTR2BInvoice,
     GSTR2BMatchItem,
@@ -33,6 +35,7 @@ from src.schema import (
     MAX_SAFE_MONEY,
     PurchaseBillDraft,
     PurchaseBillResult,
+    PurchaseBillSource,
     ReconciliationException,
     ReverseChargeKind,
     SafeEndState,
@@ -52,6 +55,59 @@ def _norm_relaxed_inv(raw: str) -> str:
     tokens = re.findall(r"[A-Z]+|[0-9]+", raw.strip().upper())
     normalized = [tok.lstrip("0") or "0" if tok.isdigit() else tok for tok in tokens]
     return "-".join(normalized)
+
+
+def _financial_year(day: date) -> int:
+    return day.year if day.month >= 4 else day.year - 1
+
+
+NEARBY_DAYS = 31
+
+
+def may_be_same_bill(one: date | None, two: date | None) -> bool:
+    """Whether two papers with the same number and supplier can be one bill, by their dates.
+
+    A supplier may start its numbers again every financial year (CGST Rule 46), so last year's
+    bill 12 is not this year's bill 12. Around 31 March the dates of one bill can still fall in
+    two years, when one of them is a few days off.
+    """
+    if one is None or two is None:
+        return True
+    return _financial_year(one) == _financial_year(two) or abs((one - two).days) <= NEARBY_DAYS
+
+
+class ReportedInvoices:
+    """The invoices that suppliers reported, found by supplier, number and year."""
+
+    def __init__(self, rows: Iterable[tuple[str, str, date | None]] = ()) -> None:
+        self._days: dict[tuple[str, str], list[date | None]] = {}
+        for row in rows:
+            self.add(*row)
+
+    @staticmethod
+    def _key(supplier_gstin: str, invoice_no: str) -> tuple[str, str]:
+        return supplier_gstin.strip().upper(), _norm_relaxed_inv(invoice_no)
+
+    def add(self, supplier_gstin: str, invoice_no: str, day: date | None) -> None:
+        if supplier_gstin.strip() and invoice_no.strip():
+            self._days.setdefault(self._key(supplier_gstin, invoice_no), []).append(day)
+
+    def has(self, supplier_gstin: str, invoice_no: str, day: date | None) -> bool:
+        days = self._days.get(self._key(supplier_gstin, invoice_no), [])
+        return any(may_be_same_bill(day, one) for one in days)
+
+
+def _date_is_sure(draft: PurchaseBillDraft) -> bool:
+    """Lemon saw this date on the page itself. A typed date or one only an AI read is not sure."""
+    return draft.details_confirmed or (
+        draft.extractor_mode.startswith("deterministic_")
+        and draft.source != PurchaseBillSource.MANUAL_ENTRY
+        and draft.confidence >= Decimal("0.90")
+    )
+
+
+def _number_key(bill: PurchaseBillResult) -> tuple[str, str]:
+    return bill.vendor_gstin.strip().upper(), _norm_relaxed_inv(bill.invoice_no)
 
 
 def _inv_tax(inv: GSTR2BInvoice) -> Decimal:
@@ -185,6 +241,74 @@ def _build_whatsapp_nudge(
         whatsapp_message=msg,
         wa_me_url=wa_url,
     )
+
+
+def _plain_day(day: date) -> str:
+    return f"{day.day} {day:%b %Y}"
+
+
+def _date_questions(
+    bills: Sequence[PurchaseBillResult],
+    drafts: Mapping[str, PurchaseBillDraft],
+    *,
+    invoices: Sequence[GSTR2BInvoice],
+    credit_notes: Sequence[GSTR2BInvoice],
+    is_same_amount: Callable[[PurchaseBillResult, GSTR2BInvoice], bool],
+    is_filed_for_another: Callable[[PurchaseBillResult, GSTR2BInvoice], bool],
+) -> tuple[GSTR2BDateQuestion, ...]:
+    """The booked bills whose date the founder has to compare with the bill.
+
+    The supplier can be wrong as well, so Lemon never takes the other date by itself. It does not
+    ask when it saw its own date on the page and both dates are in one month: nothing changes then.
+    """
+    booked_days = {(*_number_key(bill), bill.invoice_date) for bill in bills}
+    questions: list[GSTR2BDateQuestion] = []
+    for bill in bills:
+        draft = drafts.get(bill.bill_id)
+        mine = bill.invoice_date
+        gstin, number = _number_key(bill)
+        if draft is None or mine is None or not gstin or not number or not bill.posted_to_ledger:
+            continue
+        records = [
+            record
+            for record in (credit_notes if bill.is_credit_note else invoices)
+            if record.supplier_gstin.strip().upper() == gstin
+            and number
+            in {_norm_relaxed_inv(record.invoice_no), _norm_relaxed_inv(record.original_doc_no)}
+        ]
+        if any(mine in {record.invoice_date, record.original_doc_date} for record in records):
+            continue
+        is_sure = _date_is_sure(draft)
+        for record in records:
+            filed = record.invoice_date
+            if (
+                filed is None
+                or filed == draft.gst_record_date  # the founder compared this one already
+                or (gstin, number, filed) in booked_days  # the record of another bill
+            ):
+                continue
+            if _financial_year(mine) == _financial_year(filed):
+                is_open = not is_sure or (mine.year, mine.month) != (filed.year, filed.month)
+            else:
+                # Another year is another bill, unless the year itself may have been misread.
+                is_open = (
+                    is_same_amount(bill, record)
+                    and not is_filed_for_another(bill, record)
+                    and (not is_sure or may_be_same_bill(mine, filed))
+                )
+            if is_open:
+                questions.append(
+                    GSTR2BDateQuestion(
+                        bill_id=bill.bill_id,
+                        vendor_name=bill.vendor_name.strip() or record.supplier_name or gstin,
+                        invoice_no=bill.invoice_no,
+                        books_date=mine,
+                        filed_date=filed,
+                        gst=_q(abs(bill.cgst + bill.sgst + bill.igst)),
+                    )
+                )
+                break
+    return tuple(questions)
 
 
 def reconcile_gstr2b(
@@ -419,6 +543,7 @@ def reconcile_gstr2b(
     # Pre-verify PurchaseBillDraft inputs deterministically
     verified_bills: list[PurchaseBillResult]
     choice_by_bill_id: dict[str, dict[str, str]] = {}
+    draft_by_bill_id: dict[str, PurchaseBillDraft] = {}
     if not bills:
         verified_bills = []
     elif isinstance(bills[0], PurchaseBillDraft):
@@ -426,6 +551,7 @@ def reconcile_gstr2b(
         choice_by_bill_id = {
             b.bill_id: dict(b.credit_choice) for b in draft_list if b.bill_id
         }
+        draft_by_bill_id = {b.bill_id: b for b in draft_list}
         batch = reconcile_purchase_bill_batch(
             draft_list,
             brand_state=brand_state,
@@ -545,13 +671,15 @@ def reconcile_gstr2b(
     # Index GSTR-2B B2B invoices by exact and relaxed key within same supplier GSTIN
     exact_index: dict[tuple[str, str], list[int]] = {}
     relaxed_index: dict[tuple[str, str], list[int]] = {}
-    seen_2b_keys: set[tuple[str, str]] = set()
+    seen_2b_keys: set[tuple[str, str, int]] = set()
     duplicate_2b_indices: set[int] = set()
 
     for idx, inv in enumerate(gstr2b_doc.invoices):
         ctin = inv.supplier_gstin.strip().upper()
         ex_key = (ctin, _norm_exact_inv(inv.invoice_no))
-        if ex_key in seen_2b_keys:
+        # The same number in another financial year is another invoice.
+        year_key = (*ex_key, _financial_year(inv.invoice_date) if inv.invoice_date else 0)
+        if year_key in seen_2b_keys:
             duplicate_2b_indices.add(idx)
             _add_ex(
                 exceptions,
@@ -567,7 +695,7 @@ def reconcile_gstr2b(
                 ref=inv.invoice_no,
             )
             continue
-        seen_2b_keys.add(ex_key)
+        seen_2b_keys.add(year_key)
         exact_index.setdefault(ex_key, []).append(idx)
         rx_key = (ctin, _norm_relaxed_inv(inv.invoice_no))
         relaxed_index.setdefault(rx_key, []).append(idx)
@@ -669,48 +797,72 @@ def reconcile_gstr2b(
             cess=_q(bucket["cess"]),
         )
 
-    def _pop_matching_2b(vendor_gstin: str, invoice_no: str) -> int | None:
-        if not vendor_gstin or not invoice_no:
-            return None
-        for idx in exact_index.get((vendor_gstin, _norm_exact_inv(invoice_no)), []):
-            if idx not in consumed_2b and idx not in duplicate_2b_indices:
-                consumed_2b.add(idx)
-                return idx
-        for idx in relaxed_index.get((vendor_gstin, _norm_relaxed_inv(invoice_no)), []):
-            if idx not in consumed_2b and idx not in duplicate_2b_indices:
-                consumed_2b.add(idx)
-                return idx
+    numbers_by_year = {
+        (*_number_key(bill), _financial_year(bill.invoice_date))
+        for bill in verified_bills
+        if bill.invoice_date is not None and not bill.is_credit_note
+    }
+
+    def _same_amounts(bill: PurchaseBillResult, inv: GSTR2BInvoice) -> bool:
+        return (
+            abs(abs(bill.taxable_value) - inv.taxable_value) <= TOLERANCE_INR
+            and abs(abs(bill.cgst + bill.sgst + bill.igst) - _inv_tax(inv)) <= TOLERANCE_INR
+        )
+
+    def _is_filed_for_another(bill: PurchaseBillResult, inv: GSTR2BInvoice) -> bool:
+        """The books also hold the bill with this number of the year the record is from."""
+        return (
+            inv.invoice_date is not None
+            and (*_number_key(bill), _financial_year(inv.invoice_date)) in numbers_by_year
+        )
+
+    def _is_record_of(bill: PurchaseBillResult, inv: GSTR2BInvoice) -> bool:
+        """Whether a record with the number of this bill is really its record, by the dates."""
+        mine = bill.invoice_date
+        filed = [day for day in (inv.invoice_date, inv.original_doc_date) if day is not None]
+        if mine is None or not filed:
+            return True
+        if any(_financial_year(day) == _financial_year(mine) for day in filed):
+            return True
+        return (
+            any(may_be_same_bill(mine, day) for day in filed)
+            and _same_amounts(bill, inv)
+            and not _is_filed_for_another(bill, inv)
+        )
+
+    def _free_records(bill: PurchaseBillResult) -> list[int]:
+        """The unused records of this bill: the exact number first, then the same date."""
+        if not bill.vendor_gstin or not bill.invoice_no:
+            return []
+        exact = exact_index.get((bill.vendor_gstin, _norm_exact_inv(bill.invoice_no)), [])
+        relaxed = relaxed_index.get((bill.vendor_gstin, _norm_relaxed_inv(bill.invoice_no)), [])
+        free = [
+            idx
+            for idx in dict.fromkeys([*exact, *relaxed])
+            if idx not in consumed_2b
+            and idx not in duplicate_2b_indices
+            and _is_record_of(bill, gstr2b_doc.invoices[idx])
+        ]
+        return sorted(
+            free,
+            key=lambda idx: (
+                idx not in exact,
+                gstr2b_doc.invoices[idx].invoice_date != bill.invoice_date,
+            ),
+        )
+
+    def _pop_matching_2b(bill: PurchaseBillResult) -> int | None:
+        for idx in _free_records(bill):
+            consumed_2b.add(idx)
+            return idx
         return None
 
-    def _pop_matching_rcm_2b(vendor_gstin: str, invoice_no: str) -> int | None:
-        if not vendor_gstin or not invoice_no:
-            return None
-        candidates = [
-            *exact_index.get((vendor_gstin, _norm_exact_inv(invoice_no)), []),
-            *relaxed_index.get((vendor_gstin, _norm_relaxed_inv(invoice_no)), []),
-        ]
-        seen_candidates: set[int] = set()
-        for idx in candidates:
-            if idx in seen_candidates:
-                continue
-            seen_candidates.add(idx)
-            if idx in consumed_2b or idx in duplicate_2b_indices:
-                continue
+    def _pop_matching_rcm_2b(bill: PurchaseBillResult) -> int | None:
+        for idx in _free_records(bill):
             if gstr2b_doc.invoices[idx].reverse_charge:
                 consumed_2b.add(idx)
                 return idx
         return None
-
-    def _has_unconsumed_2b_match(vendor_gstin: str, invoice_no: str) -> bool:
-        if not vendor_gstin or not invoice_no:
-            return False
-        for idx in exact_index.get((vendor_gstin, _norm_exact_inv(invoice_no)), []):
-            if idx not in consumed_2b and idx not in duplicate_2b_indices:
-                return True
-        for idx in relaxed_index.get((vendor_gstin, _norm_relaxed_inv(invoice_no)), []):
-            if idx not in consumed_2b and idx not in duplicate_2b_indices:
-                return True
-        return False
 
     doc_period = gstr2b_doc.return_period.strip()
     doc_period_end = _period_end_date(doc_period)
@@ -718,8 +870,24 @@ def reconcile_gstr2b(
     carry_forward_set = frozenset(carry_forward_bill_ids or ())
     out_of_period_skipped = 0
 
+    # Supplier credit notes are checked against the notes in the file (step 7), never against its
+    # invoices. A page with hidden orders is not a bill, so none of its GST is at risk.
+    booked_notes = [
+        bill
+        for bill in verified_bills
+        if bill.is_credit_note and bill.posted_to_ledger and not bill.is_rcm
+    ]
+    not_invoices = {
+        bill.bill_id
+        for bill in verified_bills
+        if (bill.is_credit_note and bill.safe_end_state != SafeEndState.HARD_INTEGRITY_BLOCK)
+        or any(e.code == "TAMPERED_DOCUMENT" for e in bill.exceptions)
+    }
+
     for bill in verified_bills:
         if any(e.code == "DUPLICATE_PURCHASE_BILL" for e in bill.exceptions):
+            continue
+        if bill.bill_id in not_invoices:
             continue
 
         bill_period = (
@@ -738,7 +906,7 @@ def reconcile_gstr2b(
             if (
                 bill_period != doc_period
                 and bill.bill_id not in carry_forward_set
-                and not _has_unconsumed_2b_match(bill.vendor_gstin, bill.invoice_no)
+                and not _free_records(bill)
             ):
                 out_of_period_skipped += 1
                 continue
@@ -751,7 +919,7 @@ def reconcile_gstr2b(
             "reject",
             "already_claimed",
         }:
-            choice_idx = _pop_matching_2b(bill.vendor_gstin, bill.invoice_no)
+            choice_idx = _pop_matching_2b(bill)
             choice_2b = (
                 gstr2b_doc.invoices[choice_idx] if choice_idx is not None else None
             )
@@ -786,7 +954,7 @@ def reconcile_gstr2b(
 
         # 1. Hard-blocked book bill is NEVER claimable (still consume matching GSTR-2B row so it isn't double-listed!)
         if bill.safe_end_state == SafeEndState.HARD_INTEGRITY_BLOCK:
-            blocked_idx = _pop_matching_2b(bill.vendor_gstin, bill.invoice_no)
+            blocked_idx = _pop_matching_2b(bill)
             blocked_2b = gstr2b_doc.invoices[blocked_idx] if blocked_idx is not None else None
             _add_ex(
                 exceptions,
@@ -831,7 +999,7 @@ def reconcile_gstr2b(
             and deadline_reference_date is not None
             and deadline_reference_date > _sec_16_4_deadline(bill.invoice_date)
         ):
-            expired_idx = _pop_matching_2b(bill.vendor_gstin, bill.invoice_no)
+            expired_idx = _pop_matching_2b(bill)
             expired_2b = (
                 gstr2b_doc.invoices[expired_idx] if expired_idx is not None else None
             )
@@ -880,7 +1048,7 @@ def reconcile_gstr2b(
             rcm_cnt += 1
             rcm_2b_idx: int | None = None
             if bill.vendor_gstin.strip():
-                rcm_2b_idx = _pop_matching_rcm_2b(bill.vendor_gstin, bill.invoice_no)
+                rcm_2b_idx = _pop_matching_rcm_2b(bill)
             rcm_section = (
                 gstr2b_doc.invoices[rcm_2b_idx].section if rcm_2b_idx is not None else "b2b"
             )
@@ -973,7 +1141,7 @@ def reconcile_gstr2b(
             continue
 
         # Pair against GSTR-2B invoice if supplier GSTIN exists
-        matched_idx = _pop_matching_2b(bill.vendor_gstin, bill.invoice_no)
+        matched_idx = _pop_matching_2b(bill)
         g2b_inv = gstr2b_doc.invoices[matched_idx] if matched_idx is not None else None
         g2b_tax = _inv_tax(g2b_inv) if g2b_inv else ZERO
         g2b_taxable = g2b_inv.taxable_value if g2b_inv else ZERO
@@ -1661,10 +1829,32 @@ def reconcile_gstr2b(
 
     # 7. Process CDNR Credit/Debit Notes in GSTR-2B safely (Sec 16(2) & Rule 36(4))
     cdnr_adj = ZERO
+    notes_seen: set[str] = set()
+
+    def _booked_note(
+        ctin: str, note_no: str, day: date | None
+    ) -> PurchaseBillResult | None:
+        for same in (_norm_exact_inv, _norm_relaxed_inv):
+            for booked in booked_notes:
+                if (
+                    booked.bill_id not in notes_seen
+                    and booked.vendor_gstin.strip().upper() == ctin
+                    and same(booked.invoice_no) == same(note_no)
+                    and may_be_same_bill(booked.invoice_date, day)
+                ):
+                    notes_seen.add(booked.bill_id)
+                    return booked
+        return None
+
     for note in gstr2b_doc.credit_debit_notes:
         n_tax = _inv_tax(note)
         ctin = note.supplier_gstin.strip().upper()
         name = note.supplier_name or ctin
+        in_books = (
+            _booked_note(ctin, note.invoice_no, note.invoice_date)
+            if note.doc_type == "CN"
+            else None
+        )
         if note.doc_type == "CN":
             if not note.itc_available:
                 # Portal marked this Credit Note Ineligible (e.g. Sec 17(5) blocked) — do NOT double-reduce valid ITC!
@@ -1698,6 +1888,51 @@ def reconcile_gstr2b(
                     f"Credit note {note.invoice_no} from {name} lowers your GST credit by "
                     f"Rs {n_tax}."
                 )
+            if in_books is not None:
+                note_tax = _q(-(in_books.cgst + in_books.sgst + in_books.igst))
+                gap = _q(note_tax - n_tax)
+                same_amount = abs(gap) <= Decimal("1.00")
+                if not same_amount:
+                    _add_ex(
+                        exceptions,
+                        code="GSTR2B_SUPPLIER_CREDIT_NOTE",
+                        severity=SafeEndState.NEEDS_REVIEW,
+                        bucket=TriageBucket.C,
+                        amount_diff=abs(gap),
+                        narration=(
+                            f"Credit note {note.invoice_no} from {name} has Rs {note_tax} GST in "
+                            f"your books and Rs {n_tax} on the GST portal. Lemon uses the "
+                            "portal's figure. Ask the supplier which one is right."
+                        ),
+                        ref=in_books.bill_id,
+                        metadata={"gstr3b_table": "4(B)"},
+                    )
+                items.append(
+                    GSTR2BMatchItem(
+                        status=(
+                            GSTR2BMatchStatus.MATCHED
+                            if same_amount
+                            else GSTR2BMatchStatus.VALUE_MISMATCH
+                        ),
+                        supplier_gstin=ctin,
+                        supplier_name=name,
+                        invoice_no=f"CN {note.invoice_no}".strip(),
+                        invoice_date=note.invoice_date,
+                        books_taxable=_q(-in_books.taxable_value),
+                        books_tax=note_tax,
+                        gstr2b_taxable=note.taxable_value,
+                        gstr2b_tax=n_tax,
+                        tax_variance=gap,
+                        safe_claimable_itc=-n_tax,
+                        action_required=(
+                            "In your books and on the GST portal. It lowers this month's GST "
+                            f"credit by Rs {n_tax}, once."
+                        ),
+                        section=note.section,
+                        gstr3b_table="4(B)",
+                    )
+                )
+                continue
             _add_ex(
                 exceptions,
                 code="GSTR2B_SUPPLIER_CREDIT_NOTE",
@@ -1776,6 +2011,75 @@ def reconcile_gstr2b(
                         gstr3b_table=dn_table,
                     )
                 )
+
+    # A credit note the supplier has not reported yet. Once the file is here, it alone decides the
+    # claim, so nothing is taken off twice. When to give this credit back is a question for a CA.
+    for booked in booked_notes:
+        note_period = (
+            _bill_return_period(booked.invoice_date) if booked.invoice_date is not None else ""
+        )
+        note_tax = _q(-(booked.cgst + booked.sgst + booked.igst))
+        if (
+            booked.bill_id in notes_seen
+            or note_tax <= ZERO
+            or _is_valid_mmyyyy(doc_period) and note_period not in {"", doc_period}
+        ):
+            continue
+        name = booked.vendor_name or booked.vendor_gstin or "your supplier"
+        _add_ex(
+            exceptions,
+            code="CREDIT_NOTE_NOT_IN_GSTR2B",
+            severity=SafeEndState.NEEDS_REVIEW,
+            bucket=TriageBucket.C,
+            amount_diff=note_tax,
+            narration=(
+                f"Credit note {booked.invoice_no or booked.bill_id} from {name} is in your books, "
+                f"but {name} has not reported it on the GST portal yet. This month's claim still "
+                f"has its Rs {note_tax} GST. Ask your CA whether to give it back this month."
+            ),
+            ref=booked.bill_id,
+            metadata={"gstr3b_table": "4(B)"},
+        )
+        items.append(
+            GSTR2BMatchItem(
+                status=GSTR2BMatchStatus.MISSING_IN_2B,
+                supplier_gstin=booked.vendor_gstin,
+                supplier_name=name,
+                invoice_no=f"CN {booked.invoice_no or booked.bill_id}",
+                invoice_date=booked.invoice_date,
+                books_taxable=_q(-booked.taxable_value),
+                books_tax=note_tax,
+                tax_variance=note_tax,
+                action_required="Ask your CA whether to give this credit back this month.",
+                section="cdnr",
+                gstr3b_table="4(B)",
+            )
+        )
+
+    # 8. The date the supplier filed is a second opinion on the date in the books
+    date_questions = _date_questions(
+        verified_bills,
+        draft_by_bill_id,
+        invoices=gstr2b_doc.invoices,
+        credit_notes=[n for n in gstr2b_doc.credit_debit_notes if n.doc_type == "CN"],
+        is_same_amount=_same_amounts,
+        is_filed_for_another=_is_filed_for_another,
+    )
+    for question in date_questions:
+        if question.is_other_month:  # it decides the month of the GST, so it waits for an answer
+            _add_ex(
+                exceptions,
+                code="GST_RECORD_DATE_DIFFERS",
+                severity=SafeEndState.NEEDS_REVIEW,
+                bucket=TriageBucket.C,
+                amount_diff=question.gst,
+                narration=(
+                    f"Bill {question.invoice_no} from {question.vendor_name} has the date "
+                    f"{_plain_day(question.books_date)} in your books, but the supplier filed it "
+                    f"as {_plain_day(question.filed_date)}. Check the date on the bill."
+                ),
+                ref=question.bill_id,
+            )
 
     overflow_4a5 = _clamp_heads_to_4b(heads_4a5)
     net_reversal_emitted = False
@@ -1897,7 +2201,9 @@ def reconcile_gstr2b(
         safe_end_state=safe_end_state,
         recipient_gstin=doc_gstin or norm_brand_gstin,
         return_period=gstr2b_doc.return_period,
-        total_books_bills=max(0, len(verified_bills) - out_of_period_skipped),
+        total_books_bills=max(
+            0, len(verified_bills) - len(not_invoices) - out_of_period_skipped
+        ),
         total_2b_invoices=len(gstr2b_doc.invoices),
         matched_count=matched_cnt,
         value_mismatch_count=mismatch_cnt,
@@ -1926,6 +2232,7 @@ def reconcile_gstr2b(
         itcsumm_verified=gstr2b_doc.itcsumm.verified,
         section_counts=dict(gstr2b_doc.section_counts),
         credit_choice_notes=tuple(credit_choice_notes),
+        date_questions=date_questions,
         gstr3b_table_totals={
             "4(A)(1)": _q(import_4a1),
             "4(A)(3)": _q(rcm_4a3),

@@ -140,7 +140,7 @@ class TestHarnessSensors(unittest.TestCase):
         gateway = AIGateway(offline_mode=True)
         outcomes, verdict = run_feature_acceptance(gateway=gateway, write_report=False)
         self.assertGreaterEqual(len(outcomes), 4)
-        self.assertTrue(all(o.passed for o in outcomes))
+        self.assertEqual([(o.scenario_id, o.detail) for o in outcomes if not o.passed], [])
         self.assertEqual(verdict.verdict, "PASS")
 
         bad_dossier = {

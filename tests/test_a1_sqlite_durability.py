@@ -494,7 +494,8 @@ class TestA1SQLiteDurability(unittest.TestCase):
     def test_multi_company_multi_gstin_singleton_and_backup_restore_api(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             local_app = Path(tmpdir) / "LocalAppData"
-            with patch.dict(os.environ, {"LEMON_DB_PATH": "", "LOCALAPPDATA": str(local_app)}):
+            defaults = {"LEMON_DB_PATH": "", "LEMON_DATA_DIR": "", "LOCALAPPDATA": str(local_app)}
+            with patch.dict(os.environ, defaults):
                 self.assertEqual(resolve_default_db_path(), local_app / "Lemon" / "lemon.db")
 
             db_a = Path(tmpdir) / "primary" / "lemon.db"

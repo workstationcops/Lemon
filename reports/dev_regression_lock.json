@@ -1,7 +1,10 @@
 {
   "schema_version": "1.0",
-  "count": 56,
+  "count": 59,
   "locked_cases": [
+    "f04_18_emails_two_months_no_repeated_questions",
+    "f04_many_bills_nothing_wrong_and_nearly_all_by_itself",
+    "f04_messy_folder_no_red_errors_nothing_counted_twice",
     "f06_bad_edit_hard_integrity_block",
     "f06_grounded_chat_empty_and_seeded",
     "f06_sec17_5_never_bypassable_on_approve",

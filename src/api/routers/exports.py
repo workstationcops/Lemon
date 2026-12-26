@@ -23,6 +23,7 @@ from src.engine.tds import (
     indian_fy_for_date,
     indian_quarter_for_date,
 )
+from src.engine.bank_month import read_month_bank_status
 from src.export.ca_audit_pack import (
     CAAuditPackError,
     build_complete_ca_audit_pack_zip,
@@ -341,7 +342,7 @@ def _generate_ca_pack_artifact(
     if not raw_2b:
         return (
             None,
-            "Upload your GSTR-2B JSON file from gst.gov.in first before exporting Portal Match CSV or GSTR-3B summary.",
+            "Upload your GSTR-2B JSON file from gst.gov.in first before you download the supplier credit check or the GSTR-3B summary.",
         )
     doc = parse_gstr2b_json(raw_2b)
     recon = reconcile_gstr2b(
@@ -604,8 +605,8 @@ def _execute_ca_audit_pack_export(
     period_start_date = date(int(period[2:]), int(period[:2]), 1)
     fy = indian_fy_for_date(period_start_date)
     quarter = indian_quarter_for_date(period_start_date)
-    tds_quarter_entries = store.list_tds_entries(company_id=cid, financial_year=fy, quarter=quarter)
-    tds_period_entries = store.list_tds_entries(company_id=cid, return_period=period)
+    tds_quarter_entries = store.tds.list_all_tds(company_id=cid, financial_year=fy, quarter=quarter)
+    tds_period_entries = [e for e in tds_quarter_entries if e.return_period == period]
 
     original_bill_files: list[tuple[str, str, str, bytes]] = []
     for b in included_bills:
@@ -641,6 +642,9 @@ def _execute_ca_audit_pack_export(
             practitioner_name=req.practitioner_name,
             period_credit_notes=ctx["period_credit_notes"],
             marketplace_sales=ctx["marketplace_sales"],
+            bank_lines_to_sort=read_month_bank_status(
+                store.list_bank_recon_runs(company_id=cid, return_period=period, limit=20)
+            ).lines_to_sort,
         )
     except CAAuditPackError as exc:
         return _audit_pack_blocked_response(exc.code, exc.message)

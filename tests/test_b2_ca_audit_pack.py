@@ -622,9 +622,10 @@ class TestB2CAAuditPack(unittest.TestCase):
                 "02_registers/tds_27q_sec195_review_122026.csv"
             ).decode("utf-8")
             tds_27q_rows = list(csv.DictReader(StringIO(tds_27q)))
-            self.assertEqual(len(tds_27q_rows), 1)
-            self.assertEqual(tds_27q_rows[0]["deductee_name"], "Foreign SaaS Ltd")
-            self.assertEqual(tds_27q_rows[0]["section_code"], "195")
+            # The one logged by hand, and the saved foreign bill nobody logged (no amount on it).
+            self.assertEqual(len(tds_27q_rows), 2)
+            self.assertIn("Foreign SaaS Ltd", {row["deductee_name"] for row in tds_27q_rows})
+            self.assertEqual({row["section_code"] for row in tds_27q_rows}, {"195"})
 
             # Tally Prime XML: masters before vouchers, GUID/REMOTEID and per-voucher Dr==Cr.
             xml_text = zf.read(
@@ -1190,16 +1191,16 @@ class TestB2CAAuditPack(unittest.TestCase):
             self.assertIn("Download Complete CA Audit Pack (.zip)", source, filename)
             self.assertIn("ROC Deadline Tracker & CA Audit Data Room", source, filename)
         setup_source = (pages_dir / "SetupPage.tsx").read_text(encoding="utf-8")
-        features_dir = pages_dir.parent / "features" / "helpers"
-        helper_source = (pages_dir / "HelpersTab.tsx").read_text(encoding="utf-8") + (
-            features_dir / "DeadlinesHelper.tsx"
+        # The due dates stand next to the CA pack in Setup, My CA. The pack has one button there.
+        dates_source = (
+            pages_dir.parent / "features" / "setup" / "DueDatesSection.tsx"
         ).read_text(encoding="utf-8")
-        self.assertIn("Download Complete CA Audit Pack (.zip)", helper_source)
-        self.assertIn("Yearly deadlines and CA pack", helper_source)
+        self.assertIn("<DueDatesSection", setup_source)
+        self.assertNotIn("Download Complete CA Audit Pack (.zip)", dates_source)
         self.assertIn("does not file forms directly on the MCA portal", setup_source)
-        self.assertIn("It does not file with the company register.", helper_source)
+        self.assertIn("It does not file with the company register.", dates_source)
         self.assertNotRegex(
-            setup_source + helper_source,
+            setup_source + dates_source,
             r"(?i)(we|lemon)\s+(file|files|submit|submits)\s+forms\s+directly\s+on\s+mca",
         )
         self.assertIsNotNone(re.search(r"ROC Deadline Tracker", setup_source))

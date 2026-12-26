@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import re
@@ -20,7 +21,8 @@ from src.api.security import (
 )
 
 from src import secrets as secret_store
-from src.api.chat_facts import month_page_state
+from src.ai.gstr2b_decisions import attach_gstr2b_near_match_suggestions
+from src.api.chat_facts import founder_inbox_for, month_page_state
 from src.db.auto_backups import BackupFailedError, list_auto_backups
 from src.db.backup_crypto import (
     BackupPasswordError,
@@ -29,11 +31,22 @@ from src.db.backup_crypto import (
     protect_backup,
 )
 from src.db.filing_repo import OldMonthWouldBeReplacedError
+from src.db.gstr2b_check import act_on_gstr2b_near_match
 from src.db.migrations import normalize_return_period
-from src.db.sample_company import sample_brand_profile
-from src.engine.gst import FIVE_CRORE_INR, GST_RATE_SLABS_PCT
+from src.db.sample_company import SAMPLE_FX_RATE, sample_brand_profile
+from src.engine.gst import FIVE_CRORE_INR, GST_RATE_SLABS_PCT, _q, _q_fx
 from src.engine.gstr2b import reconcile_gstr2b
+from src.engine.monthly_dashboard import build_monthly_dashboard
+from src.engine.reading_record import reading_record
 from src.engine.reconcile_sales import reconcile_d2c_sales
+from src.engine.same_question import answer_named
+from src.ingest.excel_xlsx import (
+    ExcelParseError,
+    MAX_XLSX_BYTES,
+    is_legacy_xls_filename,
+    is_xlsx_filename,
+    spreadsheet_bytes_to_csv,
+)
 from src.ingest.gstr2b_json import (
     MAX_GSTR2B_BYTES,
     load_sample_gstr2b_json,
@@ -47,22 +60,27 @@ from src.ingest.sales_files import SalesFileError
 from src.ingest.shiprocket_csv import read_shiprocket_shipments
 from src.ingest.shopify_csv import read_shopify_orders
 from src.schema import (
+    AutonomyMode,
     BackupDownloadRequest,
     BrandProfileUpdateRequest,
     CompanyCreateRequest,
     CompanyGSTINCreateRequest,
+    CompanyRulesRequest,
+    GSTR2BNearMatchActionRequest,
     default_today_ist,
     GSTR2BDocument,
     GSTR2BReconRequest,
     GSTR2BReconResult,
     SKUHsnOverrideUpsertRequest,
     SafeEndState,
+    SameAnswerRequest,
     SalesOrderFixRequest,
     SalesProductsUpdateRequest,
     SalesReconRequest,
     SecretUpdateRequest,
     WorkspaceBillApproveRequest,
     WorkspaceBillSaveRequest,
+    WorkspaceBulkApproveBillsRequest,
     WorkspaceConfirmRequest,
 )
 
@@ -73,11 +91,13 @@ from src.api.deps import (
     SAMPLE_DIR,
     FEATURE_LIST_PATH,
     HARNESS_REPORT_PATH,
+    get_browser_agent,
     get_workspace_store,
     _build_initial_sample_drafts,
 )
 
 from src.api.routers.bills import _bill_upload_error, look_up_rupee_rate, with_live_rupee_rate
+from src.api.routers.live_sync import forget_business_logins, saved_business_logins
 from src.schemas.bills import SUPPORTED_FOREIGN_CURRENCIES
 
 
@@ -587,7 +607,13 @@ def seed_sample_workspace_endpoint() -> JSONResponse:
         recon_date=recon_dt,
     )
 
-    drafts = _build_initial_sample_drafts(brand_gstin=brand_profile.brand_gstin)
+    # The sample keeps its own made-up rate, so its figures are the same on every screen.
+    drafts = [
+        draft.model_copy(update={"fx_rate_source": SAMPLE_FX_RATE})
+        if draft.fx_rate_source
+        else draft
+        for draft in _build_initial_sample_drafts(brand_gstin=brand_profile.brand_gstin)
+    ]
     gstr2b_json = load_sample_gstr2b_json()
 
     try:
@@ -642,6 +668,49 @@ def reset_workspace_endpoint(payload: Annotated[Any, Body()] = None) -> JSONResp
     return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
 
 
+def _everything_signed_in() -> list[str]:
+    websites = ["websites used by Lemon"] if get_browser_agent().has_sign_ins() else []
+    return [*saved_business_logins(), *websites]
+
+
+@router.get("/api/v1/workspace/erase-preview")
+def erase_preview_endpoint() -> JSONResponse:
+    """List exactly what erasing everything would remove before the founder confirms."""
+    preview = get_workspace_store().erase_preview()
+    preview["logins"] = _everything_signed_in()
+    return JSONResponse(status_code=200, content=preview)
+
+
+@router.post("/api/v1/workspace/erase")
+def erase_everything_endpoint(payload: Annotated[Any, Body()] = None) -> JSONResponse:
+    """Snapshot first, then erase every company and its logins; needs explicit confirmation."""
+    if not _is_confirmed(payload):
+        return _not_confirmed_response("erasing everything in Lemon")
+    store = get_workspace_store()
+    agent = get_browser_agent()
+    task = agent.current()
+    if task is not None:
+        agent.stop(task.task_id)  # before the books, so its answer is not added to the new ones
+    try:
+        backup_name = store.erase_everything()
+    except BackupFailedError as exc:
+        return _bill_upload_error(str(exc))
+    # The books are already erased here, so a login that will not delete is reported, not raised.
+    # Gemini, Datalab, and Composio Gmail sign-in stay connected on purpose.
+    with contextlib.suppress(OSError):
+        agent.forget()
+    with contextlib.suppress(OSError, ValueError):
+        forget_business_logins()
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "erased",
+            "backup_name": backup_name,
+            "still_connected": _everything_signed_in(),
+        },
+    )
+
+
 @router.post("/api/v1/workspace/sample-entries/remove")
 def remove_sample_entries_endpoint(
     payload: Annotated[Any, Body()] = None,
@@ -688,6 +757,132 @@ def save_workspace_bill_endpoint(payload: WorkspaceBillSaveRequest) -> JSONRespo
             "safe_end_state": bill_res.safe_end_state.value,
             "bill": bill_res.model_dump(mode="json"),
             "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/files/spreadsheet-to-csv")
+async def convert_spreadsheet_to_csv_endpoint(
+    file: Annotated[UploadFile, File()],
+    sheet_name: Annotated[str, Form()] = "",
+) -> JSONResponse:
+    """Convert an Excel workbook, or text a bank named .xls, into clean UTF-8 CSV text."""
+    filename = (file.filename or "sheet.xlsx").strip()
+    if not (is_xlsx_filename(filename) or is_legacy_xls_filename(filename)):
+        return _bill_upload_error(
+            f"Unsupported spreadsheet '{filename}'. Upload an .xlsx Excel file."
+        )
+    raw_bytes = await file.read(MAX_XLSX_BYTES + 1)
+    if not raw_bytes:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error_code": "EMPTY_FILE",
+                "error": "This Excel file is empty. Export it again and upload the new file.",
+            },
+        )
+    if len(raw_bytes) > MAX_XLSX_BYTES:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error_code": "FILE_TOO_LARGE",
+                "error": "This Excel file is larger than 15 MB. Export one month at a time as CSV.",
+            },
+        )
+    try:
+        converted = spreadsheet_bytes_to_csv(raw_bytes, sheet_name=sheet_name or None)
+    except ExcelParseError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "status": "review_draft",
+                "safe_end_state": SafeEndState.HARD_INTEGRITY_BLOCK.value,
+                "error_code": exc.code,
+                "error": str(exc),
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ok",
+            "filename": filename,
+            "sheet_name": converted.sheet_name,
+            "sheet_names": list(converted.sheet_names),
+            "sheet_count": len(converted.sheet_names),
+            "row_count": converted.row_count,
+            "col_count": converted.col_count,
+            "csv_text": converted.csv_text,
+        },
+    )
+
+
+@router.post("/api/v1/workspace/bills/approve-clean")
+def approve_clean_bills_endpoint(
+    payload: Annotated[WorkspaceBulkApproveBillsRequest | None, Body()] = None,
+) -> JSONResponse:
+    """Bulk-approve only clean, safe pending bills in one atomic transaction."""
+    req = payload if payload is not None else WorkspaceBulkApproveBillsRequest()
+    try:
+        approved_ids, skipped, ws = get_workspace_store().approve_clean_bills(
+            bill_ids=req.bill_ids,
+            company_id=req.company_id,
+            actor="founder",
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ok",
+            "approved_count": len(approved_ids),
+            "skipped_count": len(skipped),
+            "approved_bill_ids": approved_ids,
+            "skipped": skipped,
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.get("/api/v1/workspace/reading-record")
+def get_reading_record_endpoint(company_id: str | None = None) -> JSONResponse:
+    """How often Lemon read a bill right, and which details the founder corrected."""
+    try:
+        record = reading_record(get_workspace_store().get_saved_drafts(company_id=company_id))
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=record.model_dump(mode="json"))
+
+
+@router.get("/api/v1/workspace/bills/{bill_id}/history")
+def get_workspace_bill_history_endpoint(
+    bill_id: str,
+    company_id: str | None = None,
+    limit: int = 50,
+) -> JSONResponse:
+    """Return newest-first plain-English edit and approval history for one bill."""
+    try:
+        events = get_workspace_store().list_bill_history(
+            bill_id,
+            company_id=company_id,
+            limit=limit,
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    if events is None:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": f"Bill '{bill_id}' was not found."},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "bill_id": bill_id.strip(),
+            "count": len(events),
+            "events": [ev.model_dump(mode="json") for ev in events],
         },
     )
 
@@ -751,6 +946,47 @@ def delete_workspace_bill_endpoint(bill_id: str) -> JSONResponse:
     )
 
 
+@router.post("/api/v1/workspace/bills/{bill_id}/undo")
+def undo_workspace_bill_endpoint(bill_id: str) -> JSONResponse:
+    """Take a booked bill out of the books and back to To-Do."""
+    result, ws = get_workspace_store().undo_booked_bill(bill_id)
+    if result is None:
+        return JSONResponse(
+            status_code=404,
+            content={"status": "not_found", "error": f"Bill '{bill_id}' was not found."},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "undone",
+            "safe_end_state": result.safe_end_state.value,
+            "bill": result.model_dump(mode="json"),
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/rules")
+def set_company_rules_endpoint(payload: CompanyRulesRequest) -> JSONResponse:
+    """Choose Autopilot or Strict review, and which exchange rate dollar bills use."""
+    store = get_workspace_store()
+    store.automation.set_company_rules(
+        autonomy_mode=payload.autonomy_mode,
+        fx_rule=payload.fx_rule,
+        company_id=payload.company_id,
+    )
+    if payload.autonomy_mode is AutonomyMode.AUTOPILOT:
+        store.bills.finish_waiting_bills(company_id=payload.company_id)
+    ws = store.get_workspace_state(company_id=payload.company_id)
+    return JSONResponse(status_code=200, content=ws.model_dump(mode="json"))
+
+
+@router.get("/api/v1/shopify/last-check")
+def last_catalog_check_endpoint() -> dict[str, Any]:
+    """The product tax check of the last Shopify product file that was added."""
+    return {"check": get_workspace_store().automation.last_catalog_check()}
+
+
 @router.post("/api/v1/workspace/bills/{bill_id}/approve")
 def approve_workspace_bill_endpoint(
     bill_id: str, payload: WorkspaceBillApproveRequest
@@ -762,35 +998,93 @@ def approve_workspace_bill_endpoint(
         (draft for draft in store.get_saved_drafts() if draft.bill_id == target_id),
         None,
     )
-    if existing is not None and payload.fx_rate is None:
-        candidate_updates: dict[str, Any] = {}
-        if payload.currency is not None:
-            candidate_updates["currency"] = payload.currency.strip().upper()
-        if payload.clear_invoice_date:
-            candidate_updates["invoice_date"] = None
-        elif payload.invoice_date is not None:
-            candidate_updates["invoice_date"] = payload.invoice_date
-        if payload.usd_amount is not None:
-            candidate_updates["usd_amount"] = payload.usd_amount
-        if payload.fx_rate_source is not None:
-            candidate_updates["fx_rate_source"] = payload.fx_rate_source
-        candidate = (
-            existing.model_copy(update=candidate_updates)
-            if candidate_updates
-            else existing
+    if existing is not None:
+        effective_currency = (
+            (payload.currency if payload.currency is not None else existing.currency)
+            or "INR"
+        ).strip().upper()
+        currency_changed = effective_currency != (existing.currency or "INR").strip().upper()
+        date_changed = (
+            not payload.clear_invoice_date
+            and payload.invoice_date is not None
+            and payload.invoice_date != existing.invoice_date
         )
-        fx_candidate = with_live_rupee_rate(candidate)
-        if fx_candidate is not candidate:
-            payload_updates: dict[str, Any] = {
-                "fx_rate": fx_candidate.fx_rate,
-                "fx_rate_source": fx_candidate.fx_rate_source,
-                "fx_rate_date": fx_candidate.fx_rate_date,
-            }
-            if payload.taxable_value is None:
-                payload_updates["taxable_value"] = fx_candidate.taxable_value
-            if payload.total_amount is None:
-                payload_updates["total_amount"] = fx_candidate.total_amount
-            payload = payload.model_copy(update=payload_updates)
+        fx_untouched = (
+            payload.fx_rate is None
+            or _q_fx(payload.fx_rate) == _q_fx(existing.fx_rate)
+        )
+        rupees_untouched = (
+            (
+                payload.taxable_value is None
+                or _q(payload.taxable_value) == _q(existing.taxable_value)
+            )
+            and (
+                payload.total_amount is None
+                or _q(payload.total_amount) == _q(existing.total_amount)
+            )
+        )
+        if (
+            date_changed
+            and fx_untouched
+            and effective_currency not in {"", "INR"}
+            and effective_currency in SUPPORTED_FOREIGN_CURRENCIES
+            and (
+                payload.usd_amount
+                if payload.usd_amount is not None
+                else existing.usd_amount
+            )
+            > Decimal("0.00")
+            and payload.invoice_date is not None
+        ):
+            quote = look_up_rupee_rate(payload.invoice_date, effective_currency)
+            if quote.is_live_reference and quote.rate > Decimal("0.00"):
+                eff_usd = (
+                    payload.usd_amount
+                    if payload.usd_amount is not None
+                    else existing.usd_amount
+                )
+                recomputed = _q(eff_usd * quote.rate)
+                date_updates: dict[str, Any] = {
+                    "fx_rate": quote.rate,
+                    "fx_rate_source": quote.source_label,
+                    "fx_rate_date": quote.effective_date,
+                }
+                if rupees_untouched:
+                    date_updates["taxable_value"] = recomputed
+                    date_updates["total_amount"] = recomputed
+                payload = payload.model_copy(update=date_updates)
+        elif payload.fx_rate is None or payload.fx_rate <= Decimal("0.00"):
+            candidate_updates: dict[str, Any] = {"founder_approved": payload.founder_approved}
+            if payload.currency is not None:
+                candidate_updates["currency"] = payload.currency.strip().upper()
+            if payload.clear_invoice_date:
+                candidate_updates["invoice_date"] = None
+            elif payload.invoice_date is not None:
+                candidate_updates["invoice_date"] = payload.invoice_date
+            if payload.usd_amount is not None:
+                candidate_updates["usd_amount"] = payload.usd_amount
+            if payload.fx_rate_source is not None:
+                candidate_updates["fx_rate_source"] = payload.fx_rate_source
+            if currency_changed or payload.fx_rate is not None:
+                # The saved rate is another currency's, or the founder took it out.
+                candidate_updates |= {
+                    "fx_rate": Decimal("0.00"),
+                    "fx_rate_source": "",
+                    "fx_rate_date": None,
+                }
+            candidate = existing.model_copy(update=candidate_updates)
+            fx_candidate = with_live_rupee_rate(candidate)
+            if fx_candidate is not candidate:
+                payload_updates: dict[str, Any] = {
+                    "fx_rate": fx_candidate.fx_rate,
+                    "fx_rate_source": fx_candidate.fx_rate_source,
+                    "fx_rate_date": fx_candidate.fx_rate_date,
+                }
+                if not payload.taxable_value:
+                    payload_updates["taxable_value"] = fx_candidate.taxable_value
+                if not payload.total_amount:
+                    payload_updates["total_amount"] = fx_candidate.total_amount
+                payload = payload.model_copy(update=payload_updates)
     try:
         bill_res, ws, err = store.approve_or_update_bill(target_id, payload)
     except ValueError as exc:
@@ -820,6 +1114,39 @@ def approve_workspace_bill_endpoint(
             "safe_end_state": bill_res.safe_end_state.value,
             "bill": bill_res.model_dump(mode="json"),
             "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.post("/api/v1/workspace/bills/same-answer")
+def same_answer_endpoint(payload: SameAnswerRequest) -> JSONResponse:
+    """Give one answer to every named bill that still asks this very question."""
+    cards = {
+        str(card.action_payload.get("bill_id", "")): card
+        for card in founder_inbox_for(get_workspace_store()).items
+        if card.action_payload.get("question_key") == payload.question_key
+    }
+    booked: list[str] = []
+    left: list[str] = []
+    for bill_id in dict.fromkeys(payload.bill_ids):
+        card = cards.get(bill_id)
+        body = answer_named(card, payload.answer) if card is not None else None
+        if body is None:
+            left.append(bill_id)
+            continue
+        answered = approve_workspace_bill_endpoint(
+            bill_id, WorkspaceBillApproveRequest.model_validate(body)
+        )
+        (booked if answered.status_code == 200 else left).append(bill_id)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "ok",
+            "safe_end_state": (
+                SafeEndState.NEEDS_REVIEW if left else SafeEndState.AUTO_VERIFIED
+            ).value,
+            "booked_bill_ids": booked,
+            "left_bill_ids": left,
         },
     )
 
@@ -917,7 +1244,15 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
     effective_recon_date = payload.recon_date or default_today_ist()
     try:
         normalize_return_period(payload.return_period)
-        orders = read_shopify_orders(payload.shopify_csv)
+        has_payout_file = bool(payload.shiprocket_csv.strip() or payload.razorpay_csv.strip())
+        if (
+            not payload.shopify_csv.strip()
+            and has_payout_file
+            and store.productivity.saved_sales_order_keys(company_id=payload.company_id)
+        ):
+            orders = []  # a courier or gateway file for orders that are already saved
+        else:
+            orders = read_shopify_orders(payload.shopify_csv)
         shipments = read_shiprocket_shipments(payload.shiprocket_csv)
         settlements = read_razorpay_settlements(payload.razorpay_csv)
     except SalesFileError as exc:
@@ -974,6 +1309,9 @@ def save_workspace_sales_endpoint(payload: SalesReconRequest) -> JSONResponse:
                 "error": str(exc),
             },
         )
+    if primary_period not in summaries and summaries:
+        # No new orders, so the month to show is the newest one the payouts belong to.
+        primary_period = max(summaries, key=lambda p: (p[2:], p[:2]))
     summary = summaries.get(primary_period)
     if summary is None:
         return JSONResponse(
@@ -1295,6 +1633,7 @@ def save_workspace_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
                 "workspace": unchanged.model_dump(mode="json"),
             },
         )
+    recon = attach_gstr2b_near_match_suggestions(recon)
     store.save_gstr2b_recon(
         payload.gstr2b_json,
         recon,
@@ -1321,4 +1660,55 @@ def save_workspace_gstr2b_endpoint(payload: GSTR2BReconRequest) -> JSONResponse:
             "workspace": ws.model_dump(mode="json"),
         },
     )
+
+
+@router.post("/api/v1/workspace/gstr2b/near-match/confirm")
+def confirm_workspace_gstr2b_near_match_endpoint(
+    payload: GSTR2BNearMatchActionRequest,
+) -> JSONResponse:
+    """Confirm a GSTR-2B typo near-match (links invoice number) or dismiss it cleanly."""
+    store = get_workspace_store()
+    try:
+        outcome = act_on_gstr2b_near_match(
+            store._db,
+            store.bills,
+            payload,
+            actor="founder",
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    ws = store.get_workspace_state(
+        company_id=payload.company_id,
+        return_period=normalize_return_period(payload.return_period) or None,
+    )
+    return JSONResponse(
+        status_code=200,
+        content={
+            **outcome,
+            "workspace": ws.model_dump(mode="json"),
+        },
+    )
+
+
+@router.get("/api/v1/workspace/monthly-dashboard")
+def monthly_dashboard_endpoint(
+    company_id: str | None = None,
+    return_period: str = "",
+    limit: int = 12,
+) -> JSONResponse:
+    """Return 5-step Monthly Close progress and multi-month Cash Dashboard series."""
+    from src.api.routers.filing import _compile_period_filing_context
+
+    store = get_workspace_store()
+    try:
+        res = build_monthly_dashboard(
+            store,
+            compile_context_fn=_compile_period_filing_context,
+            return_period=return_period,
+            company_id=company_id,
+            limit=max(1, min(int(limit), 24)),
+        )
+    except ValueError as exc:
+        return _bill_upload_error(str(exc))
+    return JSONResponse(status_code=200, content=res.model_dump(mode="json"))
 

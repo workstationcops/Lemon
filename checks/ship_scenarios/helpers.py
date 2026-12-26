@@ -13,7 +13,7 @@ from checks.scenario_types import ScenarioOutcome
 from src.api.main import app, set_workspace_store
 from src.db.store import WorkspaceStore
 
-FEATURE = "HELPERS"
+FEATURE = "F07"
 PROFILE = {
     "brand_name": "Glow Co",
     "brand_gstin": "27AABCL1234C1Z4",

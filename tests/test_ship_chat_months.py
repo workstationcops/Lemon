@@ -18,6 +18,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from checks.fixed_day import today_is
+from src.ai.decisions import DecisionsResult
 from src.ai.founder_chat import format_inr
 from src.ai.gateway import AIGatewayResponse
 from src.ai.intent_decisions import is_vague_founder_prompt
@@ -506,6 +507,14 @@ class TestTheVagueCheck(unittest.TestCase):
 
 class TestWhatTheAiSees(_Case):
     def _prompt_for(self, question: str, answer: str) -> tuple[str, str, dict[str, Any]]:
+        reply, seen = self._answer(question, answer)
+        data = seen["user"].split("VERIFIED_WORKSPACE_SNAPSHOT_JSON:\n", 1)[1]
+        return reply, seen["system"], json.loads(data.split("\n\nFOUNDER QUESTION:", 1)[0])
+
+    def _answer(
+        self, question: str, answer: str, *, books_are_enough: str = ""
+    ) -> tuple[str, dict[str, str]]:
+        """The reply, and what each AI was sent. ``books_are_enough`` is Decision 2's "yes"."""
         seen: dict[str, str] = {}
 
         class _Gateway:
@@ -513,6 +522,20 @@ class TestWhatTheAiSees(_Case):
 
             def __init__(self, *_args: object, **_kwargs: object) -> None:
                 pass
+
+            def decide(self, *, input_blocks: list[dict[str, Any]], **_kwargs: object):
+                seen["check"] = json.dumps(input_blocks)
+                if not books_are_enough:
+                    return None
+                return DecisionsResult(
+                    answers={"is_enough": {"type": "noul", "noul": Decimal(books_are_enough)}},
+                    usage={},
+                    model_name="gemini-decision-2",
+                    input_tokens=400,
+                    raw_usd_cost=Decimal("0.00004"),
+                    inr_cost=Decimal("0.0034"),
+                    cache_hit=False,
+                )
 
             def complete(self, user_prompt: str, *, system: str = "", **_kwargs: object):
                 seen["user"] = user_prompt
@@ -528,9 +551,32 @@ class TestWhatTheAiSees(_Case):
                 )
 
         with patch("src.ai.founder_chat.AIGateway", _Gateway):
-            reply = self._assist(question)["reply"]
-        data = seen["user"].split("VERIFIED_WORKSPACE_SNAPSHOT_JSON:\n", 1)[1]
-        return reply, seen["system"], json.loads(data.split("\n\nFOUNDER QUESTION:", 1)[0])
+            return self._assist(question)["reply"], seen
+
+    def test_a_question_the_books_answer_is_not_paid_for(self) -> None:
+        question = "How much did I spend in total in December?"
+        with patch("src.ai.founder_chat.AIGateway") as off:
+            off.return_value.offline_mode = True
+            from_books = self._assist(question)["reply"]
+        reply, seen = self._answer(question, "Written by the AI.", books_are_enough="0.95")
+        self.assertEqual(reply, from_books)
+        self.assertNotIn("user", seen)
+        self.assertIn("QUESTION: How much did I spend", seen["check"])
+        # Not sure enough, or no verdict at all: the AI answers as before.
+        for verdict in ("0.79", ""):
+            with self.subTest(verdict=verdict):
+                reply, seen = self._answer(
+                    question, "Written by the AI.", books_are_enough=verdict
+                )
+                self.assertEqual(reply, "Written by the AI.")
+                self.assertIn("user", seen)
+
+    def test_the_summary_of_the_books_is_never_taken_for_an_answer(self) -> None:
+        reply, seen = self._answer(
+            "Should I register for GST in Karnataka too?", "Ask a CA.", books_are_enough="0.99"
+        )
+        self.assertEqual(reply, "Ask a CA.")
+        self.assertNotIn("check", seen)
 
     def test_the_named_month_block_holds_only_that_month(self) -> None:
         """Fails on the old code: December credit sat next to November sales."""

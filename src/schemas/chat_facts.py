@@ -52,6 +52,8 @@ class ChatReturnFigures(BaseModel):
     credit_used: Decimal = Field(default=_ZERO)
     self_paid_gst: Decimal = Field(default=_ZERO)
     gst_to_pay: Decimal = Field(default=_ZERO)
+    # GST to pay yourself on bills that still wait for a yes. gst_to_pay does not hold it yet.
+    self_paid_waiting: Decimal = Field(default=_ZERO)
     # The cash of gst_to_pay by head, as the portal takes the payment.
     cash_igst: Decimal = Field(default=_ZERO)
     cash_cgst: Decimal = Field(default=_ZERO)
@@ -152,6 +154,11 @@ class ChatBill(BaseModel):
     waiting: bool = False
     # What Lemon sorted the bill into: stock, packaging, ads, courier, software, ...
     kind: str = "other"
+    # What was bought, in the words of the bill.
+    description: str = ""
+    tax_code: str = ""  # the HSN or SAC printed on it
+    is_credit_note: bool = False
+    stopped: bool = False  # not only waiting: Lemon says not to book it as it is
     summary: str = ""
     tds_note: str = ""
 

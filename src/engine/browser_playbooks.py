@@ -739,7 +739,7 @@ def build_portal_session_plan(
                 plain_english_instruction=(
                     "Copy these details into the form. As the reason, choose Inter-State supply "
                     "if you ship to other states. You find the tax codes of your products in "
-                    "Money & Tax, Helpers."
+                    "Money & Tax, next to Sales."
                 ),
                 dead_end_tip="Add every place where you keep stock.",
                 fields_to_fill=(

@@ -6,6 +6,8 @@ Floats are strictly forbidden in this module.
 
 from datetime import date
 from decimal import Decimal
+from enum import StrEnum
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 
 from src.schemas.common import EntityType, MAX_SAFE_MONEY, SafeEndState
@@ -16,13 +18,20 @@ from src.schemas.bills import (
     PurchaseBillResult,
     ReverseChargeKind,
 )
-from src.schemas.gstr2b import VendorWhatsAppNudge
+from src.schemas.gstr2b import (
+    GSTR2BDateQuestion,
+    GSTR2BNearMatchSuggestion,
+    VendorWhatsAppNudge,
+)
 
 __all__ = [
     "CompanyRecord",
     "CompanyCreateRequest",
     "CompanyGSTINRecord",
     "CompanyGSTINCreateRequest",
+    "AutonomyMode",
+    "FxRule",
+    "CompanyRulesRequest",
     "BrandProfile",
     "StoredPurchaseBill",
     "WorkspaceSalesSnapshot",
@@ -38,6 +47,8 @@ __all__ = [
     "BackupDownloadRequest",
     "WorkspaceBillSaveRequest",
     "WorkspaceBillApproveRequest",
+    "SameAnswerRequest",
+    "WorkspaceBulkApproveBillsRequest",
     "ChatAskRequest",
     "ChatAskResponse",
     "SecretUpdateRequest",
@@ -97,6 +108,16 @@ class CompanyGSTINCreateRequest(BaseModel):
     is_primary: bool = False
 
 
+class AutonomyMode(StrEnum):
+    AUTOPILOT = "autopilot"  # book clear bills, ask only when an answer is needed
+    STRICT = "strict"  # ask about every bill that is not plain
+
+
+class FxRule(StrEnum):
+    OFFICIAL = "official"  # the official rate of the bill's date
+    BILL = "bill"  # the rate printed on the bill, when there is one
+
+
 class BrandProfile(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -109,6 +130,18 @@ class BrandProfile(BaseModel):
         default=Decimal("15000000.00"), ge=Decimal("0.00"), le=MAX_SAFE_MONEY
     )
     updated_at: str = ""
+    autonomy_mode: AutonomyMode = AutonomyMode.AUTOPILOT
+    fx_rule: FxRule = FxRule.OFFICIAL
+
+
+class CompanyRulesRequest(BaseModel):
+    """How much Lemon does by itself. A field left out stays as it is."""
+
+    model_config = ConfigDict(frozen=True)
+
+    autonomy_mode: AutonomyMode | None = None
+    fx_rule: FxRule | None = None
+    company_id: str | None = None
 
 
 class StoredPurchaseBill(BaseModel):
@@ -187,6 +220,8 @@ class WorkspaceGSTR2BSnapshot(BaseModel):
     unbooked_only_in_2b_itc: Decimal = Field(default=Decimal("0.00"))
     whatsapp_nudges: tuple[VendorWhatsAppNudge, ...] = ()
     late_bills: tuple[LateSupplierBill, ...] = ()
+    near_match_suggestions: tuple[GSTR2BNearMatchSuggestion, ...] = ()
+    date_questions: tuple[GSTR2BDateQuestion, ...] = ()
     plain_english_summary: str = ""
     created_at: str = ""
     company_id: str = "default"
@@ -328,6 +363,14 @@ class WorkspaceBillApproveRequest(BaseModel):
     rcm_choice: ReverseChargeKind | None = None
     claim_credit: bool | None = None
     buyer_gstin_on_bill: bool | None = None
+    gst_record_date: date | None = None
+    """The date in the GST records that the founder compared with the bill."""
+    clear_choices: tuple[
+        Literal["founder_category", "rcm_choice", "buyer_gstin_on_bill"], ...
+    ] = ()
+    """Answers to take back, so Lemon decides again."""
+    compared: Literal["", "yes", "skipped"] = ""
+    """The answer to "Is this bill right?". What is corrected with it says what was wrong."""
     fx_rate: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("100000.00"))
     fx_rate_source: str | None = None
     fx_rate_date: date | None = None
@@ -335,6 +378,23 @@ class WorkspaceBillApproveRequest(BaseModel):
     booking_date: date | None = Field(
         default=None, ge=date(2017, 7, 1), le=date(2100, 12, 31)
     )
+
+
+class SameAnswerRequest(BaseModel):
+    """One answer for several bills that ask the same question."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bill_ids: tuple[str, ...] = Field(..., min_length=1, max_length=500)
+    question_key: str = Field(..., min_length=1)
+    answer: str = Field(..., min_length=1)
+
+
+class WorkspaceBulkApproveBillsRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    bill_ids: tuple[str, ...] = ()
+    company_id: str | None = None
 
 
 class ChatAskRequest(BaseModel):

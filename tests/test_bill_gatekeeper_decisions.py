@@ -12,8 +12,10 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -61,6 +63,7 @@ from src.ai.gmail_connector import (
 )
 from src.api.main import app, set_gmail_client, set_workspace_store
 from src.db.store import WorkspaceStore
+from src.ai.bill_extractor import HALF_SUSPECTED_NOTE
 from src.engine.purchase_bills import verify_and_book_purchase_bill
 from src.schema import (
     BrandProfileUpdateRequest,
@@ -117,6 +120,10 @@ INVOICE_TEXT = "\n".join(
         "Total: 10500.00",
     ]
 )
+
+
+# The free rules cannot finish this one, so Lemon asks the decision model about it.
+UNCLEAR_TEXT = INVOICE_TEXT.replace("Invoice No: SGP/2627/1200", "Ref SGP 2627")
 
 
 def _minimal_pdf() -> bytes:
@@ -1226,7 +1233,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                 side_effect=RuntimeError("Gemini Vision must not run"),
             ):
                 draft, decision = extract_and_screen_purchase_bill(
-                    raw_text=INVOICE_TEXT,
+                    raw_text=UNCLEAR_TEXT,
                     filename="proforma.txt",
                     mime_type="text/plain",
                     brand_name=BRAND_NAME,
@@ -1282,7 +1289,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                 verify_and_book_purchase_bill(
                     draft, brand_state="MH", brand_gstin=BRAND_GSTIN
                 ).safe_end_state,
-                SafeEndState.NEEDS_REVIEW,
+                SafeEndState.HARD_INTEGRITY_BLOCK,
             )
 
             # 3. Decisions prompt injection on PDF with no text returns quarantine stub.
@@ -1319,7 +1326,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                 quality=POOR_QUALITY,
             )
             draft_blur, decision_blur = extract_and_screen_purchase_bill(
-                raw_text=INVOICE_TEXT,
+                raw_text=UNCLEAR_TEXT,
                 filename="blurry.txt",
                 mime_type="text/plain",
                 brand_name=BRAND_NAME,
@@ -1377,7 +1384,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
             self.assertEqual(decision_wrong.company_match, "mismatch")
             self.assertEqual(draft_wrong.extractor_mode, "decisions_screened_out")
 
-            # 6. Decisions accept still runs deterministic own-sales rejection and keeps gate metadata.
+            # 6. Your own sales invoice is left out by the free rules.
             state["answers"] = _answers(
                 kind=_choice_answer("gst_tax_invoice", Decimal("0.96")),
                 billed=Decimal("0.95"),
@@ -1407,8 +1414,61 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
             )
             self.assertFalse(decision_own.is_relevant_gst_invoice)
             self.assertIn("Outward sales invoice", decision_own.skip_reason)
-            self.assertTrue(decision_own.used_decisions)
-            self.assertEqual(decision_own.gatekeeper_cost_inr, Decimal("0.0085"))
+            # The free rules see this on their own, so nothing is paid to find out.
+            self.assertFalse(decision_own.used_decisions)
+            self.assertEqual(decision_own.gatekeeper_cost_inr, ZERO)
+
+    def test_a_half_suspected_photo_is_read_but_never_booked_alone(self) -> None:
+        """A real chemist's bill scored 0.44 for a status word of the seller's billing software.
+
+        Lemon showed it empty and blamed a missing total. A photo it is sure about stays unread.
+        """
+        read = json.dumps(
+            {
+                "is_gst_purchase_invoice": True,
+                "document_type": "gst_purchase_invoice",
+                "buyer_gstin": BRAND_GSTIN,
+                "buyer_gstin_on_bill": True,
+                "vendor_name": "Shree Ganesh Packaging Works",
+                "vendor_gstin": "27AABCP3322K1ZI",
+                "invoice_no": "SGP/2627/1200",
+                "invoice_date": "2026-12-10",
+                "hsn_or_sac": "481910",
+                "description": "Corrugated boxes",
+                "taxable_value": 1000,
+                "cgst": 90,
+                "sgst": 90,
+                "total_amount": 1180,
+                "confidence": 0.97,
+            }
+        )
+        reply = SimpleNamespace(text=read, cost_inr=0.9)
+        for score, is_read in ((Decimal("0.44"), True), (Decimal("0.89"), True), (Decimal("0.90"), False)):
+            with self.subTest(score=score), tempfile.TemporaryDirectory() as tmp:
+                gw = self._live_gateway(tmp, {"answers": _answers(injection=score)})
+                with patch.object(gw, "read_bill_file", return_value=None), patch.object(
+                    gw, "complete_multimodal", return_value=reply
+                ) as reader:
+                    draft, decision = extract_and_screen_purchase_bill(
+                        file_bytes=b"\xff\xd8\xff\xe0 photo",
+                        mime_type="image/jpeg",
+                        filename="bill.jpg",
+                        brand_name=BRAND_NAME,
+                        brand_gstin=BRAND_GSTIN,
+                        gateway=gw,
+                        founder_chose_file=True,
+                    )
+                self.assertEqual(reader.called, is_read)
+                self.assertEqual(draft.total_amount, Decimal("1180") if is_read else ZERO)
+                self.assertIn("PROMPT_INJECTION_SUSPECTED", decision.warnings)
+                self.assertLessEqual(draft.confidence, Decimal("0.45"))
+                result = verify_and_book_purchase_bill(
+                    draft, brand_state="MH", brand_gstin=BRAND_GSTIN, today=date(2026, 12, 20)
+                )
+                self.assertNotEqual(result.safe_end_state, SafeEndState.AUTO_VERIFIED)
+                if is_read:
+                    self.assertEqual(result.safe_end_state, SafeEndState.NEEDS_REVIEW)
+                    self.assertIn(HALF_SUSPECTED_NOTE, [e.narration for e in result.exceptions])
 
     def test_extractor_offline_deterministic_and_injection_quarantine(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1437,11 +1497,9 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
             )
             self.assertTrue(session_decision.is_relevant_gst_invoice)
             self.assertFalse(session_decision.used_decisions)
-            self.assertEqual(
-                session_decision.gatekeeper_reason_code,
-                "DECISIONS_OFFLINE_FAIL_CLOSED",
-            )
-            self.assertEqual(session_decision.warnings, ("DECISIONS_UNAVAILABLE",))
+            # Read completely by the free rules, so there was nothing to ask.
+            self.assertEqual(session_decision.gatekeeper_reason_code, "READ_BY_RULES")
+            self.assertEqual(session_decision.warnings, ())
             self.assertEqual(session_draft.extractor_mode, "deterministic_text")
             self.assertEqual(session_draft.ai_cost_inr, ZERO)
 
@@ -1575,7 +1633,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                     files={
                         "file": (
                             "proforma.txt",
-                            INVOICE_TEXT.encode("utf-8"),
+                            UNCLEAR_TEXT.encode("utf-8"),
                             "text/plain",
                         )
                     },
@@ -1610,7 +1668,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                 )
             self.assertEqual(r_inj.status_code, 422)
             r_inj_body = r_inj.json()
-            self.assertEqual(r_inj_body["safe_end_state"], "needs_review")
+            self.assertEqual(r_inj_body["safe_end_state"], "hard_integrity_block")
             self.assertIn("PROMPT_INJECTION_SUSPECTED", json.dumps(r_inj_body))
             self.assertLessEqual(
                 Decimal(r_inj_body["result"]["confidence"]), Decimal("0.45")
@@ -1628,7 +1686,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                     files={
                         "file": (
                             "blurry.txt",
-                            INVOICE_TEXT.encode("utf-8"),
+                            f"{UNCLEAR_TEXT}\nSecond scan".encode("utf-8"),
                             "text/plain",
                         )
                     },
@@ -1678,7 +1736,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
         att_b64 = base64.urlsafe_b64encode(attachment_bytes).decode("ascii")
 
         def handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/api/v3/connected_accounts":
+            if request.url.path == "/api/v3.1/connected_accounts":
                 return httpx.Response(
                     200,
                     json={
@@ -1692,7 +1750,7 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                         ]
                     },
                 )
-            if request.url.path == "/api/v3/tools/execute/GMAIL_FETCH_EMAILS":
+            if request.url.path == "/api/v3.1/tools/execute/GMAIL_FETCH_EMAILS":
                 return httpx.Response(
                     200,
                     json={
@@ -1771,17 +1829,17 @@ class TestExtractorGmailAndApiWiring(_GatewayTestCase):
                         json={"days_back": 30, "demo_mode": False},
                     )
                 self.assertEqual(resp.status_code, 422)
-                self.assertEqual(resp.json()["safe_end_state"], "needs_review")
+                self.assertEqual(resp.json()["safe_end_state"], "hard_integrity_block")
                 body = resp.json()["result"]
-                self.assertEqual(body["safe_end_state"], "needs_review")
+                self.assertEqual(body["safe_end_state"], "hard_integrity_block")
                 self.assertEqual(body["imported_count"], 1)
-                self.assertEqual(body["needs_review_count"], 1)
+                self.assertEqual(body["hard_blocked_count"], 1)
                 self.assertEqual(body["auto_verified_count"], 0)
                 self.assertIn("PROMPT_INJECTION_SUSPECTED", body["warnings"])
                 item = body["items"][0]
-                self.assertEqual(item["safe_end_state"], "needs_review")
+                self.assertEqual(item["safe_end_state"], "hard_integrity_block")
                 self.assertIn("PROMPT_INJECTION_SUSPECTED", item["warnings"])
-                self.assertIn("please look at it yourself", item["plain_english_note"])
+                self.assertIn("tries to make Lemon approve it", item["plain_english_note"])
 
                 # Offline deterministic Gmail sync stays clean (no DECISIONS_UNAVAILABLE noise).
                 store.reset_workspace()

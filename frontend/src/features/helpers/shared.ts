@@ -65,3 +65,29 @@ export function missingLine(needs: Array<[boolean, string]>): string {
   const list = missing.length ? `${missing.join(', ')} and ${last}` : last;
   return `Still needed: ${list}.`;
 }
+
+/** An invoice made here is a document only. It never adds a sale to the books. */
+export const NOT_IN_RETURN =
+  'This sale is not in your monthly return. Lemon reads sales from your store and marketplace files. Enter it there too, or give this invoice to your CA.';
+
+/** Drop what this browser remembers about a business, after everything has been erased. */
+export function forgetRememberedBusiness(): void {
+  try {
+    for (const key of Object.keys(window.localStorage)) {
+      if (key.startsWith('lemon.invoice.') || key === 'lemon_notified_nudges') {
+        window.localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Private browsing can refuse storage; there is nothing remembered then.
+  }
+}
+
+/** Where the last invoice number and the business address of a brand are remembered. */
+export function invoiceMemoryKeys(brandId: string | undefined): {number: string; address: string} {
+  const brandKey = brandId || 'default';
+  return {
+    number: `lemon.invoice.last-number.${brandKey}`,
+    address: `lemon.invoice.address.${brandKey}`,
+  };
+}

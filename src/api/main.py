@@ -36,6 +36,7 @@ from src.api.deps import (
 from src.api.routers import ALL_ROUTERS
 from src.api.routers.bills import _run_gmail_sync
 from src.api.routers.filing import _compile_period_filing_context
+from src.api.books_mark import BooksMarkMiddleware
 from src.api.security import LocalSecurityMiddleware
 from src.db.base import SavedDataUnreadableError
 from src.schema import SafeEndState
@@ -56,6 +57,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Lemon D2C OS", version=__version__, lifespan=lifespan)
 register_app(app)
+app.add_middleware(BooksMarkMiddleware)
 app.add_middleware(LocalSecurityMiddleware)
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

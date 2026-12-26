@@ -13,12 +13,13 @@ dependencies = [
     "defusedxml>=0.7.1",
     "keyring>=25.6.0",
     "cryptography>=51.0.1",
+    "playwright>=1.66.0",
+    "rapidocr>=3.10.1",
+    "onnxruntime>=1.32.0",
+    "zxing-cpp>=3.2.2",
 ]
 
 [project.optional-dependencies]
-browser = [
-    "playwright>=1.66.0",
-]
 packaging = [
     "pyinstaller>=6.11.0",
 ]
@@ -69,5 +70,8 @@ module = [
     "jsonschema.*",
     "hypothesis.*",
     "keyring.*",
+    "pypdfium2.*",
+    "rapidocr.*",
+    "zxingcpp.*",
 ]
 ignore_missing_imports = true

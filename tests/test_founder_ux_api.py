@@ -316,7 +316,7 @@ class TestFounderUXAPI(unittest.TestCase):
             if request.url.host == "temp.abc123.r2.cloudflarestorage.com":
                 return httpx.Response(200, content=invoice_bytes)
             path = request.url.path
-            if path == "/api/v3/connected_accounts":
+            if path == "/api/v3.1/connected_accounts":
                 return httpx.Response(
                     200,
                     json={
@@ -330,7 +330,7 @@ class TestFounderUXAPI(unittest.TestCase):
                         ]
                     },
                 )
-            if path == "/api/v3/tools/execute/GMAIL_FETCH_EMAILS":
+            if path == "/api/v3.1/tools/execute/GMAIL_FETCH_EMAILS":
                 body = json.loads(request.content.decode("utf-8"))
                 captured_queries.append(str(body.get("arguments", {}).get("query", "")))
                 return httpx.Response(
@@ -356,7 +356,7 @@ class TestFounderUXAPI(unittest.TestCase):
                         },
                     },
                 )
-            if path == "/api/v3/tools/execute/GMAIL_GET_ATTACHMENT":
+            if path == "/api/v3.1/tools/execute/GMAIL_GET_ATTACHMENT":
                 return httpx.Response(
                     200,
                     json={
@@ -484,7 +484,9 @@ class TestFounderUXAPI(unittest.TestCase):
                 deadlines = [it for it in inbox["items"] if it["category"] == "deadline"]
                 self.assertGreaterEqual(len(deadlines), 1)
                 for dl in deadlines:
-                    self.assertIn("SOTBY LLP", dl["plain_reason"])
+                    # The founder knows their own company. It is named in the details for the CA.
+                    self.assertNotIn("SOTBY LLP", dl["plain_reason"])
+                    self.assertIn("SOTBY LLP", dl["ca_technical_details"])
                     self.assertNotEqual(dl["action_kind"], "open_setup")
 
                 # Clean failed imports removes GMAIL-FAIL-01 cleanly and keeps GMAIL-DIG-01

@@ -138,6 +138,19 @@ class TestShipBillsCore(unittest.TestCase):
             "BILL_ARITHMETIC_MISMATCH", {e.code for e in bad.exceptions}
         )
 
+    def test_03b_the_hint_fits_a_total_that_is_too_high_or_too_low(self) -> None:
+        for total, wanted, unwanted in (
+            ("1200.00", "enter them as other charges", "after any discount"),
+            ("900.00", "after any discount", "enter them as other charges"),
+        ):
+            with self.subTest(total=total):
+                bad = verify(base_draft(total_amount=Decimal(total)))
+                hint = next(
+                    e.narration for e in bad.exceptions if e.code == "BILL_ARITHMETIC_MISMATCH"
+                )
+                self.assertIn(wanted, hint)
+                self.assertNotIn(unwanted, hint)
+
     def test_04_other_charges_without_gst_become_expense(self) -> None:
         res = verify(
             base_draft(other_charges=Decimal("10.00"), total_amount=Decimal("1060.00"))
@@ -208,7 +221,7 @@ class TestShipBillsCore(unittest.TestCase):
     def test_07_gst_without_vendor_gstin_and_founder_choice_no_credit(self) -> None:
         draft = base_draft(vendor_gstin="", founder_approved=True)
         res = verify(draft)
-        self.assertEqual(res.safe_end_state, SafeEndState.NEEDS_REVIEW)
+        self.assertEqual(res.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
         self.assertIn(
             "GST_CHARGED_WITHOUT_VENDOR_GSTIN",
             {e.code for e in res.exceptions},

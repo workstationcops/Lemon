@@ -9,7 +9,6 @@ import {Grid} from '@astryxdesign/core/Grid';
 import {Icon} from '@astryxdesign/core/Icon';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
-import {Section} from '@astryxdesign/core/Section';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Step, Stepper} from '@astryxdesign/core/Stepper';
@@ -20,12 +19,15 @@ import {DocumentTextIcon} from '@heroicons/react/24/outline';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
 import {RouteLoader} from '../components/RouteLoader';
 import {
+  confirmGstr2bNearMatch,
   downloadCompleteCAAuditPack,
   getCreditChoices,
+  getLiveSyncStatus,
   getOpeningCreditLedger,
   prepareMonthlyFiling,
   saveCreditChoice,
   saveOpeningCreditLedger,
+  syncLiveMonth,
   triggerTextDownload,
 } from '../lib/api';
 import {downloadCaFile, TALLY_IMPORT_HINT, type CaFileFormat} from '../lib/caFiles';
@@ -33,7 +35,6 @@ import {
   addMoneyStrings,
   formatDay,
   formatInr,
-  formatMonth,
   getTodayIsoDate,
   isCorporateEntity,
   plainText,
@@ -43,6 +44,7 @@ import type {
   CreditChoice,
   CreditChoiceBill,
   CreditChoicesResponse,
+  LiveSyncStatusResponse,
   MonthOverview,
   NavDestination,
   UnifiedFilingPreparePayload,
@@ -56,8 +58,10 @@ interface MonthlyFilingTabProps {
   /** The selected month, or null while it loads. */
   month: MonthOverview | null;
   activeReturnPeriod: string;
+  requestedStep?: number | null;
+  onClearRequestedStep?: () => void;
   onJumpToNav: (dest: NavDestination) => void;
-  onDropFiles: (files: File[]) => void;
+  onAddFiles: () => void;
   onMutated: () => Promise<void>;
 }
 
@@ -171,25 +175,30 @@ export function MonthlyFilingTab({
   workspace,
   month,
   activeReturnPeriod,
+  requestedStep,
+  onClearRequestedStep,
   onJumpToNav,
-  onDropFiles,
+  onAddFiles,
   onMutated,
 }: MonthlyFilingTabProps) {
   const showToast = useToast();
-  const fileRef = useRef<HTMLInputElement | null>(null);
   const periodRef = useRef(activeReturnPeriod);
   periodRef.current = activeReturnPeriod;
+  const pendingAutoPrepareRef = useRef(false);
+  const shownPeriodRef = useRef(activeReturnPeriod);
   const [activeStep, setActiveStep] = useState(0);
   const [step1Summary, setStep1Summary] = useState('');
   const [step2Summary, setStep2Summary] = useState('');
   const [credit, setCredit] = useState<CreditChoicesResponse | null>(null);
   const [creditError, setCreditError] = useState('');
   const [savingBillId, setSavingBillId] = useState('');
+  const [busyNearMatchKey, setBusyNearMatchKey] = useState('');
   const [compiledFiling, setCompiledFiling] = useState<UnifiedFilingPrepareResponse | null>(
     null,
   );
   const [filingError, setFilingError] = useState('');
   const [confirmStage, setConfirmStage] = useState(false);
+  const [isConfirmed, setIsConfirmed] = useState(false);
   const [nilReturnConfirmed, setNilReturnConfirmed] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isOpeningSaving, setIsOpeningSaving] = useState(false);
@@ -197,12 +206,40 @@ export function MonthlyFilingTab({
   const [openingCgst, setOpeningCgst] = useState('0.00');
   const [openingSgst, setOpeningSgst] = useState('0.00');
   const [openingLedgerDirty, setOpeningLedgerDirty] = useState(false);
+  const [liveSyncStatus, setLiveSyncStatus] = useState<LiveSyncStatusResponse | null>(null);
+  const [isLiveSyncing, setIsLiveSyncing] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getLiveSyncStatus().then((res) => {
+      if (!cancelled && res.ok) {
+        setLiveSyncStatus(res.data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [profile.brand_id]);
+
+  async function handleLiveSyncShortcut() {
+    setIsLiveSyncing(true);
+    const res = await syncLiveMonth({
+      return_period: activeReturnPeriod,
+      seller_state: profile.brand_state,
+    });
+    setIsLiveSyncing(false);
+    showToast({
+      body: res.data.plain_english_summary || res.error || 'Checked live store & payout accounts.',
+      type: res.safeEndState === 'hard_integrity_block' ? 'error' : 'info',
+      uniqueID: 'filing-live-sync',
+    });
+    await onMutated();
+  }
 
   const isSampleMode = workspace.seeded;
   const isCorp = isCorporateEntity(profile.entity_type);
   const authMode: 'dsc_class3' | 'evc_otp' = isCorp ? 'dsc_class3' : 'evc_otp';
   const activeGstin = profile.brand_gstin.trim();
-  const monthLabel = formatMonth(activeReturnPeriod);
   const waitingCount = month?.inbox.snapshot.pending_count ?? 0;
   const hasSales = Boolean(
     month && (month.workspace.latest_sales_recon || month.marketplaces.length > 0),
@@ -213,13 +250,57 @@ export function MonthlyFilingTab({
     setStep1Summary('');
     setStep2Summary('');
     setConfirmStage(false);
-    setActiveStep(0);
+    setIsConfirmed(false);
+    setActiveStep(
+      requestedStep !== null && requestedStep !== undefined && requestedStep >= 0 && requestedStep <= 2
+        ? requestedStep
+        : 0,
+    );
     setNilReturnConfirmed(false);
     setCredit(null);
     setCreditError('');
   }, [activeReturnPeriod, profile.brand_id, workspace.seeded]);
 
   useEffect(() => {
+    if (
+      requestedStep !== null &&
+      requestedStep !== undefined &&
+      requestedStep >= 0 &&
+      requestedStep <= 2
+    ) {
+      if (requestedStep === 2) {
+        pendingAutoPrepareRef.current = true;
+      }
+      setActiveStep(requestedStep);
+      onClearRequestedStep?.();
+    }
+  }, [requestedStep, onClearRequestedStep]);
+
+  useEffect(() => {
+    if (!pendingAutoPrepareRef.current || activeStep !== 2) {
+      return;
+    }
+    if (!activeGstin) {
+      pendingAutoPrepareRef.current = false;
+      return;
+    }
+    if (isLoading || compiledFiling) {
+      return;
+    }
+    pendingAutoPrepareRef.current = false;
+    void runPrepare({
+      sendOpening: false,
+      persistOpening: false,
+      normalizedOpening: null,
+    });
+  }, [activeStep, activeGstin, activeReturnPeriod, isLoading, compiledFiling]);
+
+  useEffect(() => {
+    // The books changed under figures that are on screen, so they are worked out again.
+    if (compiledFiling && shownPeriodRef.current === activeReturnPeriod) {
+      pendingAutoPrepareRef.current = true;
+    }
+    shownPeriodRef.current = activeReturnPeriod;
     setCompiledFiling(null);
     setFilingError('');
     let cancelled = false;
@@ -273,7 +354,17 @@ export function MonthlyFilingTab({
     };
   }, [activeReturnPeriod, profile.brand_id, workspace.seeded]);
 
+  // New figures need a new yes.
+  useEffect(() => {
+    if (!compiledFiling) {
+      setIsConfirmed(false);
+    }
+  }, [compiledFiling]);
+
   const creditBills = credit?.bills ?? [];
+  const hasOpeningCredit = [openingIgst, openingCgst, openingSgst].some(
+    (amount) => Number(amount) > 0,
+  );
   const schemaGstr1Valid =
     compiledFiling?.schema_validation?.gstr1_valid ?? compiledFiling?.gstr1_valid ?? false;
   const schemaGstr3bValid =
@@ -436,6 +527,7 @@ export function MonthlyFilingTab({
             leftOut > 0 ? ` · ${leftOut} held or rejected` : ''
           }`,
     );
+    pendingAutoPrepareRef.current = false;
     setActiveStep(2);
     if (!activeGstin) {
       setCompiledFiling(null);
@@ -494,6 +586,7 @@ export function MonthlyFilingTab({
       normalizedOpening: null,
     });
     setIsOpeningSaving(false);
+    setIsConfirmed(false);
     if (prepared) {
       showToast({
         body: 'Opening GST credit saved. Your figures were calculated again.',
@@ -506,7 +599,7 @@ export function MonthlyFilingTab({
   async function confirmAndPrepareFiling() {
     if (!activeGstin) {
       setFilingError(
-        'Add your 15-digit GSTIN in Setup → Business Details before preparing a GST return.',
+        'Add your 15-digit GSTIN in Setup, Your Business, before preparing a GST return.',
       );
       return;
     }
@@ -527,13 +620,7 @@ export function MonthlyFilingTab({
       persistOpening: openingLedgerDirty,
       normalizedOpening,
     });
-    if (prepared) {
-      showToast({
-        body: 'Done. The result is at the top of this step.',
-        type: 'info',
-        uniqueID: 'filing-confirmed',
-      });
-    }
+    setIsConfirmed(prepared !== null);
   }
 
   function downloadOfficialJson(kind: 'gstr1' | 'gstr3b') {
@@ -574,7 +661,7 @@ export function MonthlyFilingTab({
   async function downloadCompleteAuditPack() {
     if (!activeGstin) {
       showToast({
-        body: 'Add your 15-digit GSTIN in Setup → Your Business first.',
+        body: 'Add your 15-digit GSTIN in Setup, Your Business, first.',
         type: 'error',
         uniqueID: 'filing-audit-gstin-err',
       });
@@ -607,23 +694,11 @@ export function MonthlyFilingTab({
 
   return (
     <VStack gap={5} maxWidth={800}>
-      <input
-        ref={fileRef}
-        type="file"
-        accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
-        hidden
-        onChange={(e) => {
-          const list = e.target.files ? Array.from(e.target.files) : [];
-          if (list.length > 0) {
-            onDropFiles(list);
-          }
-          e.target.value = '';
-        }}
-      />
       <VStack gap={1}>
-        <Heading level={2}>Close this month &amp; file GST</Heading>
+        <Heading level={2}>GST return</Heading>
         <Text color="secondary">
-          Three quiet steps from messy bills to a clean GST filing or CA handoff.
+          Check the month, check the credit from your suppliers, then get the files for gst.gov.in
+          or your CA.
         </Text>
       </VStack>
 
@@ -658,14 +733,14 @@ export function MonthlyFilingTab({
           {activeStep === 0 && (
             <VStack gap={4} paddingBlockEnd={2}>
               {!month ? (
-                <RouteLoader label={`Loading ${monthLabel}…`} />
+                <RouteLoader label="Loading the month…" />
               ) : waitingCount > 0 ? (
                 <Banner
                   status="warning"
                   collapsible={false}
                   title={`${waitingCount} ${
-                    waitingCount === 1 ? 'item' : 'items'
-                  } for ${monthLabel} still waiting in To-Do`}
+                    waitingCount === 1 ? 'item is' : 'items are'
+                  } still waiting in To-Do`}
                   description="You can preview filing now, or clear those To-Do items first for the cleanest numbers."
                   endContent={
                     <Button
@@ -680,28 +755,30 @@ export function MonthlyFilingTab({
                 <Banner
                   status="info"
                   collapsible={false}
-                  title={`No sales added for ${monthLabel} yet`}
-                  description="Upload your sales files first, or continue if you sold nothing this month."
+                  title="No sales added this month yet"
+                  description="Add your sales files first, or continue if you sold nothing."
+                  endContent={
+                    <Button label="Add files" variant="secondary" size="sm" onClick={onAddFiles} />
+                  }
                 />
               ) : (
                 <Banner
                   status="success"
                   collapsible={false}
-                  title={`Nothing for ${monthLabel} is waiting in To-Do`}
+                  title="Nothing is waiting in To-Do"
                   description={`GST credit you can claim: ${formatInr(
                     month.inbox.snapshot.bills_credit_safe_inr,
                   )}.`}
                 />
               )}
 
-              <Text weight="medium">Month: {monthLabel}</Text>
-
               <HStack gap={2} wrap="wrap">
-                {month && !hasSales && (
+                {liveSyncStatus?.any_connected && !liveSyncStatus.offline_mode && (
                   <Button
-                    label="Upload sales or bills"
+                    label="Get the latest from your store"
                     variant="secondary"
-                    onClick={() => fileRef.current?.click()}
+                    isLoading={isLiveSyncing}
+                    onClick={() => void handleLiveSyncShortcut()}
                   />
                 )}
                 <Button
@@ -739,19 +816,110 @@ export function MonthlyFilingTab({
                 <Banner
                   status="info"
                   collapsible={false}
-                  title={`Add your GST credit file (GSTR-2B) for ${monthLabel}. Without it Lemon claims no credit from Indian suppliers.`}
+                  title="Add your GST credit file (GSTR-2B)"
+                  description="Without it Lemon claims no credit from Indian suppliers."
                   endContent={
                     <Button
-                      label="Upload GST credit file"
+                      label="Add files"
                       variant="secondary"
                       size="sm"
-                      onClick={() => fileRef.current?.click()}
+                      onClick={onAddFiles}
                     />
                   }
                 />
               )}
               {creditError && (
                 <Banner status="error" collapsible={false} title={creditError} />
+              )}
+              {(month?.workspace.latest_gstr2b_recon?.near_match_suggestions?.length ?? 0) > 0 && (
+                <VStack gap={2}>
+                  <Text weight="semibold">Are these the same invoice?</Text>
+                  <Text type="supporting" color="secondary">
+                    Confirming updates your saved bill&apos;s invoice number to match GSTR-2B and
+                    unlocks that GST credit immediately.
+                  </Text>
+                  <List density="compact" hasDividers>
+                    {(month?.workspace.latest_gstr2b_recon?.near_match_suggestions ?? []).map(
+                      (sug) => {
+                        const rowKey = `${sug.supplier_gstin}:${sug.books_invoice_no}:${sug.gstr2b_invoice_no}`;
+                        return (
+                          <ListItem
+                            key={rowKey}
+                            label={`${sug.supplier_name || sug.supplier_gstin}: Your bill "${sug.books_invoice_no}" vs Portal "${sug.gstr2b_invoice_no}"`}
+                            description={`${sug.reason} · Unlocks ${formatInr(sug.gstr2b_tax)} GST credit.`}
+                            endContent={
+                              <HStack gap={1.5}>
+                                <Button
+                                  label="Yes, same invoice"
+                                  variant="secondary"
+                                  size="sm"
+                                  isLoading={busyNearMatchKey === rowKey}
+                                  isDisabled={busyNearMatchKey !== ''}
+                                  onClick={() => {
+                                    void (async () => {
+                                      setBusyNearMatchKey(rowKey);
+                                      const res = await confirmGstr2bNearMatch({
+                                        supplier_gstin: sug.supplier_gstin,
+                                        books_invoice_no: sug.books_invoice_no,
+                                        gstr2b_invoice_no: sug.gstr2b_invoice_no,
+                                        decision: 'confirm',
+                                        return_period: activeReturnPeriod,
+                                        company_id: profile.brand_id || undefined,
+                                      });
+                                      setBusyNearMatchKey('');
+                                      showToast({
+                                        body: res.ok
+                                          ? res.data.founder_approved === false
+                                            ? `Linked ${sug.gstr2b_invoice_no}. Approve the bill in To-Do to unlock its credit.`
+                                            : `Linked ${sug.gstr2b_invoice_no} and updated GST credit.`
+                                          : res.data.error || res.error || 'Could not confirm invoice match.',
+                                        type: res.ok ? 'info' : 'error',
+                                        uniqueID: `filing-nm-${rowKey}`,
+                                      });
+                                      if (res.ok) {
+                                        await onMutated();
+                                      }
+                                    })();
+                                  }}
+                                />
+                                <Button
+                                  label="No, keep separate"
+                                  variant="ghost"
+                                  size="sm"
+                                  isDisabled={busyNearMatchKey !== ''}
+                                  onClick={() => {
+                                    void (async () => {
+                                      setBusyNearMatchKey(rowKey);
+                                      const res = await confirmGstr2bNearMatch({
+                                        supplier_gstin: sug.supplier_gstin,
+                                        books_invoice_no: sug.books_invoice_no,
+                                        gstr2b_invoice_no: sug.gstr2b_invoice_no,
+                                        decision: 'dismiss',
+                                        return_period: activeReturnPeriod,
+                                        company_id: profile.brand_id || undefined,
+                                      });
+                                      setBusyNearMatchKey('');
+                                      showToast({
+                                        body: res.ok
+                                          ? 'Kept invoices separate — suggestion dismissed.'
+                                          : res.data.error || res.error || 'Could not dismiss invoice match.',
+                                        type: res.ok ? 'info' : 'error',
+                                        uniqueID: `filing-nm-dis-${rowKey}`,
+                                      });
+                                      if (res.ok) {
+                                        await onMutated();
+                                      }
+                                    })();
+                                  }}
+                                />
+                              </HStack>
+                            }
+                          />
+                        );
+                      },
+                    )}
+                  </List>
+                </VStack>
               )}
               {creditBills.length === 0 ? (
                 <EmptyState
@@ -832,11 +1000,6 @@ export function MonthlyFilingTab({
               )}
               <HStack gap={2} wrap="wrap">
                 <Button
-                  label="Upload more bills"
-                  variant="secondary"
-                  onClick={() => fileRef.current?.click()}
-                />
-                <Button
                   label="Continue to return & CA export"
                   variant="primary"
                   isLoading={isLoading || savingBillId !== ''}
@@ -855,7 +1018,7 @@ export function MonthlyFilingTab({
                   status="warning"
                   collapsible={false}
                   title="Add your 15-digit GSTIN to prepare a return"
-                  description="Enter your GSTIN in Setup → Business Details so Lemon can prepare your real GST files."
+                  description="Enter your GSTIN in Setup, Your Business, so Lemon can prepare your real GST files."
                   endContent={
                     <Button
                       label="Go to Setup"
@@ -1025,15 +1188,15 @@ export function MonthlyFilingTab({
                 </VStack>
               )}
 
-              <Section variant="muted" padding={4}>
-                <VStack gap={3}>
-                  <VStack gap={1}>
-                    <Heading level={4}>Opening GST credit carried forward (optional)</Heading>
-                    <Text color="secondary" type="supporting">
-                      Enter any leftover IGST, CGST, or SGST credit balance shown on gst.gov.in.
-                      Lemon saves it for this month and uses it before you pay cash.
-                    </Text>
-                  </VStack>
+              <Collapsible
+                key={`opening-${activeReturnPeriod}`}
+                defaultIsOpen={hasOpeningCredit}
+                trigger={<Text weight="medium">Do you have GST credit left from last month?</Text>}>
+                <VStack gap={3} paddingBlockStart={2}>
+                  <Text color="secondary" type="supporting">
+                    Copy the leftover IGST, CGST and SGST credit from gst.gov.in. Lemon saves it for
+                    this month and uses it before you pay cash.
+                  </Text>
                   <Grid columns={{minWidth: 160}} gap={3}>
                     <TextInput
                       label="Opening IGST (₹)"
@@ -1082,7 +1245,7 @@ export function MonthlyFilingTab({
                     )}
                   </HStack>
                 </VStack>
-              </Section>
+              </Collapsible>
 
               {compiledFiling?.has_sales_data === false && ordersTotalCount === 0 && (
                 <CheckboxInput
@@ -1092,90 +1255,112 @@ export function MonthlyFilingTab({
                 />
               )}
 
-              <CheckboxInput
-                label={
-                  isSampleMode
-                    ? 'I confirm these sample figures and want Lemon to prepare sample GST files'
-                    : 'I confirm these monthly figures are correct and want Lemon to prepare my official GST files'
-                }
-                value={confirmStage}
-                onChange={setConfirmStage}
-              />
-
-              <HStack gap={2} wrap="wrap">
-                <Button
-                  label={isSampleMode ? 'Confirm & prepare sample files' : 'Confirm & prepare GST files'}
-                  variant="primary"
-                  isLoading={isLoading}
-                  onClick={() => void confirmAndPrepareFiling()}
+              {isConfirmed && compiledFiling ? (
+                <Banner
+                  status={isBlocked ? 'error' : isCleanVerified ? 'success' : 'warning'}
+                  collapsible={false}
+                  title={
+                    isBlocked
+                      ? 'The files are not ready. Fix the problem shown at the top of this step.'
+                      : isCleanVerified
+                        ? 'Your files are ready'
+                        : 'Draft files are ready. Some items still need a check.'
+                  }
                 />
-              </HStack>
+              ) : (
+                <>
+                  <CheckboxInput
+                    label={
+                      isSampleMode
+                        ? 'I have checked these sample figures'
+                        : 'I have checked these figures and they are right'
+                    }
+                    value={confirmStage}
+                    onChange={setConfirmStage}
+                  />
+                  <HStack>
+                    <Button
+                      label={
+                        isSampleMode ? 'Confirm & prepare sample files' : 'Confirm & prepare GST files'
+                      }
+                      variant="primary"
+                      isLoading={isLoading}
+                      onClick={() => void confirmAndPrepareFiling()}
+                    />
+                  </HStack>
+                </>
+              )}
 
               <Divider />
 
               <VStack gap={2}>
-                <Text weight="medium">Download official GST & CA files</Text>
-                <HStack gap={2} wrap="wrap">
+                <HStack>
                   <Button
                     label="Download Complete CA Audit Pack (.zip)"
-                    variant="secondary"
-                    size="sm"
+                    variant={isConfirmed && !isBlocked ? 'primary' : 'secondary'}
                     isLoading={isLoading}
                     isDisabled={!activeGstin}
                     onClick={() => void downloadCompleteAuditPack()}
                   />
-                  <Button
-                    label="GSTR-1 Offline JSON"
-                    variant="secondary"
-                    size="sm"
-                    isDisabled={
-                      !activeGstin ||
-                      isBlocked ||
-                      !schemaGstr1Valid ||
-                      !compiledFiling?.gstr1_offline_json_text
-                    }
-                    onClick={() => downloadOfficialJson('gstr1')}
-                  />
-                  <Button
-                    label="GSTR-3B Offline JSON"
-                    variant="secondary"
-                    size="sm"
-                    isDisabled={
-                      !activeGstin ||
-                      isBlocked ||
-                      !schemaGstr3bValid ||
-                      !compiledFiling?.gstr3b_offline_json_text
-                    }
-                    onClick={() => downloadOfficialJson('gstr3b')}
-                  />
-                  <Button
-                    label="Tally Prime XML"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void downloadCAPack('tally_xml')}
-                  />
-                  <Button
-                    label="Zoho Books CSV"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void downloadCAPack('zoho_csv')}
-                  />
-                  <Button
-                    label="Portal Match CSV"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void downloadCAPack('gstr2b_csv')}
-                  />
                 </HStack>
                 <Text type="supporting" color="secondary">
-                  One checked ZIP: GSTR-1 & GSTR-3B offline JSONs, the GSTR-2B check, registers,
-                  TDS statements (Form 140 and Form 144), Tally XML, balanced Trial Balance,
-                  original bills, MANIFEST.txt and the ROC Deadline Tracker & CA Audit Data Room
-                  summary.
+                  One file with everything your CA needs: both GST returns, the supplier credit
+                  check, TDS statements, the Tally file, your original bills and a summary of the
+                  ROC Deadline Tracker & CA Audit Data Room.
                 </Text>
-                <Text type="supporting" color="secondary">
-                  {TALLY_IMPORT_HINT}
-                </Text>
+                <Collapsible
+                  defaultIsOpen={false}
+                  trigger={<Text weight="medium">Download single files instead</Text>}>
+                  <VStack gap={2} paddingBlockStart={2}>
+                    <HStack gap={2} wrap="wrap">
+                    <Button
+                      label="GSTR-1 Offline JSON"
+                      variant="secondary"
+                      size="sm"
+                      isDisabled={
+                        !activeGstin ||
+                        isBlocked ||
+                        !schemaGstr1Valid ||
+                        !compiledFiling?.gstr1_offline_json_text
+                      }
+                      onClick={() => downloadOfficialJson('gstr1')}
+                    />
+                    <Button
+                      label="GSTR-3B Offline JSON"
+                      variant="secondary"
+                      size="sm"
+                      isDisabled={
+                        !activeGstin ||
+                        isBlocked ||
+                        !schemaGstr3bValid ||
+                        !compiledFiling?.gstr3b_offline_json_text
+                      }
+                      onClick={() => downloadOfficialJson('gstr3b')}
+                    />
+                    <Button
+                      label="Tally Prime XML"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void downloadCAPack('tally_xml')}
+                    />
+                    <Button
+                      label="Zoho Books CSV"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void downloadCAPack('zoho_csv')}
+                    />
+                    <Button
+                      label="Supplier credit check (CSV)"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void downloadCAPack('gstr2b_csv')}
+                    />
+                    </HStack>
+                    <Text type="supporting" color="secondary">
+                      {TALLY_IMPORT_HINT}
+                    </Text>
+                  </VStack>
+                </Collapsible>
               </VStack>
             </VStack>
           )}

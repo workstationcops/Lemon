@@ -6,6 +6,7 @@ import importlib
 import io
 from pathlib import Path
 
+from src.ingest.bill_layout import without_dot_leaders
 from src.paths import get_resource_root
 
 import pdfplumber
@@ -66,7 +67,7 @@ def inspect_pdf_bytes(pdf_bytes: bytes) -> tuple[str, int, bool]:
             pages = pdf.pages[:MAX_PDF_PAGES]
             page_count = len(pages)
             for page in pages:
-                txt = (page.extract_text() or "").replace("\x00", "-")
+                txt = (without_dot_leaders(page).extract_text() or "").replace("\x00", "-")
                 if txt.strip():
                     chunks.append(txt.strip())
         return "\n".join(chunks).strip(), page_count, False

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -407,7 +408,7 @@ class TestC3Secrets(unittest.TestCase):
                 self.assertEqual(
                     listed_keys, set(secret_store.MANAGED_SECRET_KEYS)
                 )
-                self.assertEqual(len(listed_keys), 7)
+                self.assertEqual(len(listed_keys), len(secret_store.MANAGED_SECRET_KEYS))
                 self.assertNotIn("GSP_API_KEY", listed_keys)
                 self.assertNotIn("GSP_API_SECRET", listed_keys)
 
@@ -490,8 +491,8 @@ class TestC3Secrets(unittest.TestCase):
             "LEMON_DB_PATH",
             "AI_FALLBACK_API_KEY",
             "LEMON_BANKING_BASE_URL",
-            "AI_MODEL_CHAT=gemini-helium",
-            "AI_THINKING_LEVEL=XHIGH",
+            "AI_MODEL_CHAT=gemini-4-hydrogen",
+            "AI_THINKING_LEVEL=LOW",
             "LEMON_AI_MONTHLY_BUDGET_INR=1000.00",
             "LEMON_DECISIONS_BUDGET_INR=50.00",
         ):
@@ -519,12 +520,13 @@ class TestC3BundleAndPackaging(unittest.TestCase):
         assets_dir = static_dir / "assets"
         self.assertEqual(list(assets_dir.glob("*.map")), [])
         expected_lazy_chunks = (
-            "AskLemonLanding",
+            "HomePage",
             "AskLemonPage",
             "TodoInboxPage",
             "MoneyAndTaxPage",
             "MonthlyFilingTab",
-            "HelpersTab",
+            "TDSTab",
+            "HelperDialogs",
             "SetupPage",
             "WelcomeWizard",
             "CompanySwitcherDialog",
@@ -636,6 +638,21 @@ class TestC3BundleAndPackaging(unittest.TestCase):
         self.assertIn("lemon.db", readme_text)
         self.assertIn("Monthly Close Checklist", readme_text)
         self.assertIn("build_windows.ps1", readme_text)
+
+    def test_lemon_opens_without_a_time_zone_list(self) -> None:
+        """Windows has no time zone list of its own, so looking up Asia/Kolkata fails there."""
+        code = "import sys; sys.modules['tzdata'] = None; import src.api.main"
+        done = subprocess.run(  # noqa: S603  # fixed command, no outside input
+            [sys.executable, "-c", code],
+            cwd=ROOT,
+            env={**os.environ, "PYTHONTZPATH": ""},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
 
 
 if __name__ == "__main__":

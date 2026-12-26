@@ -24,6 +24,7 @@ from src.api.main import app, set_workspace_store
 from src.db.store import WorkspaceStore
 from src.engine.purchase_bills import verify_and_book_purchase_bill
 from src.schema import (
+    AutonomyMode,
     BrandProfileUpdateRequest,
     PurchaseBillDraft,
 )
@@ -81,6 +82,8 @@ class TestShipBillUploadRules(unittest.TestCase):
                 brand_state="MH",
             )
         )
+        # Strict review asks in the same cases as before Autopilot (tests/test_autopilot.py).
+        self.store.automation.set_company_rules(autonomy_mode=AutonomyMode.STRICT)
         set_workspace_store(self.store)
         self.client = TestClient(app)
         self._env_patch = patch.dict(os.environ, OFFLINE_ENV)
@@ -299,7 +302,7 @@ class TestShipBillUploadRules(unittest.TestCase):
                 self.assertTrue(resp.json().get("error"))
                 self.assertEqual(self._saved_drafts(), [])
 
-    def test_7_prompt_injection_quarantine_is_unchanged(self) -> None:
+    def test_7_a_bill_with_hidden_orders_is_stopped(self) -> None:
         text = "\n".join(
             [
                 "TAX INVOICE",
@@ -318,7 +321,8 @@ class TestShipBillUploadRules(unittest.TestCase):
         resp = self._upload(text)
         self.assertEqual(resp.status_code, 422, resp.text)
         result = self._response_result(resp)
-        self.assertEqual(result["safe_end_state"], "needs_review")
+        self.assertEqual(result["safe_end_state"], "hard_integrity_block")
+        self.assertEqual(result["exceptions"][0]["code"], "TAMPERED_DOCUMENT")
         self.assertIn("PROMPT_INJECTION_SUSPECTED", result["warnings"])
         self.assertLessEqual(Decimal(result["confidence"]), Decimal("0.45"))
         self.assertFalse(result["posted_to_ledger"])
@@ -411,7 +415,7 @@ class TestShipBillUploadRules(unittest.TestCase):
                 "Vendor: Test Vendor",
                 f"Vendor GSTIN: {VENDOR_GSTIN}",
                 f"Buyer GSTIN: {BRAND_GSTIN}",
-                "Invoice No: TV/1",
+                "Ref TV 1",
                 "Invoice Date: 2026-12-10",
                 "HSN: 6109",
                 "Description: Cotton tees",

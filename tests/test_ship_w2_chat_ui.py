@@ -641,9 +641,12 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         self.assertNotIn("BODY.PEEK[]", source)
         self.assertNotIn(".env", source)
         self.assertIn("never deletes or marks", source)
-        # The command comes from the server, because the Windows app has another name for it.
-        self.assertNotIn("secrets set", source)
-        self.assertIn("lemon secrets set COMPOSIO_API_KEY", " ".join(GMAIL_SETUP_STEPS))
+        # Connecting is one button: no key and no terminal command, on the page or in the steps.
+        for text in (source, " ".join(GMAIL_SETUP_STEPS)):
+            self.assertNotIn("secrets set", text)
+            self.assertNotIn("API key", text)
+            self.assertNotIn("COMPOSIO_API_KEY", text)
+        self.assertIn('press "Connect Gmail"', GMAIL_SETUP_STEPS[0])
 
     def test_honest_gstin_wording_across_ui(self) -> None:
         for rel in (
@@ -662,7 +665,9 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         self.assertIn("scrollIntoView", chat)
         self.assertIn("behavior: 'smooth'", chat)
         # The chat scrolls by itself, so the question box never leaves the screen.
-        self.assertIn('<LayoutContent role="main" padding={0} isScrollable={false}>', chat)
+        self.assertIn("padding={0} isScrollable={false}>", chat)
+        # Beside another page the chat is not the main part of the window.
+        self.assertIn("role={isPanel ? undefined : 'main'}", chat)
         self.assertNotIn("<StackItem size=\"fill\" isScrollable>\n                  <ChatLayout", chat)
         # AI text is shown as formatted text, but its links and pictures stay plain words.
         self.assertIn("components={ANSWER_COMPONENTS}", chat)
@@ -670,20 +675,21 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
 
         # One helper decides the colour and the title from the server's result, never from
         # words in the message.
-        router = (FRONTEND_SRC / "lib" / "fileRouter.ts").read_text(encoding="utf-8")
-        helper = router[router.index("export function describeUpload") :]
+        adding = (FRONTEND_SRC / "lib" / "addFiles.ts").read_text(encoding="utf-8")
+        helper = adding[adding.index("export function describeUpload") :]
         helper = helper[: helper.index("\n}\n")]
-        self.assertIn("Could not read file", helper)
-        self.assertIn("Bill needs attention", helper)
-        self.assertIn("status: outcome.status", helper)
+        self.assertIn("batch.counts.check > 0 ? 'warning' : 'success'", helper)
+        self.assertIn("batch.todo_count > 0", helper)
         self.assertNotIn(".test(", helper)
 
         wizard = (FRONTEND_SRC / "components" / "WelcomeWizard.tsx").read_text(
             encoding="utf-8"
         )
         app = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8")
+        # The wizard hands its files to the app, so one place reads them and shows the result.
+        self.assertIn("describeUpload(batch)", app)
+        self.assertIn("onFinished(", wizard)
         for source in (wizard, app):
-            self.assertIn("describeUpload(outcome)", source)
             self.assertNotIn("File checked", source)
 
     def test_history_navigation_and_layout_constraints(self) -> None:
@@ -693,12 +699,10 @@ class TestW2FrontendCopyAndNavigation(unittest.TestCase):
         self.assertIn("window.history", app_source)
         self.assertIn("readLemonUrlState", app_source)
 
-        money = (FRONTEND_SRC / "pages" / "MoneyAndTaxPage.tsx").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("max: 3", money)
-        self.assertIn('align="stretch"', money)
-        self.assertGreaterEqual(money.count('height="100%"'), 3)
+        home = (FRONTEND_SRC / "pages" / "HomePage.tsx").read_text(encoding="utf-8")
+        self.assertIn("max: 3", home)
+        self.assertIn('align="stretch"', home)
+        self.assertIn('height="100%"', home)
 
         setup = (FRONTEND_SRC / "pages" / "SetupPage.tsx").read_text(encoding="utf-8")
         self.assertIn('hAlign="center"', setup)

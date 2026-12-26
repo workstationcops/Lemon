@@ -46,9 +46,9 @@ _HOW_RE = re.compile(
 # Words for putting a file into Lemon, and for changing something it holds.
 _PUT_IN = r"\b(?:upload|add|import|enter|attach|drop|put|load)\b"
 _CHANGE = r"\b(?:add|enter|change|update|edit|set(?!\s*off)|correct|put|switch\s+on|turn\s+on|enable|connect)\b"
-_UPLOAD_SALES = (
-    'Open Money & Tax, then Monthly Filing, and press "Upload sales or bills". If that button is '
-    'not there, press "Add bill or CSV" in Money & Tax.'
+_ADD_FILES = (
+    'Press "Add files" on Home and drop {what}, or drop the file anywhere on the page. Lemon sees '
+    "what it is and puts it in the right place."
 )
 # (the verbs, the thing, the answer). The first thing named wins, so the exact ones come first.
 _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
@@ -63,22 +63,23 @@ _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
         (
             r"\b(?:delete|remove)\b",
             r"\b(?:bills?|invoices?)\b",
-            'Open Money & Tax, press the bill in the list, then press "Remove bill".',
+            'Open Money & Tax, press the bill in the list, then press "Remove this bill".',
         ),
         (
             r"\b(?:change|choose|select|switch|set|see|open)\b",
             r"^(?!.*\b(?:sales?|sold|gst|bills?|refund\w*|orders?|profit|spen\w+)\b).*\bmonth\b",
-            "Choose the month at the top of Money & Tax.",
+            "Choose the month in the menu on the left.",
         ),
         (
             _PUT_IN,
             r"gstr-?\s?2b|\bcredit\s+file\b",
-            'Open Money & Tax, then Monthly Filing, step 2, and press "Upload GST credit file".',
+            _ADD_FILES.format(what="the GSTR-2B file"),
         ),
         (
             rf"{_PUT_IN}|\bconnect\b",
             r"\bbank\b",
-            'Open Setup, then Connected Accounts, and press "Upload bank CSV".',
+            _ADD_FILES.format(what="your bank statement (CSV or Excel)")
+            + " To connect a bank, open Setup, then Upload Files.",
         ),
         (
             _CHANGE,
@@ -94,25 +95,24 @@ _HOW_TO: tuple[tuple[re.Pattern[str], re.Pattern[str], str], ...] = tuple(
         (
             _CHANGE,
             r"\bhsn\b|\btax\s+code|\bgst\s+rate\b",
-            'Open Money & Tax, then Helpers, and open "Product tax codes".',
+            'Open Money & Tax and press "Product tax codes" next to Sales.',
         ),
         (
             _CHANGE,
             r"\bai\b|\bgemini\b",
-            'Open Setup, then Connected Accounts, and look for "AI Assistant".',
+            'Open Setup, then AI Assistant.',
         ),
         (r"", r"back\s*-?\s*up|\brestore\b", 'Open Setup, then "Backup, Appearance & Sample".'),
         (
             _PUT_IN,
-            r"\b(?:amazon|flipkart|marketplace)\b",
-            'Open Setup, then Connected Accounts, and look for "Amazon and Flipkart".',
+            r"\b(?:amazon|flipkart|blinkit|zepto|meesho|nykaa|unicommerce|easyecom|marketplace)\b",
+            _ADD_FILES.format(what="the report"),
         ),
-        (_PUT_IN, r"\bshopify\b|\borders?\b|\bsales\b", _UPLOAD_SALES),
+        (_PUT_IN, r"\bshopify\b|\borders?\b|\bsales\b", _ADD_FILES.format(what="your sales file")),
         (
             _PUT_IN,
             r"\b(?:bills?|invoices?)\b",
-            'Press "Add bill or file" here in the chat, or open Money & Tax and press '
-            '"Add bill or CSV".',
+            _ADD_FILES.format(what="the bill"),
         ),
     )
 )

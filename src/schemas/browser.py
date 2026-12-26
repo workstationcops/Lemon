@@ -6,6 +6,8 @@ Floats are strictly forbidden in this module.
 
 from decimal import Decimal
 from enum import Enum
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.schemas.common import EntityType, SafeEndState, default_return_period
@@ -29,6 +31,11 @@ __all__ = [
     "BrowserActionRequest",
     "BrowserActionResponse",
     "BrowserSessionState",
+    "BrowserTaskStartRequest",
+    "BrowserTaskReplyRequest",
+    "BrowserTaskQuestion",
+    "BrowserTaskStep",
+    "BrowserTaskView",
 ]
 
 
@@ -212,3 +219,60 @@ class BrowserSessionState(BaseModel):
     plain_english_summary: str = ""
     created_at: str = ""
     updated_at: str = ""
+
+
+class BrowserTaskStartRequest(BaseModel):
+    """What the founder asks Lemon to do on a website, from Ask Lemon."""
+
+    model_config = ConfigDict(frozen=True)
+
+    goal: str = Field(min_length=1, max_length=2000)
+
+
+class BrowserTaskReplyRequest(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    question_id: str = Field(min_length=1, max_length=40)
+    choice: Literal["allow", "always", "deny", "answer"]
+    text: str = Field(default="", max_length=1000)
+
+
+class BrowserTaskQuestion(BaseModel):
+    """What Lemon waits for before it goes on."""
+
+    model_config = ConfigDict(frozen=True)
+
+    question_id: str
+    # site: may Lemon use this website. action: may it press this. turn: the founder does this
+    # part in the window. question: Lemon needs an answer. more: go on after many steps.
+    kind: Literal["site", "action", "turn", "question", "more"]
+    title: str
+    detail: str = ""
+
+
+class BrowserTaskStep(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    status: Literal["running", "done", "warning"]
+    title: str
+    detail: str = ""
+
+
+class BrowserTaskView(BaseModel):
+    """One website task, as Ask Lemon shows it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    task_id: str
+    goal: str
+    status: Literal["working", "waiting", "done", "stopped", "failed"]
+    # What Lemon found on a website is never checked by its own rules, so it stays needs_review.
+    safe_end_state: SafeEndState = SafeEndState.NEEDS_REVIEW
+    steps: tuple[BrowserTaskStep, ...] = ()
+    question: BrowserTaskQuestion | None = None
+    answer: str = ""
+    website: str = ""
+    page_title: str = ""
+    picture_number: int = 0  # 0 = no picture yet
+    ai_cost_inr: Decimal = Decimal("0.00")

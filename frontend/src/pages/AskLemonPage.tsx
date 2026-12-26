@@ -1,6 +1,8 @@
 import {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
+import {DateInput} from '@astryxdesign/core/DateInput';
+import type {ISODateString} from '@astryxdesign/core/utils';
 import {
   ChatComposer,
   ChatComposerInput,
@@ -10,26 +12,33 @@ import {
   ChatMessageList,
   type ChatComposerInputHandle,
 } from '@astryxdesign/core/Chat';
+import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Icon} from '@astryxdesign/core/Icon';
+import {IconButton} from '@astryxdesign/core/IconButton';
 import {
   HStack,
   Layout,
   LayoutContent,
-  LayoutPanel,
-  StackItem,
   VStack,
 } from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
-import {ResizeHandle, useResizable} from '@astryxdesign/core/Resizable';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {Toolbar} from '@astryxdesign/core/Toolbar';
 import {useToast} from '@astryxdesign/core/Toast';
+import {ArrowsPointingOutIcon} from '@heroicons/react/24/outline';
 import {AgentProcessTrace} from '../components/AgentProcessTrace';
+import {BrowserTaskCard} from '../components/BrowserTaskCard';
+import {BROWSER_PLACEHOLDER, BrowserToggle} from '../components/BrowserToggle';
 import {CADetailsDisclosure} from '../components/CADetailsDisclosure';
+import {GmailConnectCard} from '../components/GmailConnectCard';
+import {LemonMark} from '../components/LemonMark';
 import {RouteLoader} from '../components/RouteLoader';
+import {StatusText} from '../components/StatusText';
 import {downloadCaFile, type CaFileFormat} from '../lib/caFiles';
+import {gmailOutcome} from '../lib/gmailItems';
+import {defaultMailPeriodSelection} from '../lib/mailPeriods';
 import {
   answerMarkdown,
   formatInr,
@@ -39,13 +48,15 @@ import {
 import type {
   AgentTraceStep,
   BrandProfile,
+  GmailAccountInfo,
   HelperId,
   NavDestination,
+  SetupSection,
 } from '../lib/types';
 
-const BrowserCopilotPanel = lazy(() =>
-  import('../components/BrowserCopilotPanel').then((m) => ({
-    default: m.BrowserCopilotPanel,
+const ChatActionCards = lazy(() =>
+  import('../components/ChatActionCards').then((m) => ({
+    default: m.ChatActionCards,
   })),
 );
 
@@ -59,18 +70,27 @@ export interface AskTurn {
   cardData?: Record<string, unknown>;
   caDetails?: string;
   followups?: string[];
+  /** The question that made an action card, when the card itself was not kept. */
+  askAgain?: string;
 }
 
 interface AskLemonPageProps {
+  /** Shown beside another page instead of filling the window. */
+  isPanel?: boolean;
+  onClosePanel?: () => void;
+  onOpenFullPage?: () => void;
   profile: BrandProfile;
+  isSampleMode?: boolean;
   activeReturnPeriod: string;
-  onChangeReturnPeriod: (period: string) => void;
   turns: AskTurn[];
   isBusy: boolean;
-  onAsk: (question: string) => void;
+  onAsk: (question: string, isForBrowser?: boolean) => void;
   onDropFiles: (files: File[]) => void;
+  onAddFiles: () => void;
   onClearLocalChat: () => void;
+  onMutated?: () => Promise<void>;
   onJumpToNav: (dest: NavDestination) => void;
+  onOpenSetup: (section: SetupSection) => void;
   onOpenFiling: () => void;
   onOpenHelper: (helper: HelperId) => void;
 }
@@ -82,23 +102,29 @@ const ANSWER_COMPONENTS: MarkdownComponents = {
 };
 
 export function AskLemonPage({
+  isPanel = false,
+  onClosePanel,
+  onOpenFullPage,
   profile,
+  isSampleMode = false,
   activeReturnPeriod,
   turns,
   isBusy,
   onAsk,
   onDropFiles,
+  onAddFiles,
   onClearLocalChat,
+  onMutated,
   onJumpToNav,
+  onOpenSetup,
   onOpenFiling,
   onOpenHelper,
 }: AskLemonPageProps) {
   const showToast = useToast();
-  const [artifactOpen, setArtifactOpen] = useState<'browser_copilot' | null>(null);
+  const [isForBrowser, setIsForBrowser] = useState(false);
+  const placeholder = isForBrowser ? BROWSER_PLACEHOLDER : 'Ask a question or drop a file…';
   const inputRef = useRef<ChatComposerInputHandle>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
   const turnEndRef = useRef<HTMLElement | null>(null);
-  const panelResizable = useResizable({defaultSize: 400, minWidth: 320, maxWidth: 560});
   const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
   const lastTurnId = lastTurn?.id ?? '';
   const lastTurnContentLength = lastTurn?.content.length ?? 0;
@@ -120,6 +146,26 @@ export function AskLemonPage({
     const data = turn.cardData || {};
     if (!type) {
       return null;
+    }
+
+    if (
+      type === 'action_approve_bills' ||
+      type === 'action_create_invoice' ||
+      type === 'action_whatsapp_reminders'
+    ) {
+      return (
+        <Suspense fallback={<RouteLoader label="Preparing action card…" />}>
+          <ChatActionCards
+            turnId={turn.id}
+            cardType={type}
+            cardData={data}
+            profile={profile}
+            isSampleMode={isSampleMode}
+            onMutated={onMutated ?? (async () => {})}
+            onJumpToNav={onJumpToNav}
+          />
+        </Suspense>
+      );
     }
 
     if (type === 'price_check') {
@@ -219,10 +265,10 @@ export function AskLemonPage({
         return (
           <HStack gap={2} wrap="wrap">
             <Button
-              label="Add your first bill"
+              label="Add files"
               variant="primary"
               size="sm"
-              onClick={() => fileRef.current?.click()}
+              onClick={onAddFiles}
             />
           </HStack>
         );
@@ -242,7 +288,7 @@ export function AskLemonPage({
             onClick={() => void downloadCAPack('zoho_csv')}
           />
           <Button
-            label="Portal Match CSV"
+            label="Supplier credit check (CSV)"
             variant="secondary"
             size="sm"
             onClick={() => void downloadCAPack('gstr2b_csv')}
@@ -283,6 +329,18 @@ export function AskLemonPage({
       );
     }
 
+    if (type === 'browser_task') {
+      const taskId = String(data.taskId ?? '');
+      if (taskId) {
+        return <BrowserTaskCard taskId={taskId} />;
+      }
+      return data.reason === 'ai_off' ? (
+        <HStack>
+          <Button label="Open Setup" variant="primary" size="sm" onClick={() => onOpenSetup('ai')} />
+        </HStack>
+      ) : null;
+    }
+
     if (type === 'browser_copilot') {
       return (
         <HStack>
@@ -290,7 +348,7 @@ export function AskLemonPage({
             label="Open Website Guide"
             variant="primary"
             size="sm"
-            onClick={() => setArtifactOpen('browser_copilot')}
+            onClick={() => onOpenHelper('portal_copilot')}
           />
         </HStack>
       );
@@ -325,8 +383,26 @@ export function AskLemonPage({
       const imported = Number(data.imported_count ?? 0);
       const dupes = Number(data.duplicate_skipped_count ?? 0);
       const filteredOut = Number(data.filtered_out_count ?? 0);
+      const otherMonth = Number(data.other_month_count ?? 0);
+      const salesFound = Number(data.sales_found_count ?? 0);
+      const notRead = Number(data.not_read_count ?? 0);
       const needsReview = Number(data.needs_review_count ?? 0);
       const daysBack = Number(data.days_back ?? 30);
+      const periodLabel = typeof data.period_label === 'string' ? data.period_label : '';
+      const dateFrom = typeof data.date_from === 'string' ? data.date_from : '';
+      const dateTo = typeof data.date_to === 'string' ? data.date_to : '';
+      const invoiceKind = typeof data.invoice_kind === 'string' ? data.invoice_kind : 'purchase';
+      const filingLabel =
+        typeof data.filing_month_label === 'string' ? data.filing_month_label : '';
+      const currentLabel =
+        typeof data.current_month_label === 'string' ? data.current_month_label : '';
+      const prevLabel = typeof data.prev_month_label === 'string' ? data.prev_month_label : '';
+      const headerPeriod =
+        periodLabel || (dateFrom && dateTo ? `${dateFrom} – ${dateTo}` : `last ${daysBack} days`);
+      const extraNotes: string[] = [];
+      if (otherMonth > 0) extraNotes.push(`${otherMonth} other date`);
+      if (salesFound > 0) extraNotes.push(`${salesFound} sales found`);
+      if (notRead > 0) extraNotes.push(`${notRead} not read yet`);
       const items = Array.isArray(data.items)
         ? (data.items as Array<{
             bill_id?: string;
@@ -339,165 +415,50 @@ export function AskLemonPage({
             plain_english_note?: string;
           }>)
         : [];
+      const monthChips = [
+        prevLabel && prevLabel !== headerPeriod ? prevLabel : '',
+        filingLabel && filingLabel !== headerPeriod && !headerPeriod.startsWith(filingLabel)
+          ? filingLabel
+          : '',
+        currentLabel && currentLabel !== headerPeriod ? currentLabel : '',
+      ].filter(Boolean);
       return (
-        <Card padding={4} variant="muted">
-          <VStack gap={3}>
-            <HStack gap={2} vAlign="center" wrap="wrap">
-              <StatusDot
-                variant={imported > 0 ? 'success' : dupes > 0 || filteredOut > 0 ? 'accent' : 'warning'}
-                label={
-                  imported > 0
-                    ? `${imported} added`
-                    : dupes > 0
-                      ? 'Already saved'
-                      : filteredOut > 0
-                        ? `${filteredOut} left out`
-                        : 'No bills found'
-                }
-              />
-              <Text weight="semibold">
-                {emailsScanned === 1 ? '1 email' : `${emailsScanned} emails`} checked, last {daysBack} days
-              </Text>
-            </HStack>
-
-            {items.length > 0 && (
-              <List density="compact" hasDividers>
-                {items.slice(0, 10).map((item, idx) => (
-                  <ListItem
-                    key={`${item.bill_id || item.filename || 'att'}-${idx}`}
-                    label={item.vendor_name || item.filename || item.subject || 'Invoice attachment'}
-                    description={
-                      item.status === 'imported'
-                        ? `${item.invoice_no ? `${item.invoice_no} · ` : ''}${item.filename || ''}`
-                        : item.plain_english_note || item.filename || ''
-                    }
-                    endContent={
-                      item.total_amount && item.total_amount !== '0.00' ? (
-                        <Text weight="medium">{formatInr(item.total_amount)}</Text>
-                      ) : (
-                        <Text type="supporting" color="secondary">
-                          {item.status === 'skipped_duplicate' ? 'Already saved' : 'Left out'}
-                        </Text>
-                      )
-                    }
-                  />
-                ))}
-              </List>
-            )}
-
-            <HStack gap={2} wrap="wrap">
-              {needsReview > 0 && (
-                <Button
-                  label={`Review in To-Do (${needsReview})`}
-                  variant="primary"
-                  size="sm"
-                  onClick={() => onJumpToNav('todo')}
-                />
-              )}
-              {imported > 0 && (
-                <Button
-                  label="View in Money & Tax"
-                  variant={needsReview > 0 ? 'secondary' : 'primary'}
-                  size="sm"
-                  onClick={() => onJumpToNav('money')}
-                />
-              )}
-              {daysBack < 90 && (
-                <Button
-                  label="Search last 90 days"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => onAsk('Fetch invoices from my Gmail from last 90 days')}
-                />
-              )}
-              {daysBack >= 90 && daysBack < 365 && (
-                <Button
-                  label="Search last 1 year"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => onAsk('Fetch invoices from my Gmail from last 365 days')}
-                />
-              )}
-              <Button
-                label="Manage inboxes"
-                variant="ghost"
-                size="sm"
-                onClick={() => onJumpToNav('setup')}
-              />
-            </HStack>
-          </VStack>
-        </Card>
+        <GmailSyncResultCard
+          emailsScanned={emailsScanned}
+          headerPeriod={headerPeriod}
+          extraNotes={extraNotes}
+          imported={imported}
+          dupes={dupes}
+          filteredOut={filteredOut}
+          needsReview={needsReview}
+          invoiceKind={invoiceKind}
+          monthChips={monthChips}
+          dateFromInitial={dateFrom}
+          dateToInitial={dateTo}
+          items={items}
+          isBusy={isBusy}
+          onAsk={onAsk}
+          onJumpToNav={onJumpToNav}
+          onManageInboxes={() => onOpenSetup('connections')}
+        />
       );
     }
 
     if (type === 'gmail_connect') {
-      const configured = Boolean(data.configured);
-      const connected = Boolean(data.connected);
-      const setupSteps = Array.isArray(data.setup_steps)
-        ? (data.setup_steps as string[])
-        : [];
+      const accounts = Array.isArray(data.accounts) ? (data.accounts as GmailAccountInfo[]) : [];
       return (
-        <Card padding={4} variant="muted">
-          <VStack gap={3}>
-            <HStack gap={2} vAlign="center">
-              <StatusDot
-                variant={connected ? 'success' : configured ? 'accent' : 'warning'}
-                label={
-                  connected ? 'Connected' : configured ? 'Ready to sign in' : 'Setup needed'
-                }
-              />
-              <Text weight="semibold">
-                {connected
-                  ? 'Your inbox is connected'
-                  : configured
-                    ? 'Google sign-in is ready'
-                    : 'Bills from your email'}
-              </Text>
-            </HStack>
-            {setupSteps.length > 0 && (
-              <List density="compact" hasDividers>
-                {setupSteps.map((step, idx) => (
-                  <ListItem key={idx} label={`Step ${idx + 1}`} description={step} />
-                ))}
-              </List>
-            )}
-            <HStack gap={2} wrap="wrap">
-              {connected ? (
-                <>
-                  <Button
-                    label="Bring in bills now"
-                    variant="primary"
-                    size="sm"
-                    onClick={() => onAsk('Fetch my invoices from Gmail')}
-                  />
-                  <Button
-                    label="Manage inboxes in Setup"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => onJumpToNav('setup')}
-                  />
-                </>
-              ) : (
-                <>
-                  {!configured && (
-                    <Button
-                      label="Upload bills now"
-                      variant="primary"
-                      size="sm"
-                      onClick={() => fileRef.current?.click()}
-                    />
-                  )}
-                  <Button
-                    label="Open Setup"
-                    variant={configured ? 'primary' : 'secondary'}
-                    size="sm"
-                    onClick={() => onJumpToNav('setup')}
-                  />
-                </>
-              )}
-            </HStack>
-          </VStack>
-        </Card>
+        <GmailConnectCard
+          accounts={accounts}
+          filingMonthLabel={
+            typeof data.filing_month_label === 'string' ? data.filing_month_label : undefined
+          }
+          currentMonthLabel={
+            typeof data.current_month_label === 'string' ? data.current_month_label : undefined
+          }
+          isBusy={isBusy}
+          onAsk={onAsk}
+          onOpenSetup={() => onOpenSetup('connections')}
+        />
       );
     }
 
@@ -505,16 +466,16 @@ export function AskLemonPage({
       return (
         <HStack gap={2} wrap="wrap">
           <Button
-            label="Upload a bill or CSV"
+            label="Add files"
             variant="primary"
             size="sm"
-            onClick={() => fileRef.current?.click()}
+            onClick={onAddFiles}
           />
           <Button
             label="Open Setup"
             variant="secondary"
             size="sm"
-            onClick={() => onJumpToNav('setup')}
+            onClick={() => onOpenSetup('connections')}
           />
         </HStack>
       );
@@ -523,167 +484,394 @@ export function AskLemonPage({
     return null;
   }
 
+  const density = isPanel ? 'compact' : 'spacious';
+  const suggestions = [
+    'How much GST do I owe this month?',
+    'What needs my approval right now?',
+    'Send clean files to my CA',
+  ];
+
   return (
     <Layout
       height="fill"
       padding={0}
       content={
-        <LayoutContent role="main" padding={0} isScrollable={false}>
-          <HStack height="100%">
-            <StackItem size="fill">
-              <VStack height="100%">
-                <Toolbar
-                  label="Ask Lemon conversation actions"
-                  dividers={['bottom']}
-                  startContent={<Heading level={4}>Ask Lemon</Heading>}
-                  endContent={
-                    <HStack gap={2}>
-                      <Button
-                        label="Website Guide"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setArtifactOpen((prev) =>
-                            prev === 'browser_copilot' ? null : 'browser_copilot',
-                          )
+        <LayoutContent role={isPanel ? undefined : 'main'} padding={0} isScrollable={false}>
+          <VStack height="100%">
+            <Toolbar
+              label="Ask Lemon conversation actions"
+              dividers={['bottom']}
+              startContent={<Heading level={4}>Ask Lemon</Heading>}
+              endContent={
+                <HStack gap={1} vAlign="center">
+                  {turns.length > 0 && (
+                    <Button label="New chat" variant="ghost" size="sm" onClick={onClearLocalChat} />
+                  )}
+                  {onOpenFullPage && (
+                    <IconButton
+                      label="Open as full page"
+                      variant="ghost"
+                      size="sm"
+                      icon={<Icon icon={ArrowsPointingOutIcon} size="sm" />}
+                      onClick={onOpenFullPage}
+                    />
+                  )}
+                  {onClosePanel && (
+                    <IconButton
+                      label="Close Ask Lemon"
+                      variant="ghost"
+                      size="sm"
+                      icon={<Icon icon="close" size="sm" />}
+                      onClick={onClosePanel}
+                    />
+                  )}
+                </HStack>
+              }
+            />
+
+            {/* Scrolls by itself and keeps the question box at the bottom. */}
+            <ChatLayout
+              density={density}
+              emptyState={
+                <EmptyState
+                  isCompact={isPanel}
+                  icon={<LemonMark size={28} />}
+                  title="Ask about your books"
+                  description="Lemon answers from your saved bills, sales and returns."
+                  actions={
+                    <VStack gap={2} hAlign="center">
+                      {suggestions.map((question) => (
+                        <Button
+                          key={question}
+                          label={question}
+                          variant="secondary"
+                          size="sm"
+                          isDisabled={isBusy}
+                          onClick={() => onAsk(question)}
+                        />
+                      ))}
+                    </VStack>
+                  }
+                />
+              }
+              composer={
+                <ChatComposer
+                  density={isPanel ? 'compact' : 'balanced'}
+                  isDisabled={isBusy}
+                  placeholder={placeholder}
+                  onSubmit={(val) => {
+                    const txt = val.trim();
+                    if (txt) {
+                      onAsk(txt, isForBrowser);
+                      setIsForBrowser(false);
+                    }
+                  }}
+                  input={
+                    <ChatComposerInput
+                      handleRef={inputRef}
+                      placeholder={placeholder}
+                      onFiles={(files) => {
+                        if (files.length > 0) {
+                          onDropFiles(files);
                         }
-                      />
+                      }}
+                    />
+                  }
+                  footerActions={
+                    <HStack gap={1} wrap="wrap">
                       <Button
-                        label="New chat"
+                        label="Add files"
                         variant="ghost"
                         size="sm"
-                        onClick={onClearLocalChat}
+                        icon={<Icon icon="upload" size="sm" />}
+                        onClick={onAddFiles}
                       />
+                      <BrowserToggle isOn={isForBrowser} onChange={setIsForBrowser} />
                     </HStack>
                   }
                 />
-
-                {/* Scrolls by itself and keeps the question box at the bottom. */}
-                <ChatLayout
-                  density="spacious"
-                  composer={
-                    <ChatComposer
-                      isDisabled={isBusy}
-                      placeholder="Ask a question or drop a file…"
-                      onSubmit={(val) => {
-                        const txt = val.trim();
-                        if (txt) {
-                          onAsk(txt);
-                        }
-                      }}
-                      input={
-                        <ChatComposerInput
-                          handleRef={inputRef}
-                          placeholder="Ask a question or drop a file…"
-                          onFiles={(files) => {
-                            if (files.length > 0) {
-                              onDropFiles(files);
-                            }
-                          }}
-                        />
-                      }
-                      footerActions={
-                        <Button
-                          label="Add bill or file"
-                          variant="ghost"
-                          size="sm"
-                          icon={<Icon icon="upload" size="sm" />}
-                          onClick={() => fileRef.current?.click()}
-                        />
-                      }
-                    />
-                  }>
-                  <ChatMessageList density="spacious" gap={4}>
-                    {turns.map((turn) => (
-                      <ChatMessage key={turn.id} sender={turn.role}>
-                        <ChatMessageBubble
-                          variant={turn.role === 'user' ? 'filled' : 'ghost'}>
-                          <VStack gap={3}>
-                            {turn.role === 'assistant' && (
-                              <AgentProcessTrace
-                                steps={turn.traceSteps}
-                                isStreaming={Boolean(turn.isStreaming)}
+              }>
+              {turns.length > 0 && (
+                <ChatMessageList density={density} gap={4}>
+                  {turns.map((turn) => (
+                    <ChatMessage key={turn.id} sender={turn.role}>
+                      <ChatMessageBubble
+                        variant={turn.role === 'user' ? 'filled' : 'ghost'}>
+                        <VStack gap={3}>
+                          {turn.role === 'assistant' && (
+                            <AgentProcessTrace
+                              steps={turn.traceSteps}
+                              isStreaming={Boolean(turn.isStreaming)}
+                            />
+                          )}
+                          {turn.content &&
+                            (turn.role === 'assistant' ? (
+                              <Markdown density="compact" components={ANSWER_COMPONENTS}>
+                                {answerMarkdown(readableSentence(turn.content))}
+                              </Markdown>
+                            ) : (
+                              <Text>{turn.content}</Text>
+                            ))}
+                          {turn.role === 'assistant' && renderTurnCard(turn)}
+                          {turn.askAgain && (
+                            <HStack>
+                              <Button
+                                label="Show the buttons again"
+                                variant="secondary"
+                                size="sm"
+                                isDisabled={isBusy}
+                                onClick={() => onAsk(turn.askAgain ?? '')}
                               />
+                            </HStack>
+                          )}
+                          {turn.role === 'assistant' && turn.caDetails && (
+                            <CADetailsDisclosure details={turn.caDetails} />
+                          )}
+                          {turn.role === 'assistant' &&
+                            turn.followups &&
+                            turn.followups.length > 0 && (
+                              <HStack gap={2} wrap="wrap">
+                                {turn.followups.slice(0, 3).map((q) => (
+                                  <Button
+                                    key={q}
+                                    label={q}
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => onAsk(q)}
+                                  />
+                                ))}
+                              </HStack>
                             )}
-                            {turn.content &&
-                              (turn.role === 'assistant' ? (
-                                <Markdown density="compact" components={ANSWER_COMPONENTS}>
-                                  {answerMarkdown(readableSentence(turn.content))}
-                                </Markdown>
-                              ) : (
-                                <Text>{turn.content}</Text>
-                              ))}
-                            {turn.role === 'assistant' && renderTurnCard(turn)}
-                            {turn.role === 'assistant' && turn.caDetails && (
-                              <CADetailsDisclosure details={turn.caDetails} />
-                            )}
-                            {turn.role === 'assistant' &&
-                              turn.followups &&
-                              turn.followups.length > 0 && (
-                                <HStack gap={2} wrap="wrap">
-                                  {turn.followups.map((q) => (
-                                    <Button
-                                      key={q}
-                                      label={q}
-                                      variant="secondary"
-                                      size="sm"
-                                      onClick={() => onAsk(q)}
-                                    />
-                                  ))}
-                                </HStack>
-                              )}
-                          </VStack>
-                        </ChatMessageBubble>
-                      </ChatMessage>
-                    ))}
-                    <VStack ref={turnEndRef} gap={0} />
-                  </ChatMessageList>
-                </ChatLayout>
-              </VStack>
-            </StackItem>
-
-            {artifactOpen === 'browser_copilot' && (
-              <>
-                <ResizeHandle
-                  direction="horizontal"
-                  hasDivider
-                  resizable={panelResizable}
-                  label="Resize website guide panel"
-                />
-                <LayoutPanel resizable={panelResizable} padding={4} isScrollable>
-                  <VStack gap={3}>
-                    <HStack hAlign="end">
-                      <Button
-                        label="Close panel"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setArtifactOpen(null)}
-                      />
-                    </HStack>
-                    <Suspense fallback={<RouteLoader label="Loading Browser Co-Pilot…" />}>
-                      <BrowserCopilotPanel profile={profile} />
-                    </Suspense>
-                  </VStack>
-                </LayoutPanel>
-              </>
-            )}
-
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
-              hidden
-              onChange={(e) => {
-                const list = e.target.files ? Array.from(e.target.files) : [];
-                if (list.length > 0) {
-                  onDropFiles(list);
-                }
-                e.target.value = '';
-              }}
-            />
-          </HStack>
+                        </VStack>
+                      </ChatMessageBubble>
+                    </ChatMessage>
+                  ))}
+                  <VStack ref={turnEndRef} gap={0} />
+                </ChatMessageList>
+              )}
+            </ChatLayout>
+          </VStack>
         </LayoutContent>
       }
     />
+  );
+}
+
+interface GmailSyncResultItem {
+  bill_id?: string;
+  vendor_name?: string;
+  invoice_no?: string;
+  filename?: string;
+  subject?: string;
+  status?: string;
+  total_amount?: string;
+  plain_english_note?: string;
+}
+
+interface GmailSyncResultCardProps {
+  emailsScanned: number;
+  headerPeriod: string;
+  extraNotes: string[];
+  imported: number;
+  dupes: number;
+  filteredOut: number;
+  needsReview: number;
+  invoiceKind: string;
+  monthChips: string[];
+  dateFromInitial: string;
+  dateToInitial: string;
+  items: GmailSyncResultItem[];
+  isBusy: boolean;
+  onAsk: (question: string) => void;
+  onJumpToNav: (dest: NavDestination) => void;
+  onManageInboxes: () => void;
+}
+
+function GmailSyncResultCard({
+  emailsScanned,
+  headerPeriod,
+  extraNotes,
+  imported,
+  dupes,
+  filteredOut,
+  needsReview,
+  invoiceKind,
+  monthChips,
+  dateFromInitial,
+  dateToInitial,
+  items,
+  isBusy,
+  onAsk,
+  onJumpToNav,
+  onManageInboxes,
+}: GmailSyncResultCardProps) {
+  const defaults = defaultMailPeriodSelection();
+  const [pickingDates, setPickingDates] = useState(false);
+  const [dateFrom, setDateFrom] = useState(dateFromInitial || defaults.dateFrom);
+  const [dateTo, setDateTo] = useState(dateToInitial || defaults.dateTo);
+  const [dateError, setDateError] = useState('');
+
+  function submitRange() {
+    if (!dateFrom || !dateTo) {
+      setDateError('Pick both a start date and an end date.');
+      return;
+    }
+    if (dateFrom > dateTo) {
+      setDateError('The start date must be on or before the end date.');
+      return;
+    }
+    setDateError('');
+    setPickingDates(false);
+    onAsk(`Fetch bills from Gmail from ${dateFrom} to ${dateTo}`);
+  }
+
+  return (
+    <Card padding={4} variant="muted">
+      <VStack gap={3}>
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <StatusDot
+            variant={
+              imported > 0 ? 'success' : dupes > 0 || filteredOut > 0 ? 'accent' : 'warning'
+            }
+            label={
+              imported > 0
+                ? `${imported} added`
+                : dupes > 0
+                  ? 'Already saved'
+                  : filteredOut > 0
+                    ? `${filteredOut} left out`
+                    : 'No bills found'
+            }
+          />
+          <Text weight="semibold">
+            {emailsScanned === 1 ? '1 email' : `${emailsScanned} emails`} checked, {headerPeriod}
+          </Text>
+          {extraNotes.length > 0 && (
+            <Text type="supporting" color="secondary">
+              {extraNotes.join(' · ')}
+            </Text>
+          )}
+        </HStack>
+
+        {items.length > 0 && (
+          <List density="compact" hasDividers>
+            {items.slice(0, 20).map((item, idx) => (
+              <ListItem
+                key={`${item.bill_id || item.filename || 'att'}-${idx}`}
+                label={item.vendor_name || item.filename || item.subject || 'Invoice attachment'}
+                description={
+                  item.status === 'imported'
+                    ? `${item.invoice_no ? `${item.invoice_no} · ` : ''}${item.filename || ''}`
+                    : item.plain_english_note || item.filename || ''
+                }
+                endContent={
+                  item.status === 'imported' ? (
+                    <Text weight="medium">{formatInr(item.total_amount)}</Text>
+                  ) : (
+                    <Text type="supporting" color="secondary">
+                      {gmailOutcome(item.status)}
+                    </Text>
+                  )
+                }
+              />
+            ))}
+          </List>
+        )}
+
+        <HStack gap={2} wrap="wrap">
+          {needsReview > 0 && (
+            <Button
+              label={`Review in To-Do (${needsReview})`}
+              variant="primary"
+              size="sm"
+              onClick={() => onJumpToNav('todo')}
+            />
+          )}
+          {imported > 0 && (
+            <Button
+              label="View in Money & Tax"
+              variant={needsReview > 0 ? 'secondary' : 'primary'}
+              size="sm"
+              onClick={() => onJumpToNav('money')}
+            />
+          )}
+          {monthChips.slice(0, 2).map((label) => (
+            <Button
+              key={label}
+              label={`Fetch ${label}`}
+              variant="secondary"
+              size="sm"
+              isDisabled={isBusy}
+              onClick={() => onAsk(`Fetch ${label} GST bills from Gmail`)}
+            />
+          ))}
+          <Button
+            label="This quarter"
+            variant="secondary"
+            size="sm"
+            isDisabled={isBusy}
+            onClick={() => onAsk("Fetch this quarter's bills from Gmail")}
+          />
+          <Button
+            label={pickingDates ? 'Hide dates' : 'Pick dates'}
+            variant="ghost"
+            size="sm"
+            isDisabled={isBusy}
+            onClick={() => {
+              setDateError('');
+              setPickingDates((prev) => !prev);
+            }}
+          />
+          {invoiceKind === 'purchase' && (
+            <Button
+              label="Include sales invoices"
+              variant="ghost"
+              size="sm"
+              isDisabled={isBusy}
+              onClick={() =>
+                onAsk(`Fetch sales and purchase invoices from Gmail for ${headerPeriod}`)
+              }
+            />
+          )}
+          <Button
+            label="Manage inboxes"
+            variant="ghost"
+            size="sm"
+            onClick={onManageInboxes}
+          />
+        </HStack>
+
+        {pickingDates && (
+          <VStack gap={1.5}>
+            <HStack gap={2} vAlign="end" wrap="wrap">
+              <DateInput
+                label="From"
+                value={(dateFrom || undefined) as ISODateString | undefined}
+                onChange={(v) => {
+                  setDateError('');
+                  setDateFrom(v ?? '');
+                }}
+              />
+              <DateInput
+                label="To"
+                value={(dateTo || undefined) as ISODateString | undefined}
+                onChange={(v) => {
+                  setDateError('');
+                  setDateTo(v ?? '');
+                }}
+              />
+              <Button
+                label="Fetch range"
+                variant="primary"
+                size="sm"
+                isDisabled={isBusy}
+                onClick={submitRange}
+              />
+            </HStack>
+            {dateError && <StatusText variant="warning" label={dateError} />}
+          </VStack>
+        )}
+      </VStack>
+    </Card>
   );
 }

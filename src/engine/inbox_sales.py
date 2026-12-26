@@ -305,6 +305,10 @@ _PROBLEMS: dict[str, _Problem] = {
     "UTR_DATE_MISMATCH": _Problem(
         "The bank reference of {ref} has another date", "{count} bank references have another date"
     ),
+    "EXTERNAL_INVOICE_NO_TRUNCATED": _Problem(
+        "Invoice number on {ref} is longer than 16 characters",
+        "{count} invoice numbers are longer than 16 characters",
+    ),
 }
 _OTHER_PROBLEM = _Problem("1 sales entry needs a check", "{count} sales entries need a check")
 _CARD_ORDER = {code: position for position, code in enumerate(_PROBLEMS)}

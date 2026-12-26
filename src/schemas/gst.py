@@ -177,6 +177,11 @@ class ShopifyOrder(BaseModel):
     charged_gst_confirmed: bool = False
     export_choice: Literal["", "with_tax", "without_tax"] = ""
     refund_item: str = ""
+    external_invoice_no: str = ""
+    external_invoice_date: date | None = None
+    external_credit_note_no: str = ""
+    external_credit_note_date: date | None = None
+    external_invoice_source: str = ""
     lines: tuple[ShopifyOrderLine, ...] = ()
     notes: str = ""
 
@@ -242,6 +247,8 @@ class ShiprocketShipment(BaseModel):
     awb: str
     courier_name: str = ""
     status: ShipmentStatus
+    # The customer sends the order back. This is a second parcel, not the delivery itself.
+    is_customer_return: bool = False
     payment_mode: PaymentMode = PaymentMode.COD
     order_amount: Decimal = Field(default=Decimal("0.00"))
     cod_amount: Decimal = Field(default=Decimal("0.00"))
@@ -592,6 +599,7 @@ class GSPOutwardSupplyLine(BaseModel):
     inv_typ: str = "R"  # "R", "SEWP", "SEWOP", "DE", "CBW"
     orig_doc_no: str = ""
     cdnur_typ: str = ""  # "B2CL", "EXPWP", "EXPWOP"
+    order_id: str = ""  # the marketplace's order number, to find one sale or return in two files
 
 
 class SalesReconSummary(BaseModel):

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+from checks import sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -151,9 +154,15 @@ def main() -> int:
     results: list[tuple[str, bool, int]] = []
     overall_ok = True
 
+    # Only the last step may use the real settings: its judge is one small AI call. The scenarios
+    # it judges run in their own sandbox.
+    real_settings = dict(os.environ)
+    sandbox.enter()
+
     for label, cmd in steps:
         print(f"\n=== [{label}] ===")
-        proc = subprocess.run(cmd, cwd=ROOT)  # noqa: S603  # trusted static gate commands
+        settings = real_settings if cmd[-1] == "checks.feature_acceptance" else None
+        proc = subprocess.run(cmd, cwd=ROOT, env=settings)  # noqa: S603  # trusted static commands
         passed = proc.returncode == 0
         results.append((label, passed, proc.returncode))
         if not passed:

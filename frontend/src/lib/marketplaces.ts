@@ -1,10 +1,16 @@
 import type {MarketplaceRunRecord} from './types';
 
+const CHANNEL_LABELS: Record<string, string> = {
+  amazon_in: 'Amazon',
+  flipkart: 'Flipkart',
+  blinkit_b2b_po: 'Blinkit',
+  zepto_b2b_po: 'Zepto',
+  meesho: 'Meesho',
+  nykaa: 'Nykaa',
+};
+
 export function channelLabel(channel: string): string {
-  if (channel === 'amazon_in') {
-    return 'Amazon';
-  }
-  return channel === 'flipkart' ? 'Flipkart' : channel.replace(/_/g, ' ');
+  return CHANNEL_LABELS[channel] || channel.replace(/_/g, ' ');
 }
 
 /** The server lists every upload, newest first. Keep one row per channel and month. */

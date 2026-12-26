@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-DEFAULT_CHAT_MODEL = "gemini-helium"
+DEFAULT_CHAT_MODEL = "gemini-4-hydrogen"
 
 _ANY_LEVEL = frozenset({"LOW", "MEDIUM", "HIGH", "XHIGH"})
 _SWITCHED_OFF_LEVELS = frozenset({"OFF", "NONE"})

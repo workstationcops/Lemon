@@ -264,17 +264,17 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
             encoding="utf-8"
         )
         app_source = (FRONTEND_SRC / "App.tsx").read_text(encoding="utf-8")
-        router_source = (FRONTEND_SRC / "lib" / "fileRouter.ts").read_text(encoding="utf-8")
+        adding_source = (FRONTEND_SRC / "lib" / "addFiles.ts").read_text(encoding="utf-8")
         chat_source = (FRONTEND_SRC / "pages" / "AskLemonPage.tsx").read_text(
             encoding="utf-8"
         )
-        money_source = (FRONTEND_SRC / "pages" / "MoneyAndTaxPage.tsx").read_text(
+        home_source = (FRONTEND_SRC / "pages" / "HomePage.tsx").read_text(
             encoding="utf-8"
         )
         gmail_ok = (
             "BODY.PEEK[]" not in gmail_source
             and ".env" not in gmail_source
-            and "secrets set COMPOSIO_API_KEY" in " ".join(GMAIL_SETUP_STEPS)
+            and "COMPOSIO_API_KEY" not in " ".join(GMAIL_SETUP_STEPS)
             and "never deletes or marks" in gmail_source
         )
         gstin_copy_ok = all(
@@ -294,15 +294,14 @@ def _scenario_w2_helium_grounding_and_frontend_ui() -> ScenarioOutcome:
             and "behavior: 'smooth'" in chat_source
             and "File checked" not in chat_source
             and "File checked" not in wizard_source
-            and "describeUpload(outcome)" in app_source
-            and "describeUpload(outcome)" in wizard_source
-            and "Could not read file" in router_source
-            and "Bill needs attention" in router_source
+            and "describeUpload(batch)" in app_source
+            and "onFinished(" in wizard_source
+            and "batch.counts.check > 0 ? 'warning' : 'success'" in adding_source
         )
         layout_ok = (
-            "max: 3" in money_source
-            and 'align="stretch"' in money_source
-            and money_source.count('height="100%"') >= 3
+            "max: 3" in home_source
+            and 'align="stretch"' in home_source
+            and 'height="100%"' in home_source
             and 'hAlign="center"' in setup_source
             and "maxWidth={720}" in setup_source
         )

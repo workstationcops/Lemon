@@ -1,5 +1,4 @@
 import {useRef, useState} from 'react';
-import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {Divider} from '@astryxdesign/core/Divider';
@@ -22,19 +21,19 @@ import {
   INDIAN_STATES,
   TURNOVER_PRESETS,
 } from '../lib/constants';
-import {describeUpload, routeUploadedFile} from '../lib/fileRouter';
 import type {BrandProfile, EntityType} from '../lib/types';
 
 interface WelcomeWizardProps {
   initialProfile: BrandProfile;
-  onFinished: () => void;
+  /** The files the founder chose; the app reads them once the business details are saved. */
+  onFinished: (files: File[]) => void;
   onSeededSample: () => void;
 }
 
 const STEPS = [
   {label: 'Your brand', isOptional: false},
   {label: 'GST & size', isOptional: true},
-  {label: 'First bill', isOptional: true},
+  {label: 'First files', isOptional: true},
 ];
 
 export function WelcomeWizard({
@@ -57,14 +56,9 @@ export function WelcomeWizard({
   } | null>(null);
   const [turnover, setTurnover] = useState('1200000.00');
   const [nameError, setNameError] = useState('');
-  const [uploadedFeedback, setUploadedFeedback] = useState<{
-    status: 'success' | 'warning' | 'error';
-    title: string;
-    description: string;
-  } | null>(null);
+  const [chosenFiles, setChosenFiles] = useState<File[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -94,7 +88,7 @@ export function WelcomeWizard({
     }
   }
 
-  async function saveProfileAndFinish() {
+  async function saveProfileAndFinish(files: File[]) {
     const cleanName = brandName.trim() || 'My D2C Brand';
     setIsSubmitting(true);
     const res = await apiPost<{error?: string}>('/api/v1/workspace/profile', {
@@ -118,7 +112,7 @@ export function WelcomeWizard({
       type: 'info',
       uniqueID: 'welcome-done',
     });
-    onFinished();
+    onFinished(files);
   }
 
   async function handleSampleBrand() {
@@ -139,37 +133,6 @@ export function WelcomeWizard({
       uniqueID: 'seed-ok',
     });
     onSeededSample();
-  }
-
-  async function handleFirstFile(file?: File) {
-    if (!file) {
-      return;
-    }
-    setIsUploading(true);
-    const savedProfile: BrandProfile = {
-      brand_id: 'default',
-      brand_name: brandName.trim() || 'My D2C Brand',
-      brand_state: brandState,
-      brand_gstin: noGstYet ? '' : gstin.trim().toUpperCase(),
-      entity_type: entityType,
-      prior_fy_turnover_inr: turnover,
-    };
-    const outcome = await routeUploadedFile(file, savedProfile);
-    setIsUploading(false);
-    if (outcome.kind === 'sales_csv_pair_needed') {
-      setUploadedFeedback({
-        status: 'warning',
-        title: 'Pair this sales file to check it',
-        description: `Attached ${outcome.filename}. Finish setup to match it in Money & Tax.`,
-      });
-    } else {
-      const notice = describeUpload(outcome);
-      setUploadedFeedback({
-        status: notice.status,
-        title: notice.title,
-        description: notice.message,
-      });
-    }
   }
 
   function handleNext() {
@@ -194,7 +157,7 @@ export function WelcomeWizard({
       setStep(2);
       return;
     }
-    void saveProfileAndFinish();
+    void saveProfileAndFinish(chosenFiles);
   }
 
   return (
@@ -317,40 +280,39 @@ export function WelcomeWizard({
           {step === 2 && (
             <VStack gap={5} paddingBlock={5}>
               <VStack gap={2}>
-                <Heading level={3}>Bring in your first bill (optional)</Heading>
+                <Heading level={3}>Bring in your first bills and files (optional)</Heading>
                 <Text color="secondary">
-                  Drop a purchase bill, PDF, or bank CSV now, or skip straight to Ask Lemon and
-                  upload anytime.
+                  Add supplier bills, your sales file or a bank file now, or skip this and add them
+                  later.
                 </Text>
               </VStack>
 
               <HStack gap={3} wrap="wrap">
                 <Button
-                  label="Upload a bill or bank CSV"
+                  label="Add bills and files"
                   variant="secondary"
-                  isLoading={isUploading}
                   onClick={() => fileRef.current?.click()}
                 />
                 <input
                   ref={fileRef}
                   type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.tsv,.json"
+                  multiple
                   hidden
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
+                    const list = e.target.files ? Array.from(e.target.files) : [];
                     e.target.value = '';
-                    void handleFirstFile(file);
+                    setChosenFiles((prev) => [...prev, ...list]);
                   }}
                 />
               </HStack>
 
-              {uploadedFeedback && (
-                <Banner
-                  status={uploadedFeedback.status}
-                  collapsible={false}
-                  title={uploadedFeedback.title}
-                  description={uploadedFeedback.description}
-                />
+              {chosenFiles.length > 0 && (
+                <Text>
+                  {chosenFiles.length === 1
+                    ? `${chosenFiles[0].name} is ready.`
+                    : `${chosenFiles.length} files are ready.`}{' '}
+                  Lemon reads {chosenFiles.length === 1 ? 'it' : 'them'} when you press Finish.
+                </Text>
               )}
 
               <Divider />
@@ -373,7 +335,7 @@ export function WelcomeWizard({
                     if (step === 1) {
                       setStep(2);
                     } else {
-                      void saveProfileAndFinish();
+                      void saveProfileAndFinish([]);
                     }
                   }}
                 />
@@ -390,7 +352,7 @@ export function WelcomeWizard({
                 onClick={() => setStep((s) => Math.max(0, s - 1))}
               />
               <Button
-                label={step === STEPS.length - 1 ? 'Finish & open Ask Lemon' : 'Next'}
+                label={step === STEPS.length - 1 ? 'Finish & open Lemon' : 'Next'}
                 variant="primary"
                 isLoading={isSubmitting}
                 onClick={handleNext}

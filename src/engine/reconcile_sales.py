@@ -1076,7 +1076,7 @@ def _build_outward_lines_for_order(
             GSPOutwardSupplyLine(
                 doc_no=doc_no,
                 invoice_number=doc_no,
-                doc_date=order.order_date,
+                doc_date=order.external_invoice_date or order.order_date,
                 supply_kind=_kind_for(only_key[0]),
                 recipient_gstin=recipient_gstin,
                 place_of_supply=place_of_supply,
@@ -1152,7 +1152,7 @@ def _build_outward_lines_for_order(
             GSPOutwardSupplyLine(
                 doc_no=doc_no,
                 invoice_number=doc_no,
-                doc_date=order.order_date,
+                doc_date=order.external_invoice_date or order.order_date,
                 supply_kind=_kind_for(group_key[0]),
                 recipient_gstin=recipient_gstin,
                 place_of_supply=place_of_supply,
@@ -1896,7 +1896,9 @@ def reconcile_d2c_sales(
                 else:
                     sr_utr_dates[utr_norm] = sr_ship.remittance_date
 
-        if key in shipment_by_order:
+        if key in shipment_by_order and sr_ship.is_customer_return:
+            continue
+        if key in shipment_by_order and not shipment_by_order[key].is_customer_return:
             exceptions.append(
                 ReconciliationException(
                     source="shiprocket",
@@ -2526,7 +2528,27 @@ def reconcile_d2c_sales(
             if total_order_qty > ZERO:
                 order_qty = total_order_qty
 
-        legal_invoice_no = sanitize_gst_invoice_number(order.order_id)
+        raw_ext_invoice = order.external_invoice_no.strip()
+        legal_invoice_no = sanitize_gst_invoice_number(raw_ext_invoice or order.order_id)
+        if raw_ext_invoice and len(raw_ext_invoice) > 16:
+            exceptions.append(
+                ReconciliationException(
+                    source="external_invoices",
+                    code="EXTERNAL_INVOICE_NO_TRUNCATED",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=ZERO,
+                    narration=(
+                        f"External invoice number '{raw_ext_invoice}' on order {order.order_id} "
+                        f"exceeds 16 characters and was shortened to '{legal_invoice_no}'."
+                    ),
+                    metadata={
+                        "order_id": order.order_id,
+                        "raw_invoice_no": raw_ext_invoice,
+                        "legal_invoice_no": legal_invoice_no,
+                    },
+                )
+            )
         suspense_tax = ZERO
         breakdown_lines: list[GSPOutwardSupplyLine] = []
         cgst = ZERO
@@ -2779,12 +2801,19 @@ def reconcile_d2c_sales(
 
             if ship.status == ShipmentStatus.RTO_DELIVERED:
                 rto_orders += 1
-                cru_date_estimated = ship.rto_delivered_date is None
-                raw_cn_date = ship.rto_delivered_date or as_of_date
-                cn_date = max(raw_cn_date, order.order_date)
-                cn_no, cn_date, cru_date_estimated = _resolve_cn_identity(
-                    f"{key}|rto", cn_date, cru_date_estimated
-                )
+                raw_ext_cn = order.external_credit_note_no.strip()
+                if raw_ext_cn:
+                    cn_no = sanitize_gst_invoice_number(raw_ext_cn)
+                    cru_date_estimated = order.external_credit_note_date is None and ship.rto_delivered_date is None
+                    raw_cn_date = order.external_credit_note_date or ship.rto_delivered_date or as_of_date
+                    cn_date = max(raw_cn_date, order.external_invoice_date or order.order_date)
+                else:
+                    cru_date_estimated = ship.rto_delivered_date is None
+                    raw_cn_date = ship.rto_delivered_date or as_of_date
+                    cn_date = max(raw_cn_date, order.order_date)
+                    cn_no, cn_date, cru_date_estimated = _resolve_cn_identity(
+                        f"{key}|rto", cn_date, cru_date_estimated
+                    )
                 cn = CreditNote(
                     credit_note_no=cn_no,
                     invoice_number=legal_invoice_no,
@@ -3391,12 +3420,21 @@ def reconcile_d2c_sales(
                             ),
                         )
 
-                cn_date = max(latest_valid_refund_date or as_of_date, order.order_date)
-                cn_no, cn_date, cn_date_estimated = _resolve_cn_identity(
-                    f"{key}|refund",
-                    cn_date,
-                    latest_valid_refund_date is None,
-                )
+                raw_ext_cn = order.external_credit_note_no.strip()
+                if raw_ext_cn:
+                    cn_no = sanitize_gst_invoice_number(raw_ext_cn)
+                    cn_date_estimated = order.external_credit_note_date is None and latest_valid_refund_date is None
+                    cn_date = max(
+                        order.external_credit_note_date or latest_valid_refund_date or as_of_date,
+                        order.external_invoice_date or order.order_date,
+                    )
+                else:
+                    cn_date = max(latest_valid_refund_date or as_of_date, order.order_date)
+                    cn_no, cn_date, cn_date_estimated = _resolve_cn_identity(
+                        f"{key}|refund",
+                        cn_date,
+                        latest_valid_refund_date is None,
+                    )
                 cn = CreditNote(
                     credit_note_no=cn_no,
                     invoice_number=legal_invoice_no,

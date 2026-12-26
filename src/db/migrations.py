@@ -32,7 +32,7 @@ from src.db.sample_company import (
 logger = logging.getLogger("lemon.db")
 
 DEFAULT_COMPANY_ID = "default"
-LATEST_SCHEMA_VERSION = 9
+LATEST_SCHEMA_VERSION = 11
 
 _MMYYYY_RE = re.compile(r"^(0[1-9]|1[0-2])(20[1-9][0-9])$")
 
@@ -347,6 +347,28 @@ def _migrate_v1_initial_schema(conn: sqlite3.Connection) -> None:
                 _now_iso(),
             ),
         )
+
+
+def insert_blank_company(conn: sqlite3.Connection, now: str) -> None:
+    """The unnamed company a new install has, so Lemon opens on the welcome steps."""
+    conn.execute(
+        """
+        INSERT INTO brand_profile (
+            brand_id, brand_name, brand_gstin, brand_state,
+            entity_type, prior_fy_turnover_inr, updated_at
+        ) VALUES (?, '', '', 'MH', 'private_limited', '15000000.00', ?)
+        """,
+        (DEFAULT_COMPANY_ID, now),
+    )
+    conn.execute(
+        """
+        INSERT INTO companies (
+            company_id, brand_name, gstin, state_code, entity_type,
+            prior_fy_turnover_inr, fy_start_month, is_active, created_at, updated_at
+        ) VALUES (?, '', '', 'MH', 'private_limited', '15000000.00', 4, 1, ?, ?)
+        """,
+        (DEFAULT_COMPANY_ID, now, now),
+    )
 
 
 def _migrate_v2_multi_company_period_and_uniqueness(conn: sqlite3.Connection) -> None:
@@ -1128,6 +1150,179 @@ def _migrate_v9_order_fixes_and_credit_note_numbers(conn: sqlite3.Connection) ->
                 continue
 
 
+def _migrate_v10_productivity_tables(conn: sqlite3.Connection) -> None:
+    """Add tables for external invoice mappings, vendor memory, nudge tracking, and deadline dismissals."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sales_invoice_mappings (
+            company_id TEXT NOT NULL DEFAULT 'default',
+            order_key TEXT NOT NULL,
+            order_id TEXT NOT NULL DEFAULT '',
+            source_app TEXT NOT NULL DEFAULT 'generic',
+            invoice_number TEXT NOT NULL,
+            raw_invoice_number TEXT NOT NULL DEFAULT '',
+            invoice_date TEXT NOT NULL DEFAULT '',
+            credit_note_no TEXT NOT NULL DEFAULT '',
+            credit_note_date TEXT NOT NULL DEFAULT '',
+            buyer_gstin TEXT NOT NULL DEFAULT '',
+            hsn_code TEXT NOT NULL DEFAULT '',
+            channel TEXT NOT NULL DEFAULT '',
+            invoice_total TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, order_key),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_sales_invoice_mappings_inv
+        ON sales_invoice_mappings (company_id, invoice_number)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS vendor_memory (
+            memory_id TEXT PRIMARY KEY,
+            company_id TEXT NOT NULL DEFAULT 'default',
+            vendor_key TEXT NOT NULL,
+            vendor_gstin TEXT NOT NULL DEFAULT '',
+            vendor_name TEXT NOT NULL,
+            vendor_name_norm TEXT NOT NULL,
+            friendly_label TEXT NOT NULL DEFAULT '',
+            expense_category TEXT NOT NULL DEFAULT '',
+            claim_credit INTEGER NOT NULL DEFAULT 1,
+            rcm_choice TEXT NOT NULL DEFAULT '',
+            default_hsn_or_sac TEXT NOT NULL DEFAULT '',
+            tds_applicable INTEGER NOT NULL DEFAULT 0,
+            tds_section TEXT NOT NULL DEFAULT '',
+            tds_deductee_type TEXT NOT NULL DEFAULT '',
+            vendor_pan TEXT NOT NULL DEFAULT '',
+            auto_confirm INTEGER NOT NULL DEFAULT 0,
+            times_applied INTEGER NOT NULL DEFAULT 0,
+            last_bill_id TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'learned',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(company_id, vendor_key),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_vendor_memory_company_gstin
+        ON vendor_memory (company_id, vendor_gstin)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_vendor_memory_company_name
+        ON vendor_memory (company_id, vendor_name_norm)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS vendor_nudge_log (
+            nudge_id TEXT PRIMARY KEY,
+            company_id TEXT NOT NULL DEFAULT 'default',
+            return_period TEXT NOT NULL DEFAULT '',
+            vendor_gstin TEXT NOT NULL DEFAULT '',
+            vendor_name TEXT NOT NULL,
+            invoice_no TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            recipient_contact TEXT NOT NULL DEFAULT '',
+            stuck_itc TEXT NOT NULL DEFAULT '0.00',
+            status TEXT NOT NULL DEFAULT 'sent',
+            note TEXT NOT NULL DEFAULT '',
+            nudged_at TEXT NOT NULL,
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_vendor_nudge_log_company_inv
+        ON vendor_nudge_log (company_id, return_period, vendor_gstin, invoice_no)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_vendor_nudge_log_company_time
+        ON vendor_nudge_log (company_id, nudged_at)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS deadline_nudge_dismissals (
+            company_id TEXT NOT NULL DEFAULT 'default',
+            nudge_key TEXT NOT NULL,
+            dismissed_until TEXT NOT NULL,
+            dismissed_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, nudge_key),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+
+
+def _migrate_v11_company_rules_and_readings(conn: sqlite3.Connection) -> None:
+    """Add each company's automation rules, saved bill readings and the last product check.
+
+    A second bill with a known number but another amount can now be kept, as a stopped bill the
+    founder can look at. Two bills that are not stopped still cannot share a number.
+    """
+    conn.execute("DROP INDEX IF EXISTS uq_purchase_bills_company_vendor_inv_fy")
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX uq_purchase_bills_company_vendor_inv_fy
+        ON purchase_bills (company_id, vendor_gstin, UPPER(TRIM(invoice_no)), invoice_fy)
+        WHERE vendor_gstin != ''
+          AND TRIM(invoice_no) != ''
+          AND INSTR(invoice_no, '?') = 0
+          AND INSTR(UPPER(invoice_no), 'UNCLEAR') = 0
+          AND safe_end_state != 'hard_integrity_block'
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS company_rules (
+            company_id TEXT PRIMARY KEY,
+            autonomy_mode TEXT NOT NULL DEFAULT 'autopilot',
+            fx_rule TEXT NOT NULL DEFAULT 'official',
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS reading_cache (
+            company_id TEXT NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            reader_version TEXT NOT NULL,
+            draft_json TEXT NOT NULL,
+            screening_json TEXT NOT NULL,
+            cost_inr TEXT NOT NULL DEFAULT '0.00',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (company_id, content_sha256, reader_version),
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS catalog_checks (
+            company_id TEXT PRIMARY KEY,
+            filename TEXT NOT NULL DEFAULT '',
+            result_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE
+        )
+        """
+    )
+
+
 @dataclass(frozen=True)
 class MigrationSpec:
     version: int
@@ -1180,6 +1375,16 @@ MIGRATIONS: tuple[MigrationSpec, ...] = (
         version=9,
         name="sales_order_fixes_and_credit_note_numbers",
         apply=_migrate_v9_order_fixes_and_credit_note_numbers,
+    ),
+    MigrationSpec(
+        version=10,
+        name="productivity_invoice_mappings_vendor_memory_and_nudges",
+        apply=_migrate_v10_productivity_tables,
+    ),
+    MigrationSpec(
+        version=11,
+        name="company_rules_saved_readings_and_product_check",
+        apply=_migrate_v11_company_rules_and_readings,
     ),
 )
 

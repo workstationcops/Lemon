@@ -26,7 +26,7 @@ from src.export.gstn_gstr3b import (
     validate_gstn_gstr3b_payload,
 )
 from src.export.month_books import RETURN_KINDS
-from src.engine.gstr2b import _norm_relaxed_inv, month_year_label, reconcile_gstr2b
+from src.engine.gstr2b import ReportedInvoices, month_year_label, reconcile_gstr2b
 from src.engine.reconcile_sales import (
     CREDIT_NOTE_QUESTION_CODES,
     STATE_CODE_TO_GST_PREFIX,
@@ -815,14 +815,13 @@ def get_filing_credit_choices_endpoint(
             },
         )
     has_gst_file = latest_run is not None
-    g2b_keys: set[tuple[str, str]] = set()
+    reported = ReportedInvoices()
     if latest_run is not None:
         doc = parse_gstr2b_json(latest_run[1])
-        g2b_keys = {
-            (inv.supplier_gstin.strip().upper(), _norm_relaxed_inv(inv.invoice_no))
+        reported = ReportedInvoices(
+            (inv.supplier_gstin, inv.invoice_no, inv.invoice_date)
             for inv in (*doc.invoices, *doc.credit_debit_notes)
-            if inv.supplier_gstin.strip() and inv.invoice_no.strip()
-        }
+        )
     period_year = int(period[2:])
     period_month = int(period[:2])
     rows: list[dict[str, Any]] = []
@@ -841,12 +840,7 @@ def get_filing_credit_choices_endpoint(
             )
         vendor_gstin = res.vendor_gstin.strip().upper() or draft.vendor_gstin.strip().upper()
         invoice_no = res.invoice_no.strip() or draft.invoice_no.strip()
-        in_gst_file = bool(
-            has_gst_file
-            and vendor_gstin
-            and invoice_no
-            and (vendor_gstin, _norm_relaxed_inv(invoice_no)) in g2b_keys
-        )
+        in_gst_file = reported.has(vendor_gstin, invoice_no, invoice_date)
         rows.append(
             {
                 "bill_id": stored.bill_id,
@@ -1362,7 +1356,23 @@ def _compile_period_filing_context(
     gstr2b_replay_failed = False
     g2b_run = store.get_latest_gstr2b_run(return_period=period, company_id=cid)
     if g2b_run is None:
-        if posted_domestic_itc > z:
+        if posted_domestic_itc < z:
+            compile_exceptions.append(
+                ReconciliationException(
+                    source="filing_compiler",
+                    code="GSTR2B_NOT_AVAILABLE_FAIL_CLOSED",
+                    severity=SafeEndState.NEEDS_REVIEW,
+                    bucket=TriageBucket.C,
+                    amount_diff=-posted_domestic_itc,
+                    narration=(
+                        f"Your suppliers' credit notes for {month_year_label(period)} are "
+                        f"Rs {_rs(-posted_domestic_itc)} more than the month's GST credit. Upload "
+                        "your GST credit file (GSTR-2B), and ask your CA how to give it back."
+                    ),
+                    metadata={"return_period": period},
+                )
+            )
+        elif posted_domestic_itc > z:
             compile_exceptions.append(
                 ReconciliationException(
                     source="filing_compiler",

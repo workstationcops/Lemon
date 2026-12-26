@@ -4,6 +4,7 @@ import type {
   AISettingsUpdatePayload,
   AIStatusResponse,
   AutoBackupsResponse,
+  AutonomyMode,
   CAAuditPackDownloadResult,
   CompanyCreatePayload,
   CompanyGSTINCreatePayload,
@@ -13,15 +14,23 @@ import type {
   CreditChoicesResponse,
   FounderInboxResponse,
   FxQuoteResponse,
+  FxRule,
   OpeningCreditLedgerRecord,
   OpeningCreditLedgerUpdatePayload,
   ResetPreviewResponse,
+  ErasePreviewResponse,
+  EraseResponse,
   SafeEndState,
   SecretDeleteResponse,
   SecretSaveResponse,
+  SpreadsheetConversionResponse,
   UnifiedFilingPreparePayload,
   UnifiedFilingPrepareResponse,
   BankReconRunsResponse,
+  BillHistoryResponse,
+  BulkApproveBillsResponse,
+  Gstr2bNearMatchConfirmPayload,
+  Gstr2bNearMatchConfirmResponse,
   HsnOverrideSaveResponse,
   HsnOverridesListResponse,
   HsnOverrideUpsertPayload,
@@ -29,16 +38,32 @@ import type {
   MarketplaceImportResponse,
   MarketplaceRunsResponse,
   MonthOverview,
+  MonthlyDashboardResponse,
   SalesOrderFix,
   SalesOrdersResponse,
   SalesProductsResponse,
   SalesProductUpdate,
   SalesSaveResult,
+  TDSOverviewResponse,
+  TDSPrePayCheckPayload,
+  TDSPrePayWarningResponse,
+  BatchVendorRemindersResponse,
+  DeadlineNudgesResponse,
+  ExternalInvoiceAppCode,
+  ExternalInvoiceImportResponse,
+  ExternalInvoiceMapping,
+  LiveProviderName,
+  LiveSyncMonthResponse,
+  LiveSyncStatusResponse,
+  VendorMemoryMatchResponse,
+  VendorMemoryRecord,
   WorkspaceBackupDownloadResult,
   WorkspaceCompaniesResponse,
   WorkspaceRestoreResponse,
   WorkspaceStateResponse,
+  ReadingRecord,
 } from './types';
+import {lemonFetch} from './booksMark';
 import {readableSentence} from './constants';
 import {latestRuns} from './marketplaces';
 
@@ -141,7 +166,7 @@ async function ensureCsrfToken(forceRefresh = false): Promise<string> {
     }
   }
   try {
-    const res = await fetch('/api/v1/security/csrf', {headers: {Accept: 'application/json'}});
+    const res = await lemonFetch('/api/v1/security/csrf', {headers: {Accept: 'application/json'}});
     if (!res.ok) {
       return '';
     }
@@ -167,7 +192,7 @@ function isCsrfInvalidResponse(res: Response, raw: unknown): boolean {
 
 export async function apiGet<T = Record<string, unknown>>(path: string): Promise<ApiResult<T>> {
   try {
-    const res = await fetch(path, {headers: {Accept: 'application/json'}});
+    const res = await lemonFetch(path, {headers: {Accept: 'application/json'}});
     const raw = await res.json().catch(() => ({}));
     const unwrapped = unwrapPayload<T>(raw);
     const error = !res.ok && !unwrapped.error ? httpErrorDetail(res.status) : unwrapped.error;
@@ -189,7 +214,7 @@ export async function apiPost<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -228,7 +253,7 @@ export async function apiPut<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -267,7 +292,7 @@ export async function apiPostRaw<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -322,7 +347,7 @@ export async function apiDelete<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'DELETE',
         headers: {
           Accept: 'application/json',
@@ -361,7 +386,7 @@ export async function apiUpload<T = Record<string, unknown>>(
 ): Promise<ApiResult<T>> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'POST',
         headers: token ? {[CSRF_HEADER]: token} : {},
         body: formData,
@@ -401,7 +426,7 @@ export async function apiPostStream<T = Record<string, unknown>>(
 ): Promise<void> {
   try {
     const send = async (token: string) =>
-      fetch(path, {
+      lemonFetch(path, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -638,6 +663,16 @@ export async function resetWorkspace(payload: {
   return apiPost<WorkspaceStateResponse>('/api/v1/workspace/reset', payload);
 }
 
+export async function getErasePreview(): Promise<ApiResult<ErasePreviewResponse>> {
+  return apiGet<ErasePreviewResponse>('/api/v1/workspace/erase-preview');
+}
+
+export async function eraseEverything(payload: {
+  confirm: true;
+}): Promise<ApiResult<EraseResponse>> {
+  return apiPost<EraseResponse>('/api/v1/workspace/erase', payload);
+}
+
 export async function listAutoBackups(): Promise<ApiResult<AutoBackupsResponse>> {
   return apiGet<AutoBackupsResponse>('/api/v1/workspace/backups');
 }
@@ -673,7 +708,7 @@ export async function downloadWorkspaceBackup(
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify({password});
     }
-    return fetch('/api/v1/workspace/backup', {
+    return lemonFetch('/api/v1/workspace/backup', {
       method: 'POST',
       headers,
       ...(body !== undefined ? {body} : {}),
@@ -769,7 +804,7 @@ export async function downloadCompleteCAAuditPack(
   const url = `/api/v1/export/ca-audit-pack/${encodeURIComponent(cleanPeriod)}${query}`;
   let res: Response;
   try {
-    res = await fetch(url, {headers: {Accept: 'application/zip, application/json'}});
+    res = await lemonFetch(url, {headers: {Accept: 'application/zip, application/json'}});
   } catch {
     return {
       ok: false,
@@ -856,6 +891,15 @@ export async function saveGeminiKey(value: string): Promise<ApiResult<SecretSave
 
 export async function deleteGeminiKey(): Promise<ApiResult<SecretDeleteResponse>> {
   return apiDelete<SecretDeleteResponse>('/api/v1/workspace/secrets/GEMINI_API_KEY');
+}
+
+/** Tries the key with Datalab first. It is saved only when `ok` is true in the answer. */
+export async function saveDatalabKey(value: string): Promise<ApiResult<AIKeyCheckResponse>> {
+  return apiPost<AIKeyCheckResponse>('/api/v1/ai/datalab-key', {value});
+}
+
+export async function deleteDatalabKey(): Promise<ApiResult<SecretDeleteResponse>> {
+  return apiDelete<SecretDeleteResponse>('/api/v1/workspace/secrets/DATALAB_API_KEY');
 }
 
 export async function listHsnOverrides(
@@ -974,4 +1018,396 @@ export async function listBankReconRuns(
 ): Promise<ApiResult<BankReconRunsResponse>> {
   const query = returnPeriod ? `?return_period=${encodeURIComponent(returnPeriod)}` : '';
   return apiGet<BankReconRunsResponse>(`/api/v1/banking/runs${query}`);
+}
+
+export async function convertExcelToCsv(
+  file: File,
+  sheetName?: string,
+): Promise<ApiResult<SpreadsheetConversionResponse>> {
+  const fd = new FormData();
+  fd.append('file', file);
+  if (sheetName) {
+    fd.append('sheet_name', sheetName);
+  }
+  return apiUpload<SpreadsheetConversionResponse>('/api/v1/files/spreadsheet-to-csv', fd);
+}
+
+/** Take a booked bill out of the books. It goes back to To-Do and Lemon never books it again. */
+export async function undoBill(billId: string): Promise<ApiResult<{error?: string}>> {
+  return apiPost(`/api/v1/workspace/bills/${encodeURIComponent(billId)}/undo`);
+}
+
+export async function saveCompanyRules(rules: {
+  autonomy_mode?: AutonomyMode;
+  fx_rule?: FxRule;
+}): Promise<ApiResult<WorkspaceStateResponse>> {
+  return apiPost<WorkspaceStateResponse>('/api/v1/workspace/rules', rules);
+}
+
+export async function getReadingRecord(): Promise<ApiResult<ReadingRecord>> {
+  return apiGet<ReadingRecord>('/api/v1/workspace/reading-record');
+}
+
+export async function getBillHistory(
+  billId: string,
+): Promise<ApiResult<BillHistoryResponse>> {
+  return apiGet<BillHistoryResponse>(
+    `/api/v1/workspace/bills/${encodeURIComponent(billId)}/history`,
+  );
+}
+
+export async function confirmGstr2bNearMatch(
+  payload: Gstr2bNearMatchConfirmPayload,
+): Promise<ApiResult<Gstr2bNearMatchConfirmResponse>> {
+  return apiPost<Gstr2bNearMatchConfirmResponse>(
+    '/api/v1/workspace/gstr2b/near-match/confirm',
+    payload,
+  );
+}
+
+export async function getTdsOverview(params?: {
+  financialYear?: string;
+  quarter?: string;
+  companyId?: string;
+}): Promise<ApiResult<TDSOverviewResponse>> {
+  const qs = new URLSearchParams();
+  if (params?.financialYear) qs.set('financial_year', params.financialYear);
+  if (params?.quarter) qs.set('quarter', params.quarter);
+  if (params?.companyId) qs.set('company_id', params.companyId);
+  const query = qs.toString();
+  return apiGet<TDSOverviewResponse>(`/api/v1/tds/overview${query ? `?${query}` : ''}`);
+}
+
+export async function prePayTdsCheck(
+  payload: TDSPrePayCheckPayload,
+): Promise<ApiResult<TDSPrePayWarningResponse>> {
+  return apiPost<TDSPrePayWarningResponse>('/api/v1/tds/pre-pay-check', payload);
+}
+
+export async function recordTdsEntry(
+  payload: TDSPrePayCheckPayload & {include_saved_bills?: boolean},
+): Promise<
+  ApiResult<{
+    status?: string;
+    safe_end_state?: SafeEndState;
+    tds_section?: string;
+    plain_english_summary?: string;
+    error?: string;
+  }>
+> {
+  return apiPost<{
+    status?: string;
+    safe_end_state?: SafeEndState;
+    tds_section?: string;
+    plain_english_summary?: string;
+    error?: string;
+  }>('/api/v1/tds/register/entries', payload);
+}
+
+export async function deleteTdsEntry(
+  entryId: string,
+  companyId?: string,
+): Promise<ApiResult<{status?: string; error?: string}>> {
+  const query = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+  return apiDelete<{status?: string; error?: string}>(
+    `/api/v1/tds/register/entries/${encodeURIComponent(entryId)}${query}`,
+  );
+}
+
+export async function downloadTdsExportCsv(
+  kind: 'challan-281' | 'form-140' | 'form-144' | 'form-26q',
+  financialYear: string,
+  quarter = '',
+  companyId = '',
+  returnPeriod = '',
+): Promise<{ok: boolean; filename: string; error?: string}> {
+  const qs = new URLSearchParams({format: 'csv'});
+  if (returnPeriod) qs.set('return_period', returnPeriod);
+  if (financialYear) qs.set('financial_year', financialYear);
+  if (quarter) qs.set('quarter', quarter);
+  if (companyId) qs.set('company_id', companyId);
+  try {
+    const res = await lemonFetch(`/api/v1/tds/export/${kind}?${qs.toString()}`);
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        filename: '',
+        error:
+          (typeof errBody.error === 'string' && errBody.error) ||
+          `Could not download ${kind} right now.`,
+      };
+    }
+    const text = await res.text();
+    const disp = res.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/);
+    const filename = match?.[1] || `${kind}_${financialYear || 'all'}.csv`;
+    triggerTextDownload(filename, text, 'text/csv; charset=utf-8');
+    return {ok: true, filename};
+  } catch {
+    return {
+      ok: false,
+      filename: '',
+      error: 'Could not reach Lemon right now to download this CSV.',
+    };
+  }
+}
+
+export async function getMonthlyDashboard(
+  returnPeriod?: string,
+  companyId?: string,
+): Promise<ApiResult<MonthlyDashboardResponse>> {
+  const qs = new URLSearchParams();
+  if (returnPeriod) qs.set('return_period', returnPeriod);
+  if (companyId) qs.set('company_id', companyId);
+  const query = qs.toString();
+  return apiGet<MonthlyDashboardResponse>(
+    `/api/v1/workspace/monthly-dashboard${query ? `?${query}` : ''}`,
+  );
+}
+
+export async function saveManualBill(
+  draft: Record<string, unknown>,
+  returnPeriod?: string,
+): Promise<
+  ApiResult<{
+    status?: string;
+    safe_end_state?: SafeEndState;
+    bill?: {bill_id?: string; plain_english_summary?: string; safe_end_state?: SafeEndState};
+    error?: string;
+  }>
+> {
+  const body: Record<string, unknown> = {draft};
+  if (returnPeriod) {
+    body.return_period = returnPeriod;
+  }
+  return apiPost('/api/v1/workspace/bills/save', body);
+}
+
+export async function approveCleanBills(
+  billIds?: string[],
+): Promise<ApiResult<BulkApproveBillsResponse>> {
+  const body: Record<string, unknown> = {};
+  if (billIds && billIds.length > 0) {
+    body.bill_ids = billIds;
+  }
+  return apiPost<BulkApproveBillsResponse>('/api/v1/workspace/bills/approve-clean', body);
+}
+
+/** One answer for several bills that ask the same question. Lemon looks at each bill again. */
+export async function answerSameQuestion(
+  billIds: string[],
+  questionKey: string,
+  answer: string,
+): Promise<ApiResult<{booked_bill_ids?: string[]; left_bill_ids?: string[]; error?: string}>> {
+  return apiPost('/api/v1/workspace/bills/same-answer', {
+    bill_ids: billIds,
+    question_key: questionKey,
+    answer,
+  });
+}
+
+export async function getLiveSyncStatus(): Promise<ApiResult<LiveSyncStatusResponse>> {
+  return apiGet<LiveSyncStatusResponse>('/api/v1/live-sync/status');
+}
+
+export async function saveLiveSyncCredentials(payload: {
+  provider: LiveProviderName;
+  shop_domain?: string;
+  api_version?: string;
+  client_id?: string;
+  client_secret?: string;
+  access_token?: string;
+  key_id?: string;
+  key_secret?: string;
+  email?: string;
+  password?: string;
+}): Promise<
+  ApiResult<{
+    status?: string;
+    login_checked?: boolean;
+    sync_status?: LiveSyncStatusResponse;
+    error?: string;
+  }>
+> {
+  return apiPost('/api/v1/live-sync/credentials', payload);
+}
+
+export async function deleteLiveSyncCredentials(
+  provider: LiveProviderName,
+): Promise<ApiResult<{status?: string; sync_status?: LiveSyncStatusResponse; error?: string}>> {
+  return apiDelete(`/api/v1/live-sync/credentials/${encodeURIComponent(provider)}`);
+}
+
+export async function testLiveSyncProvider(
+  provider: LiveProviderName,
+): Promise<
+  ApiResult<{
+    connected?: boolean;
+    account_label?: string;
+    plain_english_message?: string;
+    error?: string;
+  }>
+> {
+  return apiPost(`/api/v1/live-sync/test/${encodeURIComponent(provider)}`, {});
+}
+
+export async function pullShopifyCatalogLive(payload: {
+  shop_domain?: string;
+  api_version?: string;
+  tax_mode?: string;
+  aato_inr?: string;
+  seller_state?: string;
+}): Promise<
+  ApiResult<{
+    shop_domain?: string;
+    products_pulled?: number;
+    collections_pulled?: number;
+    catalog_json?: string;
+    audit?: {
+      diffs?: Array<{
+        diff_id: string;
+        sku: string;
+        title: string;
+        can_apply_via_api: boolean;
+        plain_english_title: string;
+        plain_english_reason: string;
+      }>;
+      hsn_suggestions?: Array<{
+        sku: string;
+        title: string;
+        current_hsn: string;
+        suggested_hsn: string;
+        hsn_description: string;
+        gst_rate_pct: string | null;
+        confidence: string;
+        can_confirm_override: boolean;
+        plain_english_explanation: string;
+      }>;
+      plain_english_summary?: string;
+    };
+    error?: string;
+  }>
+> {
+  return apiPost('/api/v1/live-sync/shopify/pull-catalog', payload);
+}
+
+export async function syncLiveMonth(payload: {
+  return_period?: string;
+  providers?: LiveProviderName[];
+  seller_state?: string;
+}): Promise<ApiResult<LiveSyncMonthResponse>> {
+  return apiPost<LiveSyncMonthResponse>('/api/v1/live-sync/sync-month', payload);
+}
+
+export async function importExternalInvoices(payload: {
+  csv_text: string;
+  source_app?: ExternalInvoiceAppCode;
+  filename?: string;
+}): Promise<ApiResult<ExternalInvoiceImportResponse>> {
+  return apiPost<ExternalInvoiceImportResponse>(
+    '/api/v1/workspace/sales/external-invoices',
+    payload,
+  );
+}
+
+export async function listExternalInvoices(): Promise<
+  ApiResult<{count?: number; mappings?: ExternalInvoiceMapping[]; error?: string}>
+> {
+  return apiGet('/api/v1/workspace/sales/external-invoices');
+}
+
+export async function clearExternalInvoices(
+  sourceApp?: string,
+): Promise<ApiResult<{status?: string; deleted_count?: number; error?: string}>> {
+  const qs = sourceApp ? `?source_app=${encodeURIComponent(sourceApp)}` : '';
+  return apiDelete(`/api/v1/workspace/sales/external-invoices${qs}`);
+}
+
+export async function listVendorMemory(
+  query = '',
+): Promise<ApiResult<{count?: number; items?: VendorMemoryRecord[]; error?: string}>> {
+  const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  return apiGet(`/api/v1/workspace/vendor-memory${qs}`);
+}
+
+export async function matchVendorMemory(
+  vendorName: string,
+  vendorGstin = '',
+): Promise<ApiResult<VendorMemoryMatchResponse>> {
+  const params = new URLSearchParams();
+  if (vendorName.trim()) params.set('vendor_name', vendorName.trim());
+  if (vendorGstin.trim()) params.set('vendor_gstin', vendorGstin.trim());
+  return apiGet<VendorMemoryMatchResponse>(
+    `/api/v1/workspace/vendor-memory/match?${params.toString()}`,
+  );
+}
+
+export async function saveVendorMemory(payload: {
+  vendor_name: string;
+  vendor_gstin?: string;
+  friendly_label?: string;
+  expense_category?: string | null;
+  claim_credit?: boolean;
+  rcm_choice?: string | null;
+  default_hsn_or_sac?: string;
+  tds_applicable?: boolean;
+  tds_section?: string | null;
+  tds_deductee_type?: string | null;
+  vendor_pan?: string;
+  auto_confirm?: boolean;
+}): Promise<ApiResult<{status?: string; item?: VendorMemoryRecord; error?: string}>> {
+  return apiPost('/api/v1/workspace/vendor-memory', payload);
+}
+
+export async function deleteVendorMemory(
+  memoryId: string,
+): Promise<ApiResult<{status?: string; error?: string}>> {
+  return apiDelete(`/api/v1/workspace/vendor-memory/${encodeURIComponent(memoryId)}`);
+}
+
+export async function getBatchVendorReminders(
+  returnPeriod = '',
+): Promise<ApiResult<BatchVendorRemindersResponse>> {
+  const qs = returnPeriod.trim()
+    ? `?return_period=${encodeURIComponent(returnPeriod.trim())}`
+    : '';
+  return apiGet<BatchVendorRemindersResponse>(
+    `/api/v1/workspace/reminders/vendors${qs}`,
+  );
+}
+
+export async function logVendorNudges(
+  items: Array<{
+    return_period?: string;
+    vendor_gstin?: string;
+    vendor_name: string;
+    invoice_no: string;
+    channel: 'whatsapp' | 'email';
+    stuck_itc?: string;
+    note?: string;
+  }>,
+): Promise<
+  ApiResult<{
+    status?: string;
+    logged_count?: number;
+    reminders?: BatchVendorRemindersResponse;
+    error?: string;
+  }>
+> {
+  return apiPost('/api/v1/workspace/reminders/vendors/log', {items});
+}
+
+export async function getDeadlineNudges(): Promise<ApiResult<DeadlineNudgesResponse>> {
+  return apiGet<DeadlineNudgesResponse>('/api/v1/workspace/reminders/deadlines');
+}
+
+export async function dismissDeadlineNudge(
+  nudgeKey: string,
+  mode: 'snooze_1d' | 'done_for_month' = 'snooze_1d',
+): Promise<ApiResult<{status?: string; dismissed_until?: string; error?: string}>> {
+  return apiPost(
+    `/api/v1/workspace/reminders/deadlines/${encodeURIComponent(nudgeKey)}/dismiss`,
+    {mode},
+  );
 }

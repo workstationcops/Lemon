@@ -25,6 +25,7 @@ from src.engine.bank_text import (
     amount_differs,
     fee_gst_waiting,
     flow_label,
+    matched_fx_note,
     matched_note,
     money_out_hint,
     payout_missing,
@@ -621,6 +622,7 @@ def reconcile_bank_statement(
     unmatched_suspense_amt = ZERO
     bank_fee_itc_total = ZERO
     bank_fee_unverified_total = ZERO
+    total_fx_gain_loss = ZERO
     matched_count = 0
     unmatched_count = 0
 
@@ -628,6 +630,7 @@ def reconcile_bank_statement(
         match = assignments.get(position)
         flow = match.flow if match is not None else None
         amt_exact = match is not None and match.amount_exact
+        is_fx_match = flow is not None and match is not None and match.how == "fx_band"
         how = match.how if match is not None else ""
         cr = _q(row.credit)
         dr = _q(row.debit)
@@ -638,6 +641,7 @@ def reconcile_bank_statement(
         matched_flow_id = ""
         gst_itc = ZERO
         unverified_gst_itc = ZERO
+        fx_gain_loss = ZERO
 
         if cr > ZERO:
             if flow is not None and amt_exact:
@@ -701,7 +705,7 @@ def reconcile_bank_statement(
         else:
             # Debit handling: match expected bill/challan first, then founder override, then bank charges
             tid = row.txn_id.strip()
-            if flow is not None and amt_exact and tid in res_map:
+            if flow is not None and (amt_exact or is_fx_match) and tid in res_map:
                 _add_ex(
                     exceptions,
                     code="RESOLUTION_CONFLICTS_WITH_MATCHED_FLOW",
@@ -727,21 +731,46 @@ def reconcile_bank_statement(
                     exceptions=tuple(exceptions),
                     plain_english_summary=exceptions[-1].narration,
                 )
-            if flow is not None and amt_exact:
+            if flow is not None and (amt_exact or is_fx_match):
                 matched_count += 1
                 matched_outflows += dr
                 matched_flow_id = flow.flow_id
                 if flow.flow_kind == "tax_challan":
                     status = BankMatchStatus.MATCHED_TAX_CHALLAN
                     contra = "GST_Cash_Ledger_Payment"
+                    note = matched_note(flow, how)
+                    postings = [
+                        Posting(account=contra, dr=dr),
+                        Posting(account="Bank_Account", cr=dr),
+                    ]
+                elif is_fx_match and match is not None and match.fx_variance != ZERO:
+                    booked_inr = _q(flow.expected_amount)
+                    fx_diff = _q(dr - booked_inr)
+                    status = BankMatchStatus.MATCHED_VENDOR_BILL
+                    contra = "Vendor_Accounts_Payable"
+                    note = matched_fx_note(flow, booked_inr, dr, fx_diff)
+                    fx_gain_loss = fx_diff
+                    total_fx_gain_loss = _q(total_fx_gain_loss + fx_diff)
+                    if fx_diff > ZERO:
+                        postings = [
+                            Posting(account=contra, dr=booked_inr),
+                            Posting(account="Foreign_Exchange_Gain_Loss", dr=fx_diff),
+                            Posting(account="Bank_Account", cr=dr),
+                        ]
+                    else:
+                        postings = [
+                            Posting(account=contra, dr=booked_inr),
+                            Posting(account="Foreign_Exchange_Gain_Loss", cr=abs(fx_diff)),
+                            Posting(account="Bank_Account", cr=dr),
+                        ]
                 else:
                     status = BankMatchStatus.MATCHED_VENDOR_BILL
                     contra = "Vendor_Accounts_Payable"
-                note = matched_note(flow, how)
-                postings = [
-                    Posting(account=contra, dr=dr),
-                    Posting(account="Bank_Account", cr=dr),
-                ]
+                    note = matched_note(flow, how)
+                    postings = [
+                        Posting(account=contra, dr=dr),
+                        Posting(account="Bank_Account", cr=dr),
+                    ]
             elif tid in res_map:
                 cls, cls_note = res_map[tid]
                 matched_count += 1
@@ -970,6 +999,7 @@ def reconcile_bank_statement(
                 ledger_account=contra,
                 gst_itc_recovered=gst_itc,
                 unverified_gst_itc=unverified_gst_itc,
+                fx_gain_loss=fx_gain_loss,
                 plain_english_note=note,
             )
         )
@@ -1038,6 +1068,7 @@ def reconcile_bank_statement(
         missing_expected_credits_inr=_q(missing_credits_amt),
         bank_fee_gst_itc_inr=_q(bank_fee_itc_total),
         bank_fee_unverified_gst_itc_inr=_q(bank_fee_unverified_total),
+        total_fx_gain_loss_inr=_q(total_fx_gain_loss),
         computed_closing_balance=running_bal,
         vouchers_posted=len(ledger.vouchers),
         books_balanced=books_balanced,

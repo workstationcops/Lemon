@@ -12,7 +12,7 @@ import {StatusText} from '../../components/StatusText';
 import {CADetailsDisclosure} from '../../components/CADetailsDisclosure';
 import {apiGet, apiPost, apiUpload, listBankReconRuns} from '../../lib/api';
 import {bankLineHint, isMoneyIn, linesToCheck} from '../../lib/bankLines';
-import {formatDay, formatInr, plainText} from '../../lib/constants';
+import {formatDay, formatIndiaDay, formatInr, plainText} from '../../lib/constants';
 import type {
   BankMissingPayout,
   BankReconRunRecord,
@@ -89,12 +89,9 @@ function statusLabel(state: SafeEndState | null): string {
 }
 
 function runFacts(run: BankReconRunRecord): string {
-  const date = run.created_at ? new Date(run.created_at) : null;
   return [
     run.bank_name,
-    date && !Number.isNaN(date.getTime())
-      ? date.toLocaleDateString('en-IN', {day: 'numeric', month: 'long', year: 'numeric'})
-      : '',
+    run.created_at ? formatIndiaDay(run.created_at) : '',
     `${run.matched_count ?? 0} of ${run.rows_processed ?? 0} lines matched`,
   ]
     .filter(Boolean)
@@ -339,13 +336,13 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
     summary && summary !== latest?.result?.plain_english_summary ? summary : '';
 
   return (
-    <Card padding={4} variant="muted">
+    <Card id="banking" padding={4} variant="muted">
       <VStack gap={3}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
           <VStack gap={0.5}>
             <Heading level={4}>Bank statement</Heading>
             <Text type="supporting" color="secondary">
-              Upload a CSV from HDFC, ICICI, SBI, Axis, Kotak or IDFC FIRST. Lemon checks which
+              Upload a CSV or Excel (.xlsx) from HDFC, ICICI, SBI, Axis, Kotak or IDFC FIRST. Lemon checks which
               payouts and payments it knows.
             </Text>
           </VStack>
@@ -355,7 +352,7 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
         <HStack gap={2} vAlign="end" wrap="wrap">
           <TextInput
             label="Bank name"
-            placeholder="e.g. HDFC, ICICI, SBI, Axis, Kotak, IDFC"
+            placeholder="For example HDFC"
             value={bankName}
             onChange={setBankName}
             width={200}
@@ -368,7 +365,7 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
             width={200}
           />
           <Button
-            label="Upload bank CSV"
+            label="Upload bank file"
             variant="secondary"
             size="sm"
             isLoading={isBusy}
@@ -386,7 +383,7 @@ export function BankingConnectSection({profile, isSampleMode, onUpdated}: Bankin
           <input
             ref={fileRef}
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             hidden
             onChange={(e) => {
               void handleBankCsv(e.target.files?.[0]);

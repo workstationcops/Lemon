@@ -227,7 +227,7 @@ class TestA2BillExtractorHardening(unittest.TestCase):
             self.assertTrue(ai_draft.sec_17_5_hint)
             self.assertLessEqual(ai_draft.confidence, Decimal("0.55"))
             res_sec17 = verify_and_book_purchase_bill(ai_draft, brand_state="MH")
-            self.assertEqual(res_sec17.safe_end_state, SafeEndState.NEEDS_REVIEW)
+            self.assertEqual(res_sec17.safe_end_state, SafeEndState.HARD_INTEGRITY_BLOCK)
             self.assertTrue(res_sec17.sec_17_5_blocked)
             self.assertEqual(res_sec17.eligible_services_itc, Decimal("0.00"))
 
@@ -392,13 +392,7 @@ class TestA2PackagingAndCLI(unittest.TestCase):
         deps = [d.split(">=")[0].split("==")[0].strip().lower() for d in project["dependencies"]]
         self.assertIn("httpx", deps)
         self.assertNotIn("openpyxl", deps)
-        self.assertNotIn("playwright", deps)
-
-        browser_extra = [
-            d.split(">=")[0].split("==")[0].strip().lower()
-            for d in project.get("optional-dependencies", {}).get("browser", [])
-        ]
-        self.assertIn("playwright", browser_extra)
+        self.assertIn("playwright", deps)  # Ask Lemon uses websites, so every install needs it
         self.assertEqual(project["scripts"]["lemon"], "src.cli:main")
 
     def test_cli_loopback_enforcement_and_launcher_bat(self) -> None:
